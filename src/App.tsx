@@ -25,6 +25,7 @@ import { ExpensePage } from './pages/ExpensePage';
 import { CashbookPage } from './pages/CashbookPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { RecycleBinPage } from './pages/RecycleBinPage';
 
 // Modals
 import { CreateOrderModal } from './components/orders/CreateOrderModal';
@@ -141,6 +142,7 @@ const FactoryAppContent: React.FC = () => {
           {activeModule === 'expense' && <ExpensePage />}
           {activeModule === 'cashbook' && <CashbookPage />}
           {activeModule === 'reports' && <ReportsPage />}
+          {activeModule === 'recycle_bin' && <RecycleBinPage />}
           {activeModule === 'settings' && <SettingsPage />}
         </main>
       </div>

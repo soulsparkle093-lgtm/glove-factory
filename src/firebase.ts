@@ -23,7 +23,8 @@ import {
   runTransaction,
   increment,
   arrayUnion,
-  serverTimestamp
+  serverTimestamp,
+  deleteField
 } from 'firebase/firestore';
 import appletConfig from '../firebase-applet-config.json';
 
@@ -84,6 +85,7 @@ export {
   runTransaction,
   increment,
   arrayUnion,
-  serverTimestamp
+  serverTimestamp,
+  deleteField
 };
 export default app;

@@ -6,6 +6,7 @@ export interface Party {
   phone: string;
   address?: string;
   type: PartyType;
+  ledgerScope?: 'local' | 'export';
   openingBalance: number;
   currentBalance: number; // Auto: > 0 means Receivable (Maine Lene), < 0 means Payable (Maine Dene)
   createdAt: string;
@@ -67,6 +68,7 @@ export interface OrderItem {
   originalQty: number; // IMMUTABLE original quantity - NEVER subtracts
   qty: number; // Total ordered pairs for compatibility
   rate?: number; // Optional
+  manualUnitRate?: number | null; // Explicit user-entered unit rate in Order Created history
   amount?: number; // Optional
   cuttingGivenQty: number; // Auto: pairs given for cutting
   stockReceivedQty: number; // Auto: pairs finished & received into stock
@@ -195,7 +197,15 @@ export interface CuttingTransaction {
   isSizeMatrixChild?: boolean;
   isExtraCutting?: boolean;
   extraCuttingQty?: number;
+  isExtraTransferCredit?: boolean;
+  extraTransferId?: string;
+  transferredFromOrderNo?: string;
+  isDirectStock?: boolean;
   isDeleted?: boolean;
+  hideInOrder?: boolean;
+  hideInStock?: boolean;
+  deletedCutterDisplay?: string;
+  isCompanyStockFromCutterDelete?: boolean;
   pairs?: number;
   notes?: string;
   createdAt: string;
@@ -232,6 +242,7 @@ export interface CuttingEntry {
   customerOrder?: string;
   orderId?: string;
   orderNo?: string;
+  isDirectStock?: boolean;
   runningBalance: number;
   billNo: string;
   linkedStockId?: string;
@@ -243,7 +254,15 @@ export interface CuttingEntry {
   isSizeMatrixChild?: boolean;
   isExtraCutting?: boolean;
   extraCuttingQty?: number;
+  isExtraTransferCredit?: boolean;
+  extraTransferId?: string;
+  transferredFromOrderNo?: string;
   isDeleted?: boolean;
+  hideInOrder?: boolean;
+  hideInStock?: boolean;
+  deletedCutterDisplay?: string;
+  isCompanyStockFromCutterDelete?: boolean;
+  transferDate?: string;
   createdAt: string;
   editedAt?: unknown;
   editedBy?: string;
@@ -251,6 +270,7 @@ export interface CuttingEntry {
 
 export interface OrderDispatchHistory {
   id: string;
+  cuttingId?: string;
   orderId: string;
   orderNo?: string;
   date: string;
@@ -437,13 +457,69 @@ export interface PartyTransaction {
   id: string;
   partyId: string;
   partyName: string;
-  type: 'credit' | 'debit'; // credit = we owe them / payable, debit = they owe us / receivable
+  type: 'credit' | 'debit'; // credit = payment received / payable, debit = bill amount / receivable
   amount: number;
   date: string;
   description: string;
-  referenceType: 'order' | 'cutting' | 'sale_invoice' | 'purchase' | 'cash_payment';
+  referenceType: 'order' | 'cutting' | 'sale_invoice' | 'purchase' | 'cash_payment' | 'export_bill';
   referenceId?: string;
+  ledgerScope?: 'local' | 'export';
+  billNo?: string;
+  orderNo?: string;
+  totalPairs?: number;
+  exportBillId?: string;
   createdAt: string;
+}
+
+export interface ExtraCuttingTransfer {
+  id: string;
+  sourceOrderId: string;
+  sourceOrderNo: string;
+  sourceCustomerName: string;
+  targetOrderId: string;
+  targetOrderNo: string;
+  targetCustomerName: string;
+  targetIsNewOrder?: boolean;
+  article: string;
+  size: string;
+  qty: number;
+  date: string;
+  creditedCuttingEntryId?: string;
+  logMessage: string;
+  createdAt: string;
+}
+
+export interface ExtraCuttingSale {
+  id: string;
+  sourceOrderId: string;
+  sourceOrderNo: string;
+  article: string;
+  size: string;
+  customerName: string;
+  qty: number;
+  price: number;
+  totalAmount: number;
+  date: string;
+  deliveryId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface ExportBill {
+  id: string;
+  billNo: string;
+  date: string;
+  partyId: string;
+  companyName: string;
+  orderId?: string;
+  orderNo?: string;
+  totalPairs: number;
+  billAmount: number;
+  paidAmount: number;
+  status: 'paid' | 'unpaid';
+  description?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface StaffLedgerEntry {
@@ -539,6 +615,7 @@ export interface FactoryStockItem {
 
 export interface DeliveryHistoryEntry {
   id: string;
+  deliveryGroupId?: string;
   orderId?: string;
   customerOrderId?: string;
   orderNo?: string;
@@ -560,6 +637,10 @@ export interface DeliveryHistoryEntry {
   vehicleNo?: string;
   driverName?: string;
   biltyNo?: string;
+  extraDeliveredQty?: number;
+  isExtraDeliveryConfirmed?: boolean;
+  isExtraSale?: boolean;
+  notes?: string;
   createdAt: string;
 }
 
@@ -590,6 +671,7 @@ export interface ArticleStockCuttingHistoryEntry {
   totalBalance?: number;
   isExtraCutting?: boolean;
   extraCuttingQty?: number;
+  isExtraTransferCredit?: boolean;
   reason?: string;
   returnReferenceId?: string;
 }
@@ -630,6 +712,10 @@ export interface StockInHistoryItem {
   size?: string;
   billNo?: string;
   notes?: string;
+  hideInOrder?: boolean;
+  hideInStock?: boolean;
+  deletedCutterDisplay?: string;
+  isCompanyStockFromCutterDelete?: boolean;
   rawEntry?: unknown;
 }
 
@@ -642,7 +728,77 @@ export interface StockOutHistoryItem {
   quantity: number;
   destination: string;
   size?: string;
+  notes?: string;
+  isExtraSale?: boolean;
+  isExtraDeliveryConfirmed?: boolean;
+  extraDeliveredQty?: number;
   rawEntry?: unknown;
+}
+
+export interface ArticleSizeStockSummary {
+  articleName: string;
+  size: string;
+  totalIn: number;
+  totalOut: number;
+  balance: number;
+}
+
+export interface SizeLedgerEntry {
+  id: string;
+  direction: 'IN' | 'OUT';
+  date: string;
+  typeLabel: string;
+  orderNo: string;
+  orderId?: string;
+  customerName: string;
+  cutterOrSender: string;
+  qty: number;
+  balanceAfter: number;
+  notes?: string;
+  isDirectNoOrder?: boolean;
+  isCompanyStockFromCutterDelete?: boolean;
+  deletedCutterDisplay?: string;
+  rawEntry?: unknown;
+}
+
+export interface CutterDeleteOptions {
+  deleteCutterFromRoster: boolean;
+  deleteOrderCutting: boolean;
+  deleteStockDetail: boolean;
+}
+
+export type RecycleBinItemType =
+  | 'order'
+  | 'order_company'
+  | 'order_size_row'
+  | 'article'
+  | 'stock_in'
+  | 'stock_out'
+  | 'delivery_pass'
+  | 'clear_stock_out'
+  | 'cutter'
+  | 'cutting_entry'
+  | 'cutting_return'
+  | 'nasim_payment'
+  | 'party'
+  | 'staff'
+  | 'stitcher'
+  | 'stitching_history'
+  | 'stitcher_khata'
+  | 'expense'
+  | 'cashbook'
+  | 'product';
+
+export interface RecycleBinItem {
+  id: string;
+  deletedAt: string;
+  whatWasDeleted: string;
+  module: string;
+  itemType: RecycleBinItemType;
+  deletedBy: string;
+  reason?: string;
+  originalData: any;
+  relatedRecords?: Record<string, any[]>;
 }
 
 export interface DistinctArticleStock {
@@ -687,4 +843,5 @@ export type FactoryModule =
   | 'expense' 
   | 'cashbook' 
   | 'reports' 
+  | 'recycle_bin'
   | 'settings';

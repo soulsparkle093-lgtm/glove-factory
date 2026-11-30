@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { TrendingDown, Search, Plus, Trash2, X, DollarSign, ArrowLeft, AlertCircle } from 'lucide-react';
+import { TrendingDown, Search, Plus, Trash2, X, DollarSign, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { Expense } from '../types/factory';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 const FACTORY_EXPENSE_CATEGORIES = [
   'Factory Commercial Rent',
@@ -21,20 +22,18 @@ export const ExpensePage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [expenseToDelete, setExpenseToDelete] = useState<Expense | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
 
   // Close on Escape key
   useEffect(() => {
-    if (!isAddOpen && !expenseToDelete) return;
+    if (!isAddOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsAddOpen(false);
-        if (!isDeleting) setExpenseToDelete(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAddOpen, expenseToDelete, isDeleting]);
+  }, [isAddOpen]);
 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState(FACTORY_EXPENSE_CATEGORIES[0]);
@@ -269,59 +268,19 @@ export const ExpensePage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* Permanent Delete Expense Confirmation Modal */}
-      {expenseToDelete && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isDeleting) setExpenseToDelete(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150"
-          >
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-xl bg-rose-100 text-rose-600 shrink-0">
-                <AlertCircle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Delete Expense "{expenseToDelete.title}"?</h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Are you sure you want to permanently delete this? This cannot be undone. The linked Cashbook entry will also be deleted.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setExpenseToDelete(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={async () => {
-                  if (!expenseToDelete) return;
-                  setIsDeleting(true);
-                  try {
-                    await deleteExpense(expenseToDelete.id);
-                    setExpenseToDelete(null);
-                  } finally {
-                    setIsDeleting(false);
-                  }
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(expenseToDelete)}
+        title="Delete Factory Expense?"
+        itemLabel={expenseToDelete ? `${expenseToDelete.title} (${formatCurrency(expenseToDelete.amount, settings.currency)})` : ''}
+        description="The expense and its linked Cashbook entry will be archived safely in Recycle Bin."
+        confirmButtonLabel="Delete Expense"
+        onClose={() => setExpenseToDelete(null)}
+        onConfirm={async (reason) => {
+          if (!expenseToDelete) return;
+          await deleteExpense(expenseToDelete.id, { reason });
+          setExpenseToDelete(null);
+        }}
+      />
     </div>
   );
 };

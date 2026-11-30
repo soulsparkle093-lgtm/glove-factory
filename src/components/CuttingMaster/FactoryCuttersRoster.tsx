@@ -67,7 +67,8 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
   }, [selectedCategory]);
 
   const categoryCutters = useMemo(() => {
-    return cutters.filter(c => c && c.cutterType === selectedCategory);
+    const unique = Array.from(new Map(cutters.filter(Boolean).map(c => [c.id, c])).values());
+    return unique.filter(c => c.cutterType === selectedCategory);
   }, [cutters, selectedCategory]);
 
   const filteredCutters = useMemo(() => {

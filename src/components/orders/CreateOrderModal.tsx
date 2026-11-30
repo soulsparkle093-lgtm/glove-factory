@@ -42,16 +42,34 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   orderToEdit,
   initialCustomerName
 }) => {
-  const { parties, articleStock, createCustomerOrder, updateCustomerOrder } = useFactory();
+  const { parties, orders, articleStock, createCustomerOrder, updateCustomerOrder } = useFactory();
 
   const customers = parties.filter(p => p.type === 'customer' || p.type === 'buyer');
 
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [orderNo, setOrderNo] = useState('');
+  const [isOrderNoManuallyEdited, setIsOrderNoManuallyEdited] = useState(false);
   const [orderDate, setOrderDate] = useState(new Date().toISOString().split('T')[0]);
   const [deliveryDate, setDeliveryDate] = useState('');
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const computeNextCompanyOrderNo = (companyName: string): string => {
+    const norm = companyName.trim().toLowerCase();
+    const companyOrders = orders.filter(
+      o => (o.customerName || '').trim().toLowerCase() === norm
+    );
+    let maxNum = 0;
+    companyOrders.forEach(o => {
+      const m = String(o.orderNo || '').match(/(\d+)\s*$/);
+      if (m) {
+        const parsed = parseInt(m[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxNum) maxNum = parsed;
+      }
+    });
+    return `Order ${Math.max(companyOrders.length, maxNum) + 1}`;
+  };
 
   // Dynamic glove item rows with dynamic Size + Quantity pairs
   const [rows, setRows] = useState<GloveFormRow[]>([createEmptyRow()]);
@@ -75,6 +93,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         // Pre-fill existing order for EDIT
         setCustomerName(orderToEdit.customerName || '');
         setCustomerPhone(orderToEdit.customerPhone || '');
+        setOrderNo(orderToEdit.orderNo || '');
+        setIsOrderNoManuallyEdited(true);
         setOrderDate(orderToEdit.orderDate || new Date().toISOString().split('T')[0]);
         setDeliveryDate(orderToEdit.deliveryDate || '');
         setNotes(orderToEdit.notes || '');
@@ -134,6 +154,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         // Brand new order: initialize (or prefill company name if provided)
         const initName = initialCustomerName ? initialCustomerName.trim() : '';
         setCustomerName(initName);
+        setIsOrderNoManuallyEdited(false);
+        setOrderNo(initName ? computeNextCompanyOrderNo(initName) : 'Order 1');
         if (initName) {
           const matchedParty = parties.find(p => p.name.trim().toLowerCase() === initName.toLowerCase());
           setCustomerPhone(matchedParty?.phone || '');
@@ -276,6 +298,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         await updateCustomerOrder(orderToEdit.id, {
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim(),
+          orderNo: orderNo.trim() || orderToEdit.orderNo,
           orderDate,
           deliveryDate,
           items: itemsPayload,
@@ -286,6 +309,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         await createCustomerOrder({
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim(),
+          orderNo: orderNo.trim() || undefined,
           orderDate,
           deliveryDate,
           items: itemsPayload,
@@ -295,6 +319,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         // Clear form to all blank/0 state for next entry
         setCustomerName('');
         setCustomerPhone('');
+        setOrderNo('');
+        setIsOrderNoManuallyEdited(false);
         setNotes('');
         setRows([createEmptyRow()]);
       }
@@ -350,7 +376,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 block">
               Customer & Schedule Details
             </span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Customer Name <span className="text-rose-500">*</span>
@@ -362,7 +388,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     list="registered-customers"
                     placeholder="Enter Customer Name"
                     value={customerName}
-                    onChange={e => setCustomerName(e.target.value)}
+                    onChange={e => {
+                      const nextName = e.target.value;
+                      setCustomerName(nextName);
+                      if (!orderToEdit && !isOrderNoManuallyEdited) {
+                        setOrderNo(nextName.trim() ? computeNextCompanyOrderNo(nextName) : 'Order 1');
+                      }
+                    }}
                     className="w-full px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
                   />
                   <datalist id="registered-customers">
@@ -371,6 +403,22 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     ))}
                   </datalist>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Order No. <span className="text-slate-400 font-normal">(Per Company)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Order 1"
+                  value={orderNo}
+                  onChange={e => {
+                    setOrderNo(e.target.value);
+                    setIsOrderNoManuallyEdited(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs sm:text-sm font-mono font-bold text-blue-700 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
+                />
               </div>
 
               <div>

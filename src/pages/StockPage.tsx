@@ -20,6 +20,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { Product } from '../types/factory';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 export const StockPage: React.FC = () => {
   const { 
@@ -39,22 +40,20 @@ export const StockPage: React.FC = () => {
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [deletingProduct, setDeletingProduct] = useState<Product | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
   const [showDeletedProducts, setShowDeletedProducts] = useState(false);
   const [restoringName, setRestoringName] = useState<string | null>(null);
 
   // Close on Escape key
   useEffect(() => {
-    if (!isAddProductOpen && !deletingProduct) return;
+    if (!isAddProductOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsAddProductOpen(false);
-        setDeletingProduct(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAddProductOpen, deletingProduct]);
+  }, [isAddProductOpen]);
 
   // Form states
   const [gloveName, setGloveName] = useState('');
@@ -613,72 +612,19 @@ export const StockPage: React.FC = () => {
         </div>
       )}
 
-      {/* Delete Product Confirmation Modal */}
-      {deletingProduct && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDeletingProduct(null);
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <div className="flex items-center gap-2 text-rose-600">
-                <Trash2 className="w-5 h-5" />
-                <h3 className="font-bold text-slate-900 text-base">Delete Glove Product?</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDeletingProduct(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
-                title="Close (Esc)"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="mt-3 space-y-2 text-xs text-slate-600">
-              <p className="text-slate-700 font-medium leading-relaxed">
-                Delete Product <strong className="text-slate-900 font-bold">{deletingProduct.gloveName}</strong>? Total <strong className="text-rose-600 font-bold">{deletingProduct.currentStock.toLocaleString()} Pairs</strong> will be removed permanently. This cannot be undone.
-              </p>
-              <p className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-rose-800">
-                ⚠️ This item will be permanently removed from Ready Stock and blocked from resurrecting upon refresh or reload.
-              </p>
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setDeletingProduct(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={async () => {
-                  setIsDeleting(true);
-                  try {
-                    await deleteProduct(deletingProduct.id);
-                    setDeletingProduct(null);
-                  } catch (err) {
-                    console.error('Error deleting product:', err);
-                  } finally {
-                    setIsDeleting(false);
-                  }
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition cursor-pointer disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Delete Permanently'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingProduct)}
+        title="Delete Glove Product?"
+        itemLabel={deletingProduct ? `${deletingProduct.gloveName} (${deletingProduct.currentStock.toLocaleString()} Pairs)` : ''}
+        description="This glove model will be archived safely in Recycle Bin and blocked from auto-recreating on refresh."
+        confirmButtonLabel="Delete Product"
+        onClose={() => setDeletingProduct(null)}
+        onConfirm={async (reason) => {
+          if (!deletingProduct) return;
+          await deleteProduct(deletingProduct.id, { reason });
+          setDeletingProduct(null);
+        }}
+      />
     </div>
   );
 };

@@ -8,6 +8,7 @@ interface OrderSummaryRow {
   cutting: number;
   totalOrder: number;
   delivered: number;
+  transferredFromSources: string[];
 }
 
 interface OrderHistoryDetailReportProps {
@@ -17,6 +18,7 @@ interface OrderHistoryDetailReportProps {
 }
 
 const normalize = (value: string): string => value.trim().toLocaleLowerCase();
+const normalizeSize = (value: string): string => value.trim().replace(/^size\s*/i, '').trim().toLocaleLowerCase();
 
 const formatSize = (value: string): string => {
   return value.trim() || '-';
@@ -27,7 +29,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
   articleName,
   totalOrder
 }) => {
-  const { orders, cuttingTransactions, cuttingEntries, cuttings, deliveryHistory, orderDispatchHistory } = useFactory();
+  const { orders, cuttingTransactions, cuttingEntries, cuttings, deliveryHistory, orderDispatchHistory, extraCuttingTransfers = [], extraCuttingSales = [] } = useFactory();
   const order = orders.find(item => item.id === orderId);
 
   const rows = useMemo(() => {
@@ -36,10 +38,10 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       const rawArt = (articleValue || '').trim();
       const article = (rawArt && !rawArt.includes(',')) ? rawArt : (articleName && !articleName.includes(',') ? articleName : 'Article');
       const size = formatSize(sizeValue);
-      const key = `${normalize(article)}___${normalize(size)}`;
+      const key = `${normalize(article)}___${normalizeSize(size)}`;
       const existing = groups.get(key);
       if (existing) return existing;
-      const created: OrderSummaryRow = { key, article, size, cutting: 0, totalOrder: 0, delivered: 0 };
+      const created: OrderSummaryRow = { key, article, size, cutting: 0, totalOrder: 0, delivered: 0, transferredFromSources: [] };
       groups.set(key, created);
       return created;
     };
@@ -68,14 +70,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
 
     (order?.cuttingArticleSizes || []).forEach(item => getGroup(item.article, item.size));
 
-    // =========================================================================
     // 2. DEDUPLICATED CUTTING RECEIVED (NO DOUBLE COUNTING)
-    // Single Source of Truth:
-    // - Collect unique cutting entries for this orderId ONCE by id
-    //   (cuttingEntries -> fallback cuttingTransactions not in cuttingEntries -> legacy cuttings only if empty).
-    // - Total Cutting Received = Sum of RECEIVE entries minus RETURN entries.
-    // - Remaining = Total Order Qty - Total Cutting Received (NEGATIVE if Cutting > Order).
-    // =========================================================================
     const deletedEntryIds = new Set<string>(
       cuttingEntries.filter(e => e.isDeleted).map(e => e.id)
     );
@@ -85,10 +80,11 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       article: string;
       size: string;
       qty: number;
+      transferredFromOrderNo?: string;
     }>();
 
     cuttingEntries.forEach(entry => {
-      if (entry.isDeleted) return;
+      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder) return;
       const matchesOrder = entry.orderId === orderId || Boolean(order?.orderNo && entry.orderNo === order.orderNo);
       if (!matchesOrder) return;
       if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
@@ -102,13 +98,14 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
           type: entry.type,
           article: art,
           size: entry.sizeName || entry.size || '-',
-          qty: qtyVal
+          qty: qtyVal,
+          transferredFromOrderNo: entry.isExtraTransferCredit ? (entry.transferredFromOrderNo || entry.cutterName) : undefined
         });
       }
     });
 
     cuttingTransactions.forEach(tx => {
-      if (tx.isDeleted || deletedEntryIds.has(tx.id) || dedupedCuttingById.has(tx.id)) return;
+      if (tx.isDeleted || tx.isDirectStock || tx.hideInOrder || deletedEntryIds.has(tx.id) || dedupedCuttingById.has(tx.id)) return;
       const matchesOrder = tx.orderId === orderId || Boolean(order?.orderNo && tx.orderNo === order.orderNo);
       if (!matchesOrder) return;
       if (tx.type !== 'RECEIVE') return;
@@ -121,11 +118,11 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
         type: 'RECEIVE',
         article: art,
         size: tx.sizeName || tx.size || '-',
-        qty: qtyVal
+        qty: qtyVal,
+        transferredFromOrderNo: tx.isExtraTransferCredit ? tx.transferredFromOrderNo : undefined
       });
     });
 
-    // Legacy fallback ONLY when no cuttingEntries / cuttingTransactions exist for this order
     if (dedupedCuttingById.size === 0) {
       cuttings
         .filter(cutting =>
@@ -148,17 +145,19 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
         });
     }
 
-    // Sum each unique cutting entry ONCE
     dedupedCuttingById.forEach(entry => {
       const group = getGroup(entry.article, entry.size);
       if (entry.type === 'RECEIVE') {
         group.cutting += entry.qty;
+        if (entry.transferredFromOrderNo && !group.transferredFromSources.includes(entry.transferredFromOrderNo)) {
+          group.transferredFromSources.push(entry.transferredFromOrderNo);
+        }
       } else if (entry.type === 'RETURN') {
         group.cutting -= entry.qty;
       }
     });
 
-    // 3. Deliveries: Authoritative deliveryHistory for this order (never double-add or cross-pollute)
+    // 3. Deliveries
     const orderDeliveries = (deliveryHistory || []).filter(delivery =>
       (delivery.orderId === orderId || delivery.customerOrderId === orderId) &&
       (!order?.orderNo || !delivery.orderNo || delivery.orderNo === order.orderNo)
@@ -188,7 +187,6 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
 
     const allRows = [...groups.values()];
 
-    // Filter out phantom rows (e.g. '-' or 'matrix' or 'unspecified') when concrete sizes exist
     const filteredRows = allRows.filter(row => {
       const cleanSize = row.size.trim().toLowerCase();
       const isPhantom = cleanSize === '-' || cleanSize === 'matrix' || cleanSize === 'unspecified';
@@ -215,6 +213,27 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     });
   }, [articleName, cuttingEntries, cuttingTransactions, cuttings, deliveryHistory, order, orderDispatchHistory, orderId, totalOrder]);
 
+  const computeRowExtra = (row: OrderSummaryRow) => {
+    const rawExtra = Math.max(0, row.cutting - row.totalOrder);
+    const transferredOut = extraCuttingTransfers
+      .filter(
+        t =>
+          t.sourceOrderId === orderId &&
+          normalize(t.article) === normalize(row.article) &&
+          normalizeSize(t.size) === normalizeSize(row.size)
+      )
+      .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+    const soldOut = extraCuttingSales
+      .filter(
+        sale =>
+          sale.sourceOrderId === orderId &&
+          normalize(sale.article) === normalize(row.article) &&
+          normalizeSize(sale.size) === normalizeSize(row.size)
+      )
+      .reduce((s, sale) => s + (Number(sale.qty) || 0), 0);
+    return Math.max(0, rawExtra - transferredOut - soldOut);
+  };
+
   // Group by Article with sizes below it
   const groupedArticles = useMemo(() => {
     const articleMap = new Map<string, OrderSummaryRow[]>();
@@ -233,36 +252,37 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       const artTotalOrder = sortedSizes.reduce((sum, r) => sum + r.totalOrder, 0);
       const artCutting = sortedSizes.reduce((sum, r) => sum + r.cutting, 0);
       const artDelivered = sortedSizes.reduce((sum, r) => sum + r.delivered, 0);
-      const artBalance = Math.max(0, artTotalOrder - artDelivered);
+      const artExtra = sortedSizes.reduce((sum, r) => sum + computeRowExtra(r), 0);
+      const artBalance = artTotalOrder - artDelivered;
       return {
         article: artName,
         sizeRows: sortedSizes,
         totalOrder: artTotalOrder,
         cutting: artCutting,
         delivered: artDelivered,
-        balance: artBalance
+        balance: artBalance,
+        extraCutting: artExtra
       };
     });
-  }, [rows]);
+  }, [rows, extraCuttingTransfers, extraCuttingSales, orderId]);
 
-  // Grand Total = Sum of Article Totals (counted ONCE, never Cutting + Stock + Article)
   const totals = groupedArticles.reduce((summary, group) => ({
     cutting: summary.cutting + group.cutting,
     totalOrder: summary.totalOrder + group.totalOrder,
-    delivered: summary.delivered + group.delivered
-  }), { cutting: 0, totalOrder: 0, delivered: 0 });
+    delivered: summary.delivered + group.delivered,
+    extraCutting: summary.extraCutting + group.extraCutting
+  }), { cutting: 0, totalOrder: 0, delivered: 0, extraCutting: 0 });
 
-  const grandCuttingBalance = Math.max(0, totals.totalOrder - totals.cutting);
-  const grandExtraCutting = Math.max(0, totals.cutting - totals.totalOrder);
-  const grandDeliveryBalance = Math.max(0, totals.totalOrder - totals.delivered);
+  const grandDeliveryBalance = totals.totalOrder - totals.delivered;
+  const grandCuttingDone = totals.totalOrder > 0 && totals.cutting >= totals.totalOrder;
   const isOrderCompleted =
     order?.status === 'Completed' ||
-    (totals.totalOrder > 0 && totals.cutting >= totals.totalOrder && grandCuttingBalance === 0);
+    (totals.totalOrder > 0 && totals.delivered >= totals.totalOrder && grandCuttingDone);
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <header className="border-b border-slate-200 px-4 py-4 sm:px-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-black text-slate-900">
@@ -275,90 +295,67 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
                   isOrderCompleted
                     ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
-                    : 'border-amber-300 bg-amber-100 text-amber-800'
+                    : grandCuttingDone
+                      ? 'border-amber-300 bg-amber-100 text-amber-900'
+                      : 'border-slate-300 bg-slate-100 text-slate-700'
                 }`}
               >
-                {isOrderCompleted ? 'Completed' : 'In Progress'}
+                {isOrderCompleted ? 'Completed' : grandCuttingDone ? 'Cutting Done' : 'In Progress'}
               </span>
-              {grandExtraCutting > 0 && (
-                <span className="rounded-md border border-rose-300 bg-rose-100 px-2.5 py-0.5 font-mono text-[11px] font-black text-rose-700">
-                  Extra Cutting: {grandExtraCutting.toLocaleString()} Pairs
+              {totals.extraCutting > 0 && (
+                <span className="rounded-md border border-emerald-300 bg-emerald-100 px-2.5 py-0.5 font-mono text-[11px] font-black text-emerald-800">
+                  Extra Cutting: {totals.extraCutting.toLocaleString()} Pairs
                 </span>
               )}
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              Article-wise &amp; size-wise cutting and delivery summary. Counted Cutting caps at Total Order Quantity; over-cut pairs are shown as Extra Cutting.
+              Article-wise &amp; size-wise cutting and delivery summary. Balance tracks Ordered minus Delivered; over-cut pairs accumulate separately in EXTRA CUTTING.
             </p>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 text-xs">
-            <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-right">
-              <span className="block text-[10px] font-bold uppercase text-blue-700">Total Original Pairs</span>
-              <span className="font-mono font-black text-blue-900">{totals.totalOrder.toLocaleString()} Pairs</span>
-            </div>
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-right">
-              <span className="block text-[10px] font-bold uppercase text-amber-700">Total Cutting Received</span>
-              <span className="font-mono font-black text-amber-900">{totals.cutting.toLocaleString()} Pairs</span>
-            </div>
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-right">
-              <span className="block text-[10px] font-bold uppercase text-emerald-700">Dispatched to Customer</span>
-              <span className="font-mono font-black text-emerald-900">{totals.delivered.toLocaleString()} Pairs</span>
-            </div>
           </div>
         </div>
       </header>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+        <table className="w-full min-w-[780px] border-collapse text-left text-sm">
           <thead>
-            <tr className="bg-slate-100 text-center text-xs font-black uppercase tracking-wide text-slate-700">
-              <th colSpan={2} className="border border-slate-300 px-3 py-2">Cutting Detail</th>
-              <th className="border border-slate-300 px-3 py-2">Article &amp; Size</th>
-              <th colSpan={3} className="border border-slate-300 px-3 py-2">Delivery Report</th>
-            </tr>
-            <tr className="bg-slate-50 text-xs font-bold text-slate-700">
-              <th className="border border-slate-300 px-3 py-2 text-right">Cutting Received</th>
-              <th className="border border-slate-300 px-3 py-2 text-right">Balance</th>
-              <th className="border border-slate-300 px-3 py-2">Size</th>
-              <th className="border border-slate-300 px-3 py-2 text-right">Total Order</th>
-              <th className="border border-slate-300 px-3 py-2 text-right">Delivered</th>
-              <th className="border border-slate-300 px-3 py-2 text-right">Balance</th>
+            <tr className="bg-slate-100 text-xs font-black uppercase tracking-wide text-slate-700">
+              <th className="border border-slate-300 px-3 py-2.5">Article</th>
+              <th className="border border-slate-300 px-3 py-2.5">Size</th>
+              <th className="border border-slate-300 px-3 py-2.5 text-right">Ordered Qty</th>
+              <th className="border border-slate-300 px-3 py-2.5 text-right">Cutting Received</th>
+              <th className="border border-slate-300 px-3 py-2.5 text-right">Delivered</th>
+              <th className="border border-slate-300 px-3 py-2.5 text-right">Balance</th>
+              <th className="border border-slate-300 px-3 py-2.5 text-right bg-emerald-50 text-emerald-800">EXTRA CUTTING</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {groupedArticles.map((group) => {
-              const groupCuttingBalance = Math.max(0, group.totalOrder - group.cutting);
-              const groupExtraCutting = Math.max(0, group.cutting - group.totalOrder);
-              const groupOrderRem = Math.max(0, group.totalOrder - group.delivered);
+              const groupOrderRem = group.totalOrder - group.delivered;
+              const groupExtraDel = groupOrderRem < 0 ? Math.abs(groupOrderRem) : 0;
               return (
                 <React.Fragment key={group.article}>
-                  {/* Article Header Row (Article on top) */}
+                  {/* Article Subtotal Header Row */}
                   <tr className="bg-blue-50/80 font-black text-slate-900 border-t-2 border-b border-blue-200">
-                    <td className="border border-blue-200 px-3 py-2.5 text-right font-mono text-xs text-blue-900">
-                      {group.cutting.toLocaleString()}
-                    </td>
-                    <td className={`border border-blue-200 px-3 py-2.5 text-right font-mono text-xs ${groupExtraCutting > 0 ? 'text-rose-700 font-black' : 'text-blue-900'}`}>
-                      <span>{groupCuttingBalance.toLocaleString()}</span>
-                      {groupExtraCutting > 0 && (
-                        <span className="mt-0.5 block text-[10px] font-black text-rose-700">
-                          Extra Cutting: {groupExtraCutting.toLocaleString()} Pairs
-                        </span>
-                      )}
-                    </td>
-                    <td className="border border-blue-200 px-3 py-2.5">
+                    <td colSpan={2} className="border border-blue-200 px-3 py-2.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-black text-sm text-blue-950 uppercase tracking-wide">
                           Article: {group.article}
                         </span>
                         <span className="rounded-md bg-white border border-blue-300 px-2 py-0.5 font-mono text-[11px] font-bold text-blue-700">
-                          Total: {group.totalOrder.toLocaleString()} Pairs
+                          Ordered: {group.totalOrder.toLocaleString()}
                         </span>
-                        <span className="rounded-md bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
-                          Balance: {groupCuttingBalance.toLocaleString()} Pairs
+                        <span className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                          groupExtraDel > 0
+                            ? 'bg-amber-100 border-amber-300 text-amber-900'
+                            : 'bg-slate-100 border-slate-300 text-slate-800'
+                        }`}>
+                          {groupExtraDel > 0
+                            ? `Extra Delivered: +${groupExtraDel.toLocaleString()}`
+                            : `Balance: ${groupOrderRem.toLocaleString()}`}
                         </span>
-                        {groupExtraCutting > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-rose-100 border border-rose-300 px-2 py-0.5 font-mono text-[11px] font-black text-rose-700">
-                            Extra Cutting: {groupExtraCutting.toLocaleString()} Pairs
+                        {group.extraCutting > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-[11px] font-black text-emerald-800">
+                            Extra: {group.extraCutting.toLocaleString()} Pairs
                           </span>
                         )}
                       </div>
@@ -366,49 +363,80 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     <td className="border border-blue-200 px-3 py-2.5 text-right font-mono text-xs text-blue-900">
                       {group.totalOrder.toLocaleString()}
                     </td>
+                    <td className="border border-blue-200 px-3 py-2.5 text-right font-mono text-xs text-amber-900">
+                      {group.cutting.toLocaleString()}
+                    </td>
                     <td className="border border-blue-200 px-3 py-2.5 text-right font-mono text-xs text-blue-900">
                       {group.delivered.toLocaleString()}
                     </td>
-                    <td className="border border-blue-200 px-3 py-2.5 text-right font-mono text-xs font-black text-blue-900">
-                      {groupOrderRem.toLocaleString()}
+                    <td className={`border border-blue-200 px-3 py-2.5 text-right font-mono text-xs font-black ${
+                      groupExtraDel > 0 ? 'text-amber-800' : 'text-blue-900'
+                    }`}>
+                      {groupExtraDel > 0 ? `-${groupExtraDel.toLocaleString()}` : groupOrderRem.toLocaleString()}
+                    </td>
+                    <td className={`border border-blue-200 px-3 py-2.5 text-right font-mono text-xs font-black ${
+                      group.extraCutting > 0 ? 'bg-emerald-100 text-emerald-800' : 'text-slate-400'
+                    }`}>
+                      {group.extraCutting > 0 ? group.extraCutting.toLocaleString() : '0'}
                     </td>
                   </tr>
 
                   {/* Sub-rows for each size */}
                   {group.sizeRows.map((row) => {
-                    const cuttingBalance = Math.max(0, row.totalOrder - row.cutting);
-                    const extraCutting = Math.max(0, row.cutting - row.totalOrder);
-                    const orderRemaining = Math.max(0, row.totalOrder - row.delivered);
-                    const isOverCut = extraCutting > 0;
+                    const extraCutting = computeRowExtra(row);
+                    const rawRemaining = row.totalOrder - row.delivered;
+                    const extraDeliveredQty = rawRemaining < 0 ? Math.abs(rawRemaining) : 0;
+                    const hasExtra = extraCutting > 0;
+                    const cuttingRemaining = Math.max(0, row.totalOrder - row.cutting);
                     return (
-                      <tr key={row.key} className={isOverCut ? 'bg-rose-50/70 text-rose-900 hover:bg-rose-50 transition' : 'text-slate-700 hover:bg-slate-50 transition'}>
-                        <td className="border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs">
-                          {row.cutting.toLocaleString()}
+                      <tr key={row.key} className="text-slate-700 hover:bg-slate-50 transition">
+                        <td className="border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 pl-6">
+                          {row.article}
                         </td>
-                        <td className={`border border-slate-200 px-3 py-2 text-right font-bold font-mono tabular-nums text-xs ${isOverCut ? 'text-rose-700 font-black' : ''}`}>
-                          <span>{cuttingBalance.toLocaleString()}</span>
-                          {isOverCut && (
-                            <span className="mt-0.5 block text-[10px] font-black text-rose-700">
-                              Extra Cutting: {extraCutting.toLocaleString()} Pairs
-                            </span>
-                          )}
+                        <td className="border border-slate-200 px-3 py-2 font-mono font-bold text-xs text-slate-800">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>Size {row.size}</span>
+                            {row.transferredFromSources.map(src => (
+                              <span
+                                key={src}
+                                className="inline-flex items-center rounded border border-teal-300 bg-teal-50 px-1.5 py-0.5 text-[10px] font-black text-teal-800"
+                              >
+                                {src.startsWith('From Extra Cutting') ? src : `From Extra Cutting - ${src}`}
+                              </span>
+                            ))}
+                          </div>
                         </td>
-                        <td className="border border-slate-200 px-3 py-2 font-mono font-bold text-xs pl-6 text-slate-800">
-                          <span>Size: {row.size}</span>
-                          {isOverCut && (
-                            <span className="ml-2 inline-block rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-black text-rose-700">
-                              Total: {row.totalOrder.toLocaleString()} Pairs · Balance: 0 Pairs · Extra Cutting: {extraCutting.toLocaleString()} Pairs
-                            </span>
-                          )}
-                        </td>
-                        <td className="border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs">
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-bold text-slate-900">
                           {row.totalOrder.toLocaleString()}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs">
+                          <span className="font-bold text-amber-800">{row.cutting.toLocaleString()}</span>
+                          {cuttingRemaining > 0 && (
+                            <span className="block text-[10px] text-slate-400">
+                              Cut Bal: {cuttingRemaining.toLocaleString()}
+                            </span>
+                          )}
                         </td>
                         <td className="border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs">
                           {row.delivered.toLocaleString()}
                         </td>
-                        <td className="border border-slate-200 px-3 py-2 text-right font-bold font-mono tabular-nums text-xs">
-                          {orderRemaining.toLocaleString()}
+                        <td className={`border border-slate-200 px-3 py-2 text-right font-bold font-mono tabular-nums text-xs ${
+                          extraDeliveredQty > 0
+                            ? 'text-amber-700 bg-amber-50'
+                            : rawRemaining === 0
+                              ? 'text-emerald-700'
+                              : 'text-slate-900'
+                        }`}>
+                          {extraDeliveredQty > 0
+                            ? `-${extraDeliveredQty.toLocaleString()} (Extra Del)`
+                            : rawRemaining.toLocaleString()}
+                        </td>
+                        <td className={`border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs ${
+                          hasExtra
+                            ? 'bg-emerald-50 text-emerald-700 font-black'
+                            : 'text-slate-400 font-medium'
+                        }`}>
+                          {hasExtra ? extraCutting.toLocaleString() : '0'}
                         </td>
                       </tr>
                     );
@@ -417,27 +445,26 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
               );
             })}
             {groupedArticles.length === 0 && (
-              <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No order summary details are available yet.</td></tr>
+              <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No order summary details are available yet.</td></tr>
             )}
           </tbody>
           {groupedArticles.length > 0 && (
             <tfoot>
               <tr className="bg-slate-100 font-black text-slate-800 border-t-2 border-slate-300">
-                <td className="border border-slate-300 px-3 py-2.5 text-right font-mono">
-                  {totals.cutting.toLocaleString()}
-                </td>
-                <td className={`border border-slate-300 px-3 py-2.5 text-right font-mono ${grandExtraCutting > 0 ? 'text-rose-700 font-black' : ''}`}>
-                  <span>{grandCuttingBalance.toLocaleString()}</span>
-                  {grandExtraCutting > 0 && (
-                    <span className="mt-0.5 block text-[10px] font-black text-rose-700">
-                      Extra Cutting: {grandExtraCutting.toLocaleString()} Pairs
-                    </span>
-                  )}
-                </td>
-                <td className="border border-slate-300 px-3 py-2.5 font-bold uppercase tracking-wide">Grand Total</td>
+                <td colSpan={2} className="border border-slate-300 px-3 py-2.5 font-bold uppercase tracking-wide">Grand Total</td>
                 <td className="border border-slate-300 px-3 py-2.5 text-right font-mono">{totals.totalOrder.toLocaleString()}</td>
+                <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-amber-900">{totals.cutting.toLocaleString()}</td>
                 <td className="border border-slate-300 px-3 py-2.5 text-right font-mono">{totals.delivered.toLocaleString()}</td>
-                <td className="border border-slate-300 px-3 py-2.5 text-right font-mono">{grandDeliveryBalance.toLocaleString()}</td>
+                <td className={`border border-slate-300 px-3 py-2.5 text-right font-mono ${grandDeliveryBalance < 0 ? 'text-amber-700' : ''}`}>
+                  {grandDeliveryBalance < 0
+                    ? `-${Math.abs(grandDeliveryBalance).toLocaleString()} (Extra)`
+                    : grandDeliveryBalance.toLocaleString()}
+                </td>
+                <td className={`border border-slate-300 px-3 py-2.5 text-right font-mono ${
+                  totals.extraCutting > 0 ? 'bg-emerald-100 text-emerald-800 font-black' : 'text-slate-500'
+                }`}>
+                  {totals.extraCutting > 0 ? totals.extraCutting.toLocaleString() : '0'}
+                </td>
               </tr>
             </tfoot>
           )}

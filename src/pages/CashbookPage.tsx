@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Wallet, ArrowDownLeft, ArrowUpRight, Search, Plus, Trash2, X, ArrowLeft, AlertCircle } from 'lucide-react';
+import { Wallet, ArrowDownLeft, ArrowUpRight, Search, Plus, Trash2, X, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { CashbookEntry } from '../types/factory';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 export const CashbookPage: React.FC = () => {
   const { cashbook, addCashbookEntry, deleteCashbookEntry, settings } = useFactory();
@@ -12,20 +13,18 @@ export const CashbookPage: React.FC = () => {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [entryType, setEntryType] = useState<'in' | 'out'>('in');
   const [entryToDelete, setEntryToDelete] = useState<CashbookEntry | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
 
   // Close on Escape key
   useEffect(() => {
-    if (!isAddOpen && !entryToDelete) return;
+    if (!isAddOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsAddOpen(false);
-        if (!isDeleting) setEntryToDelete(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAddOpen, entryToDelete, isDeleting]);
+  }, [isAddOpen]);
 
   // Form states
   const [amount, setAmount] = useState('');
@@ -301,59 +300,19 @@ export const CashbookPage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* Permanent Delete Confirmation Modal */}
-      {entryToDelete && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isDeleting) setEntryToDelete(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150"
-          >
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-xl bg-rose-100 text-rose-600 shrink-0">
-                <AlertCircle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Delete Cashbook Entry?</h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Are you sure you want to permanently delete this? This cannot be undone.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setEntryToDelete(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={async () => {
-                  if (!entryToDelete) return;
-                  setIsDeleting(true);
-                  try {
-                    await deleteCashbookEntry(entryToDelete.id);
-                    setEntryToDelete(null);
-                  } finally {
-                    setIsDeleting(false);
-                  }
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(entryToDelete)}
+        title="Delete Cashbook Entry?"
+        itemLabel={entryToDelete ? `${entryToDelete.description} (${formatCurrency(entryToDelete.amount, settings.currency)})` : ''}
+        description="This Cashbook entry will be archived safely in Recycle Bin and can be restored anytime."
+        confirmButtonLabel="Delete Entry"
+        onClose={() => setEntryToDelete(null)}
+        onConfirm={async (reason) => {
+          if (!entryToDelete) return;
+          await deleteCashbookEntry(entryToDelete.id, { reason });
+          setEntryToDelete(null);
+        }}
+      />
     </div>
   );
 };

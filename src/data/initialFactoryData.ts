@@ -32,6 +32,9 @@ export interface FactorySettings {
   orderPrefix: string;
   invoicePrefix: string;
   cuttingPrefix: string;
+  deletePin?: string;
+  deleteKey?: string;
+  exportLedgerKey?: string;
   moduleVisibility?: ModuleVisibilitySettings;
 }
 
@@ -47,6 +50,9 @@ export const defaultFactorySettings: FactorySettings = {
   orderPrefix: "ORD-",
   invoicePrefix: "INV-",
   cuttingPrefix: "CUT-",
+  deletePin: "1234",
+  deleteKey: "junnaid34",
+  exportLedgerKey: "1234",
   moduleVisibility: {
     stitching: true,
     finishedGoods: true,

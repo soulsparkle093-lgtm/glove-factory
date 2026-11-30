@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Building2, Save, CheckCircle2, RotateCcw, ShieldCheck, Sliders, Eye, EyeOff } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 
@@ -15,6 +15,20 @@ export const SettingsPage: React.FC = () => {
   const [currency, setCurrency] = useState(settings.currency);
   const [orderPrefix, setOrderPrefix] = useState(settings.orderPrefix);
   const [invoicePrefix, setInvoicePrefix] = useState(settings.invoicePrefix);
+  const [deletePin, setDeletePin] = useState(settings.deletePin || '1234');
+  const [showDeletePin, setShowDeletePin] = useState(false);
+  const [exportLedgerKey, setExportLedgerKey] = useState(settings.exportLedgerKey || '1234');
+  const [showExportLedgerKey, setShowExportLedgerKey] = useState(false);
+  const [deleteKey, setDeleteKey] = useState(
+    settings.deleteKey && settings.deleteKey !== 'JUNAID34' ? settings.deleteKey : 'junnaid34'
+  );
+  const [showDeleteKey, setShowDeleteKey] = useState(false);
+
+  useEffect(() => {
+    setDeletePin(settings.deletePin || '1234');
+    setExportLedgerKey(settings.exportLedgerKey || '1234');
+    setDeleteKey(settings.deleteKey && settings.deleteKey !== 'JUNAID34' ? settings.deleteKey : 'junnaid34');
+  }, [settings.deletePin, settings.exportLedgerKey, settings.deleteKey]);
 
   const [moduleVisibility, setModuleVisibility] = useState({
     stitching: settings.moduleVisibility?.stitching !== false,
@@ -38,6 +52,9 @@ export const SettingsPage: React.FC = () => {
       currency,
       orderPrefix,
       invoicePrefix,
+      deletePin: deletePin.trim() || '1234',
+      exportLedgerKey: exportLedgerKey.trim() || '1234',
+      deleteKey: deleteKey.trim() || 'junnaid34',
       moduleVisibility
     });
     showToast('Factory profile & module settings saved successfully');
@@ -170,7 +187,7 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-4 pt-3 border-t border-slate-100">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-slate-100">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Order No Prefix</label>
                 <input
@@ -188,6 +205,80 @@ export const SettingsPage: React.FC = () => {
                   onChange={e => setInvoicePrefix(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-300"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Delivery Delete PIN
+                </label>
+                <div className="relative">
+                  <input
+                    type={showDeletePin ? 'text' : 'password'}
+                    value={deletePin}
+                    onChange={e => setDeletePin(e.target.value)}
+                    placeholder="1234"
+                    className="w-full pl-3 pr-9 py-2 text-sm font-mono rounded-xl border border-slate-300"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDeletePin(prev => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    title={showDeletePin ? 'Hide PIN' : 'Show PIN'}
+                  >
+                    {showDeletePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">Required before deleting any delivery entry (default: 1234)</p>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Export Ledger Key
+                </label>
+                <div className="relative">
+                  <input
+                    type={showExportLedgerKey ? 'text' : 'password'}
+                    value={exportLedgerKey}
+                    onChange={e => setExportLedgerKey(e.target.value)}
+                    placeholder="1234"
+                    className="w-full pl-3 pr-9 py-2 text-sm font-mono rounded-xl border border-slate-300"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowExportLedgerKey(prev => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    title={showExportLedgerKey ? 'Hide Key' : 'Show Key'}
+                  >
+                    {showExportLedgerKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">Admin key required to unlock Export Ledger (default: 1234)</p>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100">
+              <div className="max-w-sm">
+                <label className="block text-xs font-bold text-rose-700 mb-1">
+                  Global Delete Private Key (All Modules)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showDeleteKey ? 'text' : 'password'}
+                    value={deleteKey}
+                    onChange={e => setDeleteKey(e.target.value)}
+                    placeholder="junnaid34"
+                    className="w-full pl-3 pr-9 py-2 text-sm font-mono font-bold rounded-xl border border-rose-300 bg-rose-50/40"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteKey(prev => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    title={showDeleteKey ? 'Hide Private Key' : 'Show Private Key'}
+                  >
+                    {showDeleteKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Tamam delete actions aur Recycle Bin Forever Delete ke liye required key (default: junnaid34).
+                </p>
               </div>
             </div>
 

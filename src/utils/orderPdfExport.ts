@@ -1,0 +1,745 @@
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { CustomerOrder, StitchingHistoryEntry, StitchingOrder } from '../types/factory';
+import { formatDate } from './factoryFormatters';
+
+export type OrderPdfSectionKey =
+  | 'full_order'
+  | 'original_order'
+  | 'summary'
+  | 'cutting_detail'
+  | 'order_history';
+
+export interface OrderPdfSizeRow {
+  article: string;
+  size: string;
+  ordered: number;
+  delivered: number;
+  remaining: number;
+}
+
+export interface OrderPdfSummaryRow {
+  article: string;
+  size: string;
+  ordered: number;
+  cuttingReceived: number;
+  cuttingBalance: number;
+  extraCutting: number;
+  delivered: number;
+  remaining: number;
+}
+
+export interface OrderPdfCuttingBatchRow {
+  date: string;
+  cutterName: string;
+  article: string;
+  size: string;
+  qty: number;
+  type: 'GIVE' | 'RECEIVE' | 'RETURN';
+  status: string;
+  notes: string;
+}
+
+export interface OrderPdfCuttingGroup {
+  article: string;
+  size: string;
+  orderedPairs: number;
+  issuedPairs: number;
+  receivedPairs: number;
+  cuttingBalance: number;
+  extraCutting: number;
+  status: string;
+  rows: OrderPdfCuttingBatchRow[];
+}
+
+export interface OrderPdfDeliveryRow {
+  date: string;
+  billNo: string;
+  gatePassNo: string;
+  article: string;
+  size: string;
+  qty: number;
+  deliveredTo: string;
+  vehicleNo: string;
+  driverName: string;
+  balanceRemaining: number;
+  status: string;
+}
+
+export interface OrderPdfOrderCreatedRow {
+  index: number;
+  orderNo: string;
+  customer: string;
+  article: string;
+  sizeMatrix: string;
+  unitRate: number | null;
+  originalQty: number;
+  totalValue: number | null;
+}
+
+export interface OrderPdfExportInput {
+  order: CustomerOrder;
+  factoryName?: string;
+  selectedSections: OrderPdfSectionKey[];
+  originalSizeRows: OrderPdfSizeRow[];
+  summaryRows: OrderPdfSummaryRow[];
+  cuttingGroups: OrderPdfCuttingGroup[];
+  cuttingBatches: OrderPdfCuttingBatchRow[];
+  stitchingOrders: StitchingOrder[];
+  stitchingHistory: StitchingHistoryEntry[];
+  deliveryRows: OrderPdfDeliveryRow[];
+  orderCreatedRows: OrderPdfOrderCreatedRow[];
+  totals: {
+    totalOriginalPairs: number;
+    cuttingGivenPairs: number;
+    cuttingReceivedPairs: number;
+    cuttingBalancePairs: number;
+    extraCuttingPairs: number;
+    totalDeliveredPairs: number;
+    remainingToDeliverPairs: number;
+    isOrderCompleted: boolean;
+  };
+}
+
+export interface GeneratedOrderPdfResult {
+  doc: jsPDF;
+  blob: Blob;
+  blobUrl: string;
+  fileName: string;
+}
+
+const SECTION_HEADINGS: Record<OrderPdfSectionKey, string> = {
+  full_order: '1. FULL ORDER REPORT (ORIGINAL ORDER + SUMMARY + CUTTING + STITCHING + DELIVERY)',
+  original_order: '2. SECTION A — ORIGINAL CUSTOMER ORDER',
+  summary: '3. ORDER SUMMARY REPORT (ARTICLE TOTALS & BALANCES)',
+  cutting_detail: '4. CUTTING DETAIL & HISTORY (WORK BATCHES & STATUS)',
+  order_history: '5. SECTION C — ORDER HISTORY'
+};
+
+const formatPrintDateTime = (date: Date): string => {
+  try {
+    return date.toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true
+    });
+  } catch {
+    return date.toISOString();
+  }
+};
+
+export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedOrderPdfResult => {
+  const {
+    order,
+    factoryName,
+    selectedSections,
+    originalSizeRows,
+    summaryRows,
+    cuttingGroups,
+    cuttingBatches,
+    stitchingOrders,
+    stitchingHistory,
+    deliveryRows,
+    orderCreatedRows,
+    totals
+  } = input;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentTopY = 56;
+  const marginBottom = 24;
+
+  // Map every PDF page number to its section heading so overflow pages repeat the exact header
+  const pageSectionMap = new Map<number, string>();
+  const registerPageRange = (startPage: number, endPage: number, heading: string) => {
+    for (let p = startPage; p <= endPage; p++) {
+      pageSectionMap.set(p, heading);
+    }
+  };
+
+  const getAutoTableFinalY = (): number => {
+    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    return typeof last?.finalY === 'number' ? last.finalY : contentTopY;
+  };
+
+  const ensureSpace = (currentY: number, neededMm: number, heading: string): number => {
+    if (currentY + neededMm > pageHeight - marginBottom) {
+      doc.addPage();
+      const p = doc.getNumberOfPages();
+      pageSectionMap.set(p, heading);
+      return contentTopY;
+    }
+    return currentY;
+  };
+
+  const drawSubHeading = (title: string, y: number, heading: string): number => {
+    const safeY = ensureSpace(y, 18, heading);
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(marginX, safeY, pageWidth - marginX * 2, 7.5, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(title, marginX + 3, safeY + 5);
+    return safeY + 10;
+  };
+
+  // Helper: Render Section A (Original Customer Order)
+  const renderOriginalOrderSection = (startY: number, sectionHeading: string): number => {
+    let curY = drawSubHeading('Original Customer Order — Article & Size Breakdown', startY, sectionHeading);
+
+    // Group rows by article so Article Totals appear clearly
+    const byArticle = new Map<string, OrderPdfSizeRow[]>();
+    originalSizeRows.forEach(row => {
+      const list = byArticle.get(row.article) || [];
+      list.push(row);
+      byArticle.set(row.article, list);
+    });
+
+    const tableBody: Array<Array<string | number>> = [];
+    byArticle.forEach((rows, artName) => {
+      let artOrdered = 0;
+      let artDelivered = 0;
+      let artRemaining = 0;
+      rows.forEach((r, idx) => {
+        artOrdered += r.ordered;
+        artDelivered += r.delivered;
+        artRemaining += r.remaining;
+        tableBody.push([
+          idx === 0 ? artName : '',
+          `Size ${r.size}`,
+          r.ordered.toLocaleString(),
+          r.delivered.toLocaleString(),
+          r.remaining.toLocaleString()
+        ]);
+      });
+      tableBody.push([
+        `ARTICLE TOTAL — ${artName}`,
+        `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
+        artOrdered.toLocaleString(),
+        artDelivered.toLocaleString(),
+        artRemaining.toLocaleString()
+      ]);
+    });
+
+    if (tableBody.length === 0) {
+      tableBody.push(['No order line items recorded', '-', '0', '0', '0']);
+    }
+
+    tableBody.push([
+      'ORDER GRAND TOTAL',
+      'All Articles & Sizes',
+      totals.totalOriginalPairs.toLocaleString(),
+      totals.totalDeliveredPairs.toLocaleString(),
+      totals.remainingToDeliverPairs.toLocaleString()
+    ]);
+
+    const startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Article / Glove', 'Size', 'Ordered Qty (Pairs)', 'Delivered (Pairs)', 'Remaining Balance (Pairs)']],
+      body: tableBody,
+      styles: { fontSize: 8, cellPadding: 2.5, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 8.5 },
+      columnStyles: {
+        0: { fontStyle: 'bold' },
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal.startsWith('ARTICLE TOTAL')) {
+          data.cell.styles.fillColor = [239, 246, 255];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [30, 64, 175];
+        } else if (firstVal === 'ORDER GRAND TOTAL') {
+          data.cell.styles.fillColor = [226, 232, 240];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [15, 23, 42];
+        }
+      }
+    });
+    const endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    return getAutoTableFinalY() + 6;
+  };
+
+  // Helper: Render Order Summary Section
+  const renderSummarySection = (startY: number, sectionHeading: string): number => {
+    let curY = drawSubHeading('Order Summary — Article Totals, Cutting & Delivery Balance', startY, sectionHeading);
+
+    const byArticle = new Map<string, OrderPdfSummaryRow[]>();
+    summaryRows.forEach(r => {
+      const list = byArticle.get(r.article) || [];
+      list.push(r);
+      byArticle.set(r.article, list);
+    });
+
+    const body: Array<Array<string | number>> = [];
+    byArticle.forEach((rows, artName) => {
+      let artOrd = 0;
+      let artCut = 0;
+      let artDel = 0;
+      rows.forEach((r, idx) => {
+        artOrd += r.ordered;
+        artCut += r.cuttingReceived;
+        artDel += r.delivered;
+        body.push([
+          idx === 0 ? artName : '',
+          `Size ${r.size}`,
+          r.ordered.toLocaleString(),
+          r.cuttingReceived.toLocaleString(),
+          r.cuttingBalance.toLocaleString(),
+          r.extraCutting > 0 ? r.extraCutting.toLocaleString() : '-',
+          r.delivered.toLocaleString(),
+          r.remaining.toLocaleString()
+        ]);
+      });
+      const artCutBal = Math.max(0, artOrd - artCut);
+      const artExtra = Math.max(0, artCut - artOrd);
+      const artRem = Math.max(0, artOrd - artDel);
+      body.push([
+        `ARTICLE TOTAL — ${artName}`,
+        `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
+        artOrd.toLocaleString(),
+        artCut.toLocaleString(),
+        artCutBal.toLocaleString(),
+        artExtra > 0 ? artExtra.toLocaleString() : '-',
+        artDel.toLocaleString(),
+        artRem.toLocaleString()
+      ]);
+    });
+
+    if (body.length === 0) {
+      body.push(['No summary data available', '-', '0', '0', '0', '-', '0', '0']);
+    }
+
+    body.push([
+      'GRAND TOTAL',
+      'All Articles',
+      totals.totalOriginalPairs.toLocaleString(),
+      totals.cuttingReceivedPairs.toLocaleString(),
+      totals.cuttingBalancePairs.toLocaleString(),
+      totals.extraCuttingPairs > 0 ? totals.extraCuttingPairs.toLocaleString() : '-',
+      totals.totalDeliveredPairs.toLocaleString(),
+      totals.remainingToDeliverPairs.toLocaleString()
+    ]);
+
+    const startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Article', 'Size', 'Ordered Qty', 'Cutting Recv', 'Cutting Bal', 'Extra Cut', 'Delivered', 'Remaining Balance']],
+      body,
+      styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: {
+        0: { fontStyle: 'bold' },
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'right' },
+        7: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal.startsWith('ARTICLE TOTAL')) {
+          data.cell.styles.fillColor = [239, 246, 255];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [30, 64, 175];
+        } else if (firstVal === 'GRAND TOTAL') {
+          data.cell.styles.fillColor = [226, 232, 240];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [15, 23, 42];
+        }
+      }
+    });
+    const endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    return getAutoTableFinalY() + 6;
+  };
+
+  // Helper: Render Cutting Detail & Work Batches Section
+  const renderCuttingSection = (startY: number, sectionHeading: string): number => {
+    let curY = drawSubHeading('Cutting Status Summary (By Article & Size)', startY, sectionHeading);
+
+    const summaryBody = cuttingGroups.map(g => [
+      g.article,
+      `Size ${g.size}`,
+      g.orderedPairs.toLocaleString(),
+      g.issuedPairs.toLocaleString(),
+      g.receivedPairs.toLocaleString(),
+      g.cuttingBalance.toLocaleString(),
+      g.extraCutting > 0 ? g.extraCutting.toLocaleString() : '-',
+      g.status
+    ]);
+
+    if (summaryBody.length === 0) {
+      summaryBody.push(['No cutting groups found', '-', '0', '0', '0', '0', '-', 'Pending']);
+    }
+
+    summaryBody.push([
+      'TOTAL CUTTING',
+      'All Sizes',
+      totals.totalOriginalPairs.toLocaleString(),
+      totals.cuttingGivenPairs.toLocaleString(),
+      totals.cuttingReceivedPairs.toLocaleString(),
+      totals.cuttingBalancePairs.toLocaleString(),
+      totals.extraCuttingPairs > 0 ? totals.extraCuttingPairs.toLocaleString() : '-',
+      totals.isOrderCompleted ? 'Completed' : 'In Progress'
+    ]);
+
+    let startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Article', 'Size', 'Ordered Qty', 'Issued', 'Received', 'Balance', 'Extra Cut', 'Cutting Status']],
+      body: summaryBody,
+      styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [180, 83, 9], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: {
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right', fontStyle: 'bold' },
+        6: { halign: 'right' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL CUTTING') {
+          data.cell.styles.fillColor = [254, 243, 199];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [120, 53, 15];
+        }
+      }
+    });
+    let endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    curY = getAutoTableFinalY() + 6;
+
+    curY = drawSubHeading('Cutting Work Batches — Issued & Received Log', curY, sectionHeading);
+    const batchBody = cuttingBatches.map((b, idx) => [
+      idx + 1,
+      formatDate(b.date),
+      b.cutterName,
+      b.article,
+      `Size ${b.size}`,
+      b.type === 'GIVE' ? 'Issued' : b.type === 'RETURN' ? 'Returned' : 'Received',
+      b.qty.toLocaleString(),
+      b.status,
+      b.notes || '-'
+    ]);
+
+    if (batchBody.length === 0) {
+      batchBody.push(['-', '-', 'No cutting work batches recorded for this order', '-', '-', '-', '0', '-', '-']);
+    }
+
+    startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['#', 'Date', 'Cutter Name', 'Article', 'Size', 'Batch Type', 'Qty (Pairs)', 'Status', 'Notes']],
+      body: batchBody,
+      styles: { fontSize: 7.5, cellPadding: 2.1, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [217, 119, 6], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 8 },
+        6: { halign: 'right', fontStyle: 'bold' }
+      }
+    });
+    endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    return getAutoTableFinalY() + 6;
+  };
+
+  // Helper: Render Stitching Section (for Full Order PDF)
+  const renderStitchingSection = (startY: number, sectionHeading: string): number => {
+    let curY = drawSubHeading('Stitching Production & Receipt Details', startY, sectionHeading);
+
+    const stitchingBody: Array<Array<string | number>> = [];
+    if (stitchingHistory.length > 0) {
+      stitchingHistory.forEach((h, idx) => {
+        stitchingBody.push([
+          idx + 1,
+          formatDate(h.date),
+          h.stitcherName || '-',
+          h.article || '-',
+          h.type === 'ISSUE' ? 'Issued' : h.type === 'STATUS' ? 'Status Update' : 'Received',
+          (Number(h.quantity) || 0).toLocaleString(),
+          h.remarks || '-'
+        ]);
+      });
+    } else if (stitchingOrders.length > 0) {
+      stitchingOrders.forEach((so, idx) => {
+        stitchingBody.push([
+          idx + 1,
+          formatDate(so.issueDate),
+          so.stitcherName || '-',
+          so.article || '-',
+          so.status || 'Pending',
+          `Iss: ${(Number(so.qty) || 0).toLocaleString()} / Rec: ${(Number(so.receivedQuantity) || 0).toLocaleString()}`,
+          so.remarks || '-'
+        ]);
+      });
+    } else {
+      stitchingBody.push(['-', '-', 'No stitching records recorded for this order yet', '-', '-', '0', '-']);
+    }
+
+    const startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['#', 'Date', 'Stitcher Name', 'Article', 'Type / Status', 'Quantity (Pairs)', 'Remarks']],
+      body: stitchingBody,
+      styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [79, 70, 229], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 8 },
+        5: { halign: 'right', fontStyle: 'bold' }
+      }
+    });
+    const endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    return getAutoTableFinalY() + 6;
+  };
+
+  // Helper: Render Delivery History Section
+  const renderDeliverySection = (startY: number, sectionHeading: string): number => {
+    let curY = drawSubHeading('Delivery History — Outward Dispatches & Gate Passes', startY, sectionHeading);
+
+    const deliveryBody: Array<Array<string | number>> = deliveryRows.map(d => [
+      formatDate(d.date),
+      d.billNo || '-',
+      d.gatePassNo || '-',
+      d.article || '-',
+      `Size ${d.size || '-'}`,
+      d.qty.toLocaleString(),
+      d.balanceRemaining.toLocaleString(),
+      [d.vehicleNo, d.driverName].filter(Boolean).join(' / ') || '-'
+    ]);
+
+    if (deliveryBody.length === 0) {
+      deliveryBody.push(['-', '-', '-', 'No deliveries dispatched yet', '-', '0', totals.totalOriginalPairs.toLocaleString(), '-']);
+    } else {
+      deliveryBody.push([
+        'TOTAL DELIVERED',
+        `${deliveryRows.length} Dispatch${deliveryRows.length > 1 ? 'es' : ''}`,
+        '-',
+        'Ordered: ' + totals.totalOriginalPairs.toLocaleString(),
+        '-',
+        totals.totalDeliveredPairs.toLocaleString(),
+        totals.remainingToDeliverPairs.toLocaleString(),
+        '-'
+      ]);
+    }
+
+    const startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Date', 'Bill No.', 'Gate Pass No.', 'Article', 'Size', 'Delivered Qty', 'Remaining Balance', 'Vehicle / Driver']],
+      body: deliveryBody,
+      styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [5, 150, 105], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: {
+        5: { halign: 'right', fontStyle: 'bold' },
+        6: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL DELIVERED') {
+          data.cell.styles.fillColor = [209, 250, 229];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [6, 95, 70];
+        }
+      }
+    });
+    const endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    return getAutoTableFinalY() + 6;
+  };
+
+  // Helper: Render Section C - Order History (1. Order Created + 2. Cutting History + 3. Delivery History)
+  const renderOrderHistorySection = (startY: number, sectionHeading: string): number => {
+    let curY = drawSubHeading('1. Order Created — Original Contract Specification', startY, sectionHeading);
+
+    const createdBody = orderCreatedRows.map(r => [
+      r.index,
+      `#${r.orderNo}`,
+      r.customer,
+      r.article,
+      r.sizeMatrix,
+      r.unitRate !== null ? `Rs. ${r.unitRate.toLocaleString()}` : '',
+      r.originalQty.toLocaleString(),
+      r.totalValue !== null ? `Rs. ${r.totalValue.toLocaleString()}` : ''
+    ]);
+
+    if (createdBody.length === 0) {
+      createdBody.push(['-', `#${order.orderNo}`, order.customerName, 'No line items', '-', '', '0', '']);
+    }
+
+    const startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['#', 'Order No', 'Customer', 'Article / Glove', 'Size Matrix', 'Unit Rate', 'Original Qty', 'Total Value']],
+      body: createdBody,
+      styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 8 },
+        5: { halign: 'right' },
+        6: { halign: 'right', fontStyle: 'bold' },
+        7: { halign: 'right', fontStyle: 'bold' }
+      }
+    });
+    const endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    curY = getAutoTableFinalY() + 6;
+
+    curY = renderCuttingSection(curY, sectionHeading);
+    curY = renderDeliverySection(curY, sectionHeading);
+    return curY;
+  };
+
+  // Render each selected section starting on a new page
+  selectedSections.forEach((sectionKey, sectionIndex) => {
+    if (sectionIndex > 0) {
+      doc.addPage();
+    }
+    const sectionHeading = SECTION_HEADINGS[sectionKey];
+    const firstPageOfSection = doc.getNumberOfPages();
+    pageSectionMap.set(firstPageOfSection, sectionHeading);
+
+    let y = contentTopY;
+    if (sectionKey === 'full_order') {
+      y = renderOriginalOrderSection(y, sectionHeading);
+      y = renderSummarySection(y, sectionHeading);
+      y = renderCuttingSection(y, sectionHeading);
+      y = renderStitchingSection(y, sectionHeading);
+      renderDeliverySection(y, sectionHeading);
+    } else if (sectionKey === 'original_order') {
+      renderOriginalOrderSection(y, sectionHeading);
+    } else if (sectionKey === 'summary') {
+      renderSummarySection(y, sectionHeading);
+    } else if (sectionKey === 'cutting_detail') {
+      renderCuttingSection(y, sectionHeading);
+    } else if (sectionKey === 'order_history') {
+      renderOrderHistorySection(y, sectionHeading);
+    }
+  });
+
+  // Final Pass: Draw consistent A4 Company/Order Header & Footer on EVERY page
+  const totalPages = doc.getNumberOfPages();
+  const printedAt = formatPrintDateTime(new Date());
+  const customSub =
+    factoryName && factoryName.trim() && factoryName.trim().toLowerCase() !== 'glove factory erp'
+      ? factoryName.trim()
+      : '';
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    doc.setPage(pageNum);
+    const heading = pageSectionMap.get(pageNum) || SECTION_HEADINGS[selectedSections[0]] || 'ORDER REPORT';
+
+    // Top Brand Strip
+    doc.setFillColor(15, 23, 42);
+    doc.rect(marginX, 10, pageWidth - marginX * 2, 13, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Glove Factory ERP', marginX + 4, 17.5);
+
+    if (customSub) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(203, 213, 225);
+      doc.text(customSub, marginX + 52, 17.5);
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(191, 219, 254);
+    doc.text(
+      `Status: ${totals.isOrderCompleted ? 'Completed' : order.status || 'In Progress'}`,
+      pageWidth - marginX - 4,
+      17.5,
+      { align: 'right' }
+    );
+
+    // Order Metadata Strip
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(marginX, 23, pageWidth - marginX * 2, 17, 'FD');
+
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Order No:', marginX + 3, 29);
+    doc.text('Customer Name:', marginX + 60, 29);
+    doc.text('Order Date:', marginX + 3, 36);
+    doc.text('Delivery Date:', marginX + 60, 36);
+    doc.text('Total Ordered:', marginX + 125, 29);
+    doc.text('Delivered / Bal:', marginX + 125, 36);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(`#${order.orderNo}`, marginX + 20, 29);
+    doc.text(String(order.customerName || '-').slice(0, 34), marginX + 87, 29);
+    doc.setFont('helvetica', 'normal');
+    doc.text(formatDate(order.orderDate), marginX + 22, 36);
+    doc.text(formatDate(order.deliveryDate), marginX + 84, 36);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${totals.totalOriginalPairs.toLocaleString()} Pairs`, marginX + 150, 29);
+    doc.text(
+      `${totals.totalDeliveredPairs.toLocaleString()} / ${totals.remainingToDeliverPairs.toLocaleString()}`,
+      marginX + 151,
+      36
+    );
+
+    // Section Heading Bar
+    doc.setFillColor(30, 58, 138);
+    doc.rect(marginX, 42, pageWidth - marginX * 2, 9, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(255, 255, 255);
+    doc.text(heading, marginX + 3, 47.8);
+
+    // Footer Line & Metadata (Page No, Date & Time of Printing, Space for Signature)
+    const footerLineY = pageHeight - 17;
+    doc.setDrawColor(148, 163, 184);
+    doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Page ${pageNum} of ${totalPages}`, marginX, pageHeight - 11);
+    doc.text(`Printed: ${printedAt}`, pageWidth / 2, pageHeight - 11, { align: 'center' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text('Signature: _______________________', pageWidth - marginX, pageHeight - 11, { align: 'right' });
+  }
+
+  const safeOrderSlug = (order.orderNo || order.id || 'order').replace(/[^a-z0-9_-]+/gi, '-');
+  const fileName = `${safeOrderSlug}-report.pdf`;
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+
+  return { doc, blob, blobUrl, fileName };
+};

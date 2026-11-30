@@ -10,7 +10,6 @@ import {
   Scissors,
   Pencil,
   Trash2,
-  AlertCircle,
   Building2,
   CheckCircle2,
   Clock,
@@ -26,6 +25,7 @@ import { useFactory } from '../context/FactoryContext';
 import { formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/factoryFormatters';
 import { CustomerOrder, CompanyOrderStats, OrderCompany, CuttingEntry } from '../types/factory';
 import { OrderDetailPage } from './OrderDetailPage';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 interface OrdersPageProps {
   initialCompanyName?: string;
@@ -105,10 +105,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     stitchingHistory,
     stitchingOrders,
     stockLedger,
+    extraCuttingTransfers,
     getCompanyStats,
     upsertOrderCompany,
     updateCompanyAndSyncOrders,
     toggleCompanyComplete,
+    deleteOrderCompany,
     deleteCustomerOrder,
     selectedOrderId,
     setSelectedOrderId,
@@ -131,7 +133,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<CustomerOrder | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+
+  // Company Delete confirmation state
+  const [companyToDelete, setCompanyToDelete] = useState<CompanyOrderStats | null>(null);
 
   // Add / Edit Company Modals
   const [isAddCompanyOpen, setIsAddCompanyOpen] = useState(false);
@@ -182,13 +186,19 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const seenIds = new Set<string>();
 
     (cuttingEntries || []).forEach(entry => {
-      if (entry.isDeleted) return;
+      if (entry.isDeleted || entry.isDirectStock) return;
       if (seenIds.has(entry.id)) return;
       seenIds.add(entry.id);
 
+      const entryCustNorm = (entry.customerName || '').trim().toLowerCase();
+      if (!entry.orderId && !entry.orderNo) return;
+      if (entryCustNorm.includes('no order') || entryCustNorm.includes('direct to stock') || entryCustNorm.includes('direct stock')) return;
+
       const matchedOrder =
         (entry.orderId ? orders.find(o => o.id === entry.orderId) : undefined) ||
-        (entry.orderNo ? orders.find(o => o.orderNo === entry.orderNo) : undefined);
+        (!entry.orderId && entry.orderNo
+          ? orders.find(o => o.orderNo === entry.orderNo && (!entryCustNorm || o.customerName.trim().toLowerCase() === entryCustNorm))
+          : undefined);
 
       if (!matchedOrder) return;
       const list = map.get(matchedOrder.id) || [];
@@ -209,10 +219,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       if (d.article && d.article.includes(',')) return;
       seenIds.add(d.id);
 
+      const delCustNorm = (d.customerName || d.partyName || '').trim().toLowerCase();
       const matchedOrder =
         (d.orderId ? orders.find(o => o.id === d.orderId) : undefined) ||
         (d.customerOrderId ? orders.find(o => o.id === d.customerOrderId) : undefined) ||
-        (d.orderNo ? orders.find(o => o.orderNo === d.orderNo) : undefined);
+        (!d.orderId && !d.customerOrderId && d.orderNo
+          ? orders.find(o => o.orderNo === d.orderNo && (!delCustNorm || o.customerName.trim().toLowerCase() === delCustNorm))
+          : undefined);
 
       if (!matchedOrder) return;
       map.set(matchedOrder.id, (map.get(matchedOrder.id) || 0) + (Number(d.quantity) || 0));
@@ -260,16 +273,25 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const extraCutting = cuttingReceived > totalOriginal ? (cuttingReceived - totalOriginal) : flaggedExtraCutting;
 
     // Stock Received: strictly from Stitching / non-cutting Stock IN (never copies cutting)
+    const custNorm = (order.customerName || '').trim().toLowerCase();
+    const matchesOrderLoose = (rec: { orderId?: string; customerOrderId?: string; orderNo?: string; customerName?: string }) => {
+      if (rec.orderId) return rec.orderId === order.id;
+      if (rec.customerOrderId) return rec.customerOrderId === order.id;
+      if (!order.orderNo || rec.orderNo !== order.orderNo) return false;
+      if (rec.customerName && custNorm && rec.customerName.trim().toLowerCase() !== custNorm) return false;
+      return true;
+    };
+
     const stitchHistReceive = (stitchingHistory || [])
-      .filter(h => (h.orderId === order.id || Boolean(order.orderNo && h.orderNo === order.orderNo)) && h.type === 'RECEIVE')
+      .filter(h => matchesOrderLoose(h) && h.type === 'RECEIVE')
       .reduce((sum, h) => sum + (Number(h.quantity) || 0), 0);
     const stitchOrderReceive = (stitchingOrders || [])
-      .filter(so => so.orderId === order.id || Boolean(order.orderNo && so.orderNo === order.orderNo))
+      .filter(so => matchesOrderLoose(so))
       .reduce((sum, so) => sum + (Number(so.receivedQuantity) || 0), 0);
     const nonCuttingStockIn = (stockLedger || [])
       .filter(s => {
         if ((s as any).isDeleted) return false;
-        const match = s.orderId === order.id || Boolean(order.orderNo && s.orderNo === order.orderNo);
+        const match = matchesOrderLoose(s);
         if (!match || s.type !== 'in') return false;
         if (s.id.startsWith('stk-') || (s.referenceId && cuttingRefIds.has(s.referenceId))) return false;
         if ((s.notes || '').toLowerCase().includes('cutting')) return false;
@@ -282,17 +304,93 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const inStock = Math.max(0, stockReceived - dispatched);
     const remaining = Math.max(0, totalOriginal - dispatched);
 
+    // Per-(Article, Size) check for Yellow (Cutting Done) vs Green (Order Complete)
+    const sizeRows = extractOrderSizeRows(order);
+    const normSz = (s: string) => (s || '').trim().toLowerCase().replace(/^size\s*/i, '');
+    const cutByArtSz = new Map<string, number>();
+    const seenCutIds = new Set<string>();
+    entries.forEach(e => {
+      if (seenCutIds.has(e.id)) return;
+      seenCutIds.add(e.id);
+      const artK = normalizeKey(e.articleTitle || e.article || 'Glove Article');
+      const szK = normSz(e.sizeName || e.size || 'Standard') || 'standard';
+      const key = `${artK}___${szK}`;
+      const q = Math.abs(Number(e.pairs ?? e.totalQty ?? 0));
+      if (e.type === 'RECEIVE') cutByArtSz.set(key, (cutByArtSz.get(key) || 0) + q);
+      else if (e.type === 'RETURN') cutByArtSz.set(key, (cutByArtSz.get(key) || 0) - q);
+    });
+
+    const delByArtSz = new Map<string, number>();
+    const seenDelIds = new Set<string>();
+    const ordCustNorm = normalizeKey(order.customerName);
+    (deliveryHistory || []).forEach(d => {
+      if (seenDelIds.has(d.id)) return;
+      if (d.article && d.article.includes(',')) return;
+      const dCustNorm = normalizeKey(d.customerName || d.partyName);
+      const matchOrd =
+        d.orderId === order.id ||
+        d.customerOrderId === order.id ||
+        (!d.orderId && !d.customerOrderId && Boolean(order.orderNo && d.orderNo === order.orderNo) && (!dCustNorm || !ordCustNorm || dCustNorm === ordCustNorm));
+      if (!matchOrd) return;
+      seenDelIds.add(d.id);
+      const artK = normalizeKey(d.article || 'Glove Article');
+      const szK = normSz(d.size || 'Standard') || 'standard';
+      const key = `${artK}___${szK}`;
+      delByArtSz.set(key, (delByArtSz.get(key) || 0) + Math.abs(Number(d.quantity) || 0));
+    });
+
+    const concreteRows = sizeRows.filter(sr => sr.ordered > 0);
+    const allSizesCuttingDone =
+      concreteRows.length > 0
+        ? concreteRows.every(sr => {
+            const artK = normalizeKey(sr.article);
+            const szK = normSz(sr.size) || 'standard';
+            const sameArtCount = concreteRows.filter(r => normalizeKey(r.article) === artK).length;
+            const exactCut = cutByArtSz.get(`${artK}___${szK}`) || 0;
+            const fallbackCut = sameArtCount === 1 ? (cutByArtSz.get(`${artK}___standard`) || cutByArtSz.get(`${artK}___-`) || 0) : 0;
+            return exactCut + fallbackCut >= sr.ordered;
+          })
+        : cuttingReceived >= totalOriginal;
+
+    const allSizesDeliveredDone =
+      concreteRows.length > 0
+        ? concreteRows.every(sr => {
+            const artK = normalizeKey(sr.article);
+            const szK = normSz(sr.size) || 'standard';
+            const sameArtCount = concreteRows.filter(r => normalizeKey(r.article) === artK).length;
+            const exactDel = delByArtSz.get(`${artK}___${szK}`) || 0;
+            const fallbackDel = sameArtCount === 1 ? (delByArtSz.get(`${artK}___standard`) || delByArtSz.get(`${artK}___-`) || 0) : 0;
+            return exactDel + fallbackDel >= sr.ordered;
+          })
+        : dispatched >= totalOriginal;
+
+    const transferredOutTotal = (extraCuttingTransfers || [])
+      .filter(t => t.sourceOrderId === order.id)
+      .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+    const netExtraCutting = Math.max(0, extraCutting - transferredOutTotal);
+
+    const isCuttingDone = totalOriginal > 0 && cuttingReceived >= totalOriginal && allSizesCuttingDone;
+    const isDeliveredDone = totalOriginal > 0 && dispatched >= totalOriginal && allSizesDeliveredDone;
+    // Extra cutting alone NEVER makes row green; both Delivered >= Ordered AND Cutting Received >= Ordered required
+    const rowStage: 'completed' | 'cutting_done' | 'normal' =
+      isDeliveredDone && isCuttingDone
+        ? 'completed'
+        : isCuttingDone
+          ? 'cutting_done'
+          : 'normal';
+
     return {
       totalOriginal,
       cuttingGiven,
       cuttingReceived,
       cuttingRemaining,
-      extraCutting,
+      extraCutting: netExtraCutting,
       stockReceived,
       inStock,
       dispatched,
       remaining,
-      entries
+      entries,
+      rowStage
     };
   };
 
@@ -349,13 +447,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     );
   }, [orders, companySearch]);
 
-  // Order Completion Helper: Completed / Delivered orders go to bottom; Active/Running/In-Progress/Pending stay on top
+  // Order Completion Helper: Completed / Delivered orders go to bottom; Active/Cutting-Done/Pending stay on top
   const isOrderDone = (ord: CustomerOrder, live?: ReturnType<typeof getOrderLiveMetrics>) => {
     const metrics = live || getOrderLiveMetrics(ord);
-    return (
-      ord.status === 'Completed' ||
-      (metrics.totalOriginal > 0 && metrics.dispatched >= metrics.totalOriginal)
-    );
+    return metrics.rowStage === 'completed';
   };
 
   // Mixed All Orders sorted: Active on TOP (newest first), Completed/Delivered at BOTTOM (newest first)
@@ -500,19 +595,63 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     }
   };
 
-  const handleConfirmDeleteOrder = async () => {
+  const handleConfirmDeleteOrder = async (reason?: string) => {
     if (!orderToDelete) return;
-    setIsDeleting(true);
-    try {
-      await deleteCustomerOrder(orderToDelete.id);
-      if (expandedOrderId === orderToDelete.id) setExpandedOrderId(null);
-      setOrderToDelete(null);
-    } catch (err) {
-      console.error('Delete order error:', err);
-    } finally {
-      setIsDeleting(false);
-    }
+    await deleteCustomerOrder(orderToDelete.id, { reason });
+    if (expandedOrderId === orderToDelete.id) setExpandedOrderId(null);
+    setOrderToDelete(null);
   };
+
+  const handleRequestDeleteCompany = (comp: CompanyOrderStats) => {
+    setCompanyToDelete(comp);
+  };
+
+  const handleConfirmDeleteCompany = async (reason?: string) => {
+    if (!companyToDelete) return;
+    const ordersCount = companyToDelete.totalOrdersCount;
+    const targetName = companyToDelete.name;
+    await deleteOrderCompany(targetName, ordersCount > 0, { reason });
+    if (selectedCompanyName && normalizeKey(selectedCompanyName) === normalizeKey(targetName)) {
+      setSelectedCompanyName(null);
+    }
+    setCompanyToDelete(null);
+  };
+
+  const sharedDeleteModalsJSX = (
+    <>
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(orderToDelete)}
+        title="Delete Customer Order?"
+        itemLabel={orderToDelete ? `Order #${orderToDelete.orderNo} (${orderToDelete.customerName})` : ''}
+        description={
+          orderToDelete
+            ? `This order and its linked cutting, stitching, and delivery entries (${(orderToDelete.totalPairs || orderToDelete.totalQty || 0).toLocaleString()} pairs) will be archived safely in Recycle Bin.`
+            : undefined
+        }
+        confirmButtonLabel="Delete Order"
+        onClose={() => setOrderToDelete(null)}
+        onConfirm={handleConfirmDeleteOrder}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(companyToDelete)}
+        title={`Delete Company: ${companyToDelete?.name || ''}?`}
+        itemLabel={companyToDelete ? `${companyToDelete.name} (${companyToDelete.totalOrdersCount} orders)` : ''}
+        description={
+          companyToDelete && companyToDelete.totalOrdersCount > 0
+            ? `Warning: This company has ${companyToDelete.totalOrdersCount} orders. Deleting this company will also delete all its orders & linked records and archive everything safely in Recycle Bin.`
+            : 'This company will be removed from the Customer Companies directory and archived safely in Recycle Bin.'
+        }
+        confirmButtonLabel={
+          companyToDelete && companyToDelete.totalOrdersCount > 0
+            ? `Delete Company + ${companyToDelete.totalOrdersCount} Orders`
+            : 'Delete Company'
+        }
+        onClose={() => setCompanyToDelete(null)}
+        onConfirm={handleConfirmDeleteCompany}
+      />
+    </>
+  );
 
   // =========================================================================
   // STEP 4: FULL ORDER DETAIL VIEW (inside Customer Orders)
@@ -566,6 +705,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             setSelectedCompanyName(activeCompanyLabel);
             handleBackToCompanyOrders();
           }}
+          onOpenNewOrder={cust => onOpenCreateOrder(cust)}
           onOpenCuttingModalForOrder={(ordId, itemId) => onOpenCuttingForOrder(ordId, itemId)}
           onOpenInvoiceModalForOrder={(ordId) => onOpenInvoiceForOrder?.(ordId)}
         />
@@ -670,14 +810,24 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
             <div className="flex flex-wrap items-center gap-2">
               {compStats && (
-                <button
-                  type="button"
-                  onClick={() => handleOpenEditCompany(compStats.company)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>Edit Company</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditCompany(compStats.company)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Edit Company</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRequestDeleteCompany(compStats)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                    <span>Delete</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -722,41 +872,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </div>
         </div>
 
-        {/* Delete Order Confirmation Banner */}
-        {orderToDelete && (
-          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-rose-900">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-              <div>
-                <span className="font-bold">
-                  Order #{orderToDelete.orderNo} ({orderToDelete.customerName}): Are you sure you want to permanently delete this? This cannot be undone.
-                </span>
-                <p className="text-[11px] text-rose-700 mt-0.5">
-                  All linked Cutting, Stitching, Stock, Stock Out, and {(orderToDelete.totalPairs || orderToDelete.totalQty || 0).toLocaleString()} pairs will be permanently deleted.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-              <button
-                type="button"
-                onClick={() => setOrderToDelete(null)}
-                disabled={isDeleting}
-                className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteOrder}
-                disabled={isDeleting}
-                className="px-4 py-1.5 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-700 cursor-pointer disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Step 2 Orders List (Collapsed initially; Step 3 expands directly below clicked row) */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           {filteredCompanyOrders.length === 0 ? (
@@ -776,10 +891,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               {filteredCompanyOrders.map(ord => {
                 const isExpanded = expandedOrderId === ord.id;
                 const live = getOrderLiveMetrics(ord);
-                const isOrdCompleted = isOrderDone(ord, live);
+                const isOrdCompleted = live.rowStage === 'completed';
+                const isOrdCuttingDone = live.rowStage === 'cutting_done';
                 const badge = isOrdCompleted
-                  ? { label: 'Completed', bg: 'bg-emerald-100 text-emerald-800 border-emerald-300' }
-                  : getOrderStatusBadge(ord.status);
+                  ? { label: 'Completed', bg: 'bg-emerald-200 text-emerald-900 border-emerald-400' }
+                  : isOrdCuttingDone
+                    ? { label: 'Cutting Done', bg: 'bg-amber-200 text-amber-900 border-amber-400' }
+                    : getOrderStatusBadge(ord.status);
                 const sizeRows = extractOrderSizeRows(ord);
                 const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));
                 const articleCount = uniqueArticles.length || ord.items?.length || 0;
@@ -849,10 +967,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
                 (deliveryHistory || []).forEach(del => {
                   if (del.article && del.article.includes(',')) return;
+                  const ordCustNorm = (ord.customerName || '').trim().toLowerCase();
+                  const delCustNorm = (del.customerName || del.partyName || '').trim().toLowerCase();
                   const matchOrd =
                     del.orderId === ord.id ||
                     del.customerOrderId === ord.id ||
-                    (ord.orderNo && del.orderNo === ord.orderNo);
+                    (!del.orderId && !del.customerOrderId && Boolean(ord.orderNo && del.orderNo === ord.orderNo) && (!delCustNorm || !ordCustNorm || delCustNorm === ordCustNorm));
                   if (!matchOrd) return;
 
                   const art = (del.article || 'Glove Article').trim();
@@ -881,14 +1001,25 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 const pendingPct =
                   live.totalOriginal > 0 ? Math.min(100, Math.round((live.remaining / live.totalOriginal) * 100)) : 0;
 
+                const rowWrapperBg = isOrdCompleted
+                  ? 'bg-[#D9F2D9] border-l-4 border-l-emerald-700'
+                  : isOrdCuttingDone
+                    ? 'bg-[#FFF9C4] border-l-4 border-l-amber-500'
+                    : 'bg-white';
+                const rowHoverBg = isExpanded
+                  ? 'bg-blue-50/60 border-b border-blue-100'
+                  : isOrdCompleted
+                    ? 'hover:bg-[#CBEBC8]'
+                    : isOrdCuttingDone
+                      ? 'hover:bg-[#FFF59D]/80'
+                      : 'hover:bg-blue-50/40';
+
                 return (
-                  <div key={ord.id} className={isOrdCompleted ? 'bg-slate-50/50' : 'bg-white'}>
+                  <div key={ord.id} className={rowWrapperBg}>
                     {/* Order Summary Row — Clicking opens Full Order Details */}
                     <div
                       onClick={() => handleOpenFullOrder(ord)}
-                      className={`px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer transition ${
-                        isExpanded ? 'bg-blue-50/50 border-b border-blue-100' : 'hover:bg-blue-50/40'
-                      }`}
+                      className={`px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer transition ${rowHoverBg}`}
                     >
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
                         <span className="font-mono font-black text-sm sm:text-base text-blue-700 shrink-0">
@@ -1351,6 +1482,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             </div>
           </div>
         )}
+
+        {sharedDeleteModalsJSX}
       </div>
     );
   }
@@ -1488,41 +1621,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </div>
         </div>
 
-        {/* Delete Order Confirmation Banner (works in All Orders view too) */}
-        {orderToDelete && (
-          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-rose-900">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-              <div>
-                <span className="font-bold">
-                  Order #{orderToDelete.orderNo} ({orderToDelete.customerName}): Are you sure you want to permanently delete this? This cannot be undone.
-                </span>
-                <p className="text-[11px] text-rose-700 mt-0.5">
-                  All linked Cutting, Stitching, Stock, Stock Out, and {(orderToDelete.totalPairs || orderToDelete.totalQty || 0).toLocaleString()} pairs will be permanently deleted.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-              <button
-                type="button"
-                onClick={() => setOrderToDelete(null)}
-                disabled={isDeleting}
-                className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteOrder}
-                disabled={isDeleting}
-                className="px-4 py-1.5 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-700 cursor-pointer disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* =============================================================== */}
         {/* VIEW 1 (DEFAULT): ALL ORDERS MIXED                              */}
         {/* =============================================================== */}
@@ -1565,6 +1663,22 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </div>
             </div>
 
+            {/* Row Color Legend */}
+            <div className="flex flex-wrap items-center gap-4 text-[11px] font-bold text-slate-600">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3.5 h-3.5 rounded border border-slate-300 bg-white inline-block" />
+                In Progress
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3.5 h-3.5 rounded border-l-4 border-l-amber-500 border border-amber-300 bg-[#FFF9C4] inline-block" />
+                Cutting Done (Yellow)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3.5 h-3.5 rounded border-l-4 border-l-emerald-700 border border-emerald-400 bg-[#D9F2D9] inline-block" />
+                Order Completed (Green)
+              </span>
+            </div>
+
             {/* Mixed Orders List */}
             {filteredAllOrders.length === 0 ? (
               <div className="py-16 text-center text-slate-400 text-sm border border-dashed border-slate-200 rounded-xl">
@@ -1593,10 +1707,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
                 {filteredAllOrders.map(ord => {
                   const live = getOrderLiveMetrics(ord);
-                  const isCompleted = isOrderDone(ord, live);
+                  const isCompleted = live.rowStage === 'completed';
+                  const isCuttingDone = live.rowStage === 'cutting_done';
                   const badge = isCompleted
-                    ? { label: 'Completed', bg: 'bg-emerald-100 text-emerald-800 border-emerald-300' }
-                    : getOrderStatusBadge(ord.status);
+                    ? { label: 'Completed', bg: 'bg-emerald-200 text-emerald-900 border-emerald-400' }
+                    : isCuttingDone
+                      ? { label: 'Cutting Done', bg: 'bg-amber-200 text-amber-900 border-amber-400' }
+                      : getOrderStatusBadge(ord.status);
                   const dispatchedPct =
                     live.totalOriginal > 0
                       ? Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100))
@@ -1607,16 +1724,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       : 0;
                   const sizeRows = extractOrderSizeRows(ord);
                   const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));
+                  const rowColorClass = isCompleted
+                    ? 'bg-[#D9F2D9] hover:bg-[#CBEBC8] border-l-4 border-l-emerald-700'
+                    : isCuttingDone
+                      ? 'bg-[#FFF9C4] hover:bg-[#FFF59D]/80 border-l-4 border-l-amber-500'
+                      : 'bg-white hover:bg-blue-50/50';
 
                   return (
                     <div
                       key={ord.id}
                       onClick={() => handleOpenFullOrder(ord)}
-                      className={`px-4 sm:px-5 py-4 cursor-pointer transition grid grid-cols-1 lg:grid-cols-[130px_minmax(150px,1.2fr)_110px_125px_150px_minmax(180px,1.1fr)_auto] gap-3 lg:items-center ${
-                        isCompleted
-                          ? 'bg-slate-50/70 hover:bg-slate-100/80'
-                          : 'bg-white hover:bg-blue-50/50'
-                      }`}
+                      className={`px-4 sm:px-5 py-4 cursor-pointer transition grid grid-cols-1 lg:grid-cols-[130px_minmax(150px,1.2fr)_110px_125px_150px_minmax(180px,1.1fr)_auto] gap-3 lg:items-center ${rowColorClass}`}
                     >
                       {/* Order No */}
                       <div className="flex items-center justify-between lg:block">
@@ -1712,10 +1830,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         <button
                           type="button"
                           onClick={() => setOrderToDelete(ord)}
-                          className="p-2 rounded-lg text-rose-600 hover:bg-rose-100 transition cursor-pointer"
-                          title="Delete Order"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 transition cursor-pointer"
+                          title={`Delete Order #${ord.orderNo}`}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                          <span>Delete</span>
                         </button>
                         <button
                           type="button"
@@ -1877,7 +1996,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2"
                       onClick={e => e.stopPropagation()}
                     >
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => handleOpenEditCompany(comp.company)}
@@ -1886,6 +2005,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         >
                           <Pencil className="w-3.5 h-3.5 text-slate-500" />
                           <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRequestDeleteCompany(comp)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 cursor-pointer"
+                          title="Delete Company"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                          <span>Delete</span>
                         </button>
                         <button
                           type="button"
@@ -2085,6 +2213,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </div>
         </div>
       )}
+
+      {sharedDeleteModalsJSX}
     </div>
   );
 };

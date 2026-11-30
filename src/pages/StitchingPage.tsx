@@ -9,6 +9,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { Stitcher, StitcherCategory, StitchingHistoryEntry, StitchingOrder, StitchingOrderStatus } from '../types/factory';
 import { formatCurrency, formatDate, safeStringCompare } from '../utils/factoryFormatters';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 type StitchingView = 'dashboard' | 'orders' | 'ready' | 'khata';
 
@@ -372,24 +373,16 @@ export const StitchingPage: React.FC = () => {
     setIsStitcherModalOpen(true);
   };
 
-  const handleDeleteStitcher = async () => {
+  const handleDeleteStitcher = async (reason?: string) => {
     if (!deleteStitcherTarget) return;
-    setSaving(true);
-    try {
-      await deleteStitcher(deleteStitcherTarget.id);
-      if (selectedStitcherId === deleteStitcherTarget.id) setSelectedStitcherId(null);
-      if (selectedStitcherForActions?.id === deleteStitcherTarget.id) {
-        setSelectedStitcherForActions(null);
-        setShowStitcherModal(false);
-      }
-      setDeleteStitcherTarget(null);
-      showToast('Stitcher deleted successfully.');
-    } catch (error) {
-      console.error('Unable to delete stitcher:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to delete stitcher.', 'error');
-    } finally {
-      setSaving(false);
+    await deleteStitcher(deleteStitcherTarget.id, { reason });
+    if (selectedStitcherId === deleteStitcherTarget.id) setSelectedStitcherId(null);
+    if (selectedStitcherForActions?.id === deleteStitcherTarget.id) {
+      setSelectedStitcherForActions(null);
+      setShowStitcherModal(false);
     }
+    setDeleteStitcherTarget(null);
+    showToast('Stitcher deleted & moved to Recycle Bin.');
   };
 
   const toggleStitcherActive = async (stitcher: Stitcher) => {
@@ -527,23 +520,15 @@ export const StitchingPage: React.FC = () => {
     }
   };
 
-  const handleDeleteLedgerRow = async () => {
+  const handleDeleteLedgerRow = async (reason?: string) => {
     if (!deletingLedgerRow) return;
-    setSaving(true);
-    try {
-      const historyEntry = stitchingHistory.find(entry => entry.id === deletingLedgerRow.id);
-      const payment = stitcherKhataTransactions.find(tx => tx.id === deletingLedgerRow.id && tx.type !== 'WORK');
-      if (historyEntry) await deleteStitchingHistoryEntry(historyEntry.id);
-      else if (payment) await deleteStitcherKhataPayment(payment.id);
-      else throw new Error('The selected ledger entry could not be found.');
-      setDeletingLedgerRow(null);
-      showToast('Stitching ledger entry deleted.');
-    } catch (error) {
-      console.error('Unable to delete stitching ledger entry:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to delete ledger entry.', 'error');
-    } finally {
-      setSaving(false);
-    }
+    const historyEntry = stitchingHistory.find(entry => entry.id === deletingLedgerRow.id);
+    const payment = stitcherKhataTransactions.find(tx => tx.id === deletingLedgerRow.id && tx.type !== 'WORK');
+    if (historyEntry) await deleteStitchingHistoryEntry(historyEntry.id, { reason });
+    else if (payment) await deleteStitcherKhataPayment(payment.id, { reason });
+    else throw new Error('The selected ledger entry could not be found.');
+    setDeletingLedgerRow(null);
+    showToast('Stitching ledger entry deleted & moved to Recycle Bin.');
   };
 
   const printChallan = (order: StitchingOrder) => {
@@ -1182,34 +1167,15 @@ export const StitchingPage: React.FC = () => {
         </div>
       )}
 
-      {deletingLedgerRow && (
-        <div 
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !saving) setDeletingLedgerRow(null);
-          }}
-          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs overflow-y-auto"
-        >
-          <div 
-            onClick={(e) => e.stopPropagation()}
-            className="my-auto max-h-[92vh] w-full max-w-md rounded-xl bg-white p-6 shadow-xl overflow-y-auto"
-          >
-            <h3 className="text-lg font-bold text-slate-900">Delete Ledger Entry?</h3>
-            <p className="mt-2 text-sm text-slate-600">This action cannot be undone. Removing a stitching issue also removes its linked order and ledger entries. A received entry cannot be deleted until the issue is reconciled.</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button 
-                type="button" 
-                disabled={saving} 
-                onClick={() => setDeletingLedgerRow(null)} 
-                className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
-              </button>
-              <button type="button" disabled={saving} onClick={() => void handleDeleteLedgerRow()} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving ? 'Deleting...' : 'Delete Entry'}</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingLedgerRow)}
+        title="Delete Stitching Ledger Entry?"
+        itemLabel={deletingLedgerRow ? `${deletingLedgerRow.description} (${formatDate(deletingLedgerRow.date)})` : ''}
+        description="Removing a stitching issue also removes its linked order and ledger entries. Entry will be archived safely in Recycle Bin."
+        confirmButtonLabel="Delete Entry"
+        onClose={() => setDeletingLedgerRow(null)}
+        onConfirm={handleDeleteLedgerRow}
+      />
 
       {showStitcherModal && selectedStitcherForActions && (
         <div 
@@ -1285,34 +1251,15 @@ export const StitchingPage: React.FC = () => {
         </div>
       )}
 
-      {deleteStitcherTarget && (
-        <div 
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !saving) setDeleteStitcherTarget(null);
-          }}
-          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs overflow-y-auto"
-        >
-          <div 
-            onClick={(e) => e.stopPropagation()}
-            className="my-auto max-h-[92vh] w-full max-w-md rounded-xl bg-white p-6 shadow-xl overflow-y-auto"
-          >
-            <h3 className="text-lg font-bold text-slate-900">Delete Stitcher?</h3>
-            <p className="mt-2 text-sm text-slate-600">Are you sure you want to delete {deleteStitcherTarget.name}? Existing stitching orders and ledger history will be retained.</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button 
-                type="button" 
-                disabled={saving} 
-                onClick={() => setDeleteStitcherTarget(null)} 
-                className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
-              </button>
-              <button type="button" disabled={saving} onClick={() => void handleDeleteStitcher()} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving ? 'Deleting...' : 'Delete Stitcher'}</button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deleteStitcherTarget)}
+        title="Delete Stitcher?"
+        itemLabel={deleteStitcherTarget?.name || ''}
+        description="Existing stitching orders and ledger history will be retained, and the stitcher profile will be archived safely in Recycle Bin."
+        confirmButtonLabel="Delete Stitcher"
+        onClose={() => setDeleteStitcherTarget(null)}
+        onConfirm={handleDeleteStitcher}
+      />
 
       {isPaymentModalOpen && selectedStitcher && (
         <div 

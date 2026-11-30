@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Users, Search, Plus, DollarSign, Calendar, CheckCircle2, Trash2, Edit, X, Wallet, ArrowLeft, AlertCircle } from 'lucide-react';
+import { Users, Search, Plus, DollarSign, Calendar, CheckCircle2, Trash2, Edit, X, Wallet, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { Staff } from '../types/factory';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 export const StaffPage: React.FC = () => {
   const { 
@@ -22,22 +23,20 @@ export const StaffPage: React.FC = () => {
   const [isPayWageOpen, setIsPayWageOpen] = useState(false);
   const [selectedStaffForPay, setSelectedStaffForPay] = useState<Staff | null>(null);
   const [staffToDelete, setStaffToDelete] = useState<Staff | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
 
   // Close on Escape key
   useEffect(() => {
-    if (!isAddStaffOpen && !isPayWageOpen && !staffToDelete) return;
+    if (!isAddStaffOpen && !isPayWageOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsAddStaffOpen(false);
         setIsPayWageOpen(false);
         setSelectedStaffForPay(null);
-        if (!isDeleting) setStaffToDelete(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAddStaffOpen, isPayWageOpen, staffToDelete, isDeleting]);
+  }, [isAddStaffOpen, isPayWageOpen]);
 
   // Form states for staff
   const [name, setName] = useState('');
@@ -458,63 +457,23 @@ export const StaffPage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* Permanent Delete Staff Confirmation Modal */}
-      {staffToDelete && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isDeleting) setStaffToDelete(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 animate-in fade-in zoom-in-95 duration-150"
-          >
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-xl bg-rose-100 text-rose-600 shrink-0">
-                <AlertCircle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Delete Staff "{staffToDelete.name}"?</h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Are you sure you want to permanently delete this? This cannot be undone. All linked staff ledger and attendance records will also be permanently deleted.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={() => setStaffToDelete(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                disabled={isDeleting}
-                onClick={async () => {
-                  if (!staffToDelete) return;
-                  setIsDeleting(true);
-                  try {
-                    await deleteStaff(staffToDelete.id);
-                    if (selectedStaffForPay?.id === staffToDelete.id) {
-                      setIsPayWageOpen(false);
-                      setSelectedStaffForPay(null);
-                    }
-                    setStaffToDelete(null);
-                  } finally {
-                    setIsDeleting(false);
-                  }
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(staffToDelete)}
+        title="Delete Staff Member?"
+        itemLabel={staffToDelete ? `${staffToDelete.name} (${staffToDelete.role})` : ''}
+        description="All linked staff ledger and attendance records will be archived safely in Recycle Bin and can be restored anytime."
+        confirmButtonLabel="Delete Staff"
+        onClose={() => setStaffToDelete(null)}
+        onConfirm={async (reason) => {
+          if (!staffToDelete) return;
+          await deleteStaff(staffToDelete.id, { reason });
+          if (selectedStaffForPay?.id === staffToDelete.id) {
+            setIsPayWageOpen(false);
+            setSelectedStaffForPay(null);
+          }
+          setStaffToDelete(null);
+        }}
+      />
     </div>
   );
 };

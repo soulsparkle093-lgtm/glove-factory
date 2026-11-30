@@ -34,6 +34,7 @@ import { formatDate, safeStringCompare } from '../utils/factoryFormatters';
 import { CustomerOrder, Cutter, CutterCategory, CuttingEntry, CuttingTransaction } from '../types/factory';
 import { collection, db, deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, updateDoc } from '../firebase';
 import { useDragToScroll } from '../hooks/useDragToScroll';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 const formatConfirmationDate = (value: string): string => {
   const date = new Date(`${value}T00:00:00`);
@@ -142,7 +143,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     addCutter, 
     updateCutter,
     setCutterActive,
-    deleteCutter, 
+    deleteCutterWithOptions,
+    archiveToRecycleBin,
     saveCuttingTransaction, 
     cuttingEntries = [],
     articlesMaster,
@@ -180,7 +182,13 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [editingCutter, setEditingCutter] = useState<Cutter | null>(null);
   const [cutterFilter, setCutterFilter] = useState<'all' | 'active' | 'deactive'>('all');
   const [cutterDeleteTarget, setCutterDeleteTarget] = useState<Cutter | null>(null);
-  const [deleteKhataData, setDeleteKhataData] = useState(false);
+  const [cutterDeleteOptions, setCutterDeleteOptions] = useState({
+    deleteCutterFromRoster: true,
+    deleteOrderCutting: false,
+    deleteStockDetail: false
+  });
+  const [cutterDeleteValidationError, setCutterDeleteValidationError] = useState('');
+  const [isCutterDeleteKeyModalOpen, setIsCutterDeleteKeyModalOpen] = useState(false);
   const [cutterStatusTarget, setCutterStatusTarget] = useState<Cutter | null>(null);
   const [isSavingCutter, setIsSavingCutter] = useState(false);
 
@@ -257,9 +265,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [editShowNewOrderInput, setEditShowNewOrderInput] = useState(false);
   const [editNewCustomerInput, setEditNewCustomerInput] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [linkingOrphanEntry, setLinkingOrphanEntry] = useState<CuttingEntry | null>(null);
+  const [linkTargetOrderId, setLinkTargetOrderId] = useState('');
+  const [isLinkingOrphan, setIsLinkingOrphan] = useState(false);
+  const [directStockConfirmPending, setDirectStockConfirmPending] = useState(false);
   const [deletingEntry, setDeletingEntry] = useState<CuttingEntry | null>(null);
-  const [isDeletingEntry, setIsDeletingEntry] = useState(false);
-  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
   const [inlineEdit, setInlineEdit] = useState<{ entry: CuttingEntry; field: 'pairs' | 'rate'; value: string } | null>(null);
   const [returnTarget, setReturnTarget] = useState<CuttingEntry | null>(null);
   const [returnForm, setReturnForm] = useState({
@@ -305,7 +315,6 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   });
   const [isSavingEditPayment, setIsSavingEditPayment] = useState(false);
   const [paymentToDelete, setPaymentToDelete] = useState<NasimLedgerPayment | null>(null);
-  const [isDeletingPayment, setIsDeletingPayment] = useState(false);
   const [articleSearch, setArticleSearch] = useState('');
   const [isArticlePickerOpen, setIsArticlePickerOpen] = useState(false);
   const articlePickerRef = useRef<HTMLDivElement>(null);
@@ -332,18 +341,18 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   useEffect(() => {
     const handleGlobalEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (wrongArticleConfirm) setWrongArticleConfirm(null);
+        if (directStockConfirmPending) setDirectStockConfirmPending(false);
+        else if (linkingOrphanEntry) setLinkingOrphanEntry(null);
+        else if (wrongArticleConfirm) setWrongArticleConfirm(null);
         else if (completedOrderAlert) setCompletedOrderAlert(null);
+        else if (isCutterDeleteKeyModalOpen) setIsCutterDeleteKeyModalOpen(false);
         else if (paymentToDelete) setPaymentToDelete(null);
         else if (paymentModalType) setPaymentModalType(null);
         else if (editingPayment) setEditingPayment(null);
         else if (isReturnCuttingModalOpen) setIsReturnCuttingModalOpen(false);
         else if (returnTarget) setReturnTarget(null);
         else if (editingEntry) setEditingEntry(null);
-        else if (deletingEntry && !isDeletingEntry) {
-          setDeletingEntry(null);
-          setDeleteModalError(null);
-        }
+        else if (deletingEntry) setDeletingEntry(null);
         else if (cutterDeleteTarget) setCutterDeleteTarget(null);
         else if (cutterStatusTarget) setCutterStatusTarget(null);
         else if (isAddCutterOpen) setIsAddCutterOpen(false);
@@ -354,8 +363,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     window.addEventListener('keydown', handleGlobalEscape);
     return () => window.removeEventListener('keydown', handleGlobalEscape);
   }, [
+    directStockConfirmPending,
+    linkingOrphanEntry,
     wrongArticleConfirm,
     completedOrderAlert,
+    isCutterDeleteKeyModalOpen,
     paymentToDelete,
     paymentModalType,
     editingPayment,
@@ -363,7 +375,6 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     returnTarget,
     editingEntry,
     deletingEntry,
-    isDeletingEntry,
     cutterDeleteTarget,
     cutterStatusTarget,
     isAddCutterOpen,
@@ -371,9 +382,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     pdfExportMode
   ]);
 
-  // Filter cutters for selected category
+  // Filter cutters for selected category (deduped by id)
   const categoryCutters = useMemo(() => {
-    return cutters.filter(c => c.cutterType === selectedCategory);
+    const unique = Array.from(new Map(cutters.filter(Boolean).map(c => [c.id, c])).values());
+    return unique.filter(c => c.cutterType === selectedCategory);
   }, [cutters, selectedCategory]);
 
   const filteredCutters = useMemo(() => {
@@ -697,7 +709,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     // Requirement: Newest entry on top, oldest at bottom (reverse chronological display)
     // Running balance was computed chronologically from oldest to newest, so row[0] (newest) has the final balance!
     return [...computed].reverse();
-  }, [visibleLedgerEntries, dateFilteredPayments, activeCutter?.name]);
+  }, [visibleLedgerEntries, dateFilteredPayments, activeCutter?.name, orders]);
 
   // Prioritize customer orders matching the selected Article, while keeping all other orders selectable
   const filteredOrdersForArticle = useMemo(() => {
@@ -770,10 +782,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
     const deletedIds = new Set(cuttingEntries.filter(e => e.isDeleted).map(e => e.id));
     const receivedById = new Map<string, number>();
+    const ordCustNorm = (ord.customerName || '').trim().toLowerCase();
 
     cuttingEntries.forEach(entry => {
-      if (entry.isDeleted) return;
-      const matches = entry.orderId === ord.id || Boolean(ord.orderNo && entry.orderNo === ord.orderNo);
+      if (entry.isDeleted || entry.isDirectStock) return;
+      const entryCustNorm = (entry.customerName || '').trim().toLowerCase();
+      const matches =
+        entry.orderId === ord.id ||
+        (!entry.orderId && Boolean(ord.orderNo && entry.orderNo === ord.orderNo && (!entryCustNorm || entryCustNorm === ordCustNorm)));
       if (!matches) return;
       if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
       const qty = Math.abs(Number(entry.pairs ?? entry.totalQty ?? entry.quantity ?? 0));
@@ -782,8 +798,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     });
 
     cuttingTransactions.forEach(tx => {
-      if (tx.isDeleted || deletedIds.has(tx.id) || receivedById.has(tx.id)) return;
-      const matches = tx.orderId === ord.id || Boolean(ord.orderNo && tx.orderNo === ord.orderNo);
+      if (tx.isDeleted || tx.isDirectStock || deletedIds.has(tx.id) || receivedById.has(tx.id)) return;
+      const txCustNorm = (tx.customerName || '').trim().toLowerCase();
+      const matches =
+        tx.orderId === ord.id ||
+        (!tx.orderId && Boolean(ord.orderNo && tx.orderNo === ord.orderNo && (!txCustNorm || txCustNorm === ordCustNorm)));
       if (!matches || tx.type !== 'RECEIVE') return;
       const qty = Math.abs(Number(tx.totalQty ?? tx.qty ?? 0));
       if (qty <= 0) return;
@@ -1034,13 +1053,25 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   };
 
   // Core persistence runner (invoked directly or after confirmation popups)
-  const executeSaveTransaction = async (options?: { bypassCompletedCheck?: boolean; bypassWrongArticleCheck?: boolean }) => {
+  const executeSaveTransaction = async (options?: {
+    bypassCompletedCheck?: boolean;
+    bypassWrongArticleCheck?: boolean;
+    bypassDirectStockConfirm?: boolean;
+  }) => {
     if (!activeCutter || !txModalType) return;
     const collected = collectTransactionRows();
     if (!collected) return;
 
     const { finalArticle, rowsToProcess } = collected;
     const existingOrder = deliveryToExistingOrder ? orders.find(o => o.id === formOrderId) : undefined;
+    const isDirectStockEntry =
+      (txModalType === 'RECEIVE' && !deliveryToExistingOrder && !deliveryToNewOrder) ||
+      (txModalType === 'GIVE' && !formOrderId);
+
+    if (isDirectStockEntry && !options?.bypassDirectStockConfirm) {
+      setDirectStockConfirmPending(true);
+      return;
+    }
     const isCompletedCheckBlocked =
       txModalType === 'RECEIVE' &&
       deliveryToExistingOrder &&
@@ -1133,18 +1164,18 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       for (const r of rowsToProcess) {
         const totalBalance = r.qty * r.rate;
 
-        let effectiveCustomerName = 'Stock - No Order';
-        let effectiveCustomerOrder = 'Stock - Direct to Stock';
+        let effectiveCustomerName = 'Direct Stock (No Order)';
+        let effectiveCustomerOrder = 'Direct Stock (No Order)';
 
         if (effectiveOrderId && targetOrder) {
           effectiveCustomerName = targetOrder.customerName;
           effectiveCustomerOrder = `${targetOrder.customerName} - ${targetOrder.orderNo}`;
         } else if (deliveryToExistingOrder) {
-          effectiveCustomerName = formCustomerName.trim() || 'Stock - No Order';
-          effectiveCustomerOrder = formCustomerName.trim() || 'Stock - No Order';
+          effectiveCustomerName = formCustomerName.trim() || 'Direct Stock (No Order)';
+          effectiveCustomerOrder = formCustomerName.trim() || 'Direct Stock (No Order)';
         } else if (txModalType === 'GIVE') {
-          effectiveCustomerName = targetOrder?.customerName || formCustomerName.trim() || 'Direct Cutting';
-          effectiveCustomerOrder = targetOrder ? `${targetOrder.customerName} - ${targetOrder.orderNo}` : 'Direct Cutting';
+          effectiveCustomerName = targetOrder?.customerName || formCustomerName.trim() || 'Direct Stock (No Order)';
+          effectiveCustomerOrder = targetOrder ? `${targetOrder.customerName} - ${targetOrder.orderNo}` : 'Direct Stock (No Order)';
         }
 
         const isExtraCutting = useExtraMode;
@@ -1174,6 +1205,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           addToStock: txModalType === 'RECEIVE' ? true : false,
           isExtraCutting,
           extraCuttingQty,
+          isDirectStock: isDirectStockEntry && !effectiveOrderId,
           notes: formFactoryNotes.trim() || ''
         });
       }
@@ -1193,6 +1225,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       setCompletedOrderAlert(null);
       setAllowExtraCuttingForCompleted(false);
       setWrongArticleConfirm(null);
+      setDirectStockConfirmPending(false);
       setCuttingSizeRows([{ id: '1', size: '', qty: '', average: '', rate: '' }]);
       handleCloseTxModal();
       showToast(
@@ -1200,7 +1233,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           ? 'Extra Cutting saved! Recorded in Ledger, Stock History & shown as Extra Cutting on Order.'
           : (deliveryToExistingOrder || deliveryToNewOrder)
             ? 'Cutting saved once to Ledger, Stock History & Customer Order.'
-            : 'Cutting saved to Ledger & Stock Management (Stock - No Order).'
+            : 'Saved as Direct Stock (Not linked to any Customer Order).'
       );
     } catch (err) {
       console.error('Error saving transaction:', err);
@@ -1218,12 +1251,33 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
   const openEditEntry = (entry: CuttingEntry) => {
     setEditingEntry(entry);
-    const matchedOrder = entry.orderId ? orders.find(o => o.id === entry.orderId) : (entry.orderNo ? orders.find(o => o.orderNo === entry.orderNo) : undefined);
+    const entryCustNorm = (entry.customerName || '').trim().toLowerCase();
+    const matchedOrder = entry.orderId
+      ? orders.find(o => o.id === entry.orderId)
+      : (entry.orderNo
+          ? (orders.find(
+              o =>
+                o.orderNo === entry.orderNo &&
+                (!entryCustNorm || o.customerName.trim().toLowerCase() === entryCustNorm)
+            ) || orders.find(o => o.orderNo === entry.orderNo))
+          : undefined);
+    const entryCutterNorm = (entry.cutterName || '').trim().toLowerCase();
+    const matchedCutter =
+      (entry.cutterId ? cutters.find(c => c.id === entry.cutterId) : undefined) ||
+      (entryCutterNorm
+        ? cutters.find(
+            c =>
+              (c.name || '').trim().toLowerCase() === entryCutterNorm ||
+              getCutterLedgerName(c).trim().toLowerCase() === entryCutterNorm
+          )
+        : undefined) ||
+      (activeCutterId ? cutters.find(c => c.id === activeCutterId) : undefined);
+
     setEditForm({
       date: entry.date || '',
-      customerName: entry.customerName || (matchedOrder?.customerName || ''),
-      orderId: entry.orderId || (matchedOrder?.id || ''),
-      orderNo: entry.orderNo || (matchedOrder?.orderNo || ''),
+      customerName: matchedOrder?.customerName || entry.customerName || '',
+      orderId: matchedOrder?.id || entry.orderId || '',
+      orderNo: matchedOrder?.orderNo || entry.orderNo || '',
       article: entry.articleTitle || entry.article || '',
       size: entry.sizeName || entry.size || '',
       average: entry.average || '',
@@ -1231,7 +1285,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       pairs: String(Math.abs(entry.pairs ?? (entry as any).totalQty ?? 0)),
       rate: String(entry.rate ?? ''),
       billNo: entry.billNo || '',
-      cutterId: entry.cutterId || activeCutterId || ''
+      cutterId: matchedCutter?.id || entry.cutterId || activeCutterId || ''
     });
     setEditArticleSearch('');
     setIsEditArticleDropdownOpen(false);
@@ -1244,24 +1298,44 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   };
 
   useEffect(() => {
-    if (editingEntry) {
-      const matchedOrder = editingEntry.orderId ? orders.find(o => o.id === editingEntry.orderId) : (editingEntry.orderNo ? orders.find(o => o.orderNo === editingEntry.orderNo) : undefined);
-      setEditForm({
-        date: editingEntry.date || '',
-        customerName: editingEntry.customerName || (matchedOrder?.customerName || ''),
-        orderId: editingEntry.orderId || (matchedOrder?.id || ''),
-        orderNo: editingEntry.orderNo || (matchedOrder?.orderNo || ''),
-        article: editingEntry.articleTitle || editingEntry.article || '',
-        size: editingEntry.sizeName || editingEntry.size || '',
-        average: editingEntry.average || '',
-        remarks: editingEntry.remarks || '',
-        pairs: String(Math.abs(editingEntry.pairs ?? (editingEntry as any).totalQty ?? 0)),
-        rate: String(editingEntry.rate ?? ''),
-        billNo: editingEntry.billNo || '',
-        cutterId: editingEntry.cutterId || activeCutterId || ''
-      });
-    }
-  }, [editingEntry, orders, activeCutterId]);
+    if (!editingEntry) return;
+    const entryCustNorm = (editingEntry.customerName || '').trim().toLowerCase();
+    const matchedOrder = editingEntry.orderId
+      ? orders.find(o => o.id === editingEntry.orderId)
+      : (editingEntry.orderNo
+          ? (orders.find(
+              o =>
+                o.orderNo === editingEntry.orderNo &&
+                (!entryCustNorm || o.customerName.trim().toLowerCase() === entryCustNorm)
+            ) || orders.find(o => o.orderNo === editingEntry.orderNo))
+          : undefined);
+    const entryCutterNorm = (editingEntry.cutterName || '').trim().toLowerCase();
+    const matchedCutter =
+      (editingEntry.cutterId ? cutters.find(c => c.id === editingEntry.cutterId) : undefined) ||
+      (entryCutterNorm
+        ? cutters.find(
+            c =>
+              (c.name || '').trim().toLowerCase() === entryCutterNorm ||
+              getCutterLedgerName(c).trim().toLowerCase() === entryCutterNorm
+          )
+        : undefined) ||
+      (activeCutterId ? cutters.find(c => c.id === activeCutterId) : undefined);
+
+    setEditForm({
+      date: editingEntry.date || '',
+      customerName: matchedOrder?.customerName || editingEntry.customerName || '',
+      orderId: matchedOrder?.id || editingEntry.orderId || '',
+      orderNo: matchedOrder?.orderNo || editingEntry.orderNo || '',
+      article: editingEntry.articleTitle || editingEntry.article || '',
+      size: editingEntry.sizeName || editingEntry.size || '',
+      average: editingEntry.average || '',
+      remarks: editingEntry.remarks || '',
+      pairs: String(Math.abs(editingEntry.pairs ?? (editingEntry as any).totalQty ?? 0)),
+      rate: String(editingEntry.rate ?? ''),
+      billNo: editingEntry.billNo || '',
+      cutterId: matchedCutter?.id || editingEntry.cutterId || activeCutterId || ''
+    });
+  }, [editingEntry?.id]);
 
   const handleUpdateEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1272,10 +1346,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     const pairs = Number(editForm.pairs);
     const rate = Number(editForm.rate);
 
-    // Validation: Article / Customer Order khaali ho to Save na ho. Error: "Please select Article and Customer Order"
-    const hasCustomerOrOrder = editShowNewOrderInput 
-      ? editNewCustomerInput.trim().length > 0 
-      : (editForm.orderId || (editForm.customerName && editForm.customerName.trim() !== ''));
+    const hasCustomerOrOrder = Boolean(editForm.orderId || (editForm.customerName && editForm.customerName.trim() !== ''));
 
     if (!finalArticle || !hasCustomerOrOrder) {
       showToast('Please select Article and Customer Order', 'error');
@@ -1289,31 +1360,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
     setIsSavingEdit(true);
     try {
-      let targetOrderId = editForm.orderId;
-      let targetOrderNo = editForm.orderNo;
-      let targetCustomerName = editForm.customerName;
-
-      // Handle "+ Add New Customer Order"
-      if (editShowNewOrderInput && editNewCustomerInput.trim()) {
-        const newOrder = await createCustomerOrder({
-          customerName: editNewCustomerInput.trim(),
-          orderDate: editForm.date,
-          deliveryDate: editForm.date,
-          items: [{
-            title: finalArticle,
-            gloveType: finalArticle,
-            customSizes: [{ size: finalSize, quantity: pairs }],
-            totalPairs: pairs,
-            sizes: { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 }
-          }],
-          notes: `Created from Edited Cutting Entry`
-        });
-        if (newOrder) {
-          targetOrderId = newOrder.id;
-          targetOrderNo = newOrder.orderNo;
-          targetCustomerName = newOrder.customerName;
-        }
-      }
+      const selectedOrder = editForm.orderId ? orders.find(o => o.id === editForm.orderId) : undefined;
+      const targetOrderId = selectedOrder?.id || editForm.orderId || '';
+      const targetOrderNo = selectedOrder?.orderNo || (targetOrderId ? (editForm.orderNo || '') : '');
+      const targetCustomerName = selectedOrder?.customerName || (targetOrderId ? (editForm.customerName || '') : 'Direct Stock (No Order)');
 
       // Handle "+ Add New Article" to master catalog
       if (editShowNewArticleInput && editNewArticleInput.trim()) {
@@ -1327,19 +1377,24 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         }
       }
 
-      const oldCustomer = editingEntry.customerName || 'Stock';
-      const oldOrder = editingEntry.orderNo || 'No Order';
-      const oldArticle = editingEntry.articleTitle || editingEntry.article || '-';
-      const newCustomer = targetCustomerName || 'Stock';
-      const newOrder = targetOrderNo || 'No Order';
+      const originalCutterId = (editingEntry.cutterId || activeCutterId || '').trim();
+      const cutterChanged = Boolean(editForm.cutterId && originalCutterId && editForm.cutterId !== originalCutterId);
+      const finalCutterId = (cutterChanged ? editForm.cutterId : (originalCutterId || editForm.cutterId || '')).trim();
+      const finalCutterName = cutterChanged
+        ? (cutters.find(c => c.id === editForm.cutterId)?.name || editingEntry.cutterName)
+        : (editingEntry.cutterName || cutters.find(c => c.id === finalCutterId)?.name || '');
 
-      const isMoved = oldCustomer !== newCustomer || oldOrder !== newOrder || oldArticle !== finalArticle || (editingEntry.cutterId && editForm.cutterId && editingEntry.cutterId !== editForm.cutterId);
-
+      const wasOrphan =
+        (!editingEntry.orderId && !editingEntry.orderNo) ||
+        Boolean(editingEntry.isDirectStock) ||
+        (editingEntry.customerName || '').trim().toLowerCase().includes('no order');
       const updates: Partial<CuttingEntry> = {
         date: editForm.date,
         customerName: targetCustomerName,
+        customerOrder: targetOrderNo ? `${targetCustomerName} - ${targetOrderNo}` : targetCustomerName,
         orderId: targetOrderId,
         orderNo: targetOrderNo,
+        isDirectStock: targetOrderId ? false : true,
         article: finalArticle,
         articleTitle: finalArticle,
         size: finalSize,
@@ -1349,8 +1404,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         pairs,
         rate,
         billNo: editForm.billNo.trim(),
-        cutterId: editForm.cutterId || editingEntry.cutterId,
-        cutterName: cutters.find(c => c.id === editForm.cutterId)?.name || editingEntry.cutterName
+        cutterId: finalCutterId,
+        cutterName: finalCutterName
       };
 
       if (editingEntry.type === 'RETURN') {
@@ -1360,16 +1415,15 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           pairs: Number(updates.pairs) || Number(editingEntry.pairs),
           rate: Number(updates.rate) || Number(editingEntry.rate)
         });
+        showToast('Cutting Entry Updated Successfully.');
       } else {
         await updateCuttingEntry(editingEntry.id, updates);
+        if (wasOrphan && targetOrderNo) {
+          showToast(`Entry Linked to ${targetOrderNo} Successfully`);
+        }
       }
 
       setEditingEntry(null);
-      if (isMoved) {
-        showToast(`Entry moved from ${oldCustomer} / ${oldOrder} / ${oldArticle} to ${newCustomer} / ${newOrder} / ${finalArticle}`);
-      } else {
-        showToast('Cutting Entry Updated Successfully.');
-      }
     } catch (err) {
       console.error('Error updating cutting entry:', err);
       showToast('The cutting entry could not be updated. Please try again.', 'error');
@@ -1378,24 +1432,47 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     }
   };
 
-  const handleDeleteEntry = async () => {
+  const handleLinkOrphanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkingOrphanEntry) return;
+    if (!linkTargetOrderId) {
+      showToast('Please select a Customer Order to link.', 'error');
+      return;
+    }
+    const targetOrder = orders.find(o => o.id === linkTargetOrderId);
+    if (!targetOrder) {
+      showToast('Selected order not found.', 'error');
+      return;
+    }
+    setIsLinkingOrphan(true);
+    try {
+      await updateCuttingEntry(linkingOrphanEntry.id, {
+        orderId: targetOrder.id,
+        orderNo: targetOrder.orderNo,
+        customerName: targetOrder.customerName,
+        customerOrder: `${targetOrder.customerName} - ${targetOrder.orderNo}`,
+        cutterId: linkingOrphanEntry.cutterId || activeCutterId || '',
+        cutterName: linkingOrphanEntry.cutterName || activeCutter?.name || '',
+        isDirectStock: false
+      });
+      showToast(`Entry Linked to ${targetOrder.orderNo} Successfully`);
+      setLinkingOrphanEntry(null);
+      setLinkTargetOrderId('');
+    } catch (err) {
+      console.error('Error linking orphan entry to order:', err);
+      showToast(err instanceof Error ? err.message : 'Could not link entry to order.', 'error');
+    } finally {
+      setIsLinkingOrphan(false);
+    }
+  };
+
+  const handleDeleteEntry = async (reason?: string) => {
     if (!deletingEntry) return;
     const deletedPairs = Math.abs(Number(deletingEntry.pairs ?? (deletingEntry as any).totalQty ?? 0));
-    setIsDeletingEntry(true);
-    setDeleteModalError(null);
-    try {
-      if (deletingEntry.type === 'RETURN') await deleteCuttingReturn(deletingEntry.id);
-      else await deleteCuttingEntry(deletingEntry.id);
-      setDeletingEntry(null);
-      setDeleteModalError(null);
-      showToast(`Entry Deleted - ${deletedPairs.toLocaleString()} Pairs Removed From Ledger + Order + Stock`, 'success');
-    } catch (err) {
-      console.error('Error deleting cutting entry:', err);
-      setDeleteModalError('Delete failed, please try again');
-      showToast('Delete failed, please try again', 'error');
-    } finally {
-      setIsDeletingEntry(false);
-    }
+    if (deletingEntry.type === 'RETURN') await deleteCuttingReturn(deletingEntry.id, { reason });
+    else await deleteCuttingEntry(deletingEntry.id, { reason });
+    setDeletingEntry(null);
+    showToast(`Entry Deleted & Moved to Recycle Bin - ${deletedPairs.toLocaleString()} Pairs Removed`, 'success');
   };
 
   const openReturnModal = (entry: CuttingEntry) => {
@@ -1938,19 +2015,23 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     }
   };
 
-  const handleDeletePayment = async (paymentId: string) => {
+  const handleDeletePayment = async (payment: NasimLedgerPayment, reason?: string) => {
     if (!db) {
       showToast('Firestore is not available. The payment was not deleted.', 'error');
       return;
     }
-    try {
-      await deleteDoc(doc(db, 'nasim_ledger_payments', paymentId));
-      setLedgerPayments(previous => previous.filter(payment => payment.id !== paymentId));
-      showToast('Payment deleted. Balance recalculated.');
-    } catch (error) {
-      console.error('Unable to delete Nasim ledger payment:', error);
-      showToast(error instanceof Error ? error.message : 'The payment could not be deleted.', 'error');
-    }
+    await archiveToRecycleBin({
+      whatWasDeleted: `Cutter Payment: Rs. ${payment.amount.toLocaleString()} (${payment.cutterName || 'Cutter'} · ${formatDate(payment.date)})`,
+      module: 'Cutting Management',
+      itemType: 'nasim_payment',
+      deletedBy: 'Admin',
+      reason,
+      originalData: payment
+    });
+    await deleteDoc(doc(db, 'nasim_ledger_payments', payment.id));
+    setLedgerPayments(previous => previous.filter(p => p.id !== payment.id));
+    setPaymentToDelete(null);
+    showToast('Payment moved to Recycle Bin. Balance recalculated.');
   };
 
   const handleOpenEditPayment = (p: NasimLedgerPayment) => {
@@ -2049,20 +2130,29 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setIsAddCutterOpen(true);
   };
 
-  const handleDeleteCutter = async () => {
+  const handleProceedCutterDelete = () => {
     if (!cutterDeleteTarget) return;
-    setIsSavingCutter(true);
-    try {
-      await deleteCutter(cutterDeleteTarget.id, deleteKhataData);
-      if (activeCutterId === cutterDeleteTarget.id) setActiveCutterId(null);
-      setCutterDeleteTarget(null);
-      setDeleteKhataData(false);
-    } catch (error) {
-      console.error('Error deleting cutter:', error);
-      showToast('The ledger could not be deleted.', 'error');
-    } finally {
-      setIsSavingCutter(false);
+    if (
+      !cutterDeleteOptions.deleteCutterFromRoster &&
+      !cutterDeleteOptions.deleteOrderCutting &&
+      !cutterDeleteOptions.deleteStockDetail
+    ) {
+      setCutterDeleteValidationError('Pehle kam az kam 1 Box pe Tick karein');
+      return;
     }
+    setCutterDeleteValidationError('');
+    setIsCutterDeleteKeyModalOpen(true);
+  };
+
+  const handleConfirmCutterDeleteWithKey = async (reason?: string) => {
+    if (!cutterDeleteTarget) return;
+    await deleteCutterWithOptions(cutterDeleteTarget.id, cutterDeleteOptions, reason);
+    if (cutterDeleteOptions.deleteCutterFromRoster && activeCutterId === cutterDeleteTarget.id) {
+      setActiveCutterId(null);
+    }
+    setIsCutterDeleteKeyModalOpen(false);
+    setCutterDeleteTarget(null);
+    setCutterDeleteValidationError('');
   };
 
   const handleCutterStatusChange = async () => {
@@ -2358,7 +2448,20 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                       <button type="button" onClick={() => openCutterEdit(cutter)} className="rounded p-2 text-slate-500 hover:text-blue-600" title="Edit cutter">
                         <Pencil className="h-4 w-4" />
                       </button>
-                      <button type="button" onClick={() => setCutterDeleteTarget(cutter)} className="rounded p-2 text-slate-500 hover:text-rose-600" title="Delete cutter">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCutterDeleteOptions({
+                            deleteCutterFromRoster: true,
+                            deleteOrderCutting: false,
+                            deleteStockDetail: false
+                          });
+                          setCutterDeleteValidationError('');
+                          setCutterDeleteTarget(cutter);
+                        }}
+                        className="rounded p-2 text-slate-500 hover:text-rose-600 cursor-pointer"
+                        title="Delete cutter"
+                      >
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
@@ -2650,6 +2753,16 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                         const entry = row.rawEntry;
                         const isReturn = entry.type === 'RETURN';
                         const isExtraCutting = !isReturn && entry.type === 'RECEIVE' && Boolean(entry.isExtraCutting);
+                        const custLow = (entry.customerName || '').trim().toLowerCase();
+                        const isOrphanEntry =
+                          !isReturn &&
+                          (
+                            (!entry.orderId && !entry.orderNo) ||
+                            Boolean(entry.isDirectStock) ||
+                            custLow.includes('no order') ||
+                            custLow.includes('direct to stock') ||
+                            custLow === 'direct cutting'
+                          );
 
                         return (
                           <tr
@@ -2657,32 +2770,37 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                             className={
                               isReturn
                                 ? 'bg-[#ffe6e6] font-bold text-[#cc0000]'
-                                : isExtraCutting
-                                  ? 'bg-rose-50/90 hover:bg-rose-100/80 text-rose-900 font-semibold transition'
-                                  : 'hover:bg-slate-50/70 transition'
+                                : isOrphanEntry
+                                  ? 'bg-rose-50/95 border-l-4 border-l-rose-500 text-rose-950 hover:bg-rose-100/80 transition'
+                                  : isExtraCutting
+                                    ? 'bg-rose-50/90 hover:bg-rose-100/80 text-rose-900 font-semibold transition'
+                                    : 'hover:bg-slate-50/70 transition'
                             }
                           >
                             <td
                               className={`py-3.5 px-3.5 font-mono sticky left-0 z-10 border-r border-slate-200 whitespace-nowrap ${
                                 isReturn
                                   ? 'bg-[#ffe6e6] text-[#cc0000]'
-                                  : isExtraCutting
+                                  : isOrphanEntry || isExtraCutting
                                     ? 'bg-rose-50 text-rose-900 font-bold'
                                     : 'bg-white'
                               }`}
                             >
                               {formatDate(entry.date)}
                             </td>
-                            <td className={`py-3.5 px-3 font-semibold ${isExtraCutting ? 'text-rose-900' : 'text-slate-700'}`}>
+                            <td className={`py-3.5 px-3 font-semibold ${isOrphanEntry || isExtraCutting ? 'text-rose-900' : 'text-slate-700'}`}>
                               {entry.customerName || 'Stock - No Order'}
                             </td>
                             <td className="py-3.5 px-3">
-                              {entry.orderNo ? (
+                              {entry.orderNo && !isOrphanEntry ? (
                                 <div className="flex flex-col items-start gap-1">
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const target = orders.find(o => o.orderNo === entry.orderNo || o.id === entry.orderId);
+                                      const entryCustNorm = (entry.customerName || '').trim().toLowerCase();
+                                      const target =
+                                        (entry.orderId ? orders.find(o => o.id === entry.orderId) : undefined) ||
+                                        orders.find(o => o.orderNo === entry.orderNo && (!entryCustNorm || o.customerName.trim().toLowerCase() === entryCustNorm));
                                       if (target) {
                                         setSelectedCompanyName(target.customerName);
                                         setSelectedOrderId(target.id);
@@ -2710,7 +2828,21 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                   )}
                                 </div>
                               ) : (
-                                <span className="text-slate-400 font-mono text-[11px]">Stock - No Order</span>
+                                <div className="flex flex-col items-start gap-1">
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-700 font-bold text-[10px]">
+                                    No Order / Direct Stock
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLinkingOrphanEntry(entry);
+                                      setLinkTargetOrderId('');
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] shadow-2xs transition cursor-pointer"
+                                  >
+                                    <span>Link To Order</span>
+                                  </button>
+                                </div>
                               )}
                             </td>
                             <td className={`py-3.5 px-3 font-bold ${isExtraCutting ? 'text-rose-900' : 'text-slate-900'}`}>
@@ -2829,10 +2961,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setDeleteModalError(null);
-                                    setDeletingEntry(entry);
-                                  }}
+                                  onClick={() => setDeletingEntry(entry)}
                                   className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                                   title="Delete Cutting Entry"
                                 >
@@ -3444,8 +3573,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               {txModalType === 'GIVE' && (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center justify-between">
-                    <span>3. Customer Order</span>
-                    <span className="text-[10px] text-slate-400 font-normal">Optional / Direct Cutting</span>
+                    <span>3. Customer Order *</span>
+                    <span className="text-[10px] text-amber-700 font-bold">Required (or confirm Direct Stock)</span>
                   </label>
                   <select
                     value={formOrderId}
@@ -3457,7 +3586,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     }}
                     className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                   >
-                    <option value="">-- Direct Cutting / Not Linked to Specific PO --</option>
+                    <option value="">-- Direct to Stock (Requires Confirmation) --</option>
                     {filteredOrdersForArticle.map(ord => (
                       <option key={ord.id} value={ord.id}>
                         {ord.customerName} - {formatDate(ord.orderDate)} - {ord.orderNo}
@@ -4510,89 +4639,47 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 </label>
               </div>
 
-              {/* Customer Order: Searchable Dropdown */}
+              {/* Customer Order: Real Customer Orders Only */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Customer Order (PO) *
-                  </label>
-                  {!editShowNewOrderInput && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditShowNewOrderInput(true);
-                        setEditForm(prev => ({ ...prev, orderId: '', orderNo: '', customerName: '' }));
-                      }}
-                      className="text-[11px] font-bold text-blue-600 hover:text-blue-800 cursor-pointer"
-                    >
-                      + Add New Customer Order
-                    </button>
+                <label className="block text-xs font-bold text-slate-700 flex items-center justify-between">
+                  <span>Customer Order (PO) *</span>
+                  {!editForm.orderId && (
+                    <span className="text-[10px] font-black text-rose-600 uppercase">
+                      Unlinked Entry — Select Order To Link
+                    </span>
                   )}
-                </div>
-
-                {editShowNewOrderInput ? (
-                  <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/60 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-bold text-blue-900">
-                      <span>Create New Customer Order</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditShowNewOrderInput(false);
-                          setEditNewCustomerInput('');
-                        }}
-                        className="text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      placeholder="e.g. traders, best way, Shoaib Enterprises"
-                      value={editNewCustomerInput}
-                      onChange={e => setEditNewCustomerInput(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white text-slate-900"
-                      autoFocus
-                    />
-                    <p className="text-[10px] text-slate-500">
-                      Saving will automatically create a new customer card and order reference for this cutting entry.
-                    </p>
-                  </div>
-                ) : (
-                  <div>
-                    <select
-                      value={editForm.orderId ? editForm.orderId : (editForm.customerName === 'Stock' || !editForm.orderId ? '__stock_only__' : '')}
-                      onChange={e => {
-                        const val = e.target.value;
-                        if (val === '__new_order__') {
-                          setEditShowNewOrderInput(true);
-                          setEditForm(prev => ({ ...prev, orderId: '', orderNo: '', customerName: '' }));
-                        } else if (val === '__stock_only__') {
-                          setEditForm(prev => ({ ...prev, orderId: '', orderNo: '', customerName: 'Stock - No Order' }));
-                        } else {
-                          const ord = orders.find(o => o.id === val);
-                          if (ord) {
-                            setEditForm(prev => ({
-                              ...prev,
-                              orderId: ord.id,
-                              orderNo: ord.orderNo,
-                              customerName: ord.customerName
-                            }));
-                          }
-                        }
-                      }}
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                    >
-                      <option value="">-- Select Customer Order --</option>
-                      <option value="__stock_only__">Stock Management - Direct to Stock (No Order)</option>
-                      {orders.map(o => (
-                        <option key={o.id} value={o.id}>
-                          {o.customerName} - {formatDate(o.orderDate)} - {o.orderNo}
-                        </option>
-                      ))}
-                      <option value="__new_order__">+ Add New Customer Order...</option>
-                    </select>
-                  </div>
-                )}
+                </label>
+                <select
+                  value={editForm.orderId}
+                  onChange={e => {
+                    const ord = orders.find(o => o.id === e.target.value);
+                    if (ord) {
+                      setEditForm(prev => ({
+                        ...prev,
+                        orderId: ord.id,
+                        orderNo: ord.orderNo,
+                        customerName: ord.customerName
+                      }));
+                    } else {
+                      setEditForm(prev => ({
+                        ...prev,
+                        orderId: '',
+                        orderNo: '',
+                        customerName: 'Direct Stock (No Order)'
+                      }));
+                    }
+                  }}
+                  className={`w-full rounded-xl border px-3 py-2 text-sm font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 ${
+                    !editForm.orderId ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                  }`}
+                >
+                  <option value="">-- Direct Stock (No Order) --</option>
+                  {orders.map(o => (
+                    <option key={o.id} value={o.id}>
+                      {o.customerName} - {o.orderNo} - {formatDate(o.orderDate)}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* Article & Size: Searchable Dropdown */}
@@ -4655,6 +4742,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                       className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                     >
                       <option value="">-- Select Article --</option>
+                      {editForm.article && !allArticleOptions.some(opt => opt.articleName === editForm.article) && (
+                        <option value={editForm.article}>{editForm.article}</option>
+                      )}
                       {allArticleOptions.map(opt => (
                         <option key={opt.id} value={opt.articleName}>
                           {opt.articleName} {opt.articleCode ? `(${opt.articleCode})` : ''}
@@ -4781,175 +4871,37 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         </div>
       )}
 
-      {deletingEntry && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isDeletingEntry) {
-              setDeletingEntry(null);
-              setDeleteModalError(null);
-            }
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-lg font-bold text-slate-900">Delete Cutting Entry?</h3>
-              <button
-                type="button"
-                disabled={isDeletingEntry}
-                onClick={() => {
-                  setDeletingEntry(null);
-                  setDeleteModalError(null);
-                }}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 disabled:opacity-40 transition cursor-pointer"
-                aria-label="Close / Back"
-                title="Close / Back (Esc)"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <p className="mt-3 text-sm font-semibold text-slate-800">
-              Are you sure you want to delete this entry? This action cannot be undone.
-            </p>
-            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 space-y-1">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Date:</span>
-                <span className="font-mono font-semibold text-slate-800">{formatConfirmationDate(deletingEntry.date)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Article / Size:</span>
-                <span className="font-semibold text-slate-800">{deletingEntry.articleTitle || deletingEntry.article || '-'} ({deletingEntry.sizeName || deletingEntry.size || 'Standard'})</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Pairs / Total:</span>
-                <span className="font-mono font-bold text-rose-600">{Math.abs(Number(deletingEntry.pairs || 0)).toLocaleString()} Pairs (Rs.{(Math.abs(Number(deletingEntry.pairs || 0)) * Number(deletingEntry.rate || 0)).toLocaleString()})</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Customer / Order:</span>
-                <span className="font-semibold text-slate-800">{deletingEntry.customerName || 'Stock - No Order'}{deletingEntry.orderNo ? ` (${deletingEntry.orderNo})` : ''}</span>
-              </div>
-            </div>
-            {deleteModalError && (
-              <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-                {deleteModalError}
-              </div>
-            )}
-            <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setDeletingEntry(null);
-                  setDeleteModalError(null);
-                }}
-                disabled={isDeletingEntry}
-                className="rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 disabled:opacity-50 transition cursor-pointer flex items-center gap-1.5"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Cancel</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteEntry}
-                disabled={isDeletingEntry}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60 transition cursor-pointer"
-              >
-                {isDeletingEntry && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{isDeletingEntry ? 'Deleting...' : 'Delete Permanently'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingEntry)}
+        title="Delete Cutting Entry?"
+        itemLabel={
+          deletingEntry
+            ? `${deletingEntry.articleTitle || deletingEntry.article || 'Article'} (${deletingEntry.sizeName || deletingEntry.size || 'Standard'}) · ${Math.abs(Number(deletingEntry.pairs || 0)).toLocaleString()} Pairs`
+            : undefined
+        }
+        description={
+          deletingEntry
+            ? `Customer / Order: ${deletingEntry.customerName || 'Direct Stock'}${deletingEntry.orderNo ? ` (${deletingEntry.orderNo})` : ''} · Date: ${formatConfirmationDate(deletingEntry.date)}. Moves to Recycle Bin and adjusts Ledger, Order & Stock.`
+            : undefined
+        }
+        confirmButtonLabel="Delete Entry"
+        onClose={() => setDeletingEntry(null)}
+        onConfirm={handleDeleteEntry}
+      />
 
-      {paymentToDelete && (
-        <div
-          className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isDeletingPayment) setPaymentToDelete(null);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5 text-rose-600">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-100">
-                  <Trash2 className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-black text-slate-900">
-                    Delete Payment Entry?
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    {paymentToDelete.type === 'cash_out' ? 'Cash Out (Payment)' : 'Cash In'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPaymentToDelete(null)}
-                disabled={isDeletingPayment}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
-                title="Close (Esc)"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="mt-4 space-y-2 text-xs text-slate-600">
-              <p>
-                Are you sure you want to delete this payment of{' '}
-                <span className="font-bold text-slate-900 font-mono">Rs. {paymentToDelete.amount.toLocaleString()}</span> dated{' '}
-                <span className="font-bold text-slate-900 font-mono">{formatDate(paymentToDelete.date)}</span>?
-              </p>
-              {paymentToDelete.billNo && (
-                <p className="text-slate-500">
-                  Bill No: <span className="font-mono font-semibold text-slate-700">{paymentToDelete.billNo}</span>
-                </p>
-              )}
-              <p className="text-amber-800 bg-amber-50 rounded-lg p-2.5 border border-amber-200 text-[11px]">
-                The running ledger balance will automatically recalculate.
-              </p>
-            </div>
-            <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setPaymentToDelete(null)}
-                disabled={isDeletingPayment}
-                className="rounded-xl px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 transition cursor-pointer flex items-center gap-1.5"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Cancel / Back</span>
-              </button>
-              <button
-                type="button"
-                disabled={isDeletingPayment}
-                onClick={async () => {
-                  if (!db || !paymentToDelete) return;
-                  setIsDeletingPayment(true);
-                  try {
-                    await deleteDoc(doc(db, 'nasim_ledger_payments', paymentToDelete.id));
-                    setLedgerPayments(prev => prev.filter(p => p.id !== paymentToDelete.id));
-                    showToast('Payment deleted successfully.');
-                    setPaymentToDelete(null);
-                  } catch (err) {
-                    console.error('Error deleting payment:', err);
-                    showToast('Could not delete payment. Please try again.', 'error');
-                  } finally {
-                    setIsDeletingPayment(false);
-                  }
-                }}
-                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60 transition cursor-pointer"
-              >
-                {isDeletingPayment ? 'Deleting...' : 'Delete Payment'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(paymentToDelete)}
+        title="Delete Payment Entry?"
+        itemLabel={
+          paymentToDelete
+            ? `${paymentToDelete.type === 'cash_out' ? 'Cash Out' : 'Cash In'} · Rs. ${paymentToDelete.amount.toLocaleString()} (${formatDate(paymentToDelete.date)})`
+            : undefined
+        }
+        description="Payment will be archived in Recycle Bin and ledger balance will recalculate automatically."
+        confirmButtonLabel="Delete Payment"
+        onClose={() => setPaymentToDelete(null)}
+        onConfirm={reason => (paymentToDelete ? handleDeletePayment(paymentToDelete, reason) : undefined)}
+      />
 
       {editingPayment && (
         <div
@@ -5079,11 +5031,16 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           }}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-lg rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <h3 className="text-lg font-bold text-slate-900">Delete Cutter?</h3>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">Delete Cutter Options</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Select what should be removed for <strong className="text-slate-900">{cutterDeleteTarget.name}</strong> ({getCutterLedgerName(cutterDeleteTarget)})
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setCutterDeleteTarget(null)}
@@ -5094,24 +5051,70 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <p className="mt-3 text-sm text-slate-600">
-              Delete the ledger for {getCutterLedgerName(cutterDeleteTarget)}?
-            </p>
-            <div className="mt-4 space-y-2 rounded-xl bg-slate-50 p-3 text-sm">
-              <label className="flex items-center gap-2">
-                <input type="radio" checked={!deleteKhataData} onChange={() => setDeleteKhataData(false)} />
-                Delete the cutter only and retain ledger entries
-              </label>
-              <label className="flex items-center gap-2 text-rose-700">
-                <input type="radio" checked={deleteKhataData} onChange={() => setDeleteKhataData(true)} />
-                Also delete this cutter's cutting entries and transaction records
-              </label>
+
+            <div className="mt-4 space-y-2.5">
+              {[
+                {
+                  key: 'deleteCutterFromRoster' as const,
+                  title: 'Delete Cutter from Roster',
+                  subtitle: 'Removes this cutter from Cutting Management roster list (remaining records show cutter name in orange).'
+                },
+                {
+                  key: 'deleteOrderCutting' as const,
+                  title: "Delete Cutter's Cutting from Orders",
+                  subtitle: 'Removes this cutter’s cutting entries from Customer Orders; linked Stock IN stays as Company Stock if Stock box is unticked.'
+                },
+                {
+                  key: 'deleteStockDetail' as const,
+                  title: "Delete Cutter's Cutting Detail from Stock",
+                  subtitle: 'Removes Stock IN entries & stock balance added by this cutter.'
+                }
+              ].map(opt => {
+                const checked = cutterDeleteOptions[opt.key];
+                return (
+                  <label
+                    key={opt.key}
+                    className={`flex items-start gap-3 rounded-xl border-2 p-3.5 cursor-pointer transition ${
+                      checked
+                        ? 'border-blue-600 bg-blue-50/80 shadow-xs'
+                        : 'border-slate-200 bg-slate-50/60 hover:border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={e => {
+                        setCutterDeleteOptions(prev => ({ ...prev, [opt.key]: e.target.checked }));
+                        if (cutterDeleteValidationError) setCutterDeleteValidationError('');
+                      }}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className={`text-sm font-black ${checked ? 'text-blue-900' : 'text-slate-800'}`}>
+                        {opt.title}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                        {opt.subtitle}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
             </div>
-            <p className="mt-3 text-xs text-rose-600">Deleted data cannot be recovered.</p>
+
+            {cutterDeleteValidationError && (
+              <div className="mt-3 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-black text-rose-700">
+                {cutterDeleteValidationError}
+              </div>
+            )}
+
+            <p className="mt-3 text-[11px] font-medium text-slate-500">
+              All deleted items are archived safely in Recycle Bin and require Private Key confirmation.
+            </p>
+
             <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
               <button
                 type="button"
-                disabled={isSavingCutter}
                 onClick={() => setCutterDeleteTarget(null)}
                 className="rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 transition cursor-pointer flex items-center gap-1.5"
               >
@@ -5120,16 +5123,37 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </button>
               <button
                 type="button"
-                disabled={isSavingCutter}
-                onClick={handleDeleteCutter}
-                className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60 transition cursor-pointer"
+                onClick={handleProceedCutterDelete}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-5 py-2 text-sm font-bold text-white shadow-md shadow-rose-600/20 transition cursor-pointer"
               >
-                {isSavingCutter ? 'Deleting...' : 'Delete Cutter'}
+                Continue to Delete
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(cutterDeleteTarget && isCutterDeleteKeyModalOpen)}
+        title="Confirm Cutter Delete with Private Key"
+        itemLabel={
+          cutterDeleteTarget
+            ? `${cutterDeleteTarget.name} (${
+                [
+                  cutterDeleteOptions.deleteCutterFromRoster ? 'Roster' : '',
+                  cutterDeleteOptions.deleteOrderCutting ? 'Order Cutting' : '',
+                  cutterDeleteOptions.deleteStockDetail ? 'Stock Detail' : ''
+                ]
+                  .filter(Boolean)
+                  .join(' + ')
+              })`
+            : undefined
+        }
+        description="Selected records will be removed and a reversible backup snapshot will be saved in Recycle Bin."
+        confirmButtonLabel="Delete Selected"
+        onClose={() => setIsCutterDeleteKeyModalOpen(false)}
+        onConfirm={handleConfirmCutterDeleteWithKey}
+      />
 
       {cutterStatusTarget && (
         <div
@@ -5187,6 +5211,155 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 className={`rounded-xl px-4 py-2 text-sm font-bold text-white transition cursor-pointer ${cutterStatusTarget.isActive === false ? 'bg-emerald-600' : 'bg-rose-600'}`}
               >
                 {cutterStatusTarget.isActive === false ? 'Activate Cutter' : 'Deactivate Cutter'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL: LINK ORPHAN ENTRY TO CUSTOMER ORDER
+          ========================================================================= */}
+      {linkingOrphanEntry && (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-xs overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isLinkingOrphan) setLinkingOrphanEntry(null);
+          }}
+        >
+          <form
+            onSubmit={handleLinkOrphanSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto space-y-4 animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-start justify-between border-b border-rose-100 pb-3">
+              <div>
+                <h3 className="text-base font-black text-rose-700 flex items-center gap-2">
+                  <AlertTriangle className="w-5 h-5" />
+                  <span>Link Entry To Customer Order</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Move this unlinked Stock entry to its proper Customer Order without duplicating stock.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLinkingOrphanEntry(null)}
+                disabled={isLinkingOrphan}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-600">Date:</span>
+                <span className="font-mono font-bold text-slate-900">{formatDate(linkingOrphanEntry.date)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Article / Size:</span>
+                <span className="font-bold text-slate-900">
+                  {linkingOrphanEntry.articleTitle || linkingOrphanEntry.article} · Size {linkingOrphanEntry.sizeName || linkingOrphanEntry.size || 'Standard'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Quantity:</span>
+                <span className="font-mono font-black text-rose-700">
+                  {Math.abs(Number(linkingOrphanEntry.pairs ?? linkingOrphanEntry.totalQty ?? 0)).toLocaleString()} Pairs
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Select Order *
+              </label>
+              <select
+                required
+                value={linkTargetOrderId}
+                onChange={e => setLinkTargetOrderId(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+              >
+                <option value="">-- Select Customer Order --</option>
+                {orders.map(o => (
+                  <option key={o.id} value={o.id}>
+                    {o.customerName} - {o.orderNo} ({formatDate(o.orderDate)})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setLinkingOrphanEntry(null)}
+                disabled={isLinkingOrphan}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isLinkingOrphan || !linkTargetOrderId}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+              >
+                {isLinkingOrphan && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isLinkingOrphan ? 'Linking...' : 'Save & Link to Order'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL: CONFIRM DIRECT STOCK ENTRY (PREVENT FUTURE ORPHANS)
+          ========================================================================= */}
+      {directStockConfirmPending && (
+        <div
+          className="fixed inset-0 z-[96] flex items-center justify-center p-3 sm:p-4 bg-slate-900/70 backdrop-blur-xs overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSubmittingTx) setDirectStockConfirmPending(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-100 text-amber-700 shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">Confirm Direct Stock Entry?</h3>
+                <p className="text-sm font-bold text-amber-800 mt-1">
+                  Ye Stock me jayega, kisi Order me nahi - Confirm?
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  This entry has no Customer Order selected. It will be marked as Direct Stock and will NOT count toward any Customer Order.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDirectStockConfirmPending(false)}
+                disabled={isSubmittingTx}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+              >
+                Cancel & Select Order
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingTx}
+                onClick={() => {
+                  setDirectStockConfirmPending(false);
+                  void executeSaveTransaction({ bypassDirectStockConfirm: true });
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm cursor-pointer flex items-center gap-1.5"
+              >
+                {isSubmittingTx && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Confirm Direct Stock</span>
               </button>
             </div>
           </div>

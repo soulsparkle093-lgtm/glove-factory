@@ -15,7 +15,8 @@ import {
   X,
   ShieldCheck,
   PackageCheck,
-  Shirt
+  Shirt,
+  Trash2
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
@@ -34,12 +35,13 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     orders,
     cuttings,
     products,
+    recycleBin,
     settings
   } = useFactory();
 
-  const activeOrdersCount = orders.filter(o => o.status !== 'Completed').length;
-  const pendingCuttingsCount = cuttings.filter(c => c.status === 'Given').length;
-  const lowStockCount = products.filter(p => p.currentStock <= p.lowStockLimit).length;
+  const activeOrdersCount = (orders || []).filter(o => o.status !== 'Completed').length;
+  const pendingCuttingsCount = (cuttings || []).filter(c => c.status === 'Given').length;
+  const lowStockCount = (products || []).filter(p => p.currentStock <= p.lowStockLimit).length;
 
   const navItems: {
     id: FactoryModule;
@@ -62,6 +64,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     { id: 'expense', labelEn: 'Factory Expenses', description: 'Daily Factory Overheads', icon: TrendingDown },
     { id: 'cashbook', labelEn: 'Cashbook Register', description: 'Cash In / Cash Out', icon: Wallet },
     { id: 'reports', labelEn: 'Reports & Analytics', description: 'P&L, Costs & Stock Valuation', icon: BarChart3 },
+    { id: 'recycle_bin', labelEn: 'Recycle Bin', description: 'Restore Deleted Items', icon: Trash2, badge: (recycleBin || []).length > 0 ? (recycleBin || []).length : undefined, badgeColor: 'bg-rose-600' },
     { id: 'settings', labelEn: 'System Settings', description: 'Company Profile & Preferences', icon: Settings }
   ];
 

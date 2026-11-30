@@ -36,7 +36,15 @@ import {
   StockOutHistoryItem,
   DistinctArticleStock,
   CompanyOrderStats,
-  OrderCompany
+  OrderCompany,
+  ExtraCuttingTransfer,
+  ExtraCuttingSale,
+  ExportBill,
+  ArticleSizeStockSummary,
+  SizeLedgerEntry,
+  CutterDeleteOptions,
+  RecycleBinItemType,
+  RecycleBinItem
 } from '../types/factory';
 import { 
   defaultFactorySettings, 
@@ -62,7 +70,8 @@ import {
   serverTimestamp,
   runTransaction,
   increment,
-  arrayUnion
+  arrayUnion,
+  deleteField
 } from '../firebase';
 
 const LEGACY_STORAGE_KEYS = [
@@ -92,9 +101,70 @@ const LEGACY_STORAGE_KEYS = [
   'gferp_deleted_cutting_ids_v1',
   'gferp_stock_out_v1',
   'gferp_deleted_delivery_ids_v1',
-  'gferp_deleted_order_ids_v1',
-  'gferp_deleted_products_v1'
+  'gferp_deleted_order_ids_v1'
 ];
+
+const DELETED_PRODUCTS_STORAGE_KEY = 'gferp_deleted_products_v1';
+const RECYCLE_BIN_STORAGE_KEY = 'gferp_recycle_bin_v1';
+const DEMO_SEEDED_STORAGE_KEY = 'demoSeeded';
+
+const readRecycleBinFromStorage = (): RecycleBinItem[] => {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(RECYCLE_BIN_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeRecycleBinToStorage = (list: RecycleBinItem[]) => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(RECYCLE_BIN_STORAGE_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+const toDeletedProductDocId = (norm: string): string => {
+  const cleaned = norm.trim().toLowerCase();
+  if (!cleaned) return '';
+  return encodeURIComponent(cleaned).replace(/\./g, '%2E');
+};
+
+const readDeletedProductsFromStorage = (): DeletedProductItem[] => {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(DELETED_PRODUCTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x: any) => x && typeof x.name === 'string' && x.name.trim().length > 0)
+      .map((x: any) => ({
+        id: String(x.id || toDeletedProductDocId(x.name)),
+        name: String(x.name).trim().toLowerCase(),
+        displayName: String(x.displayName || x.name),
+        deletedAt: String(x.deletedAt || new Date().toISOString())
+      }));
+  } catch {
+    return [];
+  }
+};
+
+const writeDeletedProductsToStorage = (list: DeletedProductItem[]) => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DELETED_PRODUCTS_STORAGE_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+};
 
 // Recursively remove `undefined` values from plain objects/arrays before writing to Firestore,
 // while leaving Firestore FieldValue sentinels (increment, arrayUnion, serverTimestamp) untouched.
@@ -195,17 +265,27 @@ interface FactoryContextType {
   attendance: StaffAttendance[];
   settings: FactorySettings;
   deletedProductsList: DeletedProductItem[];
+  extraCuttingTransfers: ExtraCuttingTransfer[];
+  extraCuttingSales: ExtraCuttingSale[];
+  recycleBin: RecycleBinItem[];
+  exportBills: ExportBill[];
 
   // Notification Toast
   toasts: ToastMessage[];
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
   removeToast: (id: string) => void;
 
+  // Recycle Bin
+  archiveToRecycleBin: (item: Omit<RecycleBinItem, 'id' | 'deletedAt'>) => Promise<RecycleBinItem>;
+  restoreFromRecycleBin: (id: string) => Promise<void>;
+  deleteForeverFromRecycleBin: (id: string) => Promise<void>;
+
   // Cutting Module & Dual-Entry Batched Operations
   addCutter: (data: { name: string; khataName?: string; phone?: string; perPairRate?: number; cutterType: CutterCategory }) => Promise<Cutter>;
   updateCutter: (id: string, updates: Pick<Cutter, 'name' | 'khataName' | 'phone' | 'perPairRate'>) => Promise<void>;
   setCutterActive: (id: string, isActive: boolean) => Promise<void>;
-  deleteCutter: (id: string, deleteLedgerData?: boolean) => Promise<void>;
+  deleteCutter: (id: string, deleteLedgerData?: boolean, reason?: string) => Promise<void>;
+  deleteCutterWithOptions: (id: string, options: CutterDeleteOptions, reason?: string) => Promise<void>;
   saveCuttingTransaction: (data: {
     cutterId: string;
     cutterName: string;
@@ -232,13 +312,14 @@ interface FactoryContextType {
     addToStock?: boolean;
     isExtraCutting?: boolean;
     extraCuttingQty?: number;
+    isDirectStock?: boolean;
     notes?: string;
   }) => Promise<CuttingTransaction>;
-  deleteCuttingTransaction: (id: string) => Promise<void>;
+  deleteCuttingTransaction: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   updateCuttingEntry: (id: string, updates: Partial<CuttingEntry>) => Promise<void>;
-  deleteCuttingEntry: (id: string) => Promise<void>;
+  deleteCuttingEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   updateCuttingReturn: (id: string, updates: Pick<CuttingEntry, 'date' | 'remarks' | 'pairs' | 'rate'>) => Promise<void>;
-  deleteCuttingReturn: (id: string) => Promise<void>;
+  deleteCuttingReturn: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   clearCuttingData: () => Promise<void>;
   returnCutting: (data: {
     originalEntryId: string;
@@ -266,6 +347,7 @@ interface FactoryContextType {
     size?: string;
     billNo?: string;
     gatePassNo?: string;
+    deliveryGroupId?: string;
     rate?: number;
     amount?: number;
     vehicleNo?: string;
@@ -273,30 +355,61 @@ interface FactoryContextType {
     biltyNo?: string;
     status?: 'Delivered' | 'Partial Delivered' | 'Pending';
     notes?: string;
+    isExtraDeliveryConfirmed?: boolean;
+    extraDeliveredQty?: number;
   }) => Promise<void>;
+  deliverBulkFromStock: (data: {
+    orderId: string;
+    customerName: string;
+    date: string;
+    gatePassNo: string;
+    billNo?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    biltyNo?: string;
+    isExtraDeliveryConfirmed?: boolean;
+    totalExtraDeliveredQty?: number;
+    items: Array<{
+      article: string;
+      size: string;
+      quantity: number;
+      extraDeliveredQty?: number;
+    }>;
+  }) => Promise<{ gatePassNo: string; totalPairs: number; deliveryGroupId: string }>;
+  deleteBulkDeliveryPass: (deliveryIds: string[], orderId?: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   deleteFactoryStock: (id: string) => Promise<void>;
   updateStockDelivery: (id: string, updates: Partial<DeliveryHistoryEntry>) => Promise<void>;
-  deleteStockDelivery: (id: string, fallbackMeta?: { article?: string; quantity?: number; orderId?: string }) => Promise<void>;
-  clearAllStockOutData: () => Promise<void>;
-  deleteStockInEntry: (id: string) => Promise<void>;
+  deleteStockDelivery: (id: string, fallbackMeta?: { article?: string; quantity?: number; orderId?: string }, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
+  clearAllStockOutData: (opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
+  deleteStockInEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   updateArticleName: (oldName: string, newName: string) => Promise<void>;
-  deleteWholeArticle: (articleName: string) => Promise<void>;
+  deleteWholeArticle: (articleName: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   restoreArticle: (articleName: string) => Promise<void>;
+  resyncStockFromHistory: (articleNames?: string[], options?: { silent?: boolean }) => Promise<number>;
   getCuttingLedgerByCutter: (cutterId: string) => CuttingEntry[];
   getStockInHistory: (articleName: string) => StockInHistoryItem[];
   getStockOutHistory: (articleName: string) => StockOutHistoryItem[];
   getDistinctArticles: () => DistinctArticleStock[];
+  getArticleSizeBreakdown: (articleName: string) => ArticleSizeStockSummary[];
+  getSizeDetailHistory: (articleName: string, sizeName: string) => {
+    totalIn: number;
+    totalOut: number;
+    balance: number;
+    inEntries: SizeLedgerEntry[];
+    outEntries: SizeLedgerEntry[];
+  };
 
   // Customer Order Companies
   getCompanyStats: () => CompanyOrderStats[];
   updateCompanyAndSyncOrders: (oldName: string, updates: Partial<OrderCompany>) => Promise<void>;
   toggleCompanyComplete: (companyName: string, isCompleted: boolean) => Promise<void>;
   upsertOrderCompany: (company: Partial<OrderCompany> & { name: string }) => Promise<void>;
+  deleteOrderCompany: (companyName: string, deleteOrders: boolean, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
 
   // Stitching orders and stitcher khata
   addStitcher: (data: { name: string; phone?: string; city?: string; perPairRate?: number; stitcherType?: Stitcher['stitcherType']; isActive?: boolean }) => Promise<Stitcher>;
   updateStitcher: (id: string, updates: { name: string; phone?: string; city?: string; perPairRate?: number; stitcherType?: Stitcher['stitcherType']; isActive?: boolean }) => Promise<void>;
-  deleteStitcher: (id: string) => Promise<void>;
+  deleteStitcher: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   createStitchingOrder: (data: Omit<StitchingOrder, 'id' | 'createdAt' | 'updatedAt'>) => Promise<StitchingOrder>;
   updateStitchingOrderStatus: (id: string, status: StitchingOrderStatus) => Promise<void>;
   receiveStitchingOrder: (data: {
@@ -307,7 +420,7 @@ interface FactoryContextType {
     remarks?: string;
   }) => Promise<void>;
   updateStitchingHistoryEntry: (id: string, updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'>) => Promise<void>;
-  deleteStitchingHistoryEntry: (id: string) => Promise<void>;
+  deleteStitchingHistoryEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   addStitcherKhataPayment: (data: {
     stitcherId: string;
     stitchingOrderId?: string;
@@ -317,21 +430,64 @@ interface FactoryContextType {
     description: string;
   }) => Promise<StitcherKhataTransaction>;
   updateStitcherKhataPayment: (id: string, updates: Pick<StitcherKhataTransaction, 'type' | 'date' | 'amount' | 'description'>) => Promise<void>;
-  deleteStitcherKhataPayment: (id: string) => Promise<void>;
+  deleteStitcherKhataPayment: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
 
   // Actions & Auto Logic
   addParty: (data: Omit<Party, 'id' | 'createdAt' | 'updatedAt' | 'currentBalance'>) => Party;
   updateParty: (id: string, updates: Partial<Party>) => void;
-  deleteParty: (id: string) => Promise<void>;
+  deleteParty: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
+
+  // Extra Cutting Transfers, Sales & Export Ledger
+  transferExtraCutting: (params: {
+    sourceOrderId: string;
+    article: string;
+    size: string;
+    qty: number;
+    date: string;
+    targetMode: 'new' | 'existing';
+    targetOrderId?: string;
+    newCustomerName?: string;
+    newOrderNo?: string;
+  }) => Promise<ExtraCuttingTransfer>;
+  sellFromExtraCutting: (params: {
+    sourceOrderId: string;
+    article: string;
+    size: string;
+    customerName: string;
+    qty: number;
+    price: number;
+    date: string;
+  }) => Promise<ExtraCuttingSale>;
+  addExportBill: (params: {
+    partyId: string;
+    companyName: string;
+    billNo: string;
+    date: string;
+    orderId?: string;
+    orderNo?: string;
+    totalPairs: number;
+    billAmount: number;
+    description?: string;
+    markPaid?: boolean;
+  }) => Promise<ExportBill>;
+  addExportPayment: (params: {
+    partyId: string;
+    companyName: string;
+    amount: number;
+    date: string;
+    billId?: string;
+    billNo?: string;
+    description?: string;
+  }) => Promise<void>;
 
   addStaff: (data: Omit<Staff, 'id' | 'createdAt' | 'currentBalance'>) => Staff;
   updateStaff: (id: string, updates: Partial<Staff>) => void;
-  deleteStaff: (id: string) => Promise<void>;
+  deleteStaff: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   payStaffWage: (staffId: string, amount: number, paymentMode: 'cash' | 'bank', note?: string) => void;
 
   addProduct: (data: Omit<Product, 'id' | 'createdAt' | 'currentStock'>) => Product;
   updateProduct: (id: string, updates: Partial<Product>) => void;
-  deleteProduct: (id: string) => Promise<void>;
+  deleteProduct: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   loadFactoryPresets: () => void;
 
   // 1. MAIN: Customer Orders
@@ -341,6 +497,8 @@ interface FactoryContextType {
     customerPhone?: string;
     orderDate: string;
     deliveryDate: string;
+    orderNo?: string;
+    cuttingArticleSizes?: Array<{ article: string; size: string }>;
     items: Array<{
       id?: string;
       productId?: string;
@@ -365,6 +523,7 @@ interface FactoryContextType {
       customerPhone?: string;
       orderDate: string;
       deliveryDate: string;
+      orderNo?: string;
       items: Array<{
         id?: string;
         title: string;
@@ -380,7 +539,25 @@ interface FactoryContextType {
     }
   ) => Promise<void>;
   updateOrderStatus: (orderId: string, status: CustomerOrder['status']) => void;
-  deleteCustomerOrder: (orderId: string) => Promise<void>;
+  updateOrderItemManualRate: (
+    orderId: string,
+    itemKey: { id?: string; index: number },
+    manualUnitRate: number | null
+  ) => Promise<void>;
+  updateOrderSizeRow: (
+    orderId: string,
+    itemKey: { id?: string; index: number },
+    sizeMatch: { sizeIndex?: number; oldSizeName: string },
+    updates: { newSizeName: string; newOrderedQty: number }
+  ) => Promise<void>;
+  deleteOrderSizeRow: (
+    orderId: string,
+    itemKey: { id?: string; index: number },
+    sizeMatch: { sizeIndex?: number; sizeName: string },
+    opts?: { skipRecycleBin?: boolean; reason?: string }
+  ) => Promise<void>;
+  updateCustomerOrderNo: (orderId: string, newOrderNo: string) => Promise<void>;
+  deleteCustomerOrder: (orderId: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
 
   // 2. CRITICAL AUTO LOGIC: Cuttings (Cutting Man vs Cutter Maker)
   createCutting: (data: {
@@ -394,7 +571,7 @@ interface FactoryContextType {
     notes?: string;
   }) => Cutting;
   receiveCutting: (cuttingId: string) => void; // AUTO: creates stock_ledger in, stockReceivedQty += qty, updates order status
-  deleteCutting: (cuttingId: string) => Promise<void>;
+  deleteCutting: (cuttingId: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
 
   // 3. Critical sales invoice logic: automatic stock deduction and customer ledger updates
   createSaleInvoice: (invoiceData: {
@@ -433,9 +610,9 @@ interface FactoryContextType {
 
   // 5. Expenses & Cashbook
   addExpense: (data: Omit<Expense, 'id' | 'createdAt'>) => Expense;
-  deleteExpense: (id: string) => Promise<void>;
+  deleteExpense: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   addCashbookEntry: (data: Omit<CashbookEntry, 'id' | 'createdAt'>) => CashbookEntry;
-  deleteCashbookEntry: (id: string) => Promise<void>;
+  deleteCashbookEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
 
   // 6. Staff Attendance
   markAttendance: (record: Omit<StaffAttendance, 'id'>) => void;
@@ -486,17 +663,25 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [cashbook, setCashbook] = useState<CashbookEntry[]>([]);
   const [attendance, setAttendance] = useState<StaffAttendance[]>([]);
   const [settings, setSettings] = useState<FactorySettings>(defaultFactorySettings);
-  const [deletedProductsList, setDeletedProductsList] = useState<DeletedProductItem[]>([]);
+  const [deletedProductsList, setDeletedProductsList] = useState<DeletedProductItem[]>(() => readDeletedProductsFromStorage());
   const [deletedCuttingIdsList, setDeletedCuttingIdsList] = useState<string[]>([]);
   const [deletedOrderIdsList, setDeletedOrderIdsList] = useState<string[]>([]);
   const [deletedDeliveryIdsList, setDeletedDeliveryIdsList] = useState<string[]>([]);
+  const [deletedCompanyNorms, setDeletedCompanyNorms] = useState<string[]>([]);
+  const [extraCuttingTransfers, setExtraCuttingTransfers] = useState<ExtraCuttingTransfer[]>([]);
+  const [extraCuttingSales, setExtraCuttingSales] = useState<ExtraCuttingSale[]>([]);
+  const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>(() => readRecycleBinFromStorage());
+  const [exportBills, setExportBills] = useState<ExportBill[]>([]);
   const [orderCompanies, setOrderCompanies] = useState<OrderCompany[]>([]);
 
-  // Clear legacy browser localStorage caches once on startup so deleted items can never resurrect from old caches
+  // Clear legacy browser localStorage caches once on startup and ensure permanent demoSeeded flag is recorded
   useEffect(() => {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         LEGACY_STORAGE_KEYS.forEach(key => window.localStorage.removeItem(key));
+        if (!window.localStorage.getItem(DEMO_SEEDED_STORAGE_KEY)) {
+          window.localStorage.setItem(DEMO_SEEDED_STORAGE_KEY, 'true');
+        }
       }
     } catch {
       // ignore storage access issues
@@ -526,7 +711,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const deletedDeliveryIdsRef = useRef<Set<string>>(deletedDeliveryIdSet);
   deletedDeliveryIdsRef.current = deletedDeliveryIdSet;
 
+  const deletedCompanyNormSet = useMemo(() => new Set(deletedCompanyNorms), [deletedCompanyNorms]);
+  const deletedCompanyNormsRef = useRef<Set<string>>(deletedCompanyNormSet);
+  deletedCompanyNormsRef.current = deletedCompanyNormSet;
+
   const snapshotReadyRef = useRef({
+    deletedProducts: false,
     cuttingEntries: false,
     cuttingTxs: false,
     stockManagement: false,
@@ -565,14 +755,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const unmarkDeletedArticle = async (articleName: string): Promise<void> => {
     const norm = (articleName || '').trim().toLowerCase();
     if (!norm) return;
-    if (deletedProductNamesRef.current.has(norm)) {
-      const nextSet = new Set(deletedProductNamesRef.current);
-      nextSet.delete(norm);
-      deletedProductNamesRef.current = nextSet;
-      setDeletedProductsList(prev => prev.filter(d => (d.name || '').trim().toLowerCase() !== norm));
-    }
+    const nextSet = new Set(deletedProductNamesRef.current);
+    nextSet.delete(norm);
+    deletedProductNamesRef.current = nextSet;
+    setDeletedProductsList(prev => {
+      const filtered = prev.filter(d => (d.name || '').trim().toLowerCase() !== norm);
+      writeDeletedProductsToStorage(filtered);
+      return filtered;
+    });
     if (db) {
-      await deleteDoc(doc(db, 'deleted_products', norm)).catch(() => {});
+      const safeId = toDeletedProductDocId(norm);
+      await deleteDoc(doc(db, 'deleted_products', safeId)).catch(() => {});
+      if (!norm.includes('/') && safeId !== norm) {
+        await deleteDoc(doc(db, 'deleted_products', norm)).catch(() => {});
+      }
     }
   };
 
@@ -625,6 +821,83 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         idList.map(delId => setDoc(doc(db!, 'deleted_delivery_ids', delId), { id: delId, deletedAt: now }, { merge: true }))
       );
     }
+  };
+
+  const unmarkCuttingIdsDeleted = async (ids: Iterable<string>): Promise<void> => {
+    const idSet = new Set(Array.from(ids).map(i => (i || '').trim()).filter(Boolean));
+    if (idSet.size === 0) return;
+    const nextSet = new Set(Array.from(deletedCuttingIdsRef.current).filter(id => !idSet.has(id)));
+    deletedCuttingIdsRef.current = nextSet;
+    setDeletedCuttingIdsList(Array.from(nextSet));
+    if (db) {
+      await Promise.allSettled(
+        Array.from(idSet).map(id => deleteDoc(doc(db!, 'deleted_cutting_ids', id)))
+      );
+    }
+  };
+
+  const unmarkOrdersDeleted = async (ids: Iterable<string>): Promise<void> => {
+    const idSet = new Set(Array.from(ids).map(i => (i || '').trim()).filter(Boolean));
+    if (idSet.size === 0) return;
+    const nextSet = new Set(Array.from(deletedOrderIdsRef.current).filter(id => !idSet.has(id)));
+    deletedOrderIdsRef.current = nextSet;
+    setDeletedOrderIdsList(Array.from(nextSet));
+    if (db) {
+      await Promise.allSettled(
+        Array.from(idSet).map(id => deleteDoc(doc(db!, 'deleted_order_ids', id)))
+      );
+    }
+  };
+
+  const unmarkDeliveriesDeleted = async (ids: Iterable<string>): Promise<void> => {
+    const idSet = new Set(Array.from(ids).map(i => (i || '').trim()).filter(Boolean));
+    if (idSet.size === 0) return;
+    const nextSet = new Set(Array.from(deletedDeliveryIdsRef.current).filter(id => !idSet.has(id)));
+    deletedDeliveryIdsRef.current = nextSet;
+    setDeletedDeliveryIdsList(Array.from(nextSet));
+    if (db) {
+      await Promise.allSettled(
+        Array.from(idSet).map(id => deleteDoc(doc(db!, 'deleted_delivery_ids', id)))
+      );
+    }
+  };
+
+  const archiveToRecycleBin = async (
+    item: Omit<RecycleBinItem, 'id' | 'deletedAt'>
+  ): Promise<RecycleBinItem> => {
+    const id = `rb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const record: RecycleBinItem = stripUndefined({
+      ...item,
+      id,
+      deletedAt: new Date().toISOString()
+    });
+    setRecycleBin(prev => {
+      const next = [record, ...prev.filter(r => r.id !== id)];
+      writeRecycleBinToStorage(next);
+      return next;
+    });
+    if (db) {
+      try {
+        await setDoc(doc(db, 'recycle_bin', id), stripUndefined(record));
+      } catch (err) {
+        console.error('Error saving recycle bin snapshot:', err);
+      }
+    }
+    return record;
+  };
+
+  const deleteForeverFromRecycleBin = async (id: string): Promise<void> => {
+    setRecycleBin(prev => {
+      const next = prev.filter(r => r.id !== id);
+      writeRecycleBinToStorage(next);
+      return next;
+    });
+    if (db) {
+      await deleteDoc(doc(db, 'recycle_bin', id)).catch(err => {
+        console.error('Error deleting recycle bin item forever:', err);
+      });
+    }
+    showToast('Permanently deleted from Recycle Bin.', 'info');
   };
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -796,16 +1069,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const mergedMap = new Map<string, DeletedProductItem>();
         snap.docs.forEach(d => {
           const data = d.data();
-          const name = (data.name || d.id).trim().toLowerCase();
+          let decodedId = d.id;
+          try {
+            decodedId = decodeURIComponent(d.id);
+          } catch {
+            decodedId = d.id;
+          }
+          const name = String(data.name || decodedId).trim().toLowerCase();
           if (!name) return;
           mergedMap.set(name, {
             id: d.id,
             name,
-            displayName: data.displayName || data.name || d.id,
-            deletedAt: data.deletedAt || new Date().toISOString()
+            displayName: String(data.displayName || data.name || decodedId),
+            deletedAt: String(data.deletedAt || new Date().toISOString())
           });
         });
         const merged = Array.from(mergedMap.values());
+        writeDeletedProductsToStorage(merged);
         const nextSet = new Set(merged.map(m => m.name));
         deletedProductNamesRef.current = nextSet;
         setDeletedProductsList(merged);
@@ -813,6 +1093,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setStockManagement(prev => prev.filter(s => !nextSet.has((s.article || s.articleName || '').trim().toLowerCase())));
         setArticleStock(prev => prev.filter(a => !nextSet.has((a.articleName || '').trim().toLowerCase())));
         setArticlesMaster(prev => prev.filter(a => !nextSet.has((a.articleName || '').trim().toLowerCase())));
+        setStockLedger(prev => prev.filter(l => !nextSet.has((l.productName || '').trim().toLowerCase())));
+        if (!snapshotReadyRef.current.deletedProducts) {
+          snapshotReadyRef.current.deletedProducts = true;
+          setSnapshotsReadyTick(t => t + 1);
+        }
       }, err => console.error('Firestore onSnapshot error (deleted_products):', err)));
 
       // 3c. deleted_cutting_ids blocklist (prevents deleted rows from resurrecting across snapshot races)
@@ -933,11 +1218,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           let orderNo = data.orderNo || '';
           let customerName = data.customerName || data.customerOrder || '';
 
-          // Auto-link legacy entries without orderNo if matching customer order exists
-          if (!orderNo) {
+          // Auto-link legacy entries without orderNo if matching customer order exists (never re-link company stock / direct stock)
+          const custLower = String(customerName).trim().toLowerCase();
+          if (
+            !orderNo &&
+            !data.isCompanyStockFromCutterDelete &&
+            !data.isDirectStock &&
+            !custLower.includes('company stock') &&
+            !custLower.includes('no order') &&
+            !custLower.includes('direct')
+          ) {
             const custMatch = orders.find(o => 
               customerName && o.customerName && 
-              o.customerName.trim().toLowerCase() === customerName.trim().toLowerCase()
+              o.customerName.trim().toLowerCase() === custLower
             );
             if (custMatch) {
               orderId = orderId || custMatch.id;
@@ -1162,11 +1455,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setInvoices(list);
       }, err => console.error('Firestore onSnapshot error (sales_invoices):', err)));
 
-      // 11. order_companies
+      // 11. order_companies & deleted_order_companies
       unsubs.push(onSnapshot(collection(db, 'order_companies'), snap => {
         const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as OrderCompany));
         setOrderCompanies(list);
       }, err => console.error('Firestore onSnapshot error (order_companies):', err)));
+
+      unsubs.push(onSnapshot(collection(db, 'deleted_order_companies'), snap => {
+        const norms = snap.docs
+          .map(d => String(d.data()?.normalizedName || '').trim().toLowerCase())
+          .filter(Boolean);
+        deletedCompanyNormsRef.current = new Set(norms);
+        setDeletedCompanyNorms(norms);
+      }, err => console.error('Firestore onSnapshot error (deleted_order_companies):', err)));
 
       // 12. purchases, raw_materials, expenses, cashbook, settings
       unsubs.push(onSnapshot(collection(db, 'purchases'), snap => {
@@ -1194,9 +1495,37 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       unsubs.push(onSnapshot(doc(db, 'settings', 'factory'), snap => {
         if (snap.exists()) {
-          setSettings({ ...defaultFactorySettings, ...snap.data() } as FactorySettings);
+          const data = snap.data() as Partial<FactorySettings>;
+          const normalizedDeleteKey =
+            !data.deleteKey || data.deleteKey === 'JUNAID34' ? 'junnaid34' : data.deleteKey;
+          setSettings({ ...defaultFactorySettings, ...data, deleteKey: normalizedDeleteKey } as FactorySettings);
         }
       }, err => console.error('Firestore onSnapshot error (settings):', err)));
+
+      unsubs.push(onSnapshot(collection(db, 'extra_cutting_transfers'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as ExtraCuttingTransfer));
+        list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setExtraCuttingTransfers(list);
+      }, err => console.error('Firestore onSnapshot error (extra_cutting_transfers):', err)));
+
+      unsubs.push(onSnapshot(collection(db, 'extra_cutting_sales'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as ExtraCuttingSale));
+        list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setExtraCuttingSales(list);
+      }, err => console.error('Firestore onSnapshot error (extra_cutting_sales):', err)));
+
+      unsubs.push(onSnapshot(collection(db, 'recycle_bin'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as RecycleBinItem));
+        list.sort((a, b) => safeStringCompare(b.deletedAt, a.deletedAt));
+        writeRecycleBinToStorage(list);
+        setRecycleBin(list);
+      }, err => console.error('Firestore onSnapshot error (recycle_bin):', err)));
+
+      unsubs.push(onSnapshot(collection(db, 'export_bills'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as ExportBill));
+        list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setExportBills(list);
+      }, err => console.error('Firestore onSnapshot error (export_bills):', err)));
     } catch (e) {
       console.warn('Firestore onSnapshot setup notice:', e);
     }
@@ -1211,7 +1540,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     if (!isFirebaseOnline || !db) return;
     const ready = snapshotReadyRef.current;
-    if (!ready.cuttingEntries || !ready.cuttingTxs || !ready.stockManagement || !ready.articleStock) return;
+    if (!ready.deletedProducts || !ready.cuttingEntries || !ready.cuttingTxs || !ready.stockManagement || !ready.articleStock) return;
     if (isBackfillingCuttingStockRef.current) return;
 
     const candidatesMap = new Map<string, {
@@ -1227,7 +1556,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }>();
 
     cuttingEntries.forEach(e => {
-      if (e.isDeleted || deletedCuttingIdsRef.current.has(e.id) || deletedOrderIdsRef.current.has(e.orderId || '')) return;
+      if (e.isDeleted || e.isExtraTransferCredit || deletedCuttingIdsRef.current.has(e.id) || deletedOrderIdsRef.current.has(e.orderId || '')) return;
       if (e.type !== 'RECEIVE') return;
       const qty = Math.abs(Number(e.pairs ?? e.totalQty ?? 0));
       const article = (e.articleTitle || e.article || '').trim();
@@ -1248,7 +1577,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     cuttingTransactions.forEach(tx => {
-      if (tx.isDeleted || deletedCuttingIdsRef.current.has(tx.id) || deletedOrderIdsRef.current.has(tx.orderId || '') || candidatesMap.has(tx.id)) return;
+      if (tx.isDeleted || tx.isExtraTransferCredit || deletedCuttingIdsRef.current.has(tx.id) || deletedOrderIdsRef.current.has(tx.orderId || '') || candidatesMap.has(tx.id)) return;
       if (tx.type !== 'RECEIVE') return;
       const qty = Math.abs(Number(tx.qty ?? tx.totalQty ?? 0));
       const article = (tx.articleTitle || tx.article || '').trim();
@@ -1422,7 +1751,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Party details updated');
   };
 
-  const deleteParty = async (id: string): Promise<void> => {
+  const deleteParty = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     let targetParty = parties.find(p => p.id === id);
     if (!targetParty && db) {
       try {
@@ -1437,12 +1766,43 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const targetNameNorm = (targetParty?.name || '').trim().toLowerCase();
 
     try {
-      // 1. Cascade delete all Customer Orders belonging to this party first
       const matchingOrders = orders.filter(
         o => o.customerId === id || (targetNameNorm && (o.customerName || '').trim().toLowerCase() === targetNameNorm)
       );
+
+      if (!opts?.skipRecycleBin && targetParty) {
+        const matchingPtx = partyTransactions.filter(
+          t => t.partyId === id || (targetNameNorm && (t.partyName || '').trim().toLowerCase() === targetNameNorm)
+        );
+        const matchingInvs = invoices.filter(
+          inv => inv.customerId === id || (targetNameNorm && (inv.customerName || '').trim().toLowerCase() === targetNameNorm)
+        );
+        const matchingPurs = purchases.filter(
+          pur => pur.supplierId === id || (targetNameNorm && (pur.supplierName || '').trim().toLowerCase() === targetNameNorm)
+        );
+        const matchingComps = orderCompanies.filter(
+          c => targetNameNorm && (c.normalizedName || c.name || '').trim().toLowerCase() === targetNameNorm
+        );
+        await archiveToRecycleBin({
+          whatWasDeleted: `Party: ${targetParty.name} (${targetParty.type})`,
+          module: 'Ledger Book (Khata)',
+          itemType: 'party',
+          deletedBy: 'Admin',
+          reason: opts?.reason,
+          originalData: targetParty,
+          relatedRecords: {
+            orders: matchingOrders,
+            partyTransactions: matchingPtx,
+            invoices: matchingInvs,
+            purchases: matchingPurs,
+            orderCompanies: matchingComps
+          }
+        });
+      }
+
+      // 1. Cascade delete all Customer Orders belonging to this party first
       for (const ord of matchingOrders) {
-        await deleteCustomerOrder(ord.id);
+        await deleteCustomerOrder(ord.id, { skipRecycleBin: true });
       }
 
       const deletedPtxIds = new Set<string>();
@@ -1467,7 +1827,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           const nameNorm = String(data.customerName || '').trim().toLowerCase();
           if (data.customerId === id || (targetNameNorm && nameNorm === targetNameNorm)) {
             if (!deletedOrderIdsRef.current.has(oDoc.id)) {
-              await deleteCustomerOrder(oDoc.id);
+              await deleteCustomerOrder(oDoc.id, { skipRecycleBin: true });
             }
           }
         }
@@ -1532,7 +1892,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setPurchases(prev => prev.filter(pur => !deletedPurIds.has(pur.id) && pur.supplierId !== id));
       setOrderCompanies(prev => prev.filter(c => !deletedCompIds.has(c.id) && (!targetNameNorm || (c.normalizedName || c.name || '').trim().toLowerCase() !== targetNameNorm)));
       setCashbook(prev => prev.filter(cb => !deletedCbIds.has(cb.id) && !deletedInvIds.has(cb.referenceId || '') && !deletedPurIds.has(cb.referenceId || '')));
-      showToast('Party and all linked records deleted permanently', 'info');
+      showToast('Party and linked records moved to Recycle Bin', 'info');
     } catch (err) {
       console.error('Error deleting party from Firestore:', err);
       showToast('Failed to delete party permanently. Please check your connection.', 'error');
@@ -1564,8 +1924,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Staff details updated');
   };
 
-  const deleteStaff = async (id: string): Promise<void> => {
+  const deleteStaff = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     try {
+      const targetStaff = staff.find(s => s.id === id);
+      if (!opts?.skipRecycleBin && targetStaff) {
+        await archiveToRecycleBin({
+          whatWasDeleted: `Staff: ${targetStaff.name} (${targetStaff.role})`,
+          module: 'Factory Staff',
+          itemType: 'staff',
+          deletedBy: 'Admin',
+          reason: opts?.reason,
+          originalData: targetStaff,
+          relatedRecords: {
+            staffLedger: staffLedger.filter(sl => sl.staffId === id),
+            attendance: attendance.filter(a => a.staffId === id)
+          }
+        });
+      }
       if (db) {
         const [slSnap, attSnap] = await Promise.all([
           getDocs(collection(db, 'staff_ledger')),
@@ -1588,7 +1963,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setStaff(prev => prev.filter(s => s.id !== id));
       setStaffLedger(prev => prev.filter(sl => sl.staffId !== id));
       setAttendance(prev => prev.filter(a => a.staffId !== id));
-      showToast('Staff member deleted permanently', 'info');
+      showToast('Staff member moved to Recycle Bin', 'info');
     } catch (err) {
       console.error('Error deleting staff from Firestore:', err);
       showToast('Failed to delete staff member. Please check your connection.', 'error');
@@ -1660,32 +2035,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Product updated successfully');
   };
 
-  const deleteProduct = async (id: string): Promise<void> => {
+  const deleteProduct = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     const targetProduct = products.find(p => p.id === id);
     const prodName = targetProduct?.gloveName || '';
     const norm = prodName.trim().toLowerCase();
 
+    if (!opts?.skipRecycleBin && targetProduct) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Product: ${targetProduct.gloveName}`,
+        module: 'Finished Goods Stock',
+        itemType: 'product',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targetProduct
+      });
+    }
+
     if (norm) {
+      const safeDocId = toDeletedProductDocId(norm);
       const blockItem: DeletedProductItem = {
-        id: norm,
+        id: safeDocId,
         name: norm,
         displayName: targetProduct?.gloveName || prodName,
         deletedAt: new Date().toISOString()
       };
-      if (db) {
-        try {
-          await setDoc(doc(db, 'deleted_products', norm), blockItem);
-        } catch (err) {
-          console.error('Error adding to deleted_products in Firestore:', err);
-        }
-      }
       const nextSet = new Set(deletedProductNamesRef.current);
       nextSet.add(norm);
       deletedProductNamesRef.current = nextSet;
       setDeletedProductsList(prev => {
-        if (prev.some(d => d.name === norm)) return prev;
-        return [blockItem, ...prev];
+        const next = prev.some(d => d.name === norm) ? prev : [blockItem, ...prev];
+        writeDeletedProductsToStorage(next);
+        return next;
       });
+      if (db) {
+        try {
+          await setDoc(doc(db, 'deleted_products', safeDocId), blockItem);
+        } catch (err) {
+          console.error('Error adding to deleted_products in Firestore:', err);
+        }
+      }
     }
 
     if (db) {
@@ -1707,17 +2095,27 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     setProducts(prev => prev.filter(p => p.id !== id && (p.gloveName || '').trim().toLowerCase() !== norm));
-    showToast(`Product "${prodName || 'Item'}" deleted permanently.`, 'info');
+    showToast('Product moved to Recycle Bin', 'info');
   };
 
   const loadFactoryPresets = () => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const alreadySeeded = window.localStorage.getItem(DEMO_SEEDED_STORAGE_KEY) === 'true';
+      if (alreadySeeded && products.length === 0 && deletedProductsList.length > 0) {
+        showToast('Demo data seeding skipped because articles were previously deleted.', 'info');
+        return;
+      }
+      window.localStorage.setItem(DEMO_SEEDED_STORAGE_KEY, 'true');
+    }
     const now = new Date().toISOString();
-    const created: Product[] = GLOVE_TEMPLATE_PRESETS.map((item, index) => ({
-      ...item,
-      id: `prod-preset-${index + 1}-${Date.now()}`,
-      currentStock: 0,
-      createdAt: now
-    }));
+    const created: Product[] = GLOVE_TEMPLATE_PRESETS
+      .filter(item => !deletedProductNamesRef.current.has(item.gloveName.trim().toLowerCase()))
+      .map((item, index) => ({
+        ...item,
+        id: `prod-preset-${index + 1}-${Date.now()}`,
+        currentStock: 0,
+        createdAt: now
+      }));
     created.forEach(prod => void syncFirestoreDoc('products', prod.id, prod));
     setProducts(prev => [...created, ...prev]);
     showToast('Factory standard glove templates loaded');
@@ -1730,6 +2128,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     customerPhone?: string;
     orderDate: string;
     deliveryDate: string;
+    orderNo?: string;
+    cuttingArticleSizes?: Array<{ article: string; size: string }>;
     items: Array<{
       id?: string;
       productId?: string;
@@ -1749,8 +2149,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }): Promise<CustomerOrder> => {
     const now = new Date().toISOString();
     const id = 'ord-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
-    const nextOrderNum = (orders.length + 1).toString().padStart(3, '0');
-    const orderNo = `${settings.orderPrefix || 'ORD-'}${nextOrderNum}`;
+    const targetCompanyNorm = orderData.customerName.trim().toLowerCase();
+    const companyOrders = orders.filter(
+      o => (o.customerName || '').trim().toLowerCase() === targetCompanyNorm
+    );
+    let maxCompanyNum = 0;
+    companyOrders.forEach(o => {
+      const match = String(o.orderNo || '').match(/(\d+)\s*$/);
+      if (match) {
+        const parsed = parseInt(match[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxCompanyNum) {
+          maxCompanyNum = parsed;
+        }
+      }
+    });
+    const nextCompanyNum = Math.max(companyOrders.length, maxCompanyNum) + 1;
+    const customOrderNo = orderData.orderNo ? orderData.orderNo.trim() : '';
+    const orderNo = customOrderNo || `Order ${nextCompanyNum}`;
 
     const orderItems: OrderItem[] = orderData.items.map((item, idx) => {
       const title = (item.title || item.gloveType || item.article || '').trim() || 'Custom Glove';
@@ -1780,8 +2195,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalPairs,
         originalQty: totalPairs, // IMMUTABLE: Never subtracted
         qty: totalPairs,
-        rate: item.rate || 0,
-        amount: (item.rate || 0) * totalPairs,
+        rate: item.rate !== undefined ? item.rate : undefined,
+        amount: item.rate !== undefined ? item.rate * totalPairs : undefined,
         cuttingGivenQty: 0,
         stockReceivedQty: 0,
         billedQty: 0,
@@ -1805,6 +2220,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       totalAmount: 0,
       status: 'Pending',
       items: orderItems,
+      cuttingArticleSizes: orderData.cuttingArticleSizes,
       notes: orderData.notes || '',
       createdAt: now,
       createdBy: orderData.createdBy || 'Factory Admin',
@@ -1812,9 +2228,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     // Save permanently to Firestore collection "customer_orders"
+    const companyNorm = orderData.customerName.trim().toLowerCase();
     if (db) {
       try {
         await setDoc(doc(db, 'customer_orders', id), stripUndefined(newOrder));
+        if (companyNorm && deletedCompanyNormsRef.current.has(companyNorm)) {
+          await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(companyNorm))).catch(() => {});
+        }
       } catch (e) {
         console.error('Error writing customer order to Firestore:', e);
       }
@@ -1822,6 +2242,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Local optimistic update
     setOrders(prev => [newOrder, ...prev.filter(o => o.id !== id)]);
+    if (companyNorm) {
+      setDeletedCompanyNorms(prev => prev.filter(n => n !== companyNorm));
+    }
 
     showToast('Order Saved Successfully');
     return newOrder;
@@ -1834,6 +2257,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customerPhone?: string;
       orderDate: string;
       deliveryDate: string;
+      orderNo?: string;
       items: Array<{
         id?: string;
         title: string;
@@ -1876,7 +2300,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const customPairsSum = customSizes ? customSizes.reduce((sum, cs) => sum + cs.quantity, 0) : 0;
       const totalPairs = customPairsSum > 0 ? customPairsSum : (pairsSum > 0 ? pairsSum : (Number(item.totalPairs) || 0));
 
-      const originalQty = oldItem?.originalQty ?? totalPairs;
+      const originalQty = totalPairs;
       const cuttingGiven = oldItem?.cuttingGivenQty || 0;
       const stockReceived = oldItem?.stockReceivedQty || 0;
       const billed = oldItem?.billedQty || 0;
@@ -1897,10 +2321,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         size: primarySize,
         customSizes,
         totalPairs,
-        originalQty, // IMMUTABLE
+        originalQty,
         qty: totalPairs,
-        rate: item.rate ?? oldItem?.rate ?? 0,
-        amount: ((item.rate ?? oldItem?.rate ?? 0) * totalPairs),
+        rate: item.rate ?? oldItem?.rate,
+        manualUnitRate: oldItem?.manualUnitRate ?? null,
+        amount: (item.rate ?? oldItem?.rate) !== undefined ? ((item.rate ?? oldItem?.rate ?? 0) * totalPairs) : undefined,
         cuttingGivenQty: cuttingGiven,
         stockReceivedQty: stockReceived,
         billedQty: billed,
@@ -1909,7 +2334,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     const totalPairs = updatedItems.reduce((sum, i) => sum + i.totalPairs, 0);
-    const originalTotalPairs = existing?.originalTotalPairs ?? totalPairs;
+    const originalTotalPairs = totalPairs;
 
     const updates: any = {
       customerName: orderData.customerName.trim(),
@@ -1923,6 +2348,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       notes: orderData.notes || '',
       updatedAt: now
     };
+    if (orderData.orderNo && orderData.orderNo.trim()) {
+      updates.orderNo = orderData.orderNo.trim();
+    }
     if (orderData.status) {
       updates.status = orderData.status;
     }
@@ -1949,7 +2377,824 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (updated) void syncFirestoreDoc('customer_orders', orderId, updated);
   };
 
-  const deleteCustomerOrder = async (orderId: string): Promise<void> => {
+  const updateOrderItemManualRate = async (
+    orderId: string,
+    itemKey: { id?: string; index: number },
+    manualUnitRate: number | null
+  ): Promise<void> => {
+    const targetOrder = orders.find(o => o.id === orderId);
+    if (!targetOrder) return;
+    const now = new Date().toISOString();
+    const updatedItems = (targetOrder.items || []).map((itm, idx) => {
+      const matches = itemKey.id ? itm.id === itemKey.id : idx === itemKey.index;
+      if (!matches) return itm;
+      return {
+        ...itm,
+        manualUnitRate: manualUnitRate !== null && Number.isFinite(manualUnitRate) ? manualUnitRate : null
+      };
+    });
+
+    if (db) {
+      await updateDoc(
+        doc(db, 'customer_orders', orderId),
+        stripUndefined({ items: updatedItems, updatedAt: now })
+      );
+    }
+
+    setOrders(prev =>
+      prev.map(o => (o.id === orderId ? { ...o, items: updatedItems, updatedAt: now } : o))
+    );
+  };
+
+  const extractOrderItemSizesNormalized = (itm: OrderItem): Array<{ id: string; size: string; quantity: number }> => {
+    if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
+      return itm.customSizes
+        .filter(cs => Number(cs.quantity) > 0 || (cs.size && cs.size.trim().length > 0))
+        .map((cs, sIdx) => ({
+          id: cs.id || `sz-${sIdx}-${Date.now()}`,
+          size: String(cs.size || 'Standard').trim(),
+          quantity: Number(cs.quantity) || 0
+        }));
+    }
+    const origQty = Number(itm.originalQty) || Number(itm.totalPairs) || Number(itm.qty) || 0;
+    if (itm.size && itm.size.trim().length > 0) {
+      const cleanSz =
+        itm.size === '10000' || itm.size === '10,000' || itm.size === String(origQty)
+          ? '10'
+          : itm.size.trim();
+      return [{ id: `sz-0-${Date.now()}`, size: cleanSz, quantity: origQty }];
+    }
+    const sz = Object.entries(itm.sizes || {}).filter(([, q]) => Number(q) > 0);
+    if (sz.length > 0) {
+      return sz.map(([k, q], sIdx) => ({
+        id: `sz-${sIdx}-${Date.now()}`,
+        size: k.toUpperCase(),
+        quantity: Number(q) || 0
+      }));
+    }
+    return origQty > 0 ? [{ id: `sz-0-${Date.now()}`, size: 'Standard', quantity: origQty }] : [];
+  };
+
+  const buildLegacySizesMatrix = (customSizes: Array<{ size: string; quantity: number }>): SizeMatrix => {
+    const matrix: SizeMatrix = { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 };
+    customSizes.forEach(cs => {
+      const norm = cs.size.trim().toLowerCase();
+      if (norm === 'small' || norm === 's') matrix.small += cs.quantity;
+      else if (norm === 'medium' || norm === 'm') matrix.medium += cs.quantity;
+      else if (norm === 'large' || norm === 'l') matrix.large += cs.quantity;
+      else if (norm === 'xl' || norm === 'extra large') matrix.xl += cs.quantity;
+      else if (norm === '2xl' || norm === 'xxl') matrix.xxl += cs.quantity;
+    });
+    return matrix;
+  };
+
+  const updateOrderSizeRow = async (
+    orderId: string,
+    itemKey: { id?: string; index: number },
+    sizeMatch: { sizeIndex?: number; oldSizeName: string },
+    updates: { newSizeName: string; newOrderedQty: number }
+  ): Promise<void> => {
+    const targetOrder = orders.find(o => o.id === orderId);
+    if (!targetOrder) throw new Error('Order not found.');
+    const cleanNewSize = updates.newSizeName.trim();
+    const cleanQty = Math.max(0, Math.round(Number(updates.newOrderedQty) || 0));
+    if (!cleanNewSize) throw new Error('Size name is required.');
+    if (cleanQty <= 0) throw new Error('Ordered quantity must be greater than 0.');
+
+    const now = new Date().toISOString();
+    const oldSizeNorm = sizeMatch.oldSizeName.trim().toLowerCase();
+
+    const updatedItems: OrderItem[] = (targetOrder.items || []).map((itm, idx) => {
+      const matchesItem = itemKey.id ? itm.id === itemKey.id : idx === itemKey.index;
+      if (!matchesItem) return itm;
+
+      const list = extractOrderItemSizesNormalized(itm);
+      let updatedFlag = false;
+      const nextList = list.map((cs, sIdx) => {
+        const matchesSize =
+          (sizeMatch.sizeIndex !== undefined && sIdx === sizeMatch.sizeIndex && cs.size.trim().toLowerCase() === oldSizeNorm) ||
+          (!updatedFlag && cs.size.trim().toLowerCase() === oldSizeNorm);
+        if (matchesSize && !updatedFlag) {
+          updatedFlag = true;
+          return { ...cs, size: cleanNewSize, quantity: cleanQty };
+        }
+        return cs;
+      });
+      if (!updatedFlag) {
+        if (sizeMatch.sizeIndex !== undefined && nextList[sizeMatch.sizeIndex]) {
+          nextList[sizeMatch.sizeIndex] = { ...nextList[sizeMatch.sizeIndex], size: cleanNewSize, quantity: cleanQty };
+        } else {
+          nextList.push({ id: `sz-${Date.now()}`, size: cleanNewSize, quantity: cleanQty });
+        }
+      }
+
+      const itemTotal = nextList.reduce((sum, cs) => sum + (Number(cs.quantity) || 0), 0);
+      const billed = itm.billedQty || 0;
+      return {
+        ...itm,
+        customSizes: nextList,
+        sizes: buildLegacySizesMatrix(nextList),
+        size: nextList[0]?.size || cleanNewSize,
+        totalPairs: itemTotal,
+        originalQty: itemTotal,
+        qty: itemTotal,
+        pendingQty: Math.max(0, itemTotal - billed),
+        amount: itm.rate !== undefined ? Number(itm.rate) * itemTotal : itm.amount
+      };
+    });
+
+    const grandTotal = updatedItems.reduce((sum, i) => sum + (Number(i.totalPairs) || 0), 0);
+    const orderUpdates = {
+      items: updatedItems,
+      totalPairs: grandTotal,
+      originalTotalPairs: grandTotal,
+      totalQty: grandTotal,
+      updatedAt: now
+    };
+
+    if (db) {
+      await updateDoc(doc(db, 'customer_orders', orderId), stripUndefined(orderUpdates));
+    }
+
+    setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, ...orderUpdates } : o)));
+    showToast(`Size ${cleanNewSize} updated (${cleanQty.toLocaleString()} pairs).`);
+  };
+
+  const deleteOrderSizeRow = async (
+    orderId: string,
+    itemKey: { id?: string; index: number },
+    sizeMatch: { sizeIndex?: number; sizeName: string },
+    opts?: { skipRecycleBin?: boolean; reason?: string }
+  ): Promise<void> => {
+    const targetOrder = orders.find(o => o.id === orderId);
+    if (!targetOrder) throw new Error('Order not found.');
+    const now = new Date().toISOString();
+    const targetNorm = sizeMatch.sizeName.trim().toLowerCase();
+
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Order Size Row: ${targetOrder.orderNo} (${targetOrder.customerName}) - Size ${sizeMatch.sizeName}`,
+        module: 'Customer Orders',
+        itemType: 'order_size_row',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targetOrder
+      });
+    }
+
+    const updatedItems: OrderItem[] = [];
+    (targetOrder.items || []).forEach((itm, idx) => {
+      const matchesItem = itemKey.id ? itm.id === itemKey.id : idx === itemKey.index;
+      if (!matchesItem) {
+        updatedItems.push(itm);
+        return;
+      }
+
+      const list = extractOrderItemSizesNormalized(itm);
+      let removed = false;
+      const nextList = list.filter((cs, sIdx) => {
+        if (removed) return true;
+        const matches =
+          (sizeMatch.sizeIndex !== undefined && sIdx === sizeMatch.sizeIndex && cs.size.trim().toLowerCase() === targetNorm) ||
+          cs.size.trim().toLowerCase() === targetNorm;
+        if (matches) {
+          removed = true;
+          return false;
+        }
+        return true;
+      });
+
+      if (nextList.length === 0) {
+        return; // Remove article row cleanly when all sizes are deleted
+      }
+
+      const itemTotal = nextList.reduce((sum, cs) => sum + (Number(cs.quantity) || 0), 0);
+      const billed = itm.billedQty || 0;
+      updatedItems.push({
+        ...itm,
+        customSizes: nextList,
+        sizes: buildLegacySizesMatrix(nextList),
+        size: nextList[0]?.size || '',
+        totalPairs: itemTotal,
+        originalQty: itemTotal,
+        qty: itemTotal,
+        pendingQty: Math.max(0, itemTotal - billed),
+        amount: itm.rate !== undefined ? Number(itm.rate) * itemTotal : itm.amount
+      });
+    });
+
+    const grandTotal = updatedItems.reduce((sum, i) => sum + (Number(i.totalPairs) || 0), 0);
+    const orderUpdates = {
+      items: updatedItems,
+      totalPairs: grandTotal,
+      originalTotalPairs: grandTotal,
+      totalQty: grandTotal,
+      updatedAt: now
+    };
+
+    if (db) {
+      await updateDoc(doc(db, 'customer_orders', orderId), stripUndefined(orderUpdates));
+    }
+
+    setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, ...orderUpdates } : o)));
+    showToast(`Size ${sizeMatch.sizeName} moved to Recycle Bin.`);
+  };
+
+  const transferExtraCutting = async (params: {
+    sourceOrderId: string;
+    article: string;
+    size: string;
+    qty: number;
+    date: string;
+    targetMode: 'new' | 'existing';
+    targetOrderId?: string;
+    newCustomerName?: string;
+    newOrderNo?: string;
+  }): Promise<ExtraCuttingTransfer> => {
+    const sourceOrder = orders.find(o => o.id === params.sourceOrderId);
+    if (!sourceOrder) throw new Error('Source order not found.');
+    const qty = Math.round(Number(params.qty) || 0);
+    if (qty <= 0) throw new Error('Transfer quantity must be greater than 0.');
+
+    const normArt = (s: string) => (s || '').trim().toLowerCase();
+    const normSz = (s: string) => (s || '').trim().toLowerCase().replace(/^size\s*/i, '');
+    const targetArtNorm = normArt(params.article);
+    const targetSizeNorm = normSz(params.size);
+
+    let orderedForSize = 0;
+    (sourceOrder.items || []).forEach(itm => {
+      const itmArt = normArt(itm.title || itm.gloveType || itm.article || '');
+      if (itmArt !== targetArtNorm) return;
+      const list = extractOrderItemSizesNormalized(itm);
+      list.forEach(cs => {
+        if (normSz(cs.size) === targetSizeNorm) {
+          orderedForSize += Number(cs.quantity) || 0;
+        }
+      });
+    });
+
+    let cutReceivedForSize = 0;
+    cuttingEntries.forEach(e => {
+      if (e.isDeleted || e.hideInOrder) return;
+      const matchesOrd = e.orderId === sourceOrder.id || (!e.orderId && e.orderNo === sourceOrder.orderNo);
+      if (!matchesOrd) return;
+      if (normArt(e.articleTitle || e.article || '') !== targetArtNorm) return;
+      if (normSz(e.sizeName || e.size || 'Standard') !== targetSizeNorm) return;
+      const q = Math.abs(Number(e.pairs ?? e.totalQty ?? e.quantity ?? 0));
+      if (e.type === 'RECEIVE') cutReceivedForSize += q;
+      else if (e.type === 'RETURN') cutReceivedForSize -= q;
+    });
+
+    const alreadyTransferred = extraCuttingTransfers
+      .filter(
+        t =>
+          t.sourceOrderId === sourceOrder.id &&
+          normArt(t.article) === targetArtNorm &&
+          normSz(t.size) === targetSizeNorm
+      )
+      .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+
+    const alreadySold = extraCuttingSales
+      .filter(
+        s =>
+          s.sourceOrderId === sourceOrder.id &&
+          normArt(s.article) === targetArtNorm &&
+          normSz(s.size) === targetSizeNorm
+      )
+      .reduce((s, rec) => s + (Number(rec.qty) || 0), 0);
+
+    const availableExtra = Math.max(0, Math.max(0, cutReceivedForSize - orderedForSize) - alreadyTransferred - alreadySold);
+    if (qty > availableExtra) {
+      throw new Error('Extra se zyada nahi bhej sakti');
+    }
+
+    const now = new Date().toISOString();
+    const transferDate = params.date || now.slice(0, 10);
+    const cleanArticle = params.article.trim();
+    const cleanSize = params.size.trim() || 'Standard';
+
+    let targetOrder: CustomerOrder;
+    let targetIsNewOrder = false;
+
+    if (params.targetMode === 'new') {
+      const custName = (params.newCustomerName || '').trim();
+      if (!custName) throw new Error('Customer name is required for new order.');
+      targetIsNewOrder = true;
+      // CRITICAL: Ordered Qty must start at 0 — cutting transfers NEVER inflate Ordered Qty!
+      targetOrder = await createCustomerOrder({
+        customerName: custName,
+        orderDate: transferDate,
+        deliveryDate: transferDate,
+        orderNo: params.newOrderNo?.trim() || undefined,
+        cuttingArticleSizes: [{ article: cleanArticle, size: cleanSize }],
+        items: [],
+        notes: `Created from Extra Cutting Transfer (${sourceOrder.orderNo})`
+      });
+    } else {
+      const existing = orders.find(o => o.id === params.targetOrderId);
+      if (!existing) throw new Error('Target order not found.');
+      // CRITICAL: Existing order Ordered Qty (items / totalPairs / originalTotalPairs) stays 100% untouched!
+      const hasInItems = (existing.items || []).some(itm => {
+        if (normArt(itm.title || itm.gloveType || itm.article || '') !== targetArtNorm) return false;
+        const list = extractOrderItemSizesNormalized(itm);
+        return list.some(cs => normSz(cs.size) === targetSizeNorm);
+      });
+      const existingCas = Array.isArray(existing.cuttingArticleSizes) ? existing.cuttingArticleSizes : [];
+      const hasInCas = existingCas.some(
+        c => normArt(c.article) === targetArtNorm && normSz(c.size) === targetSizeNorm
+      );
+      if (!hasInItems && !hasInCas) {
+        const nextCas = [...existingCas, { article: cleanArticle, size: cleanSize }];
+        if (db) {
+          await updateDoc(doc(db, 'customer_orders', existing.id), stripUndefined({
+            cuttingArticleSizes: nextCas,
+            updatedAt: now
+          }));
+        }
+        targetOrder = { ...existing, cuttingArticleSizes: nextCas, updatedAt: now };
+        setOrders(prev => prev.map(o => (o.id === existing.id ? targetOrder : o)));
+      } else {
+        targetOrder = existing;
+      }
+    }
+
+    const transferId = `xtra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const creditEntryId = `cut-xtra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const creditLabel = `From Extra Transfer - ${sourceOrder.orderNo}`;
+
+    const creditedCuttingEntry: CuttingEntry = {
+      id: creditEntryId,
+      cutterId: 'extra-cutting-transfer',
+      cutterName: creditLabel,
+      type: 'RECEIVE',
+      date: transferDate,
+      customerName: targetOrder.customerName,
+      article: cleanArticle,
+      articleTitle: cleanArticle,
+      size: cleanSize,
+      sizeName: cleanSize,
+      average: '',
+      remarks: creditLabel,
+      pairs: qty,
+      quantity: qty,
+      totalQty: qty,
+      rate: 0,
+      boxRate: 0,
+      lotTotal: 0,
+      totalBalance: 0,
+      customerOrder: targetOrder.orderNo,
+      orderId: targetOrder.id,
+      orderNo: targetOrder.orderNo,
+      runningBalance: 0,
+      billNo: `XTRA-${sourceOrder.orderNo}`,
+      isExtraCutting: false,
+      extraCuttingQty: 0,
+      isExtraTransferCredit: true,
+      extraTransferId: transferId,
+      transferredFromOrderNo: sourceOrder.orderNo,
+      createdAt: now
+    };
+
+    const logMessage = `${qty} Pairs ${cleanArticle} Size ${cleanSize} transferred from ${sourceOrder.orderNo} to ${targetOrder.orderNo} on ${transferDate}`;
+    const transferRecord: ExtraCuttingTransfer = {
+      id: transferId,
+      sourceOrderId: sourceOrder.id,
+      sourceOrderNo: sourceOrder.orderNo,
+      sourceCustomerName: sourceOrder.customerName,
+      targetOrderId: targetOrder.id,
+      targetOrderNo: targetOrder.orderNo,
+      targetCustomerName: targetOrder.customerName,
+      targetIsNewOrder,
+      article: cleanArticle,
+      size: cleanSize,
+      qty,
+      date: transferDate,
+      creditedCuttingEntryId: creditEntryId,
+      logMessage,
+      createdAt: now
+    };
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'cuttingEntries', creditEntryId), stripUndefined(creditedCuttingEntry));
+      batch.set(doc(db, 'extra_cutting_transfers', transferId), stripUndefined(transferRecord));
+      await batch.commit();
+    }
+
+    setCuttingEntries(prev => [creditedCuttingEntry, ...prev.filter(e => e.id !== creditEntryId)]);
+    setExtraCuttingTransfers(prev => [transferRecord, ...prev.filter(t => t.id !== transferId)]);
+    const remainingAfter = Math.max(0, availableExtra - qty);
+    if (remainingAfter > 0) {
+      showToast(`Transferred ${qty} Pairs to ${targetOrder.orderNo}. Aap ka ${remainingAfter} Baqaya Rehta Hai`);
+    } else {
+      showToast(`Transferred ${qty} Pairs ${cleanArticle} (Size ${cleanSize}) to ${targetOrder.orderNo}`);
+    }
+    return transferRecord;
+  };
+
+  const sellFromExtraCutting = async (params: {
+    sourceOrderId: string;
+    article: string;
+    size: string;
+    customerName: string;
+    qty: number;
+    price: number;
+    date: string;
+  }): Promise<ExtraCuttingSale> => {
+    const sourceOrder = orders.find(o => o.id === params.sourceOrderId);
+    if (!sourceOrder) throw new Error('Source order not found.');
+    const qty = Math.round(Number(params.qty) || 0);
+    const price = Number(params.price) || 0;
+    const customerName = (params.customerName || '').trim();
+    if (qty <= 0) throw new Error('Sale quantity must be greater than 0.');
+    if (!customerName) throw new Error('Customer name is required.');
+
+    const normArt = (s: string) => (s || '').trim().toLowerCase();
+    const normSz = (s: string) => (s || '').trim().toLowerCase().replace(/^size\s*/i, '');
+    const targetArtNorm = normArt(params.article);
+    const targetSizeNorm = normSz(params.size);
+
+    let orderedForSize = 0;
+    (sourceOrder.items || []).forEach(itm => {
+      if (normArt(itm.title || itm.gloveType || itm.article || '') !== targetArtNorm) return;
+      extractOrderItemSizesNormalized(itm).forEach(cs => {
+        if (normSz(cs.size) === targetSizeNorm) orderedForSize += Number(cs.quantity) || 0;
+      });
+    });
+
+    let cutReceivedForSize = 0;
+    cuttingEntries.forEach(e => {
+      if (e.isDeleted || e.hideInOrder) return;
+      const matchesOrd = e.orderId === sourceOrder.id || (!e.orderId && e.orderNo === sourceOrder.orderNo);
+      if (!matchesOrd) return;
+      if (normArt(e.articleTitle || e.article || '') !== targetArtNorm) return;
+      if (normSz(e.sizeName || e.size || 'Standard') !== targetSizeNorm) return;
+      const q = Math.abs(Number(e.pairs ?? e.totalQty ?? e.quantity ?? 0));
+      if (e.type === 'RECEIVE') cutReceivedForSize += q;
+      else if (e.type === 'RETURN') cutReceivedForSize -= q;
+    });
+
+    const alreadyTransferred = extraCuttingTransfers
+      .filter(t => t.sourceOrderId === sourceOrder.id && normArt(t.article) === targetArtNorm && normSz(t.size) === targetSizeNorm)
+      .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+
+    const alreadySold = extraCuttingSales
+      .filter(s => s.sourceOrderId === sourceOrder.id && normArt(s.article) === targetArtNorm && normSz(s.size) === targetSizeNorm)
+      .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+
+    const availableExtra = Math.max(0, Math.max(0, cutReceivedForSize - orderedForSize) - alreadyTransferred - alreadySold);
+    if (qty > availableExtra) {
+      throw new Error('Extra se zyada nahi bech sakti');
+    }
+
+    const now = new Date().toISOString();
+    const saleDate = params.date || now.slice(0, 10);
+    const cleanArticle = params.article.trim();
+    const cleanSize = params.size.trim() || 'Standard';
+    const saleId = `xsale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const deliveryId = `del-xsale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const stockItemId = `${normalizeStockDocumentId(cleanArticle)}__${normalizeStockDocumentId(cleanSize)}`;
+    const articleId = normalizeStockDocumentId(cleanArticle);
+
+    const saleRecord: ExtraCuttingSale = {
+      id: saleId,
+      sourceOrderId: sourceOrder.id,
+      sourceOrderNo: sourceOrder.orderNo,
+      article: cleanArticle,
+      size: cleanSize,
+      customerName,
+      qty,
+      price,
+      totalAmount: qty * price,
+      date: saleDate,
+      deliveryId,
+      createdAt: now
+    };
+
+    const deliveryDoc: DeliveryHistoryEntry = {
+      id: deliveryId,
+      orderId: '',
+      customerOrderId: '',
+      orderNo: '',
+      linkedStockId: stockItemId,
+      stockId: stockItemId,
+      date: saleDate,
+      deliveryDate: saleDate,
+      customerName,
+      partyName: customerName,
+      article: cleanArticle,
+      size: cleanSize,
+      quantity: qty,
+      rate: price,
+      amount: qty * price,
+      isExtraSale: true,
+      notes: `Sold from Extra Cutting Stock (${sourceOrder.orderNo})`,
+      createdAt: now
+    };
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'extra_cutting_sales', saleId), stripUndefined(saleRecord));
+      batch.set(doc(db, 'stock_delivery_history', deliveryId), stripUndefined(deliveryDoc));
+      batch.set(doc(db, 'stock_management', stockItemId), {
+        id: stockItemId,
+        article: cleanArticle,
+        articleName: cleanArticle,
+        size: cleanSize,
+        totalStock: increment(0),
+        totalDelivered: increment(qty),
+        balance: increment(-qty),
+        deliveryIds: arrayUnion(deliveryId),
+        updatedAt: now
+      }, { merge: true });
+      batch.set(doc(db, 'article_stock', articleId), {
+        id: articleId,
+        articleName: cleanArticle,
+        totalDelivered: increment(qty),
+        totalAvailable: increment(-qty),
+        deliveryHistory: arrayUnion({
+          date: saleDate,
+          orderNo: `Extra (${sourceOrder.orderNo})`,
+          customerName,
+          pairs: qty,
+          remainingAfter: 0,
+          deliveryId
+        }),
+        lastUpdated: now
+      }, { merge: true });
+      await batch.commit();
+    }
+
+    setExtraCuttingSales(prev => [saleRecord, ...prev.filter(s => s.id !== saleId)]);
+    setDeliveryHistory(prev => [deliveryDoc, ...prev.filter(d => d.id !== deliveryId)]);
+    setStockManagement(prev => {
+      const idx = prev.findIndex(s => s.id === stockItemId);
+      if (idx >= 0) {
+        return prev.map((s, i) =>
+          i === idx
+            ? {
+                ...s,
+                totalDelivered: (s.totalDelivered || 0) + qty,
+                balance: (s.balance || 0) - qty,
+                deliveryIds: [...(s.deliveryIds || []), deliveryId]
+              }
+            : s
+        );
+      }
+      return prev;
+    });
+
+    const remainingAfter = Math.max(0, availableExtra - qty);
+    if (remainingAfter > 0) {
+      showToast(`Sold ${qty} Extra Pairs to ${customerName}. Aap ka ${remainingAfter} Baqaya Rehta Hai`);
+    } else {
+      showToast(`Sold ${qty} Extra Pairs (${cleanArticle} Size ${cleanSize}) to ${customerName}`);
+    }
+    return saleRecord;
+  };
+
+  const addExportBill = async (params: {
+    partyId: string;
+    companyName: string;
+    billNo: string;
+    date: string;
+    orderId?: string;
+    orderNo?: string;
+    totalPairs: number;
+    billAmount: number;
+    description?: string;
+    markPaid?: boolean;
+  }): Promise<ExportBill> => {
+    const now = new Date().toISOString();
+    const billId = `exb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const amount = Number(params.billAmount) || 0;
+    const pairs = Number(params.totalPairs) || 0;
+    if (!params.partyId || amount <= 0 || !params.billNo.trim()) {
+      throw new Error('Company, Bill No, and positive Bill Amount are required.');
+    }
+
+    const bill: ExportBill = {
+      id: billId,
+      billNo: params.billNo.trim(),
+      date: params.date || now.slice(0, 10),
+      partyId: params.partyId,
+      companyName: params.companyName,
+      orderId: params.orderId || '',
+      orderNo: params.orderNo || '',
+      totalPairs: pairs,
+      billAmount: amount,
+      paidAmount: params.markPaid ? amount : 0,
+      status: params.markPaid ? 'paid' : 'unpaid',
+      description: params.description?.trim() || `Export Bill ${params.billNo.trim()}${params.orderNo ? ` (${params.orderNo})` : ''}`,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const billTxId = `ptx-exb-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const billTx: PartyTransaction = {
+      id: billTxId,
+      partyId: params.partyId,
+      partyName: params.companyName,
+      type: 'debit',
+      amount,
+      date: bill.date,
+      description: bill.description || `Export Bill ${bill.billNo}`,
+      referenceType: 'export_bill',
+      referenceId: billId,
+      ledgerScope: 'export',
+      billNo: bill.billNo,
+      orderNo: bill.orderNo,
+      totalPairs: pairs,
+      exportBillId: billId,
+      createdAt: now
+    };
+
+    const newTxs: PartyTransaction[] = [billTx];
+    let netDelta = amount;
+
+    if (params.markPaid) {
+      const payTxId = `ptx-exp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const payTx: PartyTransaction = {
+        id: payTxId,
+        partyId: params.partyId,
+        partyName: params.companyName,
+        type: 'credit',
+        amount,
+        date: bill.date,
+        description: `Payment Received - ${bill.billNo}`,
+        referenceType: 'cash_payment',
+        referenceId: billId,
+        ledgerScope: 'export',
+        billNo: bill.billNo,
+        orderNo: bill.orderNo,
+        exportBillId: billId,
+        createdAt: now
+      };
+      newTxs.unshift(payTx);
+      netDelta = 0;
+    }
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'export_bills', billId), stripUndefined(bill));
+      newTxs.forEach(tx => batch.set(doc(db!, 'party_transactions', tx.id), stripUndefined(tx)));
+      if (netDelta !== 0) {
+        batch.update(doc(db, 'parties', params.partyId), {
+          currentBalance: increment(netDelta),
+          updatedAt: now
+        });
+      }
+      await batch.commit();
+    }
+
+    setExportBills(prev => [bill, ...prev]);
+    setPartyTransactions(prev => [...newTxs, ...prev]);
+    if (netDelta !== 0) {
+      setParties(prev =>
+        prev.map(p => (p.id === params.partyId ? { ...p, currentBalance: p.currentBalance + netDelta, updatedAt: now } : p))
+      );
+    }
+    showToast(`Export Bill ${bill.billNo} added`);
+    return bill;
+  };
+
+  const addExportPayment = async (params: {
+    partyId: string;
+    companyName: string;
+    amount: number;
+    date: string;
+    billId?: string;
+    billNo?: string;
+    description?: string;
+  }): Promise<void> => {
+    const amount = Number(params.amount) || 0;
+    if (!params.partyId || amount <= 0) {
+      throw new Error('Valid party and positive payment amount required.');
+    }
+    const now = new Date().toISOString();
+    const txId = `ptx-exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const matchedBill = params.billId ? exportBills.find(b => b.id === params.billId) : undefined;
+    const resolvedBillNo = params.billNo || matchedBill?.billNo || '';
+
+    const payTx: PartyTransaction = {
+      id: txId,
+      partyId: params.partyId,
+      partyName: params.companyName,
+      type: 'credit',
+      amount,
+      date: params.date || now.slice(0, 10),
+      description:
+        params.description?.trim() ||
+        (resolvedBillNo ? `Payment Received against ${resolvedBillNo}` : 'Export Payment Received'),
+      referenceType: 'cash_payment',
+      referenceId: matchedBill?.id,
+      ledgerScope: 'export',
+      billNo: resolvedBillNo || undefined,
+      exportBillId: matchedBill?.id,
+      createdAt: now
+    };
+
+    const billUpdates: Array<{ id: string; paidAmount: number; status: 'paid' | 'unpaid' }> = [];
+    if (matchedBill) {
+      const nextPaid = (Number(matchedBill.paidAmount) || 0) + amount;
+      billUpdates.push({
+        id: matchedBill.id,
+        paidAmount: nextPaid,
+        status: nextPaid >= matchedBill.billAmount ? 'paid' : 'unpaid'
+      });
+    }
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'party_transactions', txId), stripUndefined(payTx));
+      batch.update(doc(db, 'parties', params.partyId), {
+        currentBalance: increment(-amount),
+        updatedAt: now
+      });
+      billUpdates.forEach(bu => {
+        batch.update(doc(db!, 'export_bills', bu.id), {
+          paidAmount: bu.paidAmount,
+          status: bu.status,
+          updatedAt: now
+        });
+      });
+      await batch.commit();
+    }
+
+    setPartyTransactions(prev => [payTx, ...prev]);
+    setParties(prev =>
+      prev.map(p => (p.id === params.partyId ? { ...p, currentBalance: p.currentBalance - amount, updatedAt: now } : p))
+    );
+    if (billUpdates.length > 0) {
+      setExportBills(prev =>
+        prev.map(b => {
+          const u = billUpdates.find(x => x.id === b.id);
+          return u ? { ...b, paidAmount: u.paidAmount, status: u.status, updatedAt: now } : b;
+        })
+      );
+    }
+    showToast(`Export payment of ${amount.toLocaleString()} recorded`);
+  };
+
+  const updateCustomerOrderNo = async (orderId: string, newOrderNo: string): Promise<void> => {
+    const trimmed = newOrderNo.trim();
+    if (!trimmed) throw new Error('Order number cannot be empty.');
+    const targetOrder = orders.find(o => o.id === orderId);
+    if (!targetOrder) throw new Error('Order not found.');
+    const now = new Date().toISOString();
+
+    if (db) {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
+        b => b.update(doc(db!, 'customer_orders', orderId), { orderNo: trimmed, updatedAt: now })
+      ];
+
+      const linkedCollections = [
+        'cuttingEntries',
+        'cutting_transactions',
+        'cuttings',
+        'stitching_orders',
+        'stitching_history',
+        'stock_delivery_history',
+        'order_dispatch_history',
+        'sales_invoices',
+        'stock_ledger'
+      ];
+
+      const snaps = await Promise.all(linkedCollections.map(col => getDocs(collection(db!, col))));
+      snaps.forEach((snap, idx) => {
+        const colName = linkedCollections[idx];
+        snap.docs.forEach(d => {
+          const data = d.data();
+          if (data?.orderId === orderId || data?.customerOrderId === orderId) {
+            ops.push(b => b.update(doc(db!, colName, d.id), { orderNo: trimmed }));
+          }
+        });
+      });
+
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(fn => fn(batch));
+        await batch.commit();
+      }
+    }
+
+    setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, orderNo: trimmed, updatedAt: now } : o)));
+    setCuttingEntries(prev => prev.map(e => (e.orderId === orderId ? { ...e, orderNo: trimmed } : e)));
+    setCuttingTransactions(prev => prev.map(t => (t.orderId === orderId ? { ...t, orderNo: trimmed } : t)));
+    setCuttings(prev => prev.map(c => (c.orderId === orderId ? { ...c, orderNo: trimmed } : c)));
+    setStitchingOrders(prev => prev.map(s => (s.orderId === orderId ? { ...s, orderNo: trimmed } : s)));
+    setStitchingHistory(prev => prev.map(h => (h.orderId === orderId ? { ...h, orderNo: trimmed } : h)));
+    setDeliveryHistory(prev =>
+      prev.map(d => (d.orderId === orderId || d.customerOrderId === orderId ? { ...d, orderNo: trimmed } : d))
+    );
+    setOrderDispatchHistory(prev => prev.map(h => (h.orderId === orderId ? { ...h, orderNo: trimmed } : h)));
+    setInvoices(prev => prev.map(i => (i.orderId === orderId ? { ...i, orderNo: trimmed } : i)));
+    setStockLedger(prev => prev.map(l => (l.orderId === orderId ? { ...l, orderNo: trimmed } : l)));
+
+    showToast(`Order number updated to #${trimmed}`);
+  };
+
+  const deleteCustomerOrder = async (orderId: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     const targetOrder = orders.find(o => o.id === orderId);
     const targetOrderNo = (targetOrder?.orderNo || '').trim();
 
@@ -1959,6 +3204,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (targetOrderNo && record.orderNo && String(record.orderNo).trim() === targetOrderNo) return true;
       return false;
     };
+
+    if (!opts?.skipRecycleBin && targetOrder) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Customer Order: ${targetOrder.orderNo} (${targetOrder.customerName})`,
+        module: 'Customer Orders',
+        itemType: 'order',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targetOrder,
+        relatedRecords: {
+          cuttingEntries: cuttingEntries.filter(matchesOrder),
+          cuttingTransactions: cuttingTransactions.filter(matchesOrder),
+          cuttings: cuttings.filter(matchesOrder),
+          deliveryHistory: deliveryHistory.filter(matchesOrder),
+          orderDispatchHistory: orderDispatchHistory.filter(matchesOrder),
+          stitchingOrders: stitchingOrders.filter(matchesOrder),
+          stitchingHistory: stitchingHistory.filter(matchesOrder),
+          stitcherKhataTransactions: stitcherKhataTransactions.filter(matchesOrder),
+          stockLedger: stockLedger.filter(matchesOrder)
+        }
+      });
+    }
 
     // Persist blocklist so seed orders or offline snapshots never resurrect this order
     await markOrdersDeleted([orderId]);
@@ -2371,7 +3638,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Firestore is not available. The cutter was not saved.');
     }
 
-    setCutters(prev => [...prev, newCutter]);
+    setCutters(prev => dedupeCuttersList([...prev.filter(c => c.id !== id), newCutter]));
     showToast(`Cutter "${newCutter.name}" added successfully`);
     return newCutter;
   };
@@ -2407,46 +3674,299 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } : cutter));
   };
 
-  const deleteCutter = async (id: string, deleteLedgerData = false): Promise<void> => {
+  const deleteCutterWithOptions = async (
+    id: string,
+    options: CutterDeleteOptions,
+    reason?: string
+  ): Promise<void> => {
     if (!db) throw new Error('Firestore is not available. The cutter was not deleted.');
-    const targetCutter = cutters.find(c => c.id === id);
-    if (deleteLedgerData) {
-      const [entrySnap, transactionSnap, cuttingsSnap, nasimPaySnap] = await Promise.all([
-        getDocs(collection(db, 'cuttingEntries')),
-        getDocs(collection(db, 'cutting_transactions')),
-        getDocs(collection(db, 'cuttings')),
-        getDocs(collection(db, 'nasim_ledger_payments'))
-      ]);
-      const entryIds = entrySnap.docs.filter(item => item.data().cutterId === id).map(item => item.id);
-      const transactionIds = transactionSnap.docs.filter(item => item.data().cutterId === id).map(item => item.id);
-      const legacyCuttingIds = cuttingsSnap.docs.filter(item => item.data().personId === id).map(item => item.id);
-      const allIds = [...entryIds, ...transactionIds, ...legacyCuttingIds];
-      await markCuttingIdsDeleted(allIds);
+    if (!options.deleteCutterFromRoster && !options.deleteOrderCutting && !options.deleteStockDetail) {
+      throw new Error('Pehle kam az kam 1 Box pe Tick karein');
+    }
 
-      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
-      entryIds.forEach(entryId => ops.push(b => b.delete(doc(db!, 'cuttingEntries', entryId))));
+    const targetCutter = cutters.find(c => c.id === id);
+    const cutterName = targetCutter?.name || 'Cutter';
+
+    const [entrySnap, transactionSnap, cuttingsSnap, nasimPaySnap, orderHistDispatchSnap] = await Promise.all([
+      getDocs(collection(db, 'cuttingEntries')),
+      getDocs(collection(db, 'cutting_transactions')),
+      getDocs(collection(db, 'cuttings')),
+      getDocs(collection(db, 'nasim_ledger_payments')),
+      getDocs(collection(db, 'order_dispatch_history'))
+    ]);
+
+    const matchedEntryDocs = entrySnap.docs.filter(d => d.data().cutterId === id);
+    const matchedTxDocs = transactionSnap.docs.filter(d => d.data().cutterId === id);
+    const matchedLegacyDocs = cuttingsSnap.docs.filter(d => d.data().personId === id);
+    const isNasim = id === 'cutter-nasim' || cutterName.trim().toLowerCase().includes('nasim');
+    const matchedNasimDocs = isNasim ? nasimPaySnap.docs : [];
+
+    // Archive complete reversible snapshot to Recycle Bin
+    await archiveToRecycleBin({
+      whatWasDeleted: `Cutter Action: ${cutterName} (${[
+        options.deleteCutterFromRoster ? 'Roster' : '',
+        options.deleteOrderCutting ? 'Order Cutting' : '',
+        options.deleteStockDetail ? 'Stock Detail' : ''
+      ].filter(Boolean).join(', ')})`,
+      module: 'Cutting Management',
+      itemType: 'cutter',
+      deletedBy: 'Admin',
+      reason,
+      originalData: { cutter: targetCutter || { id, name: cutterName }, options },
+      relatedRecords: {
+        cuttingEntries: matchedEntryDocs.map(d => ({ ...d.data(), id: d.id })),
+        cuttingTransactions: matchedTxDocs.map(d => ({ ...d.data(), id: d.id })),
+        cuttings: matchedLegacyDocs.map(d => ({ ...d.data(), id: d.id })),
+        nasimPayments: matchedNasimDocs.map(d => ({ ...d.data(), id: d.id }))
+      }
+    });
+
+    const entryIds = matchedEntryDocs.map(d => d.id);
+    const transactionIds = matchedTxDocs.map(d => d.id);
+    const legacyCuttingIds = matchedLegacyDocs.map(d => d.id);
+    const allEntryIdSet = new Set([...entryIds, ...transactionIds, ...legacyCuttingIds]);
+    const affectedArticles = Array.from(
+      new Set(
+        [
+          ...matchedEntryDocs.map(d => String(d.data().articleTitle || d.data().article || '').trim()),
+          ...matchedTxDocs.map(d => String(d.data().articleTitle || d.data().article || '').trim())
+        ].filter(Boolean)
+      )
+    );
+    const deletedCutterLabel = options.deleteCutterFromRoster ? `${cutterName} (Cutter Deleted)` : cutterName;
+    const now = new Date().toISOString();
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    if (options.deleteOrderCutting && options.deleteStockDetail) {
+      // Case A: Both Order cutting and Stock detail deleted permanently
+      await markCuttingIdsDeleted(allEntryIdSet);
+      entryIds.forEach(eId => ops.push(b => b.delete(doc(db!, 'cuttingEntries', eId))));
       transactionIds.forEach(txId => ops.push(b => b.delete(doc(db!, 'cutting_transactions', txId))));
       legacyCuttingIds.forEach(cId => ops.push(b => b.delete(doc(db!, 'cuttings', cId))));
+      orderHistDispatchSnap.docs.forEach(d => {
+        if (allEntryIdSet.has(d.id) || allEntryIdSet.has(String(d.data()?.cuttingId || ''))) {
+          ops.push(b => b.delete(doc(db!, 'order_dispatch_history', d.id)));
+        }
+      });
+      allEntryIdSet.forEach(eId => {
+        ops.push(b => b.delete(doc(db!, 'stock_ledger', `stk-${eId}`)));
+      });
+      for (const ord of orders) {
+        const subSnap = await getDocs(collection(db, 'customer_orders', ord.id, 'order_history'));
+        subSnap.docs.forEach(s => {
+          if (allEntryIdSet.has(s.id) || allEntryIdSet.has(String(s.data()?.cuttingId || ''))) {
+            ops.push(b => b.delete(doc(db!, 'customer_orders', ord.id, 'order_history', s.id)));
+          }
+        });
+      }
+    } else if (options.deleteOrderCutting && !options.deleteStockDetail) {
+      // Case B: Remove from Order ONLY, keep as Company Stock in Stock Management
+      matchedEntryDocs.forEach(d => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'cuttingEntries', d.id),
+            stripUndefined({
+              orderId: '',
+              orderNo: '',
+              customerName: 'Company Stock',
+              customerOrder: 'Company Stock',
+              hideInOrder: true,
+              hideInStock: false,
+              isDirectStock: true,
+              isCompanyStockFromCutterDelete: true,
+              deletedCutterDisplay: deletedCutterLabel,
+              updatedAt: now
+            }),
+            { merge: true }
+          )
+        );
+      });
+      matchedTxDocs.forEach(d => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'cutting_transactions', d.id),
+            stripUndefined({
+              orderId: '',
+              orderNo: '',
+              customerName: 'Company Stock',
+              customerOrder: 'Company Stock',
+              hideInOrder: true,
+              hideInStock: false,
+              isDirectStock: true,
+              isCompanyStockFromCutterDelete: true,
+              deletedCutterDisplay: deletedCutterLabel,
+              updatedAt: now
+            }),
+            { merge: true }
+          )
+        );
+      });
+      legacyCuttingIds.forEach(cId => ops.push(b => b.delete(doc(db!, 'cuttings', cId))));
+      orderHistDispatchSnap.docs.forEach(d => {
+        if (allEntryIdSet.has(d.id) || allEntryIdSet.has(String(d.data()?.cuttingId || ''))) {
+          ops.push(b => b.delete(doc(db!, 'order_dispatch_history', d.id)));
+        }
+      });
+      for (const ord of orders) {
+        const subSnap = await getDocs(collection(db, 'customer_orders', ord.id, 'order_history'));
+        subSnap.docs.forEach(s => {
+          if (allEntryIdSet.has(s.id) || allEntryIdSet.has(String(s.data()?.cuttingId || ''))) {
+            ops.push(b => b.delete(doc(db!, 'customer_orders', ord.id, 'order_history', s.id)));
+          }
+        });
+      }
+    } else if (!options.deleteOrderCutting && options.deleteStockDetail) {
+      // Case C: Remove from Stock Management ONLY, keep in Customer Orders
+      matchedEntryDocs.forEach(d => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'cuttingEntries', d.id),
+            stripUndefined({
+              hideInStock: true,
+              deletedCutterDisplay: deletedCutterLabel,
+              updatedAt: now
+            }),
+            { merge: true }
+          )
+        );
+      });
+      matchedTxDocs.forEach(d => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'cutting_transactions', d.id),
+            stripUndefined({
+              hideInStock: true,
+              deletedCutterDisplay: deletedCutterLabel,
+              updatedAt: now
+            }),
+            { merge: true }
+          )
+        );
+      });
+      allEntryIdSet.forEach(eId => {
+        ops.push(b => b.delete(doc(db!, 'stock_ledger', `stk-${eId}`)));
+      });
+    } else if (options.deleteCutterFromRoster) {
+      // Case D: Only cutter removed from Roster — mark kept entries with "<Name> (Cutter Deleted)"
+      matchedEntryDocs.forEach(d => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'cuttingEntries', d.id),
+            stripUndefined({ deletedCutterDisplay: deletedCutterLabel, updatedAt: now }),
+            { merge: true }
+          )
+        );
+      });
+      matchedTxDocs.forEach(d => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'cutting_transactions', d.id),
+            stripUndefined({ deletedCutterDisplay: deletedCutterLabel, updatedAt: now }),
+            { merge: true }
+          )
+        );
+      });
+    }
 
-      if (id === 'cutter-nasim' || (targetCutter?.name || '').trim().toLowerCase().includes('nasim')) {
-        nasimPaySnap.docs.forEach(d => ops.push(b => b.delete(doc(db!, 'nasim_ledger_payments', d.id))));
+    if (options.deleteCutterFromRoster) {
+      if (isNasim) {
+        matchedNasimDocs.forEach(d => ops.push(b => b.delete(doc(db!, 'nasim_ledger_payments', d.id))));
       }
       ops.push(b => b.delete(doc(db!, 'cutters', id)));
-      for (let i = 0; i < ops.length; i += 450) {
-        const batch = writeBatch(db);
-        ops.slice(i, i + 450).forEach(fn => fn(batch));
-        await batch.commit();
-      }
-    } else {
-      await deleteDoc(doc(db, 'cutters', id));
+    } else if (options.deleteOrderCutting && options.deleteStockDetail) {
+      ops.push(b => b.update(doc(db!, 'cutters', id), { totalGiven: 0, totalReceived: 0, pendingBalance: 0, updatedAt: now }));
     }
-    setCutters(previous => previous.filter(c => c.id !== id));
-    if (deleteLedgerData) {
+
+    for (let i = 0; i < ops.length; i += 450) {
+      const batch = writeBatch(db);
+      ops.slice(i, i + 450).forEach(fn => fn(batch));
+      await batch.commit();
+    }
+
+    // Immediate local React state updates
+    if (options.deleteCutterFromRoster) {
+      setCutters(previous => previous.filter(c => c.id !== id));
+    } else if (options.deleteOrderCutting && options.deleteStockDetail) {
+      setCutters(previous => previous.map(c => (c.id === id ? { ...c, totalGiven: 0, totalReceived: 0, pendingBalance: 0 } : c)));
+    }
+
+    if (options.deleteOrderCutting && options.deleteStockDetail) {
       setCuttingEntries(previous => previous.filter(entry => entry.cutterId !== id));
       setCuttingTransactions(previous => previous.filter(tx => tx.cutterId !== id));
       setCuttings(previous => previous.filter(c => c.personId !== id));
+      setOrderDispatchHistory(previous => previous.filter(h => !allEntryIdSet.has(h.id) && !allEntryIdSet.has((h as any).cuttingId || '')));
+    } else if (options.deleteOrderCutting && !options.deleteStockDetail) {
+      setCuttingEntries(previous =>
+        previous.map(e =>
+          e.cutterId === id
+            ? {
+                ...e,
+                orderId: '',
+                orderNo: '',
+                customerName: 'Company Stock',
+                customerOrder: 'Company Stock',
+                hideInOrder: true,
+                hideInStock: false,
+                isDirectStock: true,
+                isCompanyStockFromCutterDelete: true,
+                deletedCutterDisplay: deletedCutterLabel
+              }
+            : e
+        )
+      );
+      setCuttingTransactions(previous =>
+        previous.map(tx =>
+          tx.cutterId === id
+            ? {
+                ...tx,
+                orderId: '',
+                orderNo: '',
+                customerName: 'Company Stock',
+                customerOrder: 'Company Stock',
+                hideInOrder: true,
+                hideInStock: false,
+                isDirectStock: true,
+                isCompanyStockFromCutterDelete: true,
+                deletedCutterDisplay: deletedCutterLabel
+              }
+            : tx
+        )
+      );
+      setCuttings(previous => previous.filter(c => c.personId !== id));
+      setOrderDispatchHistory(previous => previous.filter(h => !allEntryIdSet.has(h.id) && !allEntryIdSet.has((h as any).cuttingId || '')));
+    } else if (!options.deleteOrderCutting && options.deleteStockDetail) {
+      setCuttingEntries(previous =>
+        previous.map(e => (e.cutterId === id ? { ...e, hideInStock: true, deletedCutterDisplay: deletedCutterLabel } : e))
+      );
+      setCuttingTransactions(previous =>
+        previous.map(tx => (tx.cutterId === id ? { ...tx, hideInStock: true, deletedCutterDisplay: deletedCutterLabel } : tx))
+      );
+    } else if (options.deleteCutterFromRoster) {
+      setCuttingEntries(previous =>
+        previous.map(e => (e.cutterId === id ? { ...e, deletedCutterDisplay: deletedCutterLabel } : e))
+      );
+      setCuttingTransactions(previous =>
+        previous.map(tx => (tx.cutterId === id ? { ...tx, deletedCutterDisplay: deletedCutterLabel } : tx))
+      );
     }
-    showToast('Cutter ledger deleted permanently.', 'info');
+
+    if (options.deleteStockDetail && affectedArticles.length > 0) {
+      await resyncStockFromHistory(affectedArticles, { silent: true });
+    }
+
+    showToast(`Cutter delete action completed (${cutterName}). Archived in Recycle Bin.`, 'info');
+  };
+
+  const deleteCutter = async (id: string, deleteLedgerData = false, reason?: string): Promise<void> => {
+    await deleteCutterWithOptions(
+      id,
+      {
+        deleteCutterFromRoster: true,
+        deleteOrderCutting: deleteLedgerData,
+        deleteStockDetail: deleteLedgerData
+      },
+      reason
+    );
   };
 
   const saveCuttingTransaction = async (data: {
@@ -2475,6 +3995,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     addToStock?: boolean;
     isExtraCutting?: boolean;
     extraCuttingQty?: number;
+    isDirectStock?: boolean;
     notes?: string;
   }): Promise<CuttingTransaction> => {
     const now = new Date().toISOString();
@@ -2517,6 +4038,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addToStock: data.type === 'RECEIVE' ? true : !!data.addToStock,
       isExtraCutting,
       extraCuttingQty,
+      isDirectStock: Boolean(data.isDirectStock),
       notes: data.notes || '',
       createdAt: now
     });
@@ -2541,6 +4063,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customerOrder: resolvedCustomerOrder,
       orderId: data.orderId || '',
       orderNo: data.orderNo || '',
+      isDirectStock: Boolean(data.isDirectStock),
       runningBalance: 0,
       billNo: data.billNo || '',
       isExtraCutting,
@@ -3177,11 +4700,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } : cutter));
   };
 
-  const deleteCuttingReturn = async (id: string): Promise<void> => {
+  const deleteCuttingReturn = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     if (!db) throw new Error('Firestore is not available. The return was not deleted.');
     const current = cuttingEntries.find(entry => entry.id === id);
     if (!current || current.type !== 'RETURN' || !current.returnReferenceId) {
       throw new Error('The cutting return no longer exists.');
+    }
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Cutting Return: ${Math.abs(current.pairs)} pairs (${current.articleTitle || current.article} / ${current.cutterName})`,
+        module: 'Cutting Management',
+        itemType: 'cutting_return',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: current
+      });
     }
     const articleName = (current.articleTitle || current.article).trim();
     const sizeName = (current.sizeName || current.size || 'Unspecified').trim();
@@ -3324,26 +4857,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const newArticle = (updates.articleTitle || updates.article || oldArticle).trim();
     const oldSize = (current.sizeName || current.size || 'Standard').trim();
     const newSize = (updates.sizeName || updates.size || oldSize).trim();
-    const oldOrderId = current.orderId || '';
-    const newOrderId = updates.orderId !== undefined ? (updates.orderId || '') : oldOrderId;
-    const oldCutterId = current.cutterId;
-    const newCutterId = updates.cutterId || oldCutterId;
+    const oldOrderId = (current.orderId || '').trim();
+    const newOrderId = updates.orderId !== undefined ? (updates.orderId || '').trim() : oldOrderId;
+    const resolvedCutterFromName = (updates.cutterName || current.cutterName || '').trim().toLowerCase();
+    const matchedCutterByName = resolvedCutterFromName
+      ? cutters.find(c => c.name.trim().toLowerCase() === resolvedCutterFromName)
+      : undefined;
+    const oldCutterId = (current.cutterId || '').trim();
+    const newCutterId = (updates.cutterId || oldCutterId || matchedCutterByName?.id || '').trim();
     const targetOrder = newOrderId ? orders.find(o => o.id === newOrderId) : undefined;
     const newOrderNo = newOrderId
       ? (updates.orderNo || targetOrder?.orderNo || current.orderNo || '')
-      : '';
+      : (updates.orderNo !== undefined ? updates.orderNo : '');
     const newCustomerName = newOrderId
-      ? (updates.customerName || targetOrder?.customerName || current.customerName || 'Stock - No Order')
-      : (updates.customerName || 'Stock - No Order');
+      ? (targetOrder?.customerName || updates.customerName || current.customerName || 'Customer Order')
+      : (updates.customerName || current.customerName || 'Direct Stock (No Order)');
+    const now = new Date().toISOString();
+    const resolvedCutterObj = cutters.find(c => c.id === newCutterId);
+    const resolvedCutterName = updates.cutterName || resolvedCutterObj?.name || current.cutterName || 'Cutting Master';
 
     const updated: CuttingEntry = {
       ...current,
       ...updates,
       id,
       cutterId: newCutterId,
-      cutterName: updates.cutterName || (cutters.find(c => c.id === newCutterId)?.name || current.cutterName || ''),
+      cutterName: resolvedCutterName,
       orderId: newOrderId,
       orderNo: newOrderNo,
+      isDirectStock: newOrderId
+        ? false
+        : (updates.isDirectStock !== undefined ? Boolean(updates.isDirectStock) : (updates.orderId === '' ? true : Boolean(current.isDirectStock))),
       customerName: newCustomerName,
       customerOrder: newOrderNo ? `${newCustomerName} - ${newOrderNo}` : newCustomerName,
       article: newArticle,
@@ -3359,13 +4902,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       rate: newRate,
       lotTotal: newPairs * newRate,
       totalBalance: newPairs * newRate,
-      editedAt: new Date().toISOString(),
+      editedAt: now,
       editedBy: 'User'
     };
 
     const batch = writeBatch(db);
+    let updatedArticleStockSnapshot: ArticleStockItem[] | null = null;
+    let updatedOrdersSnapshot: CustomerOrder[] | null = null;
 
-    // 1. Stock Move Logic (if RECEIVE entry)
+    // 1. Stock Move & Metadata Sync Logic (if RECEIVE entry)
     if (current.type === 'RECEIVE') {
       const oldStockId = `${normalizeStockDocumentId(oldArticle)}__${normalizeStockDocumentId(oldSize)}`;
       const newStockId = `${normalizeStockDocumentId(newArticle)}__${normalizeStockDocumentId(newSize)}`;
@@ -3381,7 +4926,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               totalStock: increment(delta),
               totalCuttingReceived: increment(delta),
               balance: increment(delta),
-              updatedAt: new Date().toISOString()
+              updatedAt: now
             });
           } else {
             batch.set(doc(db, 'stock_management', oldStockId), {
@@ -3393,31 +4938,89 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               totalCuttingReceived: increment(delta),
               balance: increment(delta),
               receiveIds: arrayUnion(id),
-              updatedAt: new Date().toISOString()
+              updatedAt: now
             }, { merge: true });
           }
-          const existingOldArt = articleStock.find(a => normalizeStockDocumentId(a.articleName) === oldArticleId);
-          if (existingOldArt) {
-            const nextHist = (existingOldArt.cuttingHistory || []).map(h =>
-              h.receiveId === id
-                ? {
-                    ...h,
-                    date: updated.date,
-                    pairs: newPairs,
-                    source: updated.cutterName || h.source,
-                    customerName: newCustomerName,
-                    orderNo: newOrderNo,
-                    orderId: newOrderId,
-                    size: newSize
-                  }
-                : h
-            );
-            batch.update(doc(db, 'article_stock', oldArticleId), {
+        }
+
+        // Always sync article_stock.cuttingHistory metadata even when delta === 0 (e.g. linking an unlinked entry to an order)
+        const existingOldArt = articleStock.find(a => normalizeStockDocumentId(a.articleName) === oldArticleId);
+        const metadataChanged =
+          delta !== 0 ||
+          oldOrderId !== newOrderId ||
+          newOrderNo !== (current.orderNo || '') ||
+          newCustomerName !== (current.customerName || '') ||
+          updated.date !== current.date ||
+          resolvedCutterName !== (current.cutterName || '');
+
+        if (metadataChanged) {
+          const prevHist = existingOldArt?.cuttingHistory || [];
+          const hasReceiveRecord = prevHist.some(h => h.receiveId === id);
+          const nextHist = hasReceiveRecord
+            ? prevHist.map(h =>
+                h.receiveId === id
+                  ? stripUndefined({
+                      ...h,
+                      date: updated.date,
+                      pairs: newPairs,
+                      source: resolvedCutterName || h.source,
+                      cutterName: resolvedCutterName || (h as any).cutterName,
+                      customerName: newCustomerName,
+                      orderNo: newOrderNo,
+                      orderId: newOrderId,
+                      size: newSize,
+                      article: newArticle
+                    })
+                  : h
+              )
+            : [
+                ...prevHist,
+                stripUndefined({
+                  date: updated.date,
+                  pairs: newPairs,
+                  receiveId: id,
+                  source: resolvedCutterName || 'Cutting Master',
+                  cutterName: resolvedCutterName || 'Cutting Master',
+                  customerName: newCustomerName,
+                  orderNo: newOrderNo,
+                  orderId: newOrderId,
+                  size: newSize,
+                  article: newArticle
+                })
+              ];
+
+          batch.set(doc(db, 'article_stock', oldArticleId), {
+            articleName: existingOldArt?.articleName || newArticle,
+            ...(delta !== 0 ? {
               totalReceived: increment(delta),
-              totalAvailable: increment(delta),
-              cuttingHistory: nextHist
-            });
-          }
+              totalAvailable: increment(delta)
+            } : {}),
+            cuttingHistory: nextHist
+          }, { merge: true });
+
+          updatedArticleStockSnapshot = existingOldArt
+            ? articleStock.map(a =>
+                normalizeStockDocumentId(a.articleName) === oldArticleId
+                  ? {
+                      ...a,
+                      totalReceived: (Number(a.totalReceived) || 0) + delta,
+                      totalAvailable: (Number(a.totalAvailable) || 0) + delta,
+                      cuttingHistory: nextHist as any
+                    }
+                  : a
+              )
+            : [
+                ...articleStock,
+                {
+                  id: oldArticleId,
+                  articleName: newArticle,
+                  totalReceived: newPairs,
+                  totalAvailable: newPairs,
+                  totalDelivered: 0,
+                  cuttingHistory: nextHist as any,
+                  deliveryHistory: []
+                }
+              ];
         }
       } else {
         if (stockManagement.some(s => s.id === oldStockId)) {
@@ -3427,7 +5030,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             totalCuttingReceived: increment(-oldPairs),
             balance: increment(-oldPairs),
             receiveIds: (stockManagement.find(s => s.id === oldStockId)?.receiveIds || []).filter(rId => rId !== id),
-            updatedAt: new Date().toISOString()
+            updatedAt: now
           });
         }
         const existingOldArt = articleStock.find(a => normalizeStockDocumentId(a.articleName) === oldArticleId);
@@ -3448,7 +5051,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           totalCuttingReceived: increment(newPairs),
           balance: increment(newPairs),
           receiveIds: arrayUnion(id),
-          updatedAt: new Date().toISOString()
+          updatedAt: now
         }, { merge: true });
         batch.set(doc(db, 'article_stock', newArticleId), {
           articleName: newArticle,
@@ -3458,45 +5061,82 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             date: updated.date,
             pairs: newPairs,
             receiveId: id,
-            source: updated.cutterName || 'Cutting Master',
+            source: resolvedCutterName || 'Cutting Master',
+            cutterName: resolvedCutterName || 'Cutting Master',
             customerName: newCustomerName,
             orderNo: newOrderNo,
             orderId: newOrderId,
-            size: newSize
+            size: newSize,
+            article: newArticle
           })
         }, { merge: true });
+      }
+
+      // Sync stock_ledger order linkage if this entry is a RECEIVE
+      const stkId = `stk-${id}`;
+      const existingStk = stockLedger.find(s => s.id === stkId || s.referenceId === id);
+      if (existingStk || oldOrderId !== newOrderId || newOrderNo !== (current.orderNo || '') || newPairs !== oldPairs || newArticle !== oldArticle) {
+        const targetStkId = existingStk?.id || stkId;
+        batch.set(doc(db, 'stock_ledger', targetStkId), stripUndefined({
+          id: targetStkId,
+          productId: existingStk?.productId || ('prod-' + newArticle.toLowerCase().replace(/\s+/g, '-')),
+          productName: newArticle,
+          orderId: newOrderId,
+          orderNo: newOrderNo,
+          type: 'in',
+          qty: newPairs,
+          date: updated.date,
+          referenceId: id,
+          notes: existingStk?.notes || `Cutting received from ${resolvedCutterName}${updated.billNo ? ` (Bill #${updated.billNo})` : ''}`,
+          createdAt: existingStk?.createdAt || current.createdAt || now
+        }), { merge: true });
       }
     }
 
     // 2. Order Move & Sync Logic (if Order, Article, Quantity, or Date changed)
     if (oldOrderId !== newOrderId || oldPairs !== newPairs || oldArticle !== newArticle || updated.date !== current.date) {
+      let workingOrders = [...orders];
+
       if (oldOrderId && oldOrderId !== newOrderId) {
-        const oldOrd = orders.find(o => o.id === oldOrderId);
+        const oldOrd = workingOrders.find(o => o.id === oldOrderId);
         if (oldOrd) {
           const updatedItems = oldOrd.items.map(itm => {
-            if (itm.title.toLowerCase() === oldArticle.toLowerCase() || itm.gloveType.toLowerCase() === oldArticle.toLowerCase()) {
+            const artMatch =
+              (itm.title || '').toLowerCase() === oldArticle.toLowerCase() ||
+              (itm.gloveType || '').toLowerCase() === oldArticle.toLowerCase() ||
+              (itm.article || '').toLowerCase() === oldArticle.toLowerCase();
+            if (artMatch) {
               return {
                 ...itm,
-                cuttingGivenQty: current.type === 'GIVE' ? Math.max(0, itm.cuttingGivenQty - oldPairs) : itm.cuttingGivenQty,
-                stockReceivedQty: current.type === 'RECEIVE' ? Math.max(0, itm.stockReceivedQty - oldPairs) : itm.stockReceivedQty
+                cuttingGivenQty: current.type === 'GIVE' ? Math.max(0, (Number(itm.cuttingGivenQty) || 0) - oldPairs) : (Number(itm.cuttingGivenQty) || 0),
+                stockReceivedQty: current.type === 'RECEIVE' ? Math.max(0, (Number(itm.stockReceivedQty) || 0) - oldPairs) : (Number(itm.stockReceivedQty) || 0)
               };
             }
             return itm;
           });
-          batch.update(doc(db, 'customer_orders', oldOrderId), { items: updatedItems, updatedAt: new Date().toISOString() });
+          batch.set(doc(db, 'customer_orders', oldOrderId), { items: updatedItems, updatedAt: now }, { merge: true });
           batch.delete(doc(db, 'customer_orders', oldOrderId, 'order_history', id));
           batch.delete(doc(db, 'order_dispatch_history', id));
+          workingOrders = workingOrders.map(o => o.id === oldOrderId ? { ...o, items: updatedItems, updatedAt: now } : o);
         }
       }
+
       if (newOrderId && targetOrder) {
         const isSameOrder = oldOrderId === newOrderId;
         const qtyDelta = isSameOrder ? (newPairs - oldPairs) : newPairs;
         const updatedItems = targetOrder.items.map(itm => {
-          const matchesNew = itm.title.toLowerCase() === newArticle.toLowerCase() || itm.gloveType.toLowerCase() === newArticle.toLowerCase();
-          const matchesOld = isSameOrder && (itm.title.toLowerCase() === oldArticle.toLowerCase() || itm.gloveType.toLowerCase() === oldArticle.toLowerCase());
+          const matchesNew =
+            (itm.title || '').toLowerCase() === newArticle.toLowerCase() ||
+            (itm.gloveType || '').toLowerCase() === newArticle.toLowerCase() ||
+            (itm.article || '').toLowerCase() === newArticle.toLowerCase();
+          const matchesOld =
+            isSameOrder &&
+            ((itm.title || '').toLowerCase() === oldArticle.toLowerCase() ||
+             (itm.gloveType || '').toLowerCase() === oldArticle.toLowerCase() ||
+             (itm.article || '').toLowerCase() === oldArticle.toLowerCase());
           if (isSameOrder && oldArticle.toLowerCase() !== newArticle.toLowerCase()) {
-            let nextGiven = itm.cuttingGivenQty;
-            let nextRcvd = itm.stockReceivedQty;
+            let nextGiven = Number(itm.cuttingGivenQty) || 0;
+            let nextRcvd = Number(itm.stockReceivedQty) || 0;
             if (matchesOld) {
               if (current.type === 'GIVE') nextGiven = Math.max(0, nextGiven - oldPairs);
               if (current.type === 'RECEIVE') nextRcvd = Math.max(0, nextRcvd - oldPairs);
@@ -3510,27 +5150,88 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if (matchesNew) {
             return {
               ...itm,
-              cuttingGivenQty: current.type === 'GIVE' ? Math.max(0, itm.cuttingGivenQty + qtyDelta) : itm.cuttingGivenQty,
-              stockReceivedQty: current.type === 'RECEIVE' ? Math.max(0, itm.stockReceivedQty + qtyDelta) : itm.stockReceivedQty
+              cuttingGivenQty: current.type === 'GIVE' ? Math.max(0, (Number(itm.cuttingGivenQty) || 0) + qtyDelta) : (Number(itm.cuttingGivenQty) || 0),
+              stockReceivedQty: current.type === 'RECEIVE' ? Math.max(0, (Number(itm.stockReceivedQty) || 0) + qtyDelta) : (Number(itm.stockReceivedQty) || 0)
             };
           }
           return itm;
         });
-        batch.update(doc(db, 'customer_orders', newOrderId), { items: updatedItems, updatedAt: new Date().toISOString() });
+        const nextStatus = targetOrder.status === 'Pending' ? 'Cutting-Given' : targetOrder.status;
+        batch.set(doc(db, 'customer_orders', newOrderId), stripUndefined({
+          items: updatedItems,
+          status: nextStatus,
+          updatedAt: now
+        }), { merge: true });
+
         batch.set(doc(db, 'customer_orders', newOrderId, 'order_history', id), stripUndefined({
+          id,
+          cuttingId: id,
           date: updated.date,
           actionType: current.type === 'GIVE' ? 'cutting_given' : 'stock_received',
           quantity: newPairs,
-          personName: updated.cutterName || 'Cutting Master',
+          personName: resolvedCutterName,
           article: newArticle,
-          notes: updated.remarks || '',
-          createdAt: new Date().toISOString()
+          size: newSize,
+          isExtraCutting: Boolean(updated.isExtraCutting),
+          extraCuttingQty: Number(updated.extraCuttingQty) || 0,
+          notes: updated.remarks || (current.type === 'GIVE' ? 'Cutting Assigned' : 'Cutting Received'),
+          createdAt: current.createdAt || now
         }), { merge: true });
+
+        batch.set(doc(db, 'order_dispatch_history', id), stripUndefined({
+          id,
+          cuttingId: id,
+          orderId: newOrderId,
+          orderNo: newOrderNo,
+          date: updated.date,
+          actionType: current.type === 'GIVE' ? 'cutting_given' : 'stock_received',
+          quantity: newPairs,
+          personName: resolvedCutterName,
+          article: newArticle,
+          isExtraCutting: Boolean(updated.isExtraCutting),
+          extraCuttingQty: Number(updated.extraCuttingQty) || 0,
+          notes: updated.remarks || '',
+          createdAt: current.createdAt || now
+        }), { merge: true });
+
+        // Keep legacy `cuttings` collection synced when linked to an order
+        const resolvedCutterCategory: CutterCategory = resolvedCutterObj?.cutterType || 'cutting_man';
+        batch.set(doc(db, 'cuttings', id), stripUndefined({
+          id,
+          orderId: newOrderId,
+          orderNo: newOrderNo,
+          orderItemId: '',
+          gloveType: newArticle,
+          size: newSize,
+          color: '',
+          date: updated.date,
+          cuttingType: resolvedCutterCategory === 'cutting_man' ? 'cutting_man' : 'cutter_maker',
+          personId: newCutterId,
+          personName: resolvedCutterName,
+          qty: newPairs,
+          rate: newRate,
+          totalAmount: newPairs * newRate,
+          status: current.type === 'GIVE' ? 'Given' : 'Received',
+          receivedDate: current.type === 'RECEIVE' ? updated.date : '',
+          isExtraCutting: Boolean(updated.isExtraCutting),
+          extraCuttingQty: Number(updated.extraCuttingQty) || 0,
+          notes: updated.remarks || '',
+          createdAt: current.createdAt || now
+        }), { merge: true });
+
+        workingOrders = workingOrders.map(o => o.id === newOrderId ? { ...o, items: updatedItems, status: nextStatus, updatedAt: now } : o);
+      } else if (oldOrderId && !newOrderId) {
+        batch.delete(doc(db, 'cuttings', id));
       }
+
+      updatedOrdersSnapshot = workingOrders;
     }
 
-    // 3. Cutter Ledger Balances Recalculation
-    const cuttersToBalance = new Set([oldCutterId, newCutterId]);
+    // 3. Cutter Ledger Balances Recalculation (guard against empty cutter IDs)
+    const cuttersToBalance = new Set([oldCutterId, newCutterId].map(v => (v || '').trim()).filter(Boolean));
+    let finalUpdatedRunningBalance = Number(updated.runningBalance) || 0;
+    const cutterTotalsMap = new Map<string, { totalGiven: number; totalReceived: number; pendingBalance: number }>();
+
     for (const cId of cuttersToBalance) {
       const cutterEntriesList = [
         ...cuttingEntries.filter(e => e.id !== id && e.cutterId === cId),
@@ -3539,43 +5240,131 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       let cBal = 0;
       cutterEntriesList.forEach(e => {
-        cBal += e.lotTotal;
+        cBal += Number(e.lotTotal) || 0;
+        if (e.id === id) finalUpdatedRunningBalance = cBal;
         const eRef = doc(db, 'cuttingEntries', e.id);
         batch.set(eRef, stripUndefined({ ...e, runningBalance: cBal }), { merge: true });
       });
 
-      const totalGiven = cutterEntriesList.filter(e => e.type === 'GIVE').reduce((s, e) => s + e.pairs, 0);
-      const totalReceived = cutterEntriesList.filter(e => e.type === 'RECEIVE' || e.type === 'RETURN').reduce((s, e) => s + e.pairs, 0);
+      const totalGiven = cutterEntriesList.filter(e => e.type === 'GIVE').reduce((s, e) => s + (Number(e.pairs) || 0), 0);
+      const totalReceived = cutterEntriesList.filter(e => e.type === 'RECEIVE' || e.type === 'RETURN').reduce((s, e) => s + (Number(e.pairs) || 0), 0);
+      const pendingBalance = Math.max(0, totalGiven - totalReceived);
+      cutterTotalsMap.set(cId, { totalGiven, totalReceived, pendingBalance });
       batch.set(doc(db, 'cutters', cId), {
         totalGiven,
         totalReceived,
-        pendingBalance: Math.max(0, totalGiven - totalReceived),
-        updatedAt: new Date().toISOString()
+        pendingBalance,
+        updatedAt: now
       }, { merge: true });
     }
 
-    // 4. Update cuttingEntries and cutting_transactions
-    batch.set(doc(db, 'cuttingEntries', id), stripUndefined(updated), { merge: true });
-    batch.set(doc(db, 'cutting_transactions', id), stripUndefined({
+    const finalUpdated: CuttingEntry = {
       ...updated,
+      runningBalance: finalUpdatedRunningBalance
+    };
+
+    // 4. Update cuttingEntries and cutting_transactions
+    batch.set(doc(db, 'cuttingEntries', id), stripUndefined(finalUpdated), { merge: true });
+    batch.set(doc(db, 'cutting_transactions', id), stripUndefined({
+      ...finalUpdated,
       qty: newPairs,
       totalQty: newPairs
     }), { merge: true });
 
     await batch.commit();
 
-    // Local state updates
-    setCuttingEntries(prev => prev.map(e => e.id === id ? updated : e));
-    setCuttingTransactions(prev => prev.map(t => t.id === id ? ({ ...t, ...updated, type: t.type, qty: newPairs, totalQty: newPairs } as any) : t));
-    
-    if (oldArticle !== newArticle || oldOrderId !== newOrderId) {
-      showToast(`Entry moved from ${current.customerName || 'Direct'} / ${oldArticle} to ${newCustomerName} / ${newArticle}`);
+    // Immediate local React state updates so UI reflects changes before/without waiting on snapshot lag
+    setCuttingEntries(prev => {
+      const exists = prev.some(e => e.id === id);
+      return exists ? prev.map(e => e.id === id ? finalUpdated : e) : [finalUpdated, ...prev];
+    });
+    setCuttingTransactions(prev => {
+      const exists = prev.some(t => t.id === id);
+      const txPatch = { ...finalUpdated, type: current.type === 'GIVE' ? 'GIVE' : 'RECEIVE', qty: newPairs, totalQty: newPairs } as any;
+      return exists ? prev.map(t => t.id === id ? { ...t, ...txPatch } : t) : [txPatch, ...prev];
+    });
+    if (updatedOrdersSnapshot) {
+      setOrders(updatedOrdersSnapshot);
+    }
+    if (updatedArticleStockSnapshot) {
+      setArticleStock(updatedArticleStockSnapshot);
+    }
+    if (cutterTotalsMap.size > 0) {
+      setCutters(prev => prev.map(c => {
+        const totals = cutterTotalsMap.get(c.id);
+        return totals ? { ...c, ...totals, updatedAt: now } : c;
+      }));
+    }
+    if (current.type === 'RECEIVE') {
+      const stkId = `stk-${id}`;
+      setStockLedger(prev => prev.map(s =>
+        (s.id === stkId || s.referenceId === id)
+          ? { ...s, productName: newArticle, orderId: newOrderId, orderNo: newOrderNo, qty: newPairs, date: updated.date }
+          : s
+      ));
+    }
+    if (newOrderId && targetOrder) {
+      setCuttings(prev => {
+        const cutterCat: CutterCategory = resolvedCutterObj?.cutterType || 'cutting_man';
+        const nextCut: Cutting = {
+          id,
+          orderId: newOrderId,
+          orderNo: newOrderNo,
+          orderItemId: '',
+          gloveType: newArticle,
+          size: newSize,
+          color: '',
+          date: updated.date,
+          cuttingType: cutterCat === 'cutting_man' ? 'cutting_man' : 'cutter_maker',
+          personId: newCutterId,
+          personName: resolvedCutterName,
+          qty: newPairs,
+          rate: newRate,
+          totalAmount: newPairs * newRate,
+          status: current.type === 'GIVE' ? 'Given' : 'Received',
+          receivedDate: current.type === 'RECEIVE' ? updated.date : '',
+          isExtraCutting: Boolean(updated.isExtraCutting),
+          extraCuttingQty: Number(updated.extraCuttingQty) || 0,
+          notes: updated.remarks || '',
+          createdAt: current.createdAt || now
+        };
+        const exists = prev.some(c => c.id === id);
+        return exists ? prev.map(c => c.id === id ? nextCut : c) : [nextCut, ...prev];
+      });
+      setOrderDispatchHistory(prev => {
+        const nextHist: OrderDispatchHistory = {
+          id,
+          cuttingId: id,
+          orderId: newOrderId,
+          orderNo: newOrderNo,
+          date: updated.date,
+          actionType: current.type === 'GIVE' ? 'cutting_given' : 'stock_received',
+          quantity: newPairs,
+          personName: resolvedCutterName,
+          article: newArticle,
+          isExtraCutting: Boolean(updated.isExtraCutting),
+          extraCuttingQty: Number(updated.extraCuttingQty) || 0,
+          notes: updated.remarks || '',
+          createdAt: current.createdAt || now
+        };
+        const exists = prev.some(h => h.id === id);
+        return exists ? prev.map(h => h.id === id ? nextHist : h) : [nextHist, ...prev];
+      });
+    } else if (oldOrderId && !newOrderId) {
+      setCuttings(prev => prev.filter(c => c.id !== id));
+      setOrderDispatchHistory(prev => prev.filter(h => h.id !== id));
+    }
+
+    if (oldCutterId && newCutterId && oldCutterId !== newCutterId) {
+      const oldCutterName = cutters.find(c => c.id === oldCutterId)?.name || current.cutterName || 'Previous Cutter';
+      const newCutterName = cutters.find(c => c.id === newCutterId)?.name || resolvedCutterName || 'New Cutter';
+      showToast(`Entry moved from ${oldCutterName} to ${newCutterName}.`);
     } else {
       showToast('Cutting entry updated successfully.');
     }
   };
 
-  const deleteCuttingEntry = async (id: string): Promise<void> => {
+  const deleteCuttingEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     if (!id || !id.trim()) throw new Error('Invalid cutting entry ID.');
     if (!db) throw new Error('Firestore is not available. The entry was not deleted.');
 
@@ -3596,8 +5385,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     if (current?.type === 'RETURN') {
-      await deleteCuttingReturn(id);
+      await deleteCuttingReturn(id, opts);
       return;
+    }
+
+    if (!opts?.skipRecycleBin && current) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Cutting Entry (${current.type || 'RECEIVE'}): ${current.pairs || current.qty || 0} pairs ${current.articleTitle || current.article || ''} (${current.cutterName || 'Cutter'})`,
+        module: 'Cutting Management',
+        itemType: 'cutting_entry',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: current
+      });
     }
 
     const allIdsToDelete = new Set<string>([id]);
@@ -4040,17 +5840,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error(`Article "${articleName}" already exists.`);
     }
 
-    const norm = articleName.toLowerCase();
-    if (db) {
-      void deleteDoc(doc(db, 'deleted_products', norm)).catch(() => {});
-    }
-    setDeletedProductsList(prev => prev.filter(d => d.name !== norm));
+    await unmarkDeletedArticle(articleName);
 
     const createdAt = new Date().toISOString();
     const articleRef = await addDoc(collection(db, 'articles_master'), { articleName, sizes, createdAt });
     await updateDoc(articleRef, { id: articleRef.id });
     const created = { id: articleRef.id, articleName, articleCode: data.articleCode || '', sizes, createdAt };
     setArticlesMaster(previous => [...previous, created].sort((a, b) => a.articleName.localeCompare(b.articleName)));
+    try {
+      await resyncStockFromHistory([articleName], { silent: true });
+    } catch (syncErr) {
+      console.warn('Auto re-sync on article creation skipped:', syncErr);
+    }
     return created;
   };
 
@@ -4064,6 +5865,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     size?: string;
     billNo?: string;
     gatePassNo?: string;
+    deliveryGroupId?: string;
     rate?: number;
     amount?: number;
     vehicleNo?: string;
@@ -4071,6 +5873,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     biltyNo?: string;
     status?: 'Delivered' | 'Partial Delivered' | 'Pending';
     notes?: string;
+    isExtraDeliveryConfirmed?: boolean;
+    extraDeliveredQty?: number;
   }): Promise<void> => {
     const order = orders.find(item => item.id === data.orderId);
     if (!order) throw new Error('The selected customer order no longer exists.');
@@ -4109,17 +5913,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
-    // Auto-generate sequential unique Gate Pass number if not provided
     const existingGatePassNumbers = (deliveryHistory || [])
       .map(d => {
-        const match = (d.gatePassNo || '').match(/^GP-(\d+)$/i);
+        const match = (d.gatePassNo || '').match(/^(?:GP|Pass)-(\d+)$/i);
         return match ? parseInt(match[1], 10) : 0;
       })
       .filter(n => !isNaN(n) && n > 0);
     const maxGp = existingGatePassNumbers.length > 0 ? Math.max(...existingGatePassNumbers) : 0;
     const assignedGatePassNo = data.gatePassNo?.trim() || `GP-${String(maxGp + 1).padStart(3, '0')}`;
-
-    // Auto-generate Bill number if not provided
     const assignedBillNo = data.billNo?.trim() || `Bill No. ${(deliveryHistory || []).length + 19}`;
 
     const matchingOrderItem = order.items?.find(i => 
@@ -4135,6 +5936,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const assignedDriverName = typeof data.driverName === 'string' ? data.driverName.trim() : '';
     const assignedBiltyNo = typeof data.biltyNo === 'string' ? data.biltyNo.trim() : '';
 
+    const extraQty = data.isExtraDeliveryConfirmed ? Math.max(0, Number(data.extraDeliveredQty) || 0) : 0;
+    const extraNote = extraQty > 0
+      ? `${data.quantity} Delivered - Is me ${extraQty} Extra Delivered - User ne YES kiya`
+      : '';
+    const combinedNote = [data.notes?.trim(), extraNote].filter(Boolean).join(' · ');
+
     const stockItemId = stockItem?.id || `${normalizeStockDocumentId(articleName)}__${normalizeStockDocumentId(sizeName)}`;
     const articleId = normalizeStockDocumentId(articleName);
     const deliveryId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -4144,6 +5951,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const delivery: DeliveryHistoryEntry = {
       id: deliveryId,
+      deliveryGroupId: data.deliveryGroupId,
       orderId: order.id,
       customerOrderId: order.id,
       orderNo: order.orderNo,
@@ -4165,6 +5973,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       vehicleNo: assignedVehicleNo,
       driverName: assignedDriverName,
       biltyNo: assignedBiltyNo,
+      extraDeliveredQty: extraQty > 0 ? extraQty : undefined,
+      isExtraDeliveryConfirmed: extraQty > 0 ? true : undefined,
+      notes: combinedNote || undefined,
       createdAt: now
     };
 
@@ -4187,8 +5998,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const currentTotalDelivered = order.totalDelivered || 0;
     const newTotalDelivered = currentTotalDelivered + data.quantity;
     const totalOrderPairs = order.totalPairs || order.totalQty || 0;
-    const newRemainingPairs = Math.max(0, totalOrderPairs - newTotalDelivered);
-    const updatedStatus = newRemainingPairs === 0 ? 'Completed' : (newTotalDelivered > 0 ? 'Partial-Billed' : order.status);
+    const newRemainingPairs = totalOrderPairs - newTotalDelivered;
+    const updatedStatus = newRemainingPairs <= 0 ? 'Completed' : (newTotalDelivered > 0 ? 'Partial-Billed' : order.status);
 
     if (db) {
       try {
@@ -4200,7 +6011,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const orderDocRef = doc(db, 'customer_orders', order.id);
 
         const batch = writeBatch(db);
-        batch.set(deliveryRef, delivery);
+        batch.set(deliveryRef, stripUndefined(delivery));
         batch.set(dispatchHistoryRef, {
           id: dispatchHistoryId,
           orderId: order.id,
@@ -4211,7 +6022,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           article: articleName,
           billNo: assignedBillNo,
           gatePassNo: assignedGatePassNo,
-          notes: `Stock delivery · ${sizeName} · Gate Pass: ${assignedGatePassNo} · Bill: ${assignedBillNo}`,
+          notes: combinedNote || `Stock delivery · ${sizeName} · Gate Pass: ${assignedGatePassNo} · Bill: ${assignedBillNo}`,
           createdAt: now
         });
         batch.set(orderHistoryRef, {
@@ -4223,7 +6034,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           size: sizeName,
           billNo: assignedBillNo,
           gatePassNo: assignedGatePassNo,
-          notes: `Delivered · GP: ${assignedGatePassNo} · Bill: ${assignedBillNo}`,
+          notes: combinedNote || `Delivered · GP: ${assignedGatePassNo} · Bill: ${assignedBillNo}`,
           createdAt: now
         });
         batch.set(orderDocRef, {
@@ -4273,7 +6084,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       article: articleName,
       billNo: assignedBillNo,
       gatePassNo: assignedGatePassNo,
-      notes: `Stock delivery · ${sizeName} · Gate Pass: ${assignedGatePassNo} · Bill: ${assignedBillNo}`,
+      notes: combinedNote || `Stock delivery · ${sizeName} · Gate Pass: ${assignedGatePassNo} · Bill: ${assignedBillNo}`,
       createdAt: now
     }, ...prev]);
     setOrders(prev => prev.map(o => {
@@ -4294,13 +6105,477 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const updated = {
           ...prev[idx],
           totalDelivered: (prev[idx].totalDelivered || 0) + data.quantity,
-          balance: Math.max(0, (prev[idx].balance || 0) - data.quantity),
+          balance: (prev[idx].balance || 0) - data.quantity,
           deliveryIds: [...(prev[idx].deliveryIds || []), deliveryId]
         };
         return prev.map((s, i) => i === idx ? updated : s);
       }
       return prev;
     });
+  };
+
+  const deliverBulkFromStock = async (data: {
+    orderId: string;
+    customerName: string;
+    date: string;
+    gatePassNo: string;
+    billNo?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    biltyNo?: string;
+    isExtraDeliveryConfirmed?: boolean;
+    totalExtraDeliveredQty?: number;
+    items: Array<{
+      article: string;
+      size: string;
+      quantity: number;
+      extraDeliveredQty?: number;
+    }>;
+  }): Promise<{ gatePassNo: string; totalPairs: number; deliveryGroupId: string }> => {
+    const order = orders.find(item => item.id === data.orderId);
+    if (!order) throw new Error('The selected customer order no longer exists.');
+    const validItems = (data.items || [])
+      .map(i => ({
+        article: String(i.article || '').trim(),
+        size: String(i.size || 'Standard').trim() || 'Standard',
+        quantity: Math.round(Number(i.quantity) || 0),
+        extraDeliveredQty: Math.max(0, Math.round(Number(i.extraDeliveredQty) || 0))
+      }))
+      .filter(i => i.article.length > 0 && i.quantity > 0);
+
+    if (!data.date || validItems.length === 0) {
+      throw new Error('Enter a valid date and at least one article/size quantity greater than 0.');
+    }
+
+    const existingNums = (deliveryHistory || [])
+      .map(d => {
+        const match = (d.gatePassNo || '').match(/^(?:GP|Pass)-(\d+)$/i);
+        return match ? parseInt(match[1], 10) : 0;
+      })
+      .filter(n => !isNaN(n) && n > 0);
+    const maxNum = existingNums.length > 0 ? Math.max(...existingNums) : 0;
+    const assignedGatePassNo = data.gatePassNo?.trim() || `GP-${String(maxNum + 1).padStart(3, '0')}`;
+    const assignedBillNo = data.billNo !== undefined ? data.billNo.trim() : '';
+    const assignedVehicleNo = data.vehicleNo?.trim() || '';
+    const assignedDriverName = data.driverName?.trim() || '';
+    const assignedBiltyNo = data.biltyNo?.trim() || '';
+    const deliveryGroupId = `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const now = new Date().toISOString();
+    const customerName = data.customerName.trim() || order.customerName;
+
+    const newDeliveries: DeliveryHistoryEntry[] = [];
+    const newDispatches: any[] = [];
+    const stockAdjustments = new Map<string, { articleName: string; sizeName: string; qty: number; delIds: string[] }>();
+    const articleAdjustments = new Map<string, { articleName: string; qty: number; histories: any[] }>();
+
+    validItems.forEach((itm, idx) => {
+      const matchedStock =
+        stockManagement.find(s =>
+          (s.article || s.articleName || '').trim().toLowerCase() === itm.article.toLowerCase() &&
+          (s.size || '').trim().toLowerCase() === itm.size.toLowerCase()
+        ) ||
+        stockManagement.find(s =>
+          (s.article || s.articleName || '').trim().toLowerCase() === itm.article.toLowerCase()
+        );
+
+      const stockItemId =
+        matchedStock?.id ||
+        `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
+      const articleId = normalizeStockDocumentId(itm.article);
+      const deliveryId = `del-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      const dispatchHistoryId = `disp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      const orderHistoryId = `ordhist-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+      const itemExtraQty = data.isExtraDeliveryConfirmed ? itm.extraDeliveredQty : 0;
+      const itemExtraNote = itemExtraQty > 0
+        ? `${itm.quantity} Delivered - Is me ${itemExtraQty} Extra Delivered - User ne YES kiya`
+        : '';
+
+      const deliveryDoc: DeliveryHistoryEntry = {
+        id: deliveryId,
+        deliveryGroupId,
+        orderId: order.id,
+        customerOrderId: order.id,
+        orderNo: order.orderNo,
+        linkedStockId: stockItemId,
+        stockId: stockItemId,
+        dispatchHistoryId,
+        orderHistoryId,
+        date: data.date,
+        deliveryDate: data.date,
+        billNo: assignedBillNo,
+        gatePassNo: assignedGatePassNo,
+        customerName,
+        partyName: customerName,
+        article: itm.article,
+        size: itm.size,
+        quantity: itm.quantity,
+        rate: 0,
+        amount: 0,
+        vehicleNo: assignedVehicleNo,
+        driverName: assignedDriverName,
+        biltyNo: assignedBiltyNo,
+        extraDeliveredQty: itemExtraQty > 0 ? itemExtraQty : undefined,
+        isExtraDeliveryConfirmed: itemExtraQty > 0 ? true : undefined,
+        notes: itemExtraNote || undefined,
+        createdAt: now
+      };
+      newDeliveries.push(deliveryDoc);
+
+      newDispatches.push({
+        id: dispatchHistoryId,
+        orderId: order.id,
+        orderNo: order.orderNo,
+        date: data.date,
+        actionType: 'dispatched_to_customer',
+        quantity: itm.quantity,
+        article: itm.article,
+        size: itm.size,
+        billNo: assignedBillNo,
+        gatePassNo: assignedGatePassNo,
+        deliveryGroupId,
+        notes: itemExtraNote || `Gate Pass · ${itm.article} (${itm.size}) · ${assignedGatePassNo}`,
+        createdAt: now
+      });
+
+      const stkAgg = stockAdjustments.get(stockItemId) || {
+        articleName: itm.article,
+        sizeName: itm.size,
+        qty: 0,
+        delIds: []
+      };
+      stkAgg.qty += itm.quantity;
+      stkAgg.delIds.push(deliveryId);
+      stockAdjustments.set(stockItemId, stkAgg);
+
+      const artAgg = articleAdjustments.get(articleId) || {
+        articleName: itm.article,
+        qty: 0,
+        histories: []
+      };
+      artAgg.qty += itm.quantity;
+      artAgg.histories.push({
+        date: data.date,
+        orderNo: order.orderNo,
+        customerName,
+        pairs: itm.quantity,
+        remainingAfter: (matchedStock?.balance || 0) - stkAgg.qty,
+        deliveryId,
+        deliveryGroupId,
+        size: itm.size,
+        billNo: assignedGatePassNo,
+        gatePassNo: assignedGatePassNo,
+        rate: 0,
+        amount: 0
+      });
+      articleAdjustments.set(articleId, artAgg);
+    });
+
+    const totalBatchPairs = validItems.reduce((sum, i) => sum + i.quantity, 0);
+    const currentTotalDelivered = order.totalDelivered || 0;
+    const newTotalDelivered = currentTotalDelivered + totalBatchPairs;
+    const totalOrderPairs = order.totalPairs || order.totalQty || 0;
+    const newRemainingPairs = totalOrderPairs - newTotalDelivered;
+    const updatedStatus = newRemainingPairs <= 0 ? 'Completed' : (newTotalDelivered > 0 ? 'Partial-Billed' : order.status);
+
+    if (db) {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      newDeliveries.forEach((del, idx) => {
+        const disp = newDispatches[idx];
+        ops.push(b => b.set(doc(db!, 'stock_delivery_history', del.id), stripUndefined(del)));
+        ops.push(b => b.set(doc(db!, 'order_dispatch_history', disp.id), stripUndefined(disp)));
+        ops.push(b =>
+          b.set(
+            doc(db!, 'customer_orders', order.id, 'order_history', del.orderHistoryId!),
+            stripUndefined({
+              id: del.orderHistoryId,
+              date: data.date,
+              actionType: 'dispatched_to_customer',
+              quantity: del.quantity,
+              article: del.article,
+              size: del.size,
+              billNo: assignedBillNo,
+              gatePassNo: assignedGatePassNo,
+              deliveryGroupId,
+              notes: del.notes || `Gate Pass · ${assignedGatePassNo}`,
+              createdAt: now
+            })
+          )
+        );
+      });
+
+      stockAdjustments.forEach((agg, stockItemId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'stock_management', stockItemId),
+            {
+              id: stockItemId,
+              article: agg.articleName,
+              articleName: agg.articleName,
+              size: agg.sizeName,
+              totalStock: increment(0),
+              totalDelivered: increment(agg.qty),
+              balance: increment(-agg.qty),
+              deliveryIds: arrayUnion(...agg.delIds),
+              updatedAt: now
+            },
+            { merge: true }
+          )
+        );
+      });
+
+      articleAdjustments.forEach((agg, articleId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'article_stock', articleId),
+            {
+              id: articleId,
+              articleName: agg.articleName,
+              totalDelivered: increment(agg.qty),
+              totalAvailable: increment(-agg.qty),
+              deliveryHistory: arrayUnion(...agg.histories),
+              lastUpdated: now
+            },
+            { merge: true }
+          )
+        );
+      });
+
+      ops.push(b =>
+        b.set(
+          doc(db!, 'customer_orders', order.id),
+          {
+            id: order.id,
+            orderNo: order.orderNo,
+            customerName: order.customerName,
+            totalDelivered: increment(totalBatchPairs),
+            remaining: newRemainingPairs,
+            status: updatedStatus,
+            updatedAt: now
+          },
+          { merge: true }
+        )
+      );
+
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(fn => fn(batch));
+        await batch.commit();
+      }
+    }
+
+    setDeliveryHistory(prev => [...newDeliveries, ...prev]);
+    setOrderDispatchHistory(prev => [...newDispatches, ...prev]);
+    setOrders(prev =>
+      prev.map(o =>
+        o.id === order.id
+          ? {
+              ...o,
+              totalDelivered: newTotalDelivered,
+              remaining: newRemainingPairs,
+              status: updatedStatus,
+              updatedAt: now
+            }
+          : o
+      )
+    );
+    setStockManagement(prev =>
+      prev.map(s => {
+        const adj = stockAdjustments.get(s.id);
+        if (!adj) return s;
+        return {
+          ...s,
+          totalDelivered: (s.totalDelivered || 0) + adj.qty,
+          balance: (s.balance || 0) - adj.qty,
+          deliveryIds: [...(s.deliveryIds || []), ...adj.delIds],
+          updatedAt: now
+        };
+      })
+    );
+    setArticleStock(prev =>
+      prev.map(art => {
+        const artId = normalizeStockDocumentId(art.articleName);
+        const adj = articleAdjustments.get(artId);
+        if (!adj) return art;
+        return {
+          ...art,
+          totalDelivered: (Number(art.totalDelivered) || 0) + adj.qty,
+          totalAvailable: (Number(art.totalAvailable) || 0) - adj.qty,
+          deliveryHistory: [...(art.deliveryHistory || []), ...adj.histories],
+          lastUpdated: now
+        };
+      })
+    );
+
+    return { gatePassNo: assignedGatePassNo, totalPairs: totalBatchPairs, deliveryGroupId };
+  };
+
+  const deleteBulkDeliveryPass = async (
+    deliveryIds: string[],
+    orderId?: string,
+    opts?: { skipRecycleBin?: boolean; reason?: string }
+  ): Promise<void> => {
+    const cleanIds = Array.from(new Set(deliveryIds.filter(Boolean)));
+    if (cleanIds.length === 0) return;
+
+    const targets = deliveryHistory.filter(d => cleanIds.includes(d.id));
+    if (!opts?.skipRecycleBin && targets.length > 0) {
+      const gpLabel = targets[0]?.gatePassNo || targets[0]?.billNo || cleanIds[0];
+      const totalPairs = targets.reduce((s, d) => s + (Number(d.quantity) || 0), 0);
+      await archiveToRecycleBin({
+        whatWasDeleted: `Gate Pass: ${gpLabel} (${totalPairs.toLocaleString()} Pairs · ${targets[0]?.customerName || 'Delivery'})`,
+        module: 'Customer Orders / Stock Out',
+        itemType: 'delivery_pass',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targets,
+        relatedRecords: {
+          orderDispatchHistory: orderDispatchHistory.filter(h =>
+            targets.some(t => t.dispatchHistoryId === h.id || t.id === h.id)
+          )
+        }
+      });
+    }
+
+    await markDeliveriesDeleted(cleanIds);
+    const stockRestores = new Map<string, { qty: number; ids: Set<string> }>();
+    const articleRestores = new Map<string, { qty: number; ids: Set<string> }>();
+    const orderRestores = new Map<string, number>();
+    const dispatchIdsToRemove = new Set<string>(cleanIds);
+
+    targets.forEach(t => {
+      const qty = Number(t.quantity) || 0;
+      const art = (t.article || '').trim();
+      const sz = (t.size || 'Standard').trim();
+      const stkId = t.linkedStockId || (art ? `${normalizeStockDocumentId(art)}__${normalizeStockDocumentId(sz)}` : '');
+      if (stkId) {
+        const cur = stockRestores.get(stkId) || { qty: 0, ids: new Set<string>() };
+        cur.qty += qty;
+        cur.ids.add(t.id);
+        stockRestores.set(stkId, cur);
+      }
+      if (art) {
+        const artId = normalizeStockDocumentId(art);
+        const curArt = articleRestores.get(artId) || { qty: 0, ids: new Set<string>() };
+        curArt.qty += qty;
+        curArt.ids.add(t.id);
+        articleRestores.set(artId, curArt);
+      }
+      const oId = t.orderId || t.customerOrderId || orderId || '';
+      if (oId && qty > 0) {
+        orderRestores.set(oId, (orderRestores.get(oId) || 0) + qty);
+      }
+      if (t.dispatchHistoryId) dispatchIdsToRemove.add(t.dispatchHistoryId);
+    });
+
+    const now = new Date().toISOString();
+
+    if (db) {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+      targets.forEach(t => {
+        ops.push(b => b.delete(doc(db!, 'stock_delivery_history', t.id)));
+        if (t.dispatchHistoryId) {
+          ops.push(b => b.delete(doc(db!, 'order_dispatch_history', t.dispatchHistoryId!)));
+        }
+        const oId = t.orderId || t.customerOrderId || orderId;
+        if (t.orderHistoryId && oId) {
+          ops.push(b => b.delete(doc(db!, 'customer_orders', oId, 'order_history', t.orderHistoryId!)));
+        }
+      });
+
+      for (const [stkId, agg] of stockRestores.entries()) {
+        const existingStk = stockManagement.find(s => s.id === stkId);
+        if (existingStk) {
+          ops.push(b =>
+            b.update(doc(db!, 'stock_management', stkId), {
+              totalDelivered: increment(-agg.qty),
+              balance: increment(agg.qty),
+              deliveryIds: (existingStk.deliveryIds || []).filter(did => !agg.ids.has(did)),
+              updatedAt: now
+            })
+          );
+        }
+      }
+
+      for (const [artId, agg] of articleRestores.entries()) {
+        const existingArt = articleStock.find(a => a.id === artId || normalizeStockDocumentId(a.articleName) === artId);
+        if (existingArt) {
+          ops.push(b =>
+            b.update(doc(db!, 'article_stock', existingArt.id), {
+              totalAvailable: increment(agg.qty),
+              totalDelivered: increment(-agg.qty),
+              deliveryHistory: (existingArt.deliveryHistory || []).filter(h => !h.deliveryId || !agg.ids.has(h.deliveryId))
+            })
+          );
+        }
+      }
+
+      for (const [oId, qty] of orderRestores.entries()) {
+        const ord = orders.find(o => o.id === oId);
+        if (ord) {
+          ops.push(b =>
+            b.update(doc(db!, 'customer_orders', oId), {
+              dispatchedPairs: increment(-qty),
+              totalDelivered: increment(-qty),
+              updatedAt: now
+            })
+          );
+        }
+      }
+
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(fn => fn(batch));
+        await batch.commit();
+      }
+    }
+
+    const delIdSet = new Set(cleanIds);
+    setDeliveryHistory(prev => prev.filter(d => !delIdSet.has(d.id)));
+    setOrderDispatchHistory(prev => prev.filter(h => !dispatchIdsToRemove.has(h.id)));
+    setStockManagement(prev =>
+      prev.map(s => {
+        const agg = stockRestores.get(s.id);
+        if (!agg) return s;
+        return {
+          ...s,
+          totalDelivered: Math.max(0, (s.totalDelivered || 0) - agg.qty),
+          balance: (s.balance || 0) + agg.qty,
+          deliveryIds: (s.deliveryIds || []).filter(did => !agg.ids.has(did)),
+          updatedAt: now
+        };
+      })
+    );
+    setArticleStock(prev =>
+      prev.map(art => {
+        const artId = normalizeStockDocumentId(art.articleName);
+        const agg = articleRestores.get(artId);
+        if (!agg) return art;
+        return {
+          ...art,
+          totalAvailable: (Number(art.totalAvailable) || 0) + agg.qty,
+          totalDelivered: Math.max(0, (Number(art.totalDelivered) || 0) - agg.qty),
+          deliveryHistory: (art.deliveryHistory || []).filter(h => !h.deliveryId || !agg.ids.has(h.deliveryId))
+        };
+      })
+    );
+    setOrders(prev =>
+      prev.map(o => {
+        const qty = orderRestores.get(o.id);
+        if (!qty) return o;
+        const nextDelivered = Math.max(0, (o.totalDelivered || 0) - qty);
+        const totalOrderPairs = o.totalPairs || o.totalQty || 0;
+        const nextStatus: CustomerOrder['status'] =
+          nextDelivered <= 0 ? 'Pending' : (nextDelivered < totalOrderPairs ? 'Partial-Billed' : o.status);
+        return {
+          ...o,
+          totalDelivered: nextDelivered,
+          remaining: Math.max(0, totalOrderPairs - nextDelivered),
+          status: nextStatus,
+          updatedAt: now
+        };
+      })
+    );
   };
 
   const addStockReceipt = async (data: {
@@ -4450,10 +6725,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setDeliveryHistory(nextUpdatedDeliveries);
   };
 
-  const deleteStockInEntry = async (id: string): Promise<void> => {
+  const deleteStockInEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    if (!opts?.skipRecycleBin) {
+      const targetEntry =
+        cuttingEntries.find(e => e.id === id) ||
+        cuttingTransactions.find(t => t.id === id);
+      let artStockEntry: any = null;
+      if (!targetEntry) {
+        articleStock.forEach(a => {
+          const hit = (a.cuttingHistory || []).find((h, idx) => h.receiveId === id || `art-hist-${idx}-${h.date}` === id);
+          if (hit) artStockEntry = { ...hit, articleName: a.articleName };
+        });
+      }
+      const snapObj = targetEntry || artStockEntry;
+      if (snapObj) {
+        const artLabel = snapObj.articleTitle || snapObj.article || snapObj.articleName || 'Article';
+        const qLabel = snapObj.pairs ?? snapObj.qty ?? 0;
+        await archiveToRecycleBin({
+          whatWasDeleted: `Stock IN Entry: ${qLabel} pairs ${artLabel} (${snapObj.cutterName || snapObj.source || 'Stock'})`,
+          module: 'Stock Management',
+          itemType: 'stock_in',
+          deletedBy: 'Admin',
+          reason: opts?.reason,
+          originalData: snapObj
+        });
+      }
+    }
+
     await markCuttingIdsDeleted([id]);
     // 1. Delete or unlink from cuttingEntries / cutting_transactions if exists
-    await deleteCuttingEntry(id);
+    await deleteCuttingEntry(id, { skipRecycleBin: true });
 
     // 2. Remove any leftover entry from article_stock collections if it came only from direct stock receipt
     if (db) {
@@ -4537,31 +6838,59 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setDeliveryHistory(prev => prev.map(d => (d.article || '').trim().toLowerCase() === oldNorm ? { ...d, article: newTrimmed } : d));
   };
 
-  const deleteWholeArticle = async (articleName: string): Promise<void> => {
+  const deleteWholeArticle = async (articleName: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     const rawTrimmed = articleName.trim();
     const norm = rawTrimmed.toLowerCase();
     if (!norm) return;
 
-    // 1. Add to deleted_products blocklist IMMEDIATELY in Firestore & LocalStorage
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Article: ${rawTrimmed}`,
+        module: 'Stock Management',
+        itemType: 'article',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: { articleName: rawTrimmed },
+        relatedRecords: {
+          articlesMaster: articlesMaster.filter(a => a.articleName.trim().toLowerCase() === norm),
+          products: products.filter(p => (p.gloveName || '').trim().toLowerCase() === norm),
+          stockManagement: stockManagement.filter(s => (s.article || s.articleName || '').trim().toLowerCase() === norm),
+          articleStock: articleStock.filter(a => (a.articleName || '').trim().toLowerCase() === norm),
+          stockLedger: stockLedger.filter(l => (l.productName || '').trim().toLowerCase() === norm)
+        }
+      });
+    }
+
+    // 1. Add to deleted_products blocklist IMMEDIATELY in memory, LocalStorage, and Firestore (slash-safe ID)
+    const safeDocId = toDeletedProductDocId(norm);
     const blockItem: DeletedProductItem = {
-      id: norm,
+      id: safeDocId,
       name: norm,
       displayName: rawTrimmed,
       deletedAt: new Date().toISOString()
     };
 
+    const nextSet = new Set(deletedProductNamesRef.current);
+    nextSet.add(norm);
+    deletedProductNamesRef.current = nextSet;
+
+    setDeletedProductsList(prev => {
+      const next = prev.some(d => d.name === norm) ? prev : [blockItem, ...prev];
+      writeDeletedProductsToStorage(next);
+      return next;
+    });
+
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DEMO_SEEDED_STORAGE_KEY, 'true');
+    }
+
     if (db) {
       try {
-        await setDoc(doc(db, 'deleted_products', norm), blockItem);
+        await setDoc(doc(db, 'deleted_products', safeDocId), blockItem);
       } catch (err) {
         console.error('Error adding to deleted_products in Firestore:', err);
       }
     }
-
-    setDeletedProductsList(prev => {
-      if (prev.some(d => d.name === norm)) return prev;
-      return [blockItem, ...prev];
-    });
 
     // 2. Perform backend deletions across all stock & article collections
     if (db) {
@@ -4646,19 +6975,32 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       } catch (err) { /* ignore */ }
 
+      // F. stock_ledger
+      try {
+        const snapLedger = await getDocs(collection(db, 'stock_ledger'));
+        snapLedger.docs.forEach(d => {
+          const data = d.data();
+          const art = String(data.productName || '').trim().toLowerCase();
+          if (art === norm) {
+            deletePromises.push(deleteDoc(doc(db, 'stock_ledger', d.id)));
+          }
+        });
+      } catch (err) { /* ignore */ }
+
       // Wait for all deletions to settle
       await Promise.allSettled(deletePromises);
     }
 
-    // 3. Update all local React states
+    // 3. Update all local React states immediately
     setArticlesMaster(prev => prev.filter(a => a.articleName.trim().toLowerCase() !== norm));
     setArticleCatalog(prev => prev.filter(a => a.articleName.trim().toLowerCase() !== norm));
     setLegacyArticleMaster(prev => prev.filter(a => a.articleName.trim().toLowerCase() !== norm));
     setArticleStock(prev => prev.filter(a => (a.articleName || '').trim().toLowerCase() !== norm));
     setStockManagement(prev => prev.filter(s => (s.article || s.articleName || '').trim().toLowerCase() !== norm));
     setProducts(prev => prev.filter(p => (p.gloveName || '').trim().toLowerCase() !== norm));
+    setStockLedger(prev => prev.filter(l => (l.productName || '').trim().toLowerCase() !== norm));
 
-    showToast(`${rawTrimmed} deleted permanently.`);
+    showToast('Article Deleted Permanently');
   };
 
   const restoreArticle = async (articleName: string): Promise<void> => {
@@ -4666,17 +7008,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const norm = rawTrimmed.toLowerCase();
     if (!norm) return;
 
-    if (db) {
-      try {
-        await deleteDoc(doc(db, 'deleted_products', norm));
-      } catch (err) {
-        console.error('Error removing from deleted_products in Firestore:', err);
-      }
-    }
+    await unmarkDeletedArticle(rawTrimmed);
 
-    setDeletedProductsList(prev => prev.filter(d => d.name !== norm));
-
-    // Recreate clean entry in articles_master and products with 0 stock
+    // Recreate clean entry in articles_master and products with 0 stock, then re-sync historical cutting/delivery links
     try {
       if (db) {
         const articleRef = await addDoc(collection(db, 'articles_master'), {
@@ -4706,18 +7040,381 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           createdAt: new Date().toISOString()
         }].sort((a, b) => a.articleName.localeCompare(b.articleName)));
       }
+      await resyncStockFromHistory([rawTrimmed], { silent: true });
     } catch (err) {
       console.error('Error restoring article master entry:', err);
     }
 
-    showToast(`Article "${rawTrimmed}" restored successfully.`);
+    showToast(`Article "${rawTrimmed}" restored and re-synced with history.`);
+  };
+
+  const resyncStockFromHistory = async (
+    articleNames?: string[],
+    options?: { silent?: boolean }
+  ): Promise<number> => {
+    const targetNorms = new Set<string>(
+      (articleNames || []).map(n => String(n || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const hasFilter = targetNorms.size > 0;
+    const now = new Date().toISOString();
+
+    if (hasFilter && articleNames) {
+      for (const name of articleNames) {
+        if (name.trim()) {
+          await unmarkDeletedArticle(name.trim());
+        }
+      }
+    }
+
+    const activeCuttingMap = new Map<string, {
+      id: string;
+      article: string;
+      size: string;
+      date: string;
+      pairs: number;
+      type: 'RECEIVE' | 'RETURN' | 'GIVE';
+      source: string;
+      customerName: string;
+      orderNo: string;
+      orderId: string;
+    }>();
+
+    cuttingEntries.forEach(e => {
+      if (e.isDeleted || e.isExtraTransferCredit || (e as any).hideInStock) return;
+      const art = (e.articleTitle || e.article || '').trim();
+      if (!art) return;
+      const norm = art.toLowerCase();
+      if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
+      activeCuttingMap.set(e.id, {
+        id: e.id,
+        article: art,
+        size: (e.sizeName || e.size || 'Standard').trim() || 'Standard',
+        date: e.date || now.slice(0, 10),
+        pairs: Math.abs(Number(e.pairs ?? e.totalQty ?? e.quantity ?? 0)),
+        type: e.type,
+        source: e.cutterName || 'Cutting Master',
+        customerName: e.customerName || 'Direct Stock IN - No Order',
+        orderNo: e.orderNo || '',
+        orderId: e.orderId || ''
+      });
+    });
+
+    cuttingTransactions.forEach(tx => {
+      if (tx.isDeleted || tx.isExtraTransferCredit || (tx as any).hideInStock || activeCuttingMap.has(tx.id)) return;
+      const art = (tx.articleTitle || tx.article || '').trim();
+      if (!art) return;
+      const norm = art.toLowerCase();
+      if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
+      activeCuttingMap.set(tx.id, {
+        id: tx.id,
+        article: art,
+        size: (tx.sizeName || tx.size || 'Standard').trim() || 'Standard',
+        date: tx.date || now.slice(0, 10),
+        pairs: Math.abs(Number(tx.totalQty ?? tx.qty ?? 0)),
+        type: tx.type,
+        source: tx.cutterName || 'Cutting Master',
+        customerName: tx.customerName || 'Direct Stock IN - No Order',
+        orderNo: tx.orderNo || '',
+        orderId: tx.orderId || ''
+      });
+    });
+
+    const articleDisplayNames = new Map<string, string>();
+    const sizeAgg = new Map<string, {
+      id: string;
+      article: string;
+      size: string;
+      inQty: number;
+      outQty: number;
+      receiveIds: string[];
+      deliveryIds: string[];
+    }>();
+    const articleAgg = new Map<string, {
+      id: string;
+      articleName: string;
+      inQty: number;
+      outQty: number;
+      cuttingHistory: any[];
+      deliveryHistory: any[];
+    }>();
+
+    const ensureArticleAgg = (artName: string) => {
+      const norm = artName.trim().toLowerCase();
+      const display = articleDisplayNames.get(norm) || artName.trim();
+      articleDisplayNames.set(norm, display);
+      const artId = normalizeStockDocumentId(display);
+      if (!articleAgg.has(norm)) {
+        articleAgg.set(norm, {
+          id: artId,
+          articleName: display,
+          inQty: 0,
+          outQty: 0,
+          cuttingHistory: [],
+          deliveryHistory: []
+        });
+      }
+      return articleAgg.get(norm)!;
+    };
+
+    const ensureSizeAgg = (artName: string, sizeName: string) => {
+      const norm = artName.trim().toLowerCase();
+      const display = articleDisplayNames.get(norm) || artName.trim();
+      articleDisplayNames.set(norm, display);
+      const cleanSize = sizeName.trim() || 'Standard';
+      const key = `${norm}__${cleanSize.toLowerCase()}`;
+      if (!sizeAgg.has(key)) {
+        sizeAgg.set(key, {
+          id: `${normalizeStockDocumentId(display)}__${normalizeStockDocumentId(cleanSize)}`,
+          article: display,
+          size: cleanSize,
+          inQty: 0,
+          outQty: 0,
+          receiveIds: [],
+          deliveryIds: []
+        });
+      }
+      return sizeAgg.get(key)!;
+    };
+
+    articlesMaster.forEach(a => {
+      const norm = a.articleName.trim().toLowerCase();
+      if (!norm) return;
+      if (hasFilter ? targetNorms.has(norm) : !deletedProductNames.has(norm)) {
+        ensureArticleAgg(a.articleName);
+      }
+    });
+
+    activeCuttingMap.forEach(entry => {
+      if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
+      const artRec = ensureArticleAgg(entry.article);
+      const sizeRec = ensureSizeAgg(entry.article, entry.size);
+      if (entry.type === 'RECEIVE') {
+        artRec.inQty += entry.pairs;
+        sizeRec.inQty += entry.pairs;
+        sizeRec.receiveIds.push(entry.id);
+        artRec.cuttingHistory.push({
+          date: entry.date,
+          pairs: entry.pairs,
+          receiveId: entry.id,
+          source: entry.source,
+          customerName: entry.customerName,
+          orderNo: entry.orderNo,
+          orderId: entry.orderId,
+          size: entry.size
+        });
+      } else {
+        artRec.inQty -= entry.pairs;
+        sizeRec.inQty -= entry.pairs;
+        artRec.cuttingHistory.push({
+          date: entry.date,
+          pairs: -entry.pairs,
+          receiveId: entry.id,
+          source: `${entry.source} (Return)`,
+          customerName: entry.customerName,
+          orderNo: entry.orderNo,
+          orderId: entry.orderId,
+          size: entry.size
+        });
+      }
+    });
+
+    stockLedger.forEach(item => {
+      const ledgerAny = item as any;
+      const isIn = item.type === 'in' || ledgerAny.entryType === 'Stock In';
+      if (!isIn) return;
+      const refId = String(item.referenceId || '');
+      if (refId && (activeCuttingMap.has(refId) || refId.startsWith('CUT-'))) return;
+      const art = (item.productName || ledgerAny.article || '').trim();
+      if (!art) return;
+      const norm = art.toLowerCase();
+      if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
+      const qty = Math.abs(Number(item.qty ?? ledgerAny.quantity) || 0);
+      if (qty <= 0) return;
+      const size = (ledgerAny.size || 'Standard').trim() || 'Standard';
+      const artRec = ensureArticleAgg(art);
+      const sizeRec = ensureSizeAgg(art, size);
+      artRec.inQty += qty;
+      sizeRec.inQty += qty;
+      sizeRec.receiveIds.push(item.id);
+      artRec.cuttingHistory.push({
+        date: item.date || now.slice(0, 10),
+        pairs: qty,
+        receiveId: item.id,
+        source: item.notes || ledgerAny.remarks || 'Direct Stock Entry',
+        customerName: 'Direct Stock IN - No Order',
+        orderNo: '',
+        orderId: '',
+        size
+      });
+    });
+
+    deliveryHistory.forEach(del => {
+      const art = (del.article || '').trim();
+      if (!art) return;
+      const norm = art.toLowerCase();
+      if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
+      const qty = Math.abs(Number(del.quantity) || 0);
+      if (qty <= 0) return;
+      const size = (del.size || 'Standard').trim() || 'Standard';
+      const artRec = ensureArticleAgg(art);
+      const sizeRec = ensureSizeAgg(art, size);
+      artRec.outQty += qty;
+      sizeRec.outQty += qty;
+      sizeRec.deliveryIds.push(del.id);
+      artRec.deliveryHistory.push({
+        date: del.date || del.deliveryDate || now.slice(0, 10),
+        orderNo: del.orderNo || '',
+        customerName: del.customerName || del.partyName || 'Customer',
+        pairs: qty,
+        remainingAfter: artRec.inQty - artRec.outQty,
+        deliveryId: del.id,
+        deliveryGroupId: del.deliveryGroupId,
+        size,
+        billNo: del.billNo || '',
+        gatePassNo: del.gatePassNo || '',
+        rate: Number(del.rate) || 0,
+        amount: Number(del.amount) || 0
+      });
+    });
+
+    const rebuiltStockItems: FactoryStockItem[] = [];
+    sizeAgg.forEach(s => {
+      const safeIn = Math.max(0, s.inQty);
+      const avail = safeIn - s.outQty;
+      const existingRate =
+        stockManagement.find(
+          sm =>
+            (sm.article || sm.articleName || '').trim().toLowerCase() === s.article.toLowerCase() &&
+            (sm.size || 'Standard').trim().toLowerCase() === s.size.toLowerCase()
+        )?.rate ?? 0;
+      rebuiltStockItems.push({
+        id: s.id,
+        article: s.article,
+        articleName: s.article,
+        size: s.size,
+        qty: avail,
+        totalStock: safeIn,
+        totalCuttingReceived: safeIn,
+        totalDelivered: s.outQty,
+        balance: avail,
+        rate: existingRate,
+        receiveIds: s.receiveIds,
+        deliveryIds: s.deliveryIds,
+        updatedAt: now
+      });
+    });
+
+    const rebuiltArticleStock: ArticleStockItem[] = [];
+    articleAgg.forEach(a => {
+      const safeIn = Math.max(0, a.inQty);
+      const avail = safeIn - a.outQty;
+      rebuiltArticleStock.push({
+        id: a.id,
+        articleName: a.articleName,
+        totalReceived: safeIn,
+        totalDelivered: a.outQty,
+        totalAvailable: avail,
+        cuttingHistory: a.cuttingHistory,
+        deliveryHistory: a.deliveryHistory,
+        lastUpdated: now
+      });
+    });
+
+    const touchedNorms = new Set(Array.from(articleAgg.keys()));
+    if (hasFilter) {
+      targetNorms.forEach(n => touchedNorms.add(n));
+    }
+
+    if (db) {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      rebuiltStockItems.forEach(item => {
+        ops.push(b => b.set(doc(db!, 'stock_management', item.id), stripUndefined(item)));
+      });
+      rebuiltArticleStock.forEach(item => {
+        ops.push(b => b.set(doc(db!, 'article_stock', item.id), stripUndefined(item)));
+      });
+      // Reconcile customer_orders delivered totals from deliveryHistory
+      orders.forEach(ord => {
+        const orderHasTargetArticle = !hasFilter || (ord.items || []).some(itm => {
+          const t = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
+          return touchedNorms.has(t);
+        });
+        if (!orderHasTargetArticle) return;
+        const ordNormCust = (ord.customerName || '').trim().toLowerCase();
+        const deliveredSum = deliveryHistory
+          .filter(d =>
+            d.orderId === ord.id ||
+            d.customerOrderId === ord.id ||
+            (!d.orderId && !d.customerOrderId && ord.orderNo && d.orderNo === ord.orderNo && (d.customerName || d.partyName || '').trim().toLowerCase() === ordNormCust)
+          )
+          .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
+        const totalOrdPairs = ord.totalPairs || ord.totalQty || 0;
+        const nextRem = Math.max(0, totalOrdPairs - deliveredSum);
+        ops.push(b => b.set(doc(db!, 'customer_orders', ord.id), {
+          totalDelivered: deliveredSum,
+          remaining: nextRem,
+          updatedAt: now
+        }, { merge: true }));
+      });
+
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(fn => fn(batch));
+        await batch.commit();
+      }
+    }
+
+    setStockManagement(prev => {
+      const kept = prev.filter(s => !touchedNorms.has((s.article || s.articleName || '').trim().toLowerCase()));
+      return [...kept, ...rebuiltStockItems];
+    });
+    setArticleStock(prev => {
+      const kept = prev.filter(a => !touchedNorms.has((a.articleName || '').trim().toLowerCase()));
+      return [...kept, ...rebuiltArticleStock];
+    });
+    setOrders(prev => prev.map(ord => {
+      const ordNormCust = (ord.customerName || '').trim().toLowerCase();
+      const deliveredSum = deliveryHistory
+        .filter(d =>
+          d.orderId === ord.id ||
+          d.customerOrderId === ord.id ||
+          (!d.orderId && !d.customerOrderId && ord.orderNo && d.orderNo === ord.orderNo && (d.customerName || d.partyName || '').trim().toLowerCase() === ordNormCust)
+        )
+        .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
+      const totalOrdPairs = ord.totalPairs || ord.totalQty || 0;
+      return {
+        ...ord,
+        totalDelivered: deliveredSum,
+        remaining: Math.max(0, totalOrdPairs - deliveredSum)
+      };
+    }));
+
+    if (!options?.silent) {
+      showToast('Full Detail Updated Successfully - Stock Now Shows Correct Qty');
+    }
+    return rebuiltArticleStock.length;
   };
 
   const deleteStockDelivery = async (
     id: string,
-    fallbackMeta?: { article?: string; quantity?: number; orderId?: string }
+    fallbackMeta?: { article?: string; quantity?: number; orderId?: string },
+    opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
     const current = deliveryHistory.find(entry => entry.id === id);
+
+    if (!opts?.skipRecycleBin) {
+      const snapLabelArt = current?.article || fallbackMeta?.article || 'Article';
+      const snapQty = Number(current?.quantity ?? fallbackMeta?.quantity ?? 0) || 0;
+      const snapCust = current?.customerName || 'Delivery';
+      await archiveToRecycleBin({
+        whatWasDeleted: `Stock Delivery (OUT): ${snapQty} pairs ${snapLabelArt} (${snapCust})`,
+        module: 'Stock Management',
+        itemType: 'stock_out',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: current || { id, ...fallbackMeta }
+      });
+    }
 
     // Always record ID in blocklist so deleted/orphaned rows never reappear after Ctrl+R
     await markDeliveriesDeleted([id]);
@@ -4864,14 +7561,30 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
 
     console.log(`Deleted Stock Out delivery ID: ${id}, returned ${quantity} pairs for ${articleName || 'article'}`);
-    showToast('Delivery deleted, Stock returned', 'success');
+    showToast('Delivery moved to Recycle Bin, Stock returned', 'success');
   };
 
-  const clearAllStockOutData = async (): Promise<void> => {
+  const clearAllStockOutData = async (opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     const allDelIds = new Set<string>(deliveryHistory.map(d => d.id));
     articleStock.forEach(a => {
       (a.deliveryHistory || []).forEach(h => { if (h.deliveryId) allDelIds.add(h.deliveryId); });
     });
+
+    if (!opts?.skipRecycleBin && (deliveryHistory.length > 0 || orderDispatchHistory.some(h => h.actionType === 'dispatched_to_customer'))) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Clear All Stock OUT (${deliveryHistory.length} Deliveries)`,
+        module: 'Stock Management',
+        itemType: 'clear_stock_out',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: { count: deliveryHistory.length },
+        relatedRecords: {
+          deliveryHistory,
+          orderDispatchHistory: orderDispatchHistory.filter(h => h.actionType === 'dispatched_to_customer'),
+          stockLedger: stockLedger.filter(s => s.type === 'sale' || s.type === 'out' || allDelIds.has(s.referenceId || ''))
+        }
+      });
+    }
 
     if (db) {
       try {
@@ -5049,6 +7762,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           rate: tx.rate || 0,
           lotTotal: tx.totalBalance || tx.lotTotal || tx.qty * (tx.rate || 0),
           totalBalance: tx.totalBalance || tx.lotTotal || tx.qty * (tx.rate || 0),
+          orderId: tx.orderId || '',
+          orderNo: tx.orderNo || '',
+          isDirectStock: Boolean(tx.isDirectStock),
           customerOrder: tx.customerOrder || tx.orderNo || 'Direct Cutting',
           runningBalance: 0,
           billNo: tx.billNo || '',
@@ -5085,35 +7801,56 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const items: StockInHistoryItem[] = [];
     const seenIds = new Set<string>();
 
+    const formatCustomerLabel = (rawCustomer?: string, orderNo?: string, isCompanyFromDel?: boolean): string => {
+      if (isCompanyFromDel) return 'Company Stock - Kisi Order ke Against Update Nahi Hua';
+      const cleaned = (rawCustomer || '').trim();
+      const lower = cleaned.toLowerCase();
+      if (!orderNo || orderNo === '-') {
+        if (!cleaned || lower === 'stock - no order' || lower === 'direct' || lower === 'direct stock (no order)') {
+          return 'Direct Stock IN - No Order';
+        }
+      }
+      return cleaned || 'Direct Stock IN - No Order';
+    };
+
     // 1. From cuttingEntries (Single Source of Truth - deduplicated by cuttingId)
     (cuttingEntries || []).forEach(entry => {
-      if (entry.isDeleted || deletedCuttingIdSet.has(entry.id)) return;
+      if (entry.isDeleted || entry.isExtraTransferCredit || entry.hideInStock || deletedCuttingIdSet.has(entry.id)) return;
       const art = (entry.article || entry.articleTitle || '').trim().toLowerCase();
       const pairsVal = Number(entry.pairs ?? entry.totalQty ?? 0);
       if (art === target && pairsVal > 0 && (entry.type === 'RECEIVE' || !entry.type)) {
         if (!seenIds.has(entry.id)) {
           seenIds.add(entry.id);
           const { timeFormatted, fullFormatted } = formatStockInDateTime(entry.date, entry.createdAt);
-          const cutter = entry.cutterName ? `From Cutting Master (${entry.cutterName})` : 'From Cutting Master';
+          const displayCutter = entry.deletedCutterDisplay || entry.cutterName || 'Cutting Master';
+          const cutter = `From Cutting Master (${displayCutter})`;
           const linkedOrder = entry.orderId ? orders.find(o => o.id === entry.orderId) : undefined;
-          const resolvedCustomer = entry.customerName?.trim() || linkedOrder?.customerName || 'Stock - No Order';
-          const resolvedOrderNo = entry.orderNo?.trim() || linkedOrder?.orderNo || '-';
+          const resolvedOrderNo = entry.isCompanyStockFromCutterDelete ? '-' : (entry.orderNo?.trim() || linkedOrder?.orderNo || '-');
+          const resolvedCustomer = formatCustomerLabel(
+            entry.customerName?.trim() || linkedOrder?.customerName,
+            resolvedOrderNo,
+            Boolean(entry.isCompanyStockFromCutterDelete)
+          );
           items.push({
             id: entry.id,
             date: entry.date,
             time: timeFormatted,
             formattedDateTime: fullFormatted,
             source: cutter,
-            cutterName: entry.cutterName || 'Cutting Master',
+            cutterName: displayCutter,
             customerName: resolvedCustomer,
             orderNo: resolvedOrderNo,
-            orderId: entry.orderId || '',
+            orderId: entry.isCompanyStockFromCutterDelete ? '' : (entry.orderId || ''),
             article: entry.articleTitle || entry.article || articleName,
             quantity: Math.abs(pairsVal),
             rate: Number(entry.rate) || 0,
             size: entry.sizeName || entry.size || 'Standard',
             billNo: entry.billNo || '',
             notes: entry.remarks || '',
+            hideInOrder: entry.hideInOrder,
+            hideInStock: entry.hideInStock,
+            deletedCutterDisplay: entry.deletedCutterDisplay,
+            isCompanyStockFromCutterDelete: entry.isCompanyStockFromCutterDelete,
             rawEntry: entry
           });
         }
@@ -5122,33 +7859,42 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 2. From legacy cutting transactions (only if id not already seen)
     (cuttingTransactions || []).forEach(tx => {
-      if (tx.isDeleted || deletedCuttingIdSet.has(tx.id)) return;
+      if (tx.isDeleted || tx.isExtraTransferCredit || tx.hideInStock || deletedCuttingIdSet.has(tx.id)) return;
       const art = (tx.article || tx.articleTitle || '').trim().toLowerCase();
       const qtyVal = Number(tx.qty ?? tx.totalQty ?? 0);
       if (art === target && tx.type === 'RECEIVE' && qtyVal > 0) {
         if (!seenIds.has(tx.id)) {
           seenIds.add(tx.id);
           const { timeFormatted, fullFormatted } = formatStockInDateTime(tx.date, tx.createdAt);
-          const cutter = tx.cutterName ? `From Cutting Master (${tx.cutterName})` : 'From Cutting Master';
+          const displayCutter = tx.deletedCutterDisplay || tx.cutterName || 'Cutting Master';
+          const cutter = `From Cutting Master (${displayCutter})`;
           const linkedOrder = tx.orderId ? orders.find(o => o.id === tx.orderId) : undefined;
-          const resolvedCustomer = tx.customerName?.trim() || linkedOrder?.customerName || 'Stock - No Order';
-          const resolvedOrderNo = tx.orderNo?.trim() || linkedOrder?.orderNo || '-';
+          const resolvedOrderNo = tx.isCompanyStockFromCutterDelete ? '-' : (tx.orderNo?.trim() || linkedOrder?.orderNo || '-');
+          const resolvedCustomer = formatCustomerLabel(
+            tx.customerName?.trim() || linkedOrder?.customerName,
+            resolvedOrderNo,
+            Boolean(tx.isCompanyStockFromCutterDelete)
+          );
           items.push({
             id: tx.id,
             date: tx.date,
             time: timeFormatted,
             formattedDateTime: fullFormatted,
             source: cutter,
-            cutterName: tx.cutterName || 'Cutting Master',
+            cutterName: displayCutter,
             customerName: resolvedCustomer,
             orderNo: resolvedOrderNo,
-            orderId: tx.orderId || '',
+            orderId: tx.isCompanyStockFromCutterDelete ? '' : (tx.orderId || ''),
             article: tx.articleTitle || tx.article || articleName,
             quantity: Math.abs(qtyVal),
             rate: Number(tx.rate) || 0,
             size: tx.sizeName || tx.size || 'Standard',
             billNo: tx.billNo || '',
             notes: tx.remarks || tx.notes || '',
+            hideInOrder: tx.hideInOrder,
+            hideInStock: tx.hideInStock,
+            deletedCutterDisplay: tx.deletedCutterDisplay,
+            isCompanyStockFromCutterDelete: tx.isCompanyStockFromCutterDelete,
             rawEntry: tx
           });
         }
@@ -5161,6 +7907,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         (stock.cuttingHistory || []).forEach((hist, index) => {
           const recId = hist.receiveId || `art-hist-${index}-${hist.date}`;
           if (deletedCuttingIdSet.has(recId)) return;
+          const hiddenInEntries = cuttingEntries.some(e => e.id === recId && e.hideInStock);
+          if (hiddenInEntries) return;
           if (!seenIds.has(recId) && Number(hist.pairs || 0) > 0) {
             seenIds.add(recId);
             const { timeFormatted, fullFormatted } = formatStockInDateTime(hist.date);
@@ -5170,6 +7918,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             const rawCutter = hist.cutterName || hist.source || 'Stock Entry';
             const cleanCutter = rawCutter.replace(/^From Cutting Master\s*\(/i, '').replace(/\)$/, '').trim() || 'Stock Entry';
             const linkedOrder = hist.orderId ? orders.find(o => o.id === hist.orderId) : undefined;
+            const resolvedOrderNo = hist.orderNo?.trim() || linkedOrder?.orderNo || '-';
             items.push({
               id: recId,
               date: hist.date,
@@ -5177,8 +7926,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               formattedDateTime: fullFormatted,
               source: sourceName,
               cutterName: cleanCutter,
-              customerName: hist.customerName?.trim() || linkedOrder?.customerName || 'Stock - No Order',
-              orderNo: hist.orderNo?.trim() || linkedOrder?.orderNo || '-',
+              customerName: formatCustomerLabel(hist.customerName?.trim() || linkedOrder?.customerName, resolvedOrderNo, false),
+              orderNo: resolvedOrderNo,
               orderId: hist.orderId || '',
               article: hist.article || stock.articleName || articleName,
               quantity: Math.abs(Number(hist.pairs || 0)),
@@ -5210,9 +7959,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (art === target) {
         if (!seenIds.has(entry.id)) {
           seenIds.add(entry.id);
-          const orderLabel = entry.orderNo
-            ? `Order #${entry.orderNo}${entry.customerName ? ` - ${entry.customerName}` : ''}`
-            : (entry.customerName || 'Direct Delivery');
+          const orderLabel = entry.isExtraSale
+            ? `Extra Cutting Sold - ${entry.customerName || 'Customer'}`
+            : entry.orderNo
+              ? `Order #${entry.orderNo}${entry.customerName ? ` - ${entry.customerName}` : ''}`
+              : (entry.customerName || 'Direct Delivery');
           items.push({
             id: entry.id,
             date: entry.date,
@@ -5220,15 +7971,43 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             orderNo: entry.orderNo || '',
             customerName: entry.customerName || '',
             quantity: Math.abs(Number(entry.quantity || 0)),
-            destination: entry.customerName ? `Delivered to ${entry.customerName}` : 'Customer Dispatched',
-            size: entry.size || '',
+            destination: entry.isExtraSale
+              ? `Extra Stock Sold to ${entry.customerName || 'Customer'}`
+              : (entry.customerName ? `Delivered to ${entry.customerName}` : 'Customer Dispatched'),
+            size: entry.size || 'Standard',
+            notes: entry.notes,
+            isExtraSale: entry.isExtraSale,
+            isExtraDeliveryConfirmed: entry.isExtraDeliveryConfirmed,
+            extraDeliveredQty: entry.extraDeliveredQty,
             rawEntry: entry
           });
         }
       }
     });
 
-    // 2. From articleStock.deliveryHistory
+    // 2. From extraCuttingSales (fallback if not yet in deliveryHistory)
+    (extraCuttingSales || []).forEach(sale => {
+      const delId = sale.deliveryId || sale.id;
+      if (deletedDeliveryIdSet.has(delId) || seenIds.has(delId)) return;
+      if (sale.article.trim().toLowerCase() === target) {
+        seenIds.add(delId);
+        items.push({
+          id: delId,
+          date: sale.date,
+          orderName: `Extra Cutting Sold (${sale.sourceOrderNo}) - ${sale.customerName}`,
+          orderNo: '',
+          customerName: sale.customerName,
+          quantity: Math.abs(Number(sale.qty) || 0),
+          destination: `Extra Stock Sold to ${sale.customerName}`,
+          size: sale.size || 'Standard',
+          notes: `Sold from Extra Cutting Stock (${sale.sourceOrderNo})`,
+          isExtraSale: true,
+          rawEntry: sale
+        });
+      }
+    });
+
+    // 3. From articleStock.deliveryHistory
     (articleStock || []).forEach(stock => {
       if ((stock.articleName || '').trim().toLowerCase() === target) {
         (stock.deliveryHistory || []).forEach((hist, index) => {
@@ -5248,7 +8027,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               customerName: hist.customerName || '',
               quantity: Math.abs(Number(hist.pairs || 0)),
               destination: hist.customerName ? `Delivered to ${hist.customerName}` : 'Customer Dispatched',
-              size: '',
+              size: (hist as any).size || 'Standard',
               rawEntry: hist
             });
           }
@@ -5396,7 +8175,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 4. Cutting Entries, Cutting Transactions & Cuttings (ALL types & quantities, including 0)
     (cuttingEntries || []).forEach(e => {
-      if (e.isDeleted || deletedCuttingIdSet.has(e.id)) return;
+      if (e.isDeleted || e.isExtraTransferCredit || deletedCuttingIdSet.has(e.id)) return;
       if (e.orderId && deletedOrderIdSet.has(e.orderId)) return;
       const linkedOrd = e.orderId ? orders.find(o => o.id === e.orderId) : undefined;
       recordArticle(e.articleTitle || e.article, e.sizeName || e.size, Number(e.rate) || 0, {
@@ -5407,7 +8186,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
     (cuttingTransactions || []).forEach(tx => {
-      if (tx.isDeleted || deletedCuttingIdSet.has(tx.id)) return;
+      if (tx.isDeleted || tx.isExtraTransferCredit || deletedCuttingIdSet.has(tx.id)) return;
       if (tx.orderId && deletedOrderIdSet.has(tx.orderId)) return;
       const linkedOrd = tx.orderId ? orders.find(o => o.id === tx.orderId) : undefined;
       recordArticle(tx.articleTitle || tx.article, tx.sizeName || tx.size, Number(tx.rate) || 0, {
@@ -5526,6 +8305,542 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return result.sort((a, b) => a.articleName.localeCompare(b.articleName, undefined, { sensitivity: 'base' }));
   };
 
+  const normalizeSizeKey = (raw?: string): string => {
+    const cleaned = String(raw || '').trim().replace(/^size\s+/i, '').trim();
+    return (cleaned || 'Standard').toLowerCase();
+  };
+
+  const formatSizeDisplay = (raw?: string): string => {
+    const cleaned = String(raw || '').trim().replace(/^size\s+/i, '').trim();
+    return cleaned || 'Standard';
+  };
+
+  const getArticleSizeBreakdown = (articleName: string): ArticleSizeStockSummary[] => {
+    if (!articleName) return [];
+    const targetArtNorm = articleName.trim().toLowerCase();
+    const inHistory = getStockInHistory(articleName);
+    const outHistory = getStockOutHistory(articleName);
+
+    const sizeMap = new Map<string, { display: string; totalIn: number; totalOut: number }>();
+
+    const ensureSize = (rawSize?: string) => {
+      const display = formatSizeDisplay(rawSize);
+      const key = normalizeSizeKey(display);
+      if (!sizeMap.has(key)) {
+        sizeMap.set(key, { display, totalIn: 0, totalOut: 0 });
+      }
+      return sizeMap.get(key)!;
+    };
+
+    // 1. Collect sizes from orders (items & cuttingArticleSizes)
+    (orders || []).forEach(ord => {
+      if (deletedOrderIdSet.has(ord.id)) return;
+      (ord.items || []).forEach(itm => {
+        const itmArt = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
+        if (itmArt !== targetArtNorm) return;
+        extractOrderItemSizesNormalized(itm).forEach(cs => ensureSize(cs.size));
+      });
+      (ord.cuttingArticleSizes || []).forEach(cas => {
+        if ((cas.article || '').trim().toLowerCase() === targetArtNorm) {
+          ensureSize(cas.size);
+        }
+      });
+    });
+
+    // 2. Collect sizes from master & stock_management & products
+    articlesMaster.forEach(a => {
+      if (a.articleName.trim().toLowerCase() === targetArtNorm) {
+        (a.sizes || []).forEach(s => { if (s.sizeName) ensureSize(s.sizeName); });
+      }
+    });
+    stockManagement.forEach(s => {
+      if ((s.article || s.articleName || '').trim().toLowerCase() === targetArtNorm && s.size) {
+        ensureSize(s.size);
+      }
+    });
+    products.forEach(p => {
+      if ((p.gloveName || '').trim().toLowerCase() === targetArtNorm && p.size) {
+        ensureSize(p.size);
+      }
+    });
+
+    // 3. Accumulate IN & OUT strictly from history (Single Source of Truth)
+    inHistory.forEach(item => {
+      const rec = ensureSize(item.size);
+      rec.totalIn += Math.abs(Number(item.quantity) || 0);
+    });
+    outHistory.forEach(item => {
+      const rec = ensureSize(item.size);
+      rec.totalOut += Math.abs(Number(item.quantity) || 0);
+    });
+
+    return Array.from(sizeMap.values())
+      .map(v => ({
+        articleName: articleName.trim(),
+        size: v.display,
+        totalIn: v.totalIn,
+        totalOut: v.totalOut,
+        balance: v.totalIn - v.totalOut
+      }))
+      .sort((a, b) => a.size.localeCompare(b.size, undefined, { numeric: true, sensitivity: 'base' }));
+  };
+
+  const getSizeDetailHistory = (
+    articleName: string,
+    sizeName: string
+  ): {
+    totalIn: number;
+    totalOut: number;
+    balance: number;
+    inEntries: SizeLedgerEntry[];
+    outEntries: SizeLedgerEntry[];
+  } => {
+    const targetSizeKey = normalizeSizeKey(sizeName);
+    const inItems = getStockInHistory(articleName).filter(i => normalizeSizeKey(i.size) === targetSizeKey);
+    const outItems = getStockOutHistory(articleName).filter(o => normalizeSizeKey(o.size) === targetSizeKey);
+
+    const chronological: Array<SizeLedgerEntry & { sortKey: string }> = [];
+
+    inItems.forEach(i => {
+      const hasOrder = Boolean(i.orderNo && i.orderNo !== '-');
+      const isDirectNoOrder = !hasOrder && !i.isCompanyStockFromCutterDelete;
+      chronological.push({
+        id: i.id,
+        direction: 'IN',
+        date: i.date || '',
+        typeLabel: i.isCompanyStockFromCutterDelete
+          ? 'Company Stock'
+          : (hasOrder ? 'Cutting Received' : 'Direct Stock IN'),
+        orderNo: i.orderNo || '-',
+        orderId: i.orderId,
+        customerName: i.customerName || 'Direct Stock IN - No Order',
+        cutterOrSender: i.deletedCutterDisplay || i.cutterName || i.source || 'Cutting Master',
+        qty: Math.abs(Number(i.quantity) || 0),
+        balanceAfter: 0,
+        notes: i.notes,
+        isDirectNoOrder,
+        isCompanyStockFromCutterDelete: i.isCompanyStockFromCutterDelete,
+        deletedCutterDisplay: i.deletedCutterDisplay,
+        rawEntry: i.rawEntry || i,
+        sortKey: `${i.date || ''}__0__${i.id}`
+      });
+    });
+
+    outItems.forEach(o => {
+      chronological.push({
+        id: o.id,
+        direction: 'OUT',
+        date: o.date || '',
+        typeLabel: o.isExtraSale
+          ? 'Extra Stock Sold'
+          : (o.isExtraDeliveryConfirmed ? 'Extra Delivery' : 'Delivered'),
+        orderNo: o.orderNo || '-',
+        orderId: (o.rawEntry as any)?.orderId,
+        customerName: o.customerName || 'Direct Delivery',
+        cutterOrSender: (o.rawEntry as any)?.gatePassNo || (o.rawEntry as any)?.billNo || '-',
+        qty: Math.abs(Number(o.quantity) || 0),
+        balanceAfter: 0,
+        notes: o.notes,
+        rawEntry: o.rawEntry || o,
+        sortKey: `${o.date || ''}__1__${o.id}`
+      });
+    });
+
+    chronological.sort((a, b) => safeStringCompare(a.sortKey, b.sortKey));
+    let running = 0;
+    chronological.forEach(row => {
+      running += row.direction === 'IN' ? row.qty : -row.qty;
+      row.balanceAfter = running;
+    });
+
+    const totalIn = inItems.reduce((s, i) => s + Math.abs(Number(i.quantity) || 0), 0);
+    const totalOut = outItems.reduce((s, o) => s + Math.abs(Number(o.quantity) || 0), 0);
+
+    const reversed = [...chronological].reverse();
+    return {
+      totalIn,
+      totalOut,
+      balance: totalIn - totalOut,
+      inEntries: reversed.filter(r => r.direction === 'IN'),
+      outEntries: reversed.filter(r => r.direction === 'OUT')
+    };
+  };
+
+  const restoreFromRecycleBin = async (id: string): Promise<void> => {
+    const item = recycleBin.find(r => r.id === id);
+    if (!item) throw new Error('Recycle Bin item not found.');
+    const now = new Date().toISOString();
+    const rel = item.relatedRecords || {};
+    const orig = item.originalData;
+
+    const batchWriteDocs = async (colName: string, docs: any[]) => {
+      if (!db || !Array.isArray(docs) || docs.length === 0) return;
+      for (let i = 0; i < docs.length; i += 450) {
+        const b = writeBatch(db);
+        docs.slice(i, i + 450).forEach(d => {
+          if (d?.id) b.set(doc(db!, colName, d.id), stripUndefined(d), { merge: true });
+        });
+        await b.commit();
+      }
+    };
+
+    try {
+      switch (item.itemType) {
+        case 'party': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'parties', orig.id), stripUndefined(orig), { merge: true });
+            setParties(prev => [orig, ...prev.filter(p => p.id !== orig.id)]);
+          }
+          const relOrders: CustomerOrder[] = Array.isArray(rel.orders) ? rel.orders : [];
+          if (relOrders.length > 0) {
+            await unmarkOrdersDeleted(relOrders.map(o => o.id));
+            await batchWriteDocs('customer_orders', relOrders);
+            setOrders(prev => [...relOrders, ...prev.filter(o => !relOrders.some(ro => ro.id === o.id))]);
+          }
+          if (Array.isArray(rel.partyTransactions) && rel.partyTransactions.length > 0) {
+            await batchWriteDocs('party_transactions', rel.partyTransactions);
+            setPartyTransactions(prev => [...rel.partyTransactions, ...prev.filter(t => !rel.partyTransactions.some((rt: any) => rt.id === t.id))]);
+          }
+          if (Array.isArray(rel.invoices) && rel.invoices.length > 0) {
+            await batchWriteDocs('sales_invoices', rel.invoices);
+            setInvoices(prev => [...rel.invoices, ...prev.filter(inv => !rel.invoices.some((ri: any) => ri.id === inv.id))]);
+          }
+          if (Array.isArray(rel.purchases) && rel.purchases.length > 0) {
+            await batchWriteDocs('purchases', rel.purchases);
+            setPurchases(prev => [...rel.purchases, ...prev.filter(p => !rel.purchases.some((rp: any) => rp.id === p.id))]);
+          }
+          if (Array.isArray(rel.orderCompanies) && rel.orderCompanies.length > 0) {
+            await batchWriteDocs('order_companies', rel.orderCompanies);
+            setOrderCompanies(prev => [...rel.orderCompanies, ...prev.filter(c => !rel.orderCompanies.some((rc: any) => rc.id === c.id))]);
+          }
+          break;
+        }
+        case 'staff': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'staff', orig.id), stripUndefined(orig), { merge: true });
+            setStaff(prev => [orig, ...prev.filter(s => s.id !== orig.id)]);
+          }
+          if (Array.isArray(rel.staffLedger) && rel.staffLedger.length > 0) {
+            await batchWriteDocs('staff_ledger', rel.staffLedger);
+            setStaffLedger(prev => [...rel.staffLedger, ...prev]);
+          }
+          if (Array.isArray(rel.attendance) && rel.attendance.length > 0) {
+            await batchWriteDocs('attendance', rel.attendance);
+            setAttendance(prev => [...rel.attendance, ...prev]);
+          }
+          break;
+        }
+        case 'product': {
+          if (orig?.gloveName) await unmarkDeletedArticle(orig.gloveName);
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'products', orig.id), stripUndefined(orig), { merge: true });
+            setProducts(prev => [orig, ...prev.filter(p => p.id !== orig.id)]);
+          }
+          break;
+        }
+        case 'order_size_row': {
+          if (orig?.id) {
+            const restoredOrder = { ...orig, updatedAt: now };
+            if (db) await setDoc(doc(db, 'customer_orders', orig.id), stripUndefined(restoredOrder), { merge: true });
+            setOrders(prev => prev.map(o => (o.id === orig.id ? restoredOrder : o)));
+          }
+          break;
+        }
+        case 'order': {
+          if (orig?.id) {
+            await unmarkOrdersDeleted([orig.id]);
+            const cutIds = [
+              ...(rel.cuttingEntries || []).map((c: any) => c.id),
+              ...(rel.cuttingTransactions || []).map((c: any) => c.id),
+              ...(rel.cuttings || []).map((c: any) => c.id)
+            ].filter(Boolean);
+            const delIds = (rel.deliveryHistory || []).map((d: any) => d.id).filter(Boolean);
+            await unmarkCuttingIdsDeleted(cutIds);
+            await unmarkDeliveriesDeleted(delIds);
+
+            if (db) await setDoc(doc(db, 'customer_orders', orig.id), stripUndefined(orig), { merge: true });
+            setOrders(prev => [orig, ...prev.filter(o => o.id !== orig.id)]);
+            if (rel.cuttingEntries?.length) {
+              await batchWriteDocs('cuttingEntries', rel.cuttingEntries);
+              setCuttingEntries(prev => [...rel.cuttingEntries, ...prev.filter(e => !rel.cuttingEntries.some((re: any) => re.id === e.id))]);
+            }
+            if (rel.cuttingTransactions?.length) {
+              await batchWriteDocs('cutting_transactions', rel.cuttingTransactions);
+              setCuttingTransactions(prev => [...rel.cuttingTransactions, ...prev.filter(t => !rel.cuttingTransactions.some((rt: any) => rt.id === t.id))]);
+            }
+            if (rel.cuttings?.length) {
+              await batchWriteDocs('cuttings', rel.cuttings);
+              setCuttings(prev => [...rel.cuttings, ...prev.filter(c => !rel.cuttings.some((rc: any) => rc.id === c.id))]);
+            }
+            if (rel.deliveryHistory?.length) {
+              await batchWriteDocs('stock_delivery_history', rel.deliveryHistory);
+              setDeliveryHistory(prev => [...rel.deliveryHistory, ...prev.filter(d => !rel.deliveryHistory.some((rd: any) => rd.id === d.id))]);
+            }
+            if (rel.orderDispatchHistory?.length) {
+              await batchWriteDocs('order_dispatch_history', rel.orderDispatchHistory);
+              setOrderDispatchHistory(prev => [...rel.orderDispatchHistory, ...prev.filter(h => !rel.orderDispatchHistory.some((rh: any) => rh.id === h.id))]);
+            }
+            if (rel.stitchingOrders?.length) {
+              await batchWriteDocs('stitching_orders', rel.stitchingOrders);
+              setStitchingOrders(prev => [...rel.stitchingOrders, ...prev.filter(s => !rel.stitchingOrders.some((rs: any) => rs.id === s.id))]);
+            }
+            if (rel.stitchingHistory?.length) {
+              await batchWriteDocs('stitching_history', rel.stitchingHistory);
+              setStitchingHistory(prev => [...rel.stitchingHistory, ...prev.filter(h => !rel.stitchingHistory.some((rh: any) => rh.id === h.id))]);
+            }
+            if (rel.stitcherKhataTransactions?.length) {
+              await batchWriteDocs('stitcher_khata_transactions', rel.stitcherKhataTransactions);
+              setStitcherKhataTransactions(prev => [...rel.stitcherKhataTransactions, ...prev.filter(k => !rel.stitcherKhataTransactions.some((rk: any) => rk.id === k.id))]);
+            }
+            if (rel.stockLedger?.length) {
+              await batchWriteDocs('stock_ledger', rel.stockLedger);
+              setStockLedger(prev => [...rel.stockLedger, ...prev.filter(s => !rel.stockLedger.some((rs: any) => rs.id === s.id))]);
+            }
+            await resyncStockFromHistory(undefined, { silent: true });
+          }
+          break;
+        }
+        case 'order_company': {
+          const compNorm = String(orig?.normalizedName || orig?.name || '').trim().toLowerCase();
+          if (compNorm && db) {
+            await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(compNorm))).catch(() => {});
+          }
+          setDeletedCompanyNorms(prev => prev.filter(n => n !== compNorm));
+          if (Array.isArray(rel.orderCompanies) && rel.orderCompanies.length > 0) {
+            await batchWriteDocs('order_companies', rel.orderCompanies);
+            setOrderCompanies(prev => [...rel.orderCompanies, ...prev]);
+          }
+          if (Array.isArray(rel.parties) && rel.parties.length > 0) {
+            await batchWriteDocs('parties', rel.parties);
+            setParties(prev => [...rel.parties, ...prev]);
+          }
+          if (Array.isArray(rel.orders) && rel.orders.length > 0) {
+            await unmarkOrdersDeleted(rel.orders.map((o: any) => o.id));
+            await batchWriteDocs('customer_orders', rel.orders);
+            setOrders(prev => [...rel.orders, ...prev]);
+          }
+          break;
+        }
+        case 'article': {
+          const artName = orig?.articleName || '';
+          if (artName) await unmarkDeletedArticle(artName);
+          if (rel.articlesMaster?.length) {
+            await batchWriteDocs('articles_master', rel.articlesMaster);
+            setArticlesMaster(prev => [...rel.articlesMaster, ...prev]);
+          }
+          if (rel.products?.length) {
+            await batchWriteDocs('products', rel.products);
+            setProducts(prev => [...rel.products, ...prev]);
+          }
+          if (rel.stockManagement?.length) {
+            await batchWriteDocs('stock_management', rel.stockManagement);
+            setStockManagement(prev => [...rel.stockManagement, ...prev]);
+          }
+          if (rel.articleStock?.length) {
+            await batchWriteDocs('article_stock', rel.articleStock);
+            setArticleStock(prev => [...rel.articleStock, ...prev]);
+          }
+          if (rel.stockLedger?.length) {
+            await batchWriteDocs('stock_ledger', rel.stockLedger);
+            setStockLedger(prev => [...rel.stockLedger, ...prev]);
+          }
+          if (artName) await resyncStockFromHistory([artName], { silent: true });
+          break;
+        }
+        case 'cutting_entry':
+        case 'cutting_return':
+        case 'stock_in': {
+          if (orig?.id) {
+            await unmarkCuttingIdsDeleted([orig.id]);
+            if (orig.cutterId || orig.pairs !== undefined) {
+              if (db) await setDoc(doc(db, 'cuttingEntries', orig.id), stripUndefined({ ...orig, isDeleted: false }), { merge: true });
+              setCuttingEntries(prev => [orig, ...prev.filter(e => e.id !== orig.id)]);
+            }
+            await resyncStockFromHistory(orig.article || orig.articleTitle || orig.articleName ? [orig.article || orig.articleTitle || orig.articleName] : undefined, { silent: true });
+          }
+          break;
+        }
+        case 'stock_out':
+        case 'delivery_pass': {
+          const dels: DeliveryHistoryEntry[] = Array.isArray(orig) ? orig : (orig?.id ? [orig] : []);
+          if (dels.length > 0) {
+            await unmarkDeliveriesDeleted(dels.map(d => d.id));
+            await batchWriteDocs('stock_delivery_history', dels);
+            setDeliveryHistory(prev => [...dels, ...prev.filter(d => !dels.some(rd => rd.id === d.id))]);
+            if (rel.orderDispatchHistory?.length) {
+              await batchWriteDocs('order_dispatch_history', rel.orderDispatchHistory);
+              setOrderDispatchHistory(prev => [...rel.orderDispatchHistory, ...prev]);
+            }
+            const touchedArts = Array.from(new Set(dels.map(d => d.article).filter(Boolean)));
+            await resyncStockFromHistory(touchedArts.length ? touchedArts : undefined, { silent: true });
+          }
+          break;
+        }
+        case 'clear_stock_out': {
+          const dels: DeliveryHistoryEntry[] = rel.deliveryHistory || [];
+          await unmarkDeliveriesDeleted(dels.map(d => d.id));
+          await batchWriteDocs('stock_delivery_history', dels);
+          setDeliveryHistory(prev => [...dels, ...prev]);
+          if (rel.orderDispatchHistory?.length) {
+            await batchWriteDocs('order_dispatch_history', rel.orderDispatchHistory);
+            setOrderDispatchHistory(prev => [...rel.orderDispatchHistory, ...prev]);
+          }
+          if (rel.stockLedger?.length) {
+            await batchWriteDocs('stock_ledger', rel.stockLedger);
+            setStockLedger(prev => [...rel.stockLedger, ...prev]);
+          }
+          await resyncStockFromHistory(undefined, { silent: true });
+          break;
+        }
+        case 'cutter': {
+          const cutterObj: Cutter | undefined = orig?.cutter;
+          if (cutterObj?.id) {
+            if (db) await setDoc(doc(db, 'cutters', cutterObj.id), stripUndefined(cutterObj), { merge: true });
+            setCutters(prev => {
+              const filtered = prev.filter(c => c.id !== cutterObj.id);
+              return [...filtered, cutterObj];
+            });
+          }
+          const rEntries: CuttingEntry[] = (rel.cuttingEntries || []).map((e: any) => ({
+            ...e,
+            hideInOrder: false,
+            hideInStock: false,
+            isCompanyStockFromCutterDelete: false,
+            deletedCutterDisplay: undefined,
+            isDeleted: false
+          }));
+          const rTxs: CuttingTransaction[] = (rel.cuttingTransactions || []).map((t: any) => ({
+            ...t,
+            hideInOrder: false,
+            hideInStock: false,
+            isCompanyStockFromCutterDelete: false,
+            deletedCutterDisplay: undefined,
+            isDeleted: false
+          }));
+          const allCutIds = [...rEntries.map(e => e.id), ...rTxs.map(t => t.id), ...(rel.cuttings || []).map((c: any) => c.id)].filter(Boolean);
+          await unmarkCuttingIdsDeleted(allCutIds);
+          if (rEntries.length > 0) {
+            if (db) {
+              for (let i = 0; i < rEntries.length; i += 450) {
+                const b = writeBatch(db);
+                rEntries.slice(i, i + 450).forEach(e => {
+                  b.set(doc(db!, 'cuttingEntries', e.id), stripUndefined({
+                    ...e,
+                    deletedCutterDisplay: deleteField(),
+                    hideInOrder: false,
+                    hideInStock: false,
+                    isCompanyStockFromCutterDelete: false
+                  }), { merge: true });
+                });
+                await b.commit();
+              }
+            }
+            setCuttingEntries(prev => [...rEntries, ...prev.filter(e => !rEntries.some(re => re.id === e.id))]);
+          }
+          if (rTxs.length > 0) {
+            if (db) {
+              for (let i = 0; i < rTxs.length; i += 450) {
+                const b = writeBatch(db);
+                rTxs.slice(i, i + 450).forEach(t => {
+                  b.set(doc(db!, 'cutting_transactions', t.id), stripUndefined({
+                    ...t,
+                    deletedCutterDisplay: deleteField(),
+                    hideInOrder: false,
+                    hideInStock: false,
+                    isCompanyStockFromCutterDelete: false
+                  }), { merge: true });
+                });
+                await b.commit();
+              }
+            }
+            setCuttingTransactions(prev => [...rTxs, ...prev.filter(t => !rTxs.some(rt => rt.id === t.id))]);
+          }
+          if (rel.cuttings?.length) {
+            await batchWriteDocs('cuttings', rel.cuttings);
+            setCuttings(prev => [...rel.cuttings, ...prev]);
+          }
+          if (rel.nasimPayments?.length) {
+            await batchWriteDocs('nasim_ledger_payments', rel.nasimPayments);
+          }
+          await resyncStockFromHistory(undefined, { silent: true });
+          break;
+        }
+        case 'nasim_payment': {
+          if (orig?.id && db) {
+            await setDoc(doc(db, 'nasim_ledger_payments', orig.id), stripUndefined(orig), { merge: true });
+          }
+          break;
+        }
+        case 'stitcher': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'stitchers', orig.id), stripUndefined(orig), { merge: true });
+            setStitchers(prev => [orig, ...prev.filter(s => s.id !== orig.id)]);
+          }
+          break;
+        }
+        case 'stitching_history': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'stitching_history', orig.id), stripUndefined(orig), { merge: true });
+            setStitchingHistory(prev => [orig, ...prev.filter(h => h.id !== orig.id)]);
+          }
+          if (rel.stitchingOrders?.length) {
+            await batchWriteDocs('stitching_orders', rel.stitchingOrders);
+            setStitchingOrders(prev => [...rel.stitchingOrders, ...prev.filter(so => !rel.stitchingOrders.some((rso: any) => rso.id === so.id))]);
+          }
+          if (rel.stitcherKhataTransactions?.length) {
+            await batchWriteDocs('stitcher_khata_transactions', rel.stitcherKhataTransactions);
+            setStitcherKhataTransactions(prev => [...rel.stitcherKhataTransactions, ...prev.filter(k => !rel.stitcherKhataTransactions.some((rk: any) => rk.id === k.id))]);
+          }
+          break;
+        }
+        case 'stitcher_khata': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'stitcher_khata_transactions', orig.id), stripUndefined(orig), { merge: true });
+            setStitcherKhataTransactions(prev => [orig, ...prev.filter(k => k.id !== orig.id)]);
+          }
+          if (rel.stitchingOrders?.length) {
+            await batchWriteDocs('stitching_orders', rel.stitchingOrders);
+            setStitchingOrders(prev => prev.map(so => rel.stitchingOrders.find((rso: any) => rso.id === so.id) || so));
+          }
+          break;
+        }
+        case 'expense': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'expenses', orig.id), stripUndefined(orig), { merge: true });
+            setExpenses(prev => [orig, ...prev.filter(e => e.id !== orig.id)]);
+          }
+          if (rel.cashbook?.length) {
+            await batchWriteDocs('cashbook', rel.cashbook);
+            setCashbook(prev => [...rel.cashbook, ...prev]);
+          }
+          break;
+        }
+        case 'cashbook': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'cashbook', orig.id), stripUndefined(orig), { merge: true });
+            setCashbook(prev => [orig, ...prev.filter(c => c.id !== orig.id)]);
+          }
+          break;
+        }
+      }
+
+      // Remove restored item from Recycle Bin
+      setRecycleBin(prev => {
+        const next = prev.filter(r => r.id !== id);
+        writeRecycleBinToStorage(next);
+        return next;
+      });
+      if (db) {
+        await deleteDoc(doc(db, 'recycle_bin', id)).catch(() => {});
+      }
+      showToast('Restored from Recycle Bin successfully!');
+    } catch (err) {
+      console.error('Error restoring item from Recycle Bin:', err);
+      showToast('Failed to restore item from Recycle Bin.', 'error');
+      throw err;
+    }
+  };
+
   const getCompanyStats = (): CompanyOrderStats[] => {
     const nameMap = new Map<string, string>();
 
@@ -5536,7 +8851,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     parties.filter(p => p.type === 'customer').forEach(p => {
       const name = (p.name || '').trim();
-      if (name && !nameMap.has(name.toLowerCase())) nameMap.set(name.toLowerCase(), name);
+      const norm = name.toLowerCase();
+      if (name && !nameMap.has(norm) && !deletedCompanyNormsRef.current.has(norm)) {
+        nameMap.set(norm, name);
+      }
     });
 
     orderCompanies.forEach(c => {
@@ -5641,11 +8959,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (db) {
       try {
         await setDoc(doc(db, 'order_companies', id), updated);
+        if (deletedCompanyNormsRef.current.has(norm)) {
+          await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(norm))).catch(() => {});
+        }
       } catch (err) {
         console.error('Error saving order_company to Firestore:', err);
       }
     }
 
+    setDeletedCompanyNorms(prev => prev.filter(n => n !== norm));
     setOrderCompanies(prev => {
       const idx = prev.findIndex(c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm);
       let list = [...prev];
@@ -5742,9 +9064,147 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(isCompleted ? `Marked "${companyName}" as Completed.` : `Restored "${companyName}" to Active.`);
   };
 
-  const deleteCuttingTransaction = async (id: string): Promise<void> => {
-    await deleteCuttingEntry(id);
-    showToast('Transaction removed', 'info');
+  const deleteOrderCompany = async (
+    companyName: string,
+    deleteOrders: boolean,
+    opts?: { skipRecycleBin?: boolean; reason?: string }
+  ): Promise<void> => {
+    const norm = companyName.trim().toLowerCase();
+    if (!norm) return;
+
+    if (!opts?.skipRecycleBin) {
+      const matchingOrdersSnapshot = deleteOrders
+        ? orders.filter(o => (o.customerName || '').trim().toLowerCase() === norm)
+        : [];
+      const matchingCompsSnapshot = orderCompanies.filter(
+        c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm
+      );
+      const matchingPartiesSnapshot = parties.filter(
+        p => p.type === 'customer' && (p.name || '').trim().toLowerCase() === norm
+      );
+      await archiveToRecycleBin({
+        whatWasDeleted: `Company: ${companyName.trim()}${deleteOrders ? ` (+ ${matchingOrdersSnapshot.length} orders)` : ''}`,
+        module: 'Customer Orders',
+        itemType: 'order_company',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: { name: companyName.trim(), normalizedName: norm },
+        relatedRecords: {
+          orderCompanies: matchingCompsSnapshot,
+          parties: matchingPartiesSnapshot,
+          orders: matchingOrdersSnapshot
+        }
+      });
+    }
+
+    // 1. If confirmed to delete orders too, permanently cascade-delete all orders for this company
+    if (deleteOrders) {
+      const matchingOrderIds = new Set<string>(
+        orders
+          .filter(o => (o.customerName || '').trim().toLowerCase() === norm)
+          .map(o => o.id)
+      );
+      if (db) {
+        try {
+          const ordSnap = await getDocs(collection(db, 'customer_orders'));
+          ordSnap.docs.forEach(d => {
+            const cName = String(d.data()?.customerName || '').trim().toLowerCase();
+            if (cName === norm) matchingOrderIds.add(d.id);
+          });
+        } catch (err) {
+          console.error('Error querying orders for company delete:', err);
+        }
+      }
+      for (const ordId of matchingOrderIds) {
+        await deleteCustomerOrder(ordId, { skipRecycleBin: true });
+      }
+    }
+
+    // 2. Permanently delete company document(s) from Firestore order_companies
+    const deletedCompIds = new Set<string>();
+    const deletedPartyIds = new Set<string>();
+    let needsCompanyBlocklist = false;
+
+    if (db) {
+      try {
+        const [compSnap, partySnap, ptxSnap, invSnap, purSnap] = await Promise.all([
+          getDocs(collection(db, 'order_companies')),
+          getDocs(collection(db, 'parties')),
+          getDocs(collection(db, 'party_transactions')),
+          getDocs(collection(db, 'sales_invoices')),
+          getDocs(collection(db, 'purchases'))
+        ]);
+
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+        compSnap.docs.forEach(d => {
+          const data = d.data();
+          const cNorm = String(data.normalizedName || data.name || '').trim().toLowerCase();
+          if (cNorm === norm || d.id === `comp-${norm}`) {
+            deletedCompIds.add(d.id);
+            ops.push(b => b.delete(doc(db!, 'order_companies', d.id)));
+          }
+        });
+
+        // If a matching customer party exists with zero financial ledger entries, permanently delete it too
+        // so test companies cannot reappear on reload; otherwise exclude it from By Companies directory.
+        partySnap.docs.forEach(pDoc => {
+          const pData = pDoc.data();
+          const pNorm = String(pData.name || '').trim().toLowerCase();
+          if (pData.type === 'customer' && pNorm === norm) {
+            const hasPtx = ptxSnap.docs.some(d => d.data()?.partyId === pDoc.id || String(d.data()?.partyName || '').trim().toLowerCase() === norm);
+            const hasInv = invSnap.docs.some(d => d.data()?.customerId === pDoc.id || String(d.data()?.customerName || '').trim().toLowerCase() === norm);
+            const hasPur = purSnap.docs.some(d => d.data()?.supplierId === pDoc.id || String(d.data()?.supplierName || '').trim().toLowerCase() === norm);
+            if (!hasPtx && !hasInv && !hasPur) {
+              deletedPartyIds.add(pDoc.id);
+              ops.push(b => b.delete(doc(db!, 'parties', pDoc.id)));
+            } else {
+              needsCompanyBlocklist = true;
+            }
+          }
+        });
+
+        if (needsCompanyBlocklist) {
+          const blockDocId = encodeURIComponent(norm);
+          ops.push(b => b.set(doc(db!, 'deleted_order_companies', blockDocId), {
+            normalizedName: norm,
+            name: companyName.trim(),
+            deletedAt: new Date().toISOString()
+          }));
+        }
+
+        for (let i = 0; i < ops.length; i += 450) {
+          const batch = writeBatch(db);
+          ops.slice(i, i + 450).forEach(fn => fn(batch));
+          await batch.commit();
+        }
+      } catch (err) {
+        console.error('Error permanently deleting company from Firestore:', err);
+        throw err;
+      }
+    }
+
+    // 3. Immediate local state updates (instant UI + KPI refresh without page reload)
+    setOrderCompanies(prev =>
+      prev.filter(c => {
+        const cNorm = (c.normalizedName || c.name || '').trim().toLowerCase();
+        return cNorm !== norm && !deletedCompIds.has(c.id);
+      })
+    );
+    if (deletedPartyIds.size > 0) {
+      setParties(prev => prev.filter(p => !deletedPartyIds.has(p.id)));
+    }
+    if (needsCompanyBlocklist) {
+      deletedCompanyNormsRef.current = new Set([...deletedCompanyNormsRef.current, norm]);
+      setDeletedCompanyNorms(prev => (prev.includes(norm) ? prev : [...prev, norm]));
+    }
+
+    showToast(`Company "${companyName.trim()}" deleted permanently.`);
+  };
+
+  const deleteCuttingTransaction = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    await deleteCuttingEntry(id, opts);
+    showToast('Transaction moved to Recycle Bin', 'info');
   };
 
   const clearCuttingData = async (): Promise<void> => {
@@ -5820,8 +9280,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setStitchingOrders(nextOrders);
   };
 
-  const deleteStitcher = async (id: string): Promise<void> => {
-    if (!stitchers.some(item => item.id === id)) throw new Error('Stitcher no longer exists.');
+  const deleteStitcher = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    const targetStitcher = stitchers.find(item => item.id === id);
+    if (!targetStitcher) throw new Error('Stitcher no longer exists.');
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Stitcher: ${targetStitcher.name}`,
+        module: 'Stitching Management',
+        itemType: 'stitcher',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targetStitcher
+      });
+    }
     if (db) await deleteDoc(doc(db, 'stitchers', id));
     const next = stitchers.filter(item => item.id !== id);
     setStitchers(next);
@@ -6174,12 +9645,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setStitcherKhataTransactions(updatedTransactions);
   };
 
-  const deleteStitchingHistoryEntry = async (id: string): Promise<void> => {
+  const deleteStitchingHistoryEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     const entry = stitchingHistory.find(item => item.id === id);
     if (!entry) throw new Error('Stitching ledger entry no longer exists.');
     if (entry.type === 'STATUS') throw new Error('Status audit entries cannot be deleted.');
     const order = stitchingOrders.find(item => item.id === entry.stitchingOrderId);
     if (!order) throw new Error('The linked stitching order no longer exists.');
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Stitching ${entry.type}: ${entry.quantity} pairs ${entry.article} (${entry.stitcherName})`,
+        module: 'Stitching Management',
+        itemType: 'stitching_history',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: entry,
+        relatedRecords: {
+          stitchingOrders: [order],
+          stitcherKhataTransactions: entry.type === 'ISSUE'
+            ? stitcherKhataTransactions.filter(k => k.stitchingOrderId === order.id)
+            : []
+        }
+      });
+    }
     const now = new Date().toISOString();
     let nextHistory: StitchingHistoryEntry[];
     let nextOrders: StitchingOrder[];
@@ -6332,12 +9819,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const deleteStitcherKhataPayment = async (id: string): Promise<void> => {
+  const deleteStitcherKhataPayment = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     const transaction = stitcherKhataTransactions.find(item => item.id === id);
     if (!transaction || transaction.type === 'WORK') throw new Error('Stitcher payment entry no longer exists.');
     const order = transaction.stitchingOrderId
       ? stitchingOrders.find(item => item.id === transaction.stitchingOrderId)
       : undefined;
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Stitcher Khata (${transaction.type}): ${transaction.amount} (${transaction.stitcherName})`,
+        module: 'Stitching Management',
+        itemType: 'stitcher_khata',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: transaction,
+        relatedRecords: order ? { stitchingOrders: [order] } : undefined
+      });
+    }
     let updatedOrder: StitchingOrder | undefined;
     if (order) {
       const contribution = transaction.type === 'ADVANCE' ? transaction.amount : -transaction.amount;
@@ -6589,13 +10087,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(`Received ${cut.qty} pairs from ${cut.personName}. Stock increased & order updated!`);
   };
 
-  const deleteCutting = async (cuttingId: string): Promise<void> => {
+  const deleteCutting = async (cuttingId: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     let cut = cuttings.find(c => c.id === cuttingId);
     if (!cut && db) {
       const snap = await getDoc(doc(db, 'cuttings', cuttingId));
       if (snap.exists()) cut = { ...snap.data(), id: snap.id } as Cutting;
     }
     if (!cut) return;
+
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Legacy Cutting: ${cut.qty} pairs ${cut.gloveType} (${cut.personName})`,
+        module: 'Cutting Management',
+        itemType: 'cutting_entry',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: cut
+      });
+    }
 
     await markCuttingIdsDeleted([cuttingId]);
 
@@ -7229,7 +10738,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return newExpense;
   };
 
-  const deleteExpense = async (id: string): Promise<void> => {
+  const deleteExpense = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    const targetExpense = expenses.find(e => e.id === id);
+    if (!opts?.skipRecycleBin && targetExpense) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Expense: ${targetExpense.title} (${settings.currency} ${targetExpense.amount})`,
+        module: 'Factory Expenses',
+        itemType: 'expense',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targetExpense,
+        relatedRecords: {
+          cashbook: cashbook.filter(cb => cb.referenceId === id)
+        }
+      });
+    }
     if (db) {
       try {
         const cbSnap = await getDocs(collection(db, 'cashbook'));
@@ -7249,7 +10772,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     setExpenses(prev => prev.filter(e => e.id !== id));
     setCashbook(prev => prev.filter(cb => cb.referenceId !== id));
-    showToast('Expense permanently deleted', 'info');
+    showToast('Expense moved to Recycle Bin', 'info');
   };
 
   const addCashbookEntry = (data: Omit<CashbookEntry, 'id' | 'createdAt'>): CashbookEntry => {
@@ -7266,7 +10789,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return newEntry;
   };
 
-  const deleteCashbookEntry = async (id: string): Promise<void> => {
+  const deleteCashbookEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    const targetCb = cashbook.find(c => c.id === id);
+    if (!opts?.skipRecycleBin && targetCb) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Cashbook (${targetCb.type}): ${targetCb.description} (${settings.currency} ${targetCb.amount})`,
+        module: 'Cashbook Register',
+        itemType: 'cashbook',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targetCb
+      });
+    }
     if (db) {
       try {
         await deleteDoc(doc(db, 'cashbook', id));
@@ -7277,7 +10811,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
     setCashbook(prev => prev.filter(c => c.id !== id));
-    showToast('Cashbook entry permanently deleted', 'info');
+    showToast('Cashbook entry moved to Recycle Bin', 'info');
   };
 
   // --- 6. Staff Attendance ---
@@ -7303,6 +10837,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const clearAllFactoryData = async (): Promise<void> => {
     if (typeof window !== 'undefined' && window.localStorage) {
       LEGACY_STORAGE_KEYS.forEach(k => window.localStorage.removeItem(k));
+      window.localStorage.removeItem(DELETED_PRODUCTS_STORAGE_KEY);
+      window.localStorage.setItem(DEMO_SEEDED_STORAGE_KEY, 'true');
     }
 
     if (db) {
@@ -7335,6 +10871,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           'deleted_delivery_ids',
           'order_dispatch_history',
           'order_companies',
+          'deleted_order_companies',
           'stock_ledger',
           'stock_management',
           'article_stock',
@@ -7351,7 +10888,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           'stitching_orders',
           'stitching_history',
           'stitcher_khata_transactions',
-          'nasim_ledger_payments'
+          'nasim_ledger_payments',
+          'extra_cutting_transfers',
+          'export_bills'
         ];
 
         const snaps = await Promise.all(allCollections.map(col => getDocs(collection(db!, col))));
@@ -7389,6 +10928,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setCuttingEntries([]);
     setOrderDispatchHistory([]);
     setOrderCompanies([]);
+    setDeletedCompanyNorms([]);
     setStockLedger([]);
     setStockManagement([]);
     setArticleStock([]);
@@ -7409,6 +10949,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setStitchingOrders([]);
     setStitcherKhataTransactions([]);
     setStitchingHistory([]);
+    setExtraCuttingTransfers([]);
+    setExportBills([]);
     showToast('All factory records permanently deleted', 'info');
   };
 
@@ -7456,13 +10998,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         attendance,
         settings,
         deletedProductsList,
+        extraCuttingTransfers,
+        extraCuttingSales,
+        recycleBin,
+        exportBills,
         toasts,
         showToast,
         removeToast,
+        archiveToRecycleBin,
+        restoreFromRecycleBin,
+        deleteForeverFromRecycleBin,
         addCutter,
         updateCutter,
         setCutterActive,
         deleteCutter,
+        deleteCutterWithOptions,
         saveCuttingTransaction,
         deleteCuttingTransaction,
         updateCuttingEntry,
@@ -7473,14 +11023,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         returnCutting,
         createArticleMaster,
         deliverFromStock,
+        deliverBulkFromStock,
         addStockReceipt,
         deleteFactoryStock,
         deleteStockInEntry,
         updateArticleName,
         deleteWholeArticle,
         restoreArticle,
+        resyncStockFromHistory,
         updateStockDelivery,
         deleteStockDelivery,
+        deleteBulkDeliveryPass,
         clearAllStockOutData,
         addStitcher,
         updateStitcher,
@@ -7496,6 +11049,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addParty,
         updateParty,
         deleteParty,
+        transferExtraCutting,
+        sellFromExtraCutting,
+        addExportBill,
+        addExportPayment,
         addStaff,
         updateStaff,
         deleteStaff,
@@ -7507,6 +11064,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createCustomerOrder,
         updateCustomerOrder,
         updateOrderStatus,
+        updateOrderItemManualRate,
+        updateOrderSizeRow,
+        deleteOrderSizeRow,
+        updateCustomerOrderNo,
         deleteCustomerOrder,
         createCutting,
         receiveCutting,
@@ -7527,10 +11088,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         getStockInHistory,
         getStockOutHistory,
         getDistinctArticles,
+        getArticleSizeBreakdown,
+        getSizeDetailHistory,
         getCompanyStats,
         updateCompanyAndSyncOrders,
         toggleCompanyComplete,
-        upsertOrderCompany
+        upsertOrderCompany,
+        deleteOrderCompany
       }}
     >
       {children}

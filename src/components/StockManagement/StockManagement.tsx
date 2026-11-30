@@ -23,11 +23,16 @@ import {
   ChevronRight,
   Layers,
   PackageCheck,
-  Check
+  Check,
+  AlertTriangle,
+  RefreshCw,
+  ArrowRightLeft
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { DistinctArticleStock, StockInHistoryItem, StockOutHistoryItem } from '../../types/factory';
 import { formatCurrency, formatDate, safeStringCompare } from '../../utils/factoryFormatters';
+import { PrivateKeyDeleteModal } from '../common/PrivateKeyDeleteModal';
+import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../common/ExtraDeliveryConfirmModal';
 import { 
   db, 
   collection, 
@@ -44,9 +49,16 @@ export const StockManagement: React.FC = () => {
     stockManagement = [],
     articleStock = [],
     deliveryHistory = [],
+    cuttingEntries = [],
+    cuttingTransactions = [],
+    stockLedger = [],
+    settings,
+    resyncStockFromHistory,
     getDistinctArticles, 
     getStockInHistory, 
     getStockOutHistory,
+    getArticleSizeBreakdown,
+    getSizeDetailHistory,
     addStockReceipt,
     deliverFromStock,
     updateCuttingEntry,
@@ -60,8 +72,10 @@ export const StockManagement: React.FC = () => {
     deleteCuttingReturn,
     updateStockDelivery,
     deleteStockDelivery,
+    deleteBulkDeliveryPass,
     clearAllStockOutData,
     invoices = [],
+    extraCuttingTransfers = [],
     showToast 
   } = useFactory();
 
@@ -72,7 +86,6 @@ export const StockManagement: React.FC = () => {
 
   // State for deleting entire article
   const [deletingArticleName, setDeletingArticleName] = useState<string | null>(null);
-  const [isDeletingArticle, setIsDeletingArticle] = useState(false);
   const [showDeletedArticles, setShowDeletedArticles] = useState(false);
   const [restoringArticleName, setRestoringArticleName] = useState<string | null>(null);
 
@@ -107,22 +120,27 @@ export const StockManagement: React.FC = () => {
     orderId?: string;
     orderNo?: string;
     referenceNo?: string;
+    date?: string;
+    billNo?: string;
+    gatePassNo?: string;
     totalPairs: number;
     items: Array<{ id: string; article: string; size: string; quantity: number; orderNo?: string; orderId?: string }>;
   }
   const [deletingDelivery, setDeletingDelivery] = useState<DeliveryDeleteTarget | null>(null);
-  const [isDeletingDeliveryGroup, setIsDeletingDeliveryGroup] = useState(false);
+  const [isRebuildingStock, setIsRebuildingStock] = useState(false);
+  const [resyncingArticleName, setResyncingArticleName] = useState<string | null>(null);
   const [isClearAllStockOutOpen, setIsClearAllStockOutOpen] = useState(false);
-  const [isClearingAllStockOut, setIsClearingAllStockOut] = useState(false);
+  const [isSyncCheckModalOpen, setIsSyncCheckModalOpen] = useState(false);
 
-  // Active Tab in Directory: Stock IN Report vs Stock OUT Report
-  const [activeTab, setActiveTab] = useState<'IN' | 'OUT'>('IN');
+  // Active Tab in Directory: Stock IN Report vs Stock OUT Report vs Extra Cutting Report
+  const [activeTab, setActiveTab] = useState<'IN' | 'OUT' | 'EXTRA'>('IN');
 
   // Search query for article directory
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Selected article for FULL PAGE navigation (like NAEM Ledger)
+  // Level 2 & Level 3 navigation: Selected article -> Selected size
   const [selectedArticleName, setSelectedArticleName] = useState<string | null>(null);
+  const [selectedSizeName, setSelectedSizeName] = useState<string | null>(null);
 
   // History filter on article full page: ALL | IN | OUT
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'IN' | 'OUT'>('ALL');
@@ -171,8 +189,18 @@ export const StockManagement: React.FC = () => {
   const [editOutCustomer, setEditOutCustomer] = useState('');
   const [isSavingOutEdit, setIsSavingOutEdit] = useState(false);
 
-  const [deletingItem, setDeletingItem] = useState<{ type: 'IN' | 'OUT' | 'RETURN'; id: string; label: string; quantity?: number } | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [deletingItem, setDeletingItem] = useState<{
+    type: 'IN' | 'OUT' | 'RETURN';
+    id: string;
+    label: string;
+    quantity?: number;
+    date?: string;
+    billNo?: string;
+    gatePassNo?: string;
+    customerName?: string;
+    article?: string;
+    size?: string;
+  } | null>(null);
 
   // Deliver modal state (opened from Deliver button in front of article in directory list)
   const [deliverTarget, setDeliverTarget] = useState<{ articleName: string; availableStock: number } | null>(null);
@@ -180,6 +208,16 @@ export const StockManagement: React.FC = () => {
   const [deliverDate, setDeliverDate] = useState(new Date().toISOString().split('T')[0]);
   const [deliverQty, setDeliverQty] = useState('');
   const [isSavingDeliver, setIsSavingDeliver] = useState(false);
+
+  // Over-delivery YES / NO confirmation state
+  const [pendingExtraDeliveryConfirm, setPendingExtraDeliveryConfirm] = useState<{
+    mode: 'single' | 'bulk';
+    orderedQty: number;
+    deliveringQty: number;
+    extraQty: number;
+    breakdown: ExtraDeliveryLineBreakdown[];
+  } | null>(null);
+  const [isSubmittingExtraConfirm, setIsSubmittingExtraConfirm] = useState(false);
 
   // Bulk Delivery modal state (New Delivery / Deliver Stock button)
   const [isBulkDeliveryOpen, setIsBulkDeliveryOpen] = useState(false);
@@ -264,7 +302,9 @@ export const StockManagement: React.FC = () => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isDeliverItemPickerOpen) setIsDeliverItemPickerOpen(false);
+        if (pendingExtraDeliveryConfirm) setPendingExtraDeliveryConfirm(null);
+        else if (isSyncCheckModalOpen) setIsSyncCheckModalOpen(false);
+        else if (isDeliverItemPickerOpen) setIsDeliverItemPickerOpen(false);
         else if (isBulkDeliveryOpen) setIsBulkDeliveryOpen(false);
         else if (isAddItemModalOpen) setIsAddItemModalOpen(false);
         else if (transferTargetRow) setTransferTargetRow(null);
@@ -276,6 +316,8 @@ export const StockManagement: React.FC = () => {
         else if (editingInItem) setEditingInItem(null);
         else if (editingOutItem) setEditingOutItem(null);
         else if (editingReturnItem) setEditingReturnItem(null);
+        else if (deletingArticleName) setDeletingArticleName(null);
+        else if (editingArticleName) setEditingArticleName(null);
         else if (deletingItem) setDeletingItem(null);
         else if (deletingDelivery) setDeletingDelivery(null);
         else if (isClearAllStockOutOpen) setIsClearAllStockOutOpen(false);
@@ -284,6 +326,8 @@ export const StockManagement: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    pendingExtraDeliveryConfirm,
+    isSyncCheckModalOpen,
     isDeliverItemPickerOpen,
     isBulkDeliveryOpen,
     isAddItemModalOpen,
@@ -296,6 +340,8 @@ export const StockManagement: React.FC = () => {
     editingInItem,
     editingOutItem,
     editingReturnItem,
+    deletingArticleName,
+    editingArticleName,
     deletingItem,
     deletingDelivery,
     isClearAllStockOutOpen
@@ -320,16 +366,23 @@ export const StockManagement: React.FC = () => {
     });
   }, [deliveryHistory, articleStock]);
 
-  // Sync URL hash with selected article (/stock-management/[article_name])
+  // Sync URL hash with selected article & size (/stock-management/[article_name]/[size])
   useEffect(() => {
     const handleHashChange = () => {
       const hash = window.location.hash;
       const prefix = '#/stock-management/';
       if (hash.startsWith(prefix)) {
-        const decoded = decodeURIComponent(hash.slice(prefix.length)).trim();
-        if (decoded) setSelectedArticleName(decoded);
+        const rest = hash.slice(prefix.length).trim();
+        const parts = rest.split('/').filter(Boolean);
+        const decodedArt = parts[0] ? decodeURIComponent(parts[0]).trim() : '';
+        const decodedSize = parts[1] ? decodeURIComponent(parts[1]).trim() : '';
+        if (decodedArt) {
+          setSelectedArticleName(decodedArt);
+          setSelectedSizeName(decodedSize || null);
+        }
       } else if (hash === '' || hash === '#/stock-management') {
         setSelectedArticleName(null);
+        setSelectedSizeName(null);
       }
     };
     handleHashChange();
@@ -339,10 +392,25 @@ export const StockManagement: React.FC = () => {
 
   const handleSelectArticle = (articleName: string) => {
     setSelectedArticleName(articleName);
+    setSelectedSizeName(null);
     window.location.hash = `#/stock-management/${encodeURIComponent(articleName)}`;
   };
 
+  const handleSelectSize = (sizeName: string) => {
+    if (!selectedArticleName) return;
+    setSelectedSizeName(sizeName);
+    window.location.hash = `#/stock-management/${encodeURIComponent(selectedArticleName)}/${encodeURIComponent(sizeName)}`;
+  };
+
+  const handleBackToSizeList = () => {
+    setSelectedSizeName(null);
+    if (selectedArticleName) {
+      window.location.hash = `#/stock-management/${encodeURIComponent(selectedArticleName)}`;
+    }
+  };
+
   const handleBackToDirectory = () => {
+    setSelectedSizeName(null);
     setSelectedArticleName(null);
     if (window.location.hash.startsWith('#/stock-management')) {
       window.location.hash = '';
@@ -374,6 +442,178 @@ export const StockManagement: React.FC = () => {
     if (!q) return distinctArticles;
     return distinctArticles.filter(item => item.articleName.toLowerCase().includes(q));
   }, [distinctArticles, searchQuery]);
+
+  // Per-article Out-of-Sync detection (compares live Stock vs historical Cutting/Delivery & Orders)
+  const stockSyncDiagnostics = useMemo(() => {
+    const norm = (s: string) => (s || '').trim().toLowerCase();
+    const mismatchMap = new Map<string, {
+      articleName: string;
+      orderExpected: number;
+      stockAvailable: number;
+      expectedIn: number;
+      expectedOut: number;
+      liveIn: number;
+      liveOut: number;
+      diff: number;
+      reason: string;
+    }>();
+
+    // Expected historical IN & OUT by article
+    const histInByArt = new Map<string, number>();
+    const cuttingRefIds = new Set<string>();
+    (cuttingEntries || []).forEach(c => {
+      if (c.isDeleted) return;
+      cuttingRefIds.add(c.id);
+      const art = (c.articleTitle || c.article || '').trim();
+      const key = norm(art);
+      if (!key) return;
+      const qty = Math.abs(Number(c.pairs ?? (c as any).totalQty ?? (c as any).quantity ?? 0));
+      if (qty <= 0) return;
+      if (c.type === 'RECEIVE') {
+        histInByArt.set(key, (histInByArt.get(key) || 0) + qty);
+      } else if (c.type === 'RETURN') {
+        histInByArt.set(key, (histInByArt.get(key) || 0) - qty);
+      }
+    });
+
+    (cuttingTransactions || []).forEach(t => {
+      if (t.isDeleted || cuttingRefIds.has(t.id)) return;
+      cuttingRefIds.add(t.id);
+      const art = (t.articleTitle || t.article || '').trim();
+      const key = norm(art);
+      if (!key) return;
+      const qty = Math.abs(Number(t.totalQty ?? t.qty ?? 0));
+      if (qty <= 0) return;
+      if (t.type === 'RECEIVE') {
+        histInByArt.set(key, (histInByArt.get(key) || 0) + qty);
+      }
+    });
+
+    (stockLedger || []).forEach(s => {
+      if ((s as any).isDeleted || s.type !== 'in') return;
+      if (s.id.startsWith('stk-') || (s.referenceId && cuttingRefIds.has(s.referenceId))) return;
+      if ((s.notes || '').toLowerCase().includes('cutting')) return;
+      const art = (s.productName || (s as any).article || '').trim();
+      const key = norm(art);
+      if (!key) return;
+      histInByArt.set(key, (histInByArt.get(key) || 0) + Math.abs(Number(s.qty) || 0));
+    });
+
+    const histOutByArt = new Map<string, number>();
+    (deliveryHistory || []).forEach(d => {
+      const art = (d.article || '').trim();
+      const key = norm(art);
+      if (!key) return;
+      histOutByArt.set(key, (histOutByArt.get(key) || 0) + Math.abs(Number(d.quantity) || 0));
+    });
+
+    // Order totals per article (cutting received & delivered linked to customer orders)
+    const orderDisplayNameByArt = new Map<string, string>();
+    (orders || []).forEach(ord => {
+      (ord.items || []).forEach(itm => {
+        const art = (itm.title || itm.gloveType || itm.article || '').trim();
+        const key = norm(art);
+        if (!key) return;
+        if (!orderDisplayNameByArt.has(key)) orderDisplayNameByArt.set(key, art);
+      });
+    });
+
+    distinctArticles.forEach(artItem => {
+      const key = norm(artItem.articleName);
+      const expectedIn = Math.max(0, histInByArt.get(key) || 0);
+      const expectedOut = Math.max(0, histOutByArt.get(key) || 0);
+      const docsForArt = (stockManagement || []).filter(
+        s => !(s as any).isDeleted && norm(s.article || s.articleName || '') === key
+      );
+      const docPairsSum = docsForArt.reduce((s, d) => s + (Number(d.qty ?? d.balance) || 0), 0);
+
+      const inMismatch = expectedIn > 0 && artItem.totalIn < expectedIn;
+      const outMismatch = expectedOut > 0 && artItem.totalOut < expectedOut;
+      const sizeDocMismatch = docsForArt.length === 0 && (artItem.totalIn > 0 || artItem.totalOut > 0);
+      const sizeSumMismatch = docsForArt.length > 0 && docPairsSum !== artItem.availableStock;
+
+      if (inMismatch || outMismatch || sizeDocMismatch || sizeSumMismatch) {
+        const expectedNet = expectedIn - expectedOut;
+        const diff = Math.max(
+          Math.abs(expectedIn - artItem.totalIn),
+          Math.abs(expectedOut - artItem.totalOut),
+          Math.abs(artItem.availableStock - docPairsSum),
+          Math.abs(expectedNet - artItem.availableStock)
+        );
+        const reasons: string[] = [];
+        if (inMismatch) reasons.push(`History IN ${expectedIn.toLocaleString()} vs Stock IN ${artItem.totalIn.toLocaleString()}`);
+        if (outMismatch) reasons.push(`Delivered ${expectedOut.toLocaleString()} vs Stock OUT ${artItem.totalOut.toLocaleString()}`);
+        if (sizeDocMismatch || sizeSumMismatch) reasons.push(`Size stock doc mismatch (${docPairsSum.toLocaleString()} vs ${artItem.availableStock.toLocaleString()})`);
+
+        mismatchMap.set(key, {
+          articleName: artItem.articleName,
+          orderExpected: Math.max(expectedIn, expectedOut),
+          stockAvailable: artItem.availableStock,
+          expectedIn,
+          expectedOut,
+          liveIn: artItem.totalIn,
+          liveOut: artItem.totalOut,
+          diff,
+          reason: reasons.join(' • ')
+        });
+      }
+    });
+
+    // Check deleted articles that still have active Order history (Cutting Received or Delivered)
+    const deletedWithOrders: Array<{
+      articleName: string;
+      cuttingIn: number;
+      deliveredOut: number;
+    }> = [];
+    const activeArtSet = new Set(distinctArticles.map(a => norm(a.articleName)));
+    (deletedProductsList || []).forEach(delItem => {
+      const displayName = (delItem.displayName || delItem.name || delItem.id).trim();
+      const key = norm(displayName);
+      if (!key || activeArtSet.has(key)) return;
+      const cutIn = Math.max(0, histInByArt.get(key) || 0);
+      const delOut = Math.max(0, histOutByArt.get(key) || 0);
+      if (cutIn > 0 || delOut > 0 || orderDisplayNameByArt.has(key)) {
+        deletedWithOrders.push({
+          articleName: orderDisplayNameByArt.get(key) || displayName,
+          cuttingIn: cutIn,
+          deliveredOut: delOut
+        });
+      }
+    });
+
+    return {
+      mismatchMap,
+      deletedWithOrders
+    };
+  }, [distinctArticles, cuttingEntries, cuttingTransactions, stockLedger, deliveryHistory, orders, stockManagement, deletedProductsList]);
+
+  const handleRebuildAllStock = async () => {
+    if (!resyncStockFromHistory || isRebuildingStock) return;
+    setIsRebuildingStock(true);
+    try {
+      await resyncStockFromHistory(undefined, { silent: true });
+      showToast('Full Detail Updated Successfully - Stock Now Shows Correct Qty');
+    } catch (err) {
+      console.error('Error rebuilding stock:', err);
+      showToast(err instanceof Error ? err.message : 'Could not rebuild stock.', 'error');
+    } finally {
+      setIsRebuildingStock(false);
+    }
+  };
+
+  const handleResyncSingleArticle = async (articleName: string) => {
+    if (!resyncStockFromHistory || resyncingArticleName) return;
+    setResyncingArticleName(articleName);
+    try {
+      await resyncStockFromHistory([articleName], { silent: true });
+      showToast('Full Detail Updated Successfully - Stock Now Shows Correct Qty');
+    } catch (err) {
+      console.error('Error re-syncing article stock:', err);
+      showToast(err instanceof Error ? err.message : 'Could not re-sync article stock.', 'error');
+    } finally {
+      setResyncingArticleName(null);
+    }
+  };
 
   // History for selected article
   const selectedArticleInHistory = useMemo(() => {
@@ -418,6 +658,17 @@ export const StockManagement: React.FC = () => {
     return selectedArticleSummary.availableStock * 450;
   }, [selectedArticleSummary, distinctArticles]);
 
+  // Size-wise breakdown for Level 2 & Level 3 drilldown
+  const articleSizeBreakdown = useMemo(() => {
+    if (!selectedArticleName) return [];
+    return getArticleSizeBreakdown(selectedArticleName);
+  }, [selectedArticleName, getArticleSizeBreakdown]);
+
+  const sizeDetailData = useMemo(() => {
+    if (!selectedArticleName || !selectedSizeName) return null;
+    return getSizeDetailHistory(selectedArticleName, selectedSizeName);
+  }, [selectedArticleName, selectedSizeName, getSizeDetailHistory]);
+
   // Combined History List for Full Page Table (computed chronologically for accurate running balance, displayed newest first)
   const combinedArticleHistory = useMemo(() => {
     const articleLabel = selectedArticleSummary?.articleName || selectedArticleName || 'Unspecified';
@@ -436,11 +687,15 @@ export const StockManagement: React.FC = () => {
       orderLink: string;
       qtyIn?: number;
       qtyOut?: number;
-      type: 'IN' | 'OUT' | 'RETURN';
+      transferQty?: number;
+      type: 'IN' | 'OUT' | 'RETURN' | 'EXTRA_TRANSFER';
       typeLabel: string;
       balance: number;
       billNo?: string;
       canTransfer?: boolean;
+      isDirectNoOrder?: boolean;
+      isCompanyStockFromCutterDelete?: boolean;
+      deletedCutterDisplay?: string;
       raw: any;
     }> = [];
 
@@ -458,21 +713,28 @@ export const StockManagement: React.FC = () => {
       const raw = item.rawEntry as Record<string, any> | undefined;
       const isReturn = raw?.type === 'RETURN' || Number(item.quantity) < 0;
       const transferDate = raw?.transferDate || '';
+      const isCompanyFromCutterDel = Boolean(item.isCompanyStockFromCutterDelete || raw?.isCompanyStockFromCutterDelete);
+      const deletedCutterLabel = item.deletedCutterDisplay || raw?.deletedCutterDisplay;
       const rawCustomer = (item.customerName || raw?.customerName || '').trim();
-      const rawOrderNo = (item.orderNo && item.orderNo !== '-' ? item.orderNo : raw?.orderNo || '').trim();
-      const hasOrder = Boolean(rawOrderNo) || Boolean(item.orderId || raw?.orderId);
-      const customer = rawCustomer && !rawCustomer.toLowerCase().includes('stock')
-        ? rawCustomer
-        : (hasOrder ? (rawCustomer || 'Customer Order') : 'Stock - No Order');
+      const rawOrderNo = isCompanyFromCutterDel ? '' : (item.orderNo && item.orderNo !== '-' ? item.orderNo : raw?.orderNo || '').trim();
+      const hasOrder = !isCompanyFromCutterDel && (Boolean(rawOrderNo) || Boolean(item.orderId || raw?.orderId));
+      const customer = isCompanyFromCutterDel
+        ? 'Company Stock - Kisi Order ke Against Update Nahi Hua'
+        : rawCustomer && !rawCustomer.toLowerCase().includes('stock')
+          ? rawCustomer
+          : (hasOrder ? (rawCustomer || 'Customer Order') : 'Direct Stock IN - No Order');
       const orderNo = rawOrderNo || '-';
-      const cutter = (item.cutterName || extractCutter(raw, item.source)).trim();
+      const cutter = (deletedCutterLabel || item.cutterName || extractCutter(raw, item.source)).trim();
       const article = (item.article || raw?.articleTitle || raw?.article || articleLabel).trim();
       const size = (item.size || raw?.sizeName || raw?.size || 'Standard').trim() || 'Standard';
 
-      const orderLink = rawOrderNo
-        ? `Against Order: ${customer !== 'Stock - No Order' ? `${customer} ` : ''}(${rawOrderNo})`
-        : (raw?.customerOrder ? `Against Order: ${raw.customerOrder}` : 'Stock - No Order');
-      const isUnlinked = !raw?.orderId && !rawOrderNo && (!raw?.customerOrder || raw?.customerOrder.toLowerCase().includes('direct') || raw?.customerOrder.toLowerCase().includes('stock'));
+      const orderLink = isCompanyFromCutterDel
+        ? 'Company Stock - Kisi Order ke Against Update Nahi Hua'
+        : rawOrderNo
+          ? `Against Order: ${customer !== 'Direct Stock IN - No Order' ? `${customer} ` : ''}(${rawOrderNo})`
+          : (raw?.customerOrder ? `Against Order: ${raw.customerOrder}` : 'Direct Stock IN - No Order');
+      const isDirectNoOrder = !isCompanyFromCutterDel && !hasOrder;
+      const isUnlinked = !isCompanyFromCutterDel && !raw?.orderId && !rawOrderNo && (!raw?.customerOrder || raw?.customerOrder.toLowerCase().includes('direct') || raw?.customerOrder.toLowerCase().includes('stock'));
       const canTransfer = !isReturn && isUnlinked;
 
       rawList.push({
@@ -491,10 +753,17 @@ export const StockManagement: React.FC = () => {
         qtyIn: isReturn ? undefined : item.quantity,
         qtyOut: isReturn ? Math.abs(item.quantity) : undefined,
         type: isReturn ? 'RETURN' : 'IN',
-        typeLabel: isReturn ? 'RETURN - Cutting' : (raw?.cutterName || (item.source || '').toLowerCase().includes('cutting') ? 'IN - Cutting Received' : 'IN - Stock Receipt'),
+        typeLabel: isCompanyFromCutterDel
+          ? 'IN - Company Stock'
+          : isReturn
+            ? 'RETURN - Cutting'
+            : (raw?.cutterName || (item.source || '').toLowerCase().includes('cutting') ? 'IN - Cutting Received' : 'IN - Stock Receipt'),
         balance: 0,
         billNo: item.billNo || (raw?.billNo ? `Bill ${raw.billNo}` : '—'),
         canTransfer,
+        isDirectNoOrder,
+        isCompanyStockFromCutterDelete: isCompanyFromCutterDel,
+        deletedCutterDisplay: deletedCutterLabel,
         raw: item
       });
     });
@@ -533,6 +802,33 @@ export const StockManagement: React.FC = () => {
       });
     });
 
+    // 3. Extra Cutting Transfers (informational audit trail; physical stock balance stays unchanged)
+    extraCuttingTransfers
+      .filter(t => t.article.trim().toLowerCase() === articleLabel.trim().toLowerCase())
+      .forEach(t => {
+        rawList.push({
+          id: `xtra-row-${t.id}`,
+          date: t.date,
+          createdAt: t.createdAt,
+          transferDate: t.date,
+          formattedDateTime: formatDate(t.date),
+          source: `Extra Cutting Transferred - ${t.date} - From ${t.sourceOrderNo} To ${t.targetOrderNo} - Article ${t.article} - Size ${t.size} - Qty ${t.qty}`,
+          cutter: 'Extra Transfer',
+          customer: `${t.sourceCustomerName || '-'} → ${t.targetCustomerName || '-'}`,
+          orderNo: `${t.sourceOrderNo} → ${t.targetOrderNo}`,
+          article: t.article,
+          size: t.size,
+          orderLink: `Extra Cutting Transferred - ${t.date} - From ${t.sourceOrderNo} To ${t.targetOrderNo} - Article ${t.article} - Size ${t.size} - Qty ${t.qty}`,
+          transferQty: t.qty,
+          type: 'EXTRA_TRANSFER',
+          typeLabel: 'EXTRA TRANSFER',
+          balance: 0,
+          billNo: '—',
+          canTransfer: false,
+          raw: t
+        });
+      });
+
     // Sort oldest -> newest to compute chronological running balance
     rawList.sort((a, b) =>
       safeStringCompare(a.date, b.date) ||
@@ -551,7 +847,7 @@ export const StockManagement: React.FC = () => {
 
     // Display newest first while preserving chronological running balance
     return withBalance.reverse();
-  }, [selectedArticleInHistory, selectedArticleOutHistory, selectedArticleSummary?.articleName, selectedArticleName]);
+  }, [selectedArticleInHistory, selectedArticleOutHistory, extraCuttingTransfers, selectedArticleSummary?.articleName, selectedArticleName]);
 
   const filteredCombinedHistory = useMemo(() => {
     if (historyFilter === 'ALL') return combinedArticleHistory;
@@ -609,13 +905,15 @@ export const StockManagement: React.FC = () => {
           orderId: chosenOrder.id,
           customerName: outFormCustomer.trim(),
           quantity: qty,
-          date: outFormDate
+          date: outFormDate,
+          article: selectedArticleName,
+          size: selectedSizeName || 'Standard'
         });
       } else {
         // Fallback: register stock delivery via receipt deduction
         await addStockReceipt({
           article: selectedArticleName,
-          size: 'Standard',
+          size: selectedSizeName || 'Standard',
           quantity: -qty,
           date: outFormDate,
           source: `Dispatched to ${outFormCustomer.trim()}`
@@ -788,6 +1086,96 @@ export const StockManagement: React.FC = () => {
     setDeliverQty('');
   };
 
+  const getOrderArticleRemaining = (orderId: string, articleName: string, sizeName?: string) => {
+    const ord = orders.find(o => o.id === orderId);
+    if (!ord) return { ordered: 0, delivered: 0, remaining: 0 };
+    const artKey = articleName.trim().toLowerCase();
+    const normSz = (s?: string) => String(s || '').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+    const targetSz = sizeName ? normSz(sizeName) : null;
+
+    let ordered = 0;
+    (ord.items || []).forEach(itm => {
+      const itmArt = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
+      if (itmArt !== artKey) return;
+      if (targetSz && targetSz !== 'standard') {
+        if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
+          const matchedSz = itm.customSizes.filter(cs => normSz(cs.size) === targetSz);
+          if (matchedSz.length > 0) {
+            ordered += matchedSz.reduce((s, cs) => s + (Number(cs.quantity) || 0), 0);
+            return;
+          }
+        }
+        if (itm.size && normSz(itm.size) === targetSz) {
+          ordered += Number(itm.originalQty ?? itm.totalPairs ?? itm.qty ?? 0) || 0;
+          return;
+        }
+      }
+      ordered += Number(itm.originalQty ?? itm.totalPairs ?? itm.qty ?? 0) || 0;
+    });
+
+    const delivered = (deliveryHistory || [])
+      .filter(d => (d.orderId === ord.id || d.customerOrderId === ord.id) && (d.article || '').trim().toLowerCase() === artKey && (!targetSz || targetSz === 'standard' || normSz(d.size) === targetSz))
+      .reduce((s, d) => s + (Number(d.quantity) || 0), 0);
+
+    return {
+      ordered,
+      delivered,
+      remaining: Math.max(0, ordered - delivered)
+    };
+  };
+
+  const executeSingleOrderDelivery = async (extraMeta?: { isExtraDeliveryConfirmed?: boolean; extraDeliveredQty?: number }) => {
+    if (!deliverTarget) return;
+    const qty = Number(deliverQty);
+    const order = orders.find(o => o.id === deliverOrderId);
+    if (!order || !Number.isFinite(qty) || qty <= 0) return;
+    setIsSavingDeliver(true);
+    try {
+      const matched = stockManagement.find(s =>
+        (s.article || s.articleName || '').trim().toLowerCase() === deliverTarget.articleName.trim().toLowerCase()
+      );
+      if (matched) {
+        const orderItem = order.items?.find(i => (i.title || i.gloveType || '').toLowerCase() === deliverTarget.articleName.toLowerCase());
+        const rate = orderItem?.rate || 0;
+        await deliverFromStock({
+          stockId: matched.id,
+          orderId: order.id,
+          customerName: order.customerName || 'Customer',
+          quantity: qty,
+          date: deliverDate,
+          article: deliverTarget.articleName,
+          size: orderItem?.size || 'Standard',
+          rate,
+          amount: qty * rate,
+          isExtraDeliveryConfirmed: extraMeta?.isExtraDeliveryConfirmed,
+          extraDeliveredQty: extraMeta?.extraDeliveredQty
+        });
+      } else {
+        await addStockReceipt({
+          article: deliverTarget.articleName,
+          size: 'Standard',
+          quantity: -qty,
+          date: deliverDate,
+          source: `Delivered to Order #${order.orderNo} (${order.customerName})`
+        });
+      }
+      const beforeStock = deliverTarget.availableStock;
+      const afterStock = beforeStock - qty;
+      showToast(
+        extraMeta?.isExtraDeliveryConfirmed
+          ? `Delivered ${qty.toLocaleString()} pairs (${(extraMeta.extraDeliveredQty || 0).toLocaleString()} Extra Delivered confirmed). Stock remaining: ${afterStock.toLocaleString()}.`
+          : `${deliverTarget.articleName} Total was ${beforeStock.toLocaleString()} - Delivered ${qty.toLocaleString()} = Remaining ${afterStock.toLocaleString()} pairs to Order #${order.orderNo}.`
+      );
+      setDeliverTarget(null);
+      setDeliverQty('');
+    } catch (err) {
+      console.error('Error delivering stock:', err);
+      showToast(err instanceof Error ? err.message : 'Could not confirm delivery.', 'error');
+    } finally {
+      setIsSavingDeliver(false);
+    }
+  };
+
   const handleConfirmDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deliverTarget) return;
@@ -805,45 +1193,27 @@ export const StockManagement: React.FC = () => {
       showToast('Selected customer order not found.', 'error');
       return;
     }
-    setIsSavingDeliver(true);
-    try {
-      const matched = stockManagement.find(s => 
-        (s.article || s.articleName || '').trim().toLowerCase() === deliverTarget.articleName.trim().toLowerCase()
-      );
-      if (matched) {
-        const orderItem = order.items?.find(i => (i.title || i.gloveType || '').toLowerCase() === deliverTarget.articleName.toLowerCase());
-        const rate = orderItem?.rate || 0;
-        await deliverFromStock({
-          stockId: matched.id,
-          orderId: order.id,
-          customerName: order.customerName || 'Customer',
-          quantity: qty,
-          date: deliverDate,
+    const orderItem = order.items?.find(i => (i.title || i.gloveType || '').toLowerCase() === deliverTarget.articleName.toLowerCase());
+    const stats = getOrderArticleRemaining(order.id, deliverTarget.articleName, orderItem?.size);
+    if (qty > stats.remaining) {
+      const extraQty = qty - stats.remaining;
+      setPendingExtraDeliveryConfirm({
+        mode: 'single',
+        orderedQty: stats.ordered,
+        deliveringQty: stats.delivered + qty,
+        extraQty,
+        breakdown: [{
           article: deliverTarget.articleName,
           size: orderItem?.size || 'Standard',
-          rate,
-          amount: qty * rate
-        });
-      } else {
-        await addStockReceipt({
-          article: deliverTarget.articleName,
-          size: 'Standard',
-          quantity: -qty,
-          date: deliverDate,
-          source: `Delivered to Order #${order.orderNo} (${order.customerName})`
-        });
-      }
-      const beforeStock = deliverTarget.availableStock;
-      const afterStock = beforeStock - qty;
-      showToast(`${deliverTarget.articleName} Total was ${beforeStock.toLocaleString()} - Delivered ${qty.toLocaleString()} = Remaining ${afterStock.toLocaleString()} pairs to Order #${order.orderNo}.`);
-      setDeliverTarget(null);
-      setDeliverQty('');
-    } catch (err) {
-      console.error('Error delivering stock:', err);
-      showToast(err instanceof Error ? err.message : 'Could not confirm delivery.', 'error');
-    } finally {
-      setIsSavingDeliver(false);
+          orderedQty: stats.ordered,
+          deliveringTotalQty: stats.delivered + qty,
+          thisDeliveryQty: qty,
+          extraQty
+        }]
+      });
+      return;
     }
+    await executeSingleOrderDelivery();
   };
 
   // Article Edit & Delete Handlers
@@ -881,25 +1251,18 @@ export const StockManagement: React.FC = () => {
     setDeletingArticleName(articleName);
   };
 
-  const handleConfirmDeleteArticle = async () => {
+  const handleConfirmDeleteArticle = async (reason?: string) => {
     if (!deletingArticleName) return;
     const nameToDelete = deletingArticleName;
-    setIsDeletingArticle(true);
-    try {
-      if (deleteWholeArticle) {
-        await deleteWholeArticle(nameToDelete);
-      }
-      if (selectedArticleName && selectedArticleName.trim().toLowerCase() === nameToDelete.trim().toLowerCase()) {
-        setSelectedArticleName(null);
-      }
-      showToast(`${nameToDelete} deleted permanently.`);
-      setDeletingArticleName(null);
-    } catch (err) {
-      console.error('Error deleting article:', err);
-      showToast('Delete failed, please try again', 'error');
-    } finally {
-      setIsDeletingArticle(false);
+    if (deleteWholeArticle) {
+      await deleteWholeArticle(nameToDelete, { reason });
     }
+    if (selectedArticleName && selectedArticleName.trim().toLowerCase() === nameToDelete.trim().toLowerCase()) {
+      setSelectedSizeName(null);
+      setSelectedArticleName(null);
+    }
+    showToast('Article Deleted & Moved to Recycle Bin');
+    setDeletingArticleName(null);
   };
 
   // Handle Editing Return / Wapsi Item
@@ -931,39 +1294,35 @@ export const StockManagement: React.FC = () => {
     }
   };
 
-  // Handle Deleting History Item
-  const handleConfirmDelete = async () => {
+  // Handle Deleting History Item (Private Key verified via PrivateKeyDeleteModal)
+  const handleConfirmDelete = async (reason?: string) => {
     if (!deletingItem) return;
-    setIsDeleting(true);
-    try {
-      if (deletingItem.type === 'RETURN') {
-        if (deleteCuttingReturn) {
-          await deleteCuttingReturn(deletingItem.id);
-          showToast('Return record deleted and stock restored.');
-        }
-      } else if (deletingItem.type === 'IN') {
-        if (deleteStockInEntry) {
-          await deleteStockInEntry(deletingItem.id);
-        } else if (deleteCuttingEntry) {
-          await deleteCuttingEntry(deletingItem.id);
-        }
-        showToast('Stock In receipt deleted.');
-      } else {
-        if (deleteStockDelivery) {
-          await deleteStockDelivery(deletingItem.id, {
-            article: selectedArticleSummary?.articleName,
-            quantity: deletingItem.quantity
-          });
-        }
-        showToast('Stock delivery deleted.');
+    if (deletingItem.type === 'RETURN') {
+      if (deleteCuttingReturn) {
+        await deleteCuttingReturn(deletingItem.id, { reason });
+        showToast('Return record deleted & moved to Recycle Bin.');
       }
-      setDeletingItem(null);
-    } catch (err) {
-      console.error('Error deleting entry:', err);
-      showToast(err instanceof Error ? err.message : 'Could not delete entry.', 'error');
-    } finally {
-      setIsDeleting(false);
+    } else if (deletingItem.type === 'IN') {
+      if (deleteStockInEntry) {
+        await deleteStockInEntry(deletingItem.id, { reason });
+      } else if (deleteCuttingEntry) {
+        await deleteCuttingEntry(deletingItem.id, { reason });
+      }
+      showToast('Stock In receipt deleted & moved to Recycle Bin.');
+    } else {
+      if (deleteStockDelivery) {
+        await deleteStockDelivery(
+          deletingItem.id,
+          {
+            article: deletingItem.article || selectedArticleSummary?.articleName,
+            quantity: deletingItem.quantity
+          },
+          { reason }
+        );
+      }
+      showToast('Stock delivery deleted & moved to Recycle Bin.');
     }
+    setDeletingItem(null);
   };
 
   const handleOpenEditDelivery = (group: { id: string; customerName: string; referenceNo: string; date: string; items: any[] }) => {
@@ -1049,62 +1408,63 @@ export const StockManagement: React.FC = () => {
     }
   };
 
-  const handleOpenDeleteDelivery = (group: { id: string; customerName: string; referenceNo: string; totalPairs: number; items: any[] }) => {
+  const handleOpenDeleteDelivery = (group: { id: string; customerName: string; referenceNo: string; date?: string; totalPairs: number; items: any[] }) => {
+    const firstRaw = group.items?.[0]?.id ? deliveryHistory.find(d => d.id === group.items[0].id) : undefined;
     setDeletingDelivery({
       id: group.id,
       customerName: group.customerName,
       referenceNo: group.referenceNo,
+      date: group.date || firstRaw?.date || '',
+      billNo: firstRaw?.billNo || '',
+      gatePassNo: firstRaw?.gatePassNo || '',
       totalPairs: group.totalPairs,
       items: group.items
     });
   };
 
   const handleOpenDeleteItemDelivery = (item: any, group: any) => {
+    const raw = deliveryHistory.find(d => d.id === item.id);
     setDeletingDelivery({
       id: item.id,
       customerName: group.customerName,
       orderId: item.orderId,
       orderNo: item.orderNo,
       referenceNo: group.referenceNo,
+      date: group.date || raw?.date || '',
+      billNo: raw?.billNo || '',
+      gatePassNo: raw?.gatePassNo || '',
       totalPairs: Number(item.quantity),
       items: [item]
     });
   };
 
-  const handleConfirmDeleteDelivery = async () => {
+  const handleConfirmDeleteDelivery = async (reason?: string) => {
     if (!deletingDelivery) return;
-    setIsDeletingDeliveryGroup(true);
-    try {
+    const itemIds = deletingDelivery.items.map(i => i.id).filter(Boolean);
+    if (deleteBulkDeliveryPass && itemIds.length > 0) {
+      await deleteBulkDeliveryPass(itemIds, deletingDelivery.orderId, { reason });
+    } else {
       for (const itm of deletingDelivery.items) {
         if (itm.id) {
-          await deleteStockDelivery(itm.id, {
-            article: itm.article,
-            quantity: Number(itm.quantity) || 0,
-            orderId: itm.orderId || deletingDelivery.orderId
-          });
+          await deleteStockDelivery(
+            itm.id,
+            {
+              article: itm.article,
+              quantity: Number(itm.quantity) || 0,
+              orderId: itm.orderId || deletingDelivery.orderId
+            },
+            { reason }
+          );
         }
       }
-      showToast(`Delivery deleted permanently. ${deletingDelivery.totalPairs.toLocaleString()} pairs returned back to stock.`);
-      setDeletingDelivery(null);
-    } catch (err) {
-      console.error('Error deleting delivery:', err);
-      showToast(err instanceof Error ? err.message : 'Could not delete delivery.', 'error');
-    } finally {
-      setIsDeletingDeliveryGroup(false);
     }
+    showToast(`Delivery deleted & moved to Recycle Bin. ${deletingDelivery.totalPairs.toLocaleString()} pairs returned to stock.`);
+    setDeletingDelivery(null);
   };
 
-  const handleConfirmClearAllStockOut = async () => {
-    setIsClearingAllStockOut(true);
-    try {
-      await clearAllStockOutData();
-      setIsClearAllStockOutOpen(false);
-    } catch (err) {
-      console.error('Error clearing all stock out data:', err);
-      showToast(err instanceof Error ? err.message : 'Could not clear Stock Out data.', 'error');
-    } finally {
-      setIsClearingAllStockOut(false);
-    }
+  const handleConfirmClearAllStockOut = async (reason?: string) => {
+    await clearAllStockOutData({ reason });
+    setIsClearAllStockOutOpen(false);
   };
 
   // Handle Opening Bulk Delivery Modal
@@ -1219,30 +1579,21 @@ export const StockManagement: React.FC = () => {
     setDeliveredItems(prev => prev.filter(i => i.articleName !== articleName));
   };
 
-  const handleSaveBulkDelivery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (deliveredItems.length === 0) {
-      showToast('Please add at least one article to deliver using [+ Add Item].', 'error');
-      return;
-    }
+  const executeBulkOrderDelivery = async (extraMeta?: { isExtraDeliveryConfirmed?: boolean; breakdownMap?: Map<string, number> }) => {
     const customer = bulkCustomerName.trim() || (bulkCustomerType === 'existing' && bulkSelectedOrderId ? (orders.find(o => o.id === bulkSelectedOrderId)?.customerName || 'Customer') : 'Direct Customer');
-    if (!bulkDeliveryDate) {
-      showToast('Please select a delivery date.', 'error');
-      return;
-    }
-
     setIsSavingBulkDelivery(true);
     try {
-      const targetOrder = orders.find(o => o.id === bulkSelectedOrderId);
+      const targetOrder = bulkCustomerType === 'existing' ? orders.find(o => o.id === bulkSelectedOrderId) : undefined;
       const now = new Date().toISOString();
       const batchId = `DEL-${Date.now()}`;
       const totalDelivered = deliveredItems.reduce((sum, item) => sum + item.qty, 0);
 
       for (const item of deliveredItems) {
         const qty = item.qty;
-        const matched = stockManagement.find(s => 
+        const matched = stockManagement.find(s =>
           (s.article || s.articleName || '').trim().toLowerCase() === item.articleName.trim().toLowerCase()
         );
+        const itemExtraQty = extraMeta?.breakdownMap?.get(item.articleName.trim().toLowerCase()) || 0;
 
         if (matched && targetOrder && deliverFromStock) {
           await deliverFromStock({
@@ -1256,12 +1607,15 @@ export const StockManagement: React.FC = () => {
             rate: item.rate || 0,
             amount: item.amount || (qty * (item.rate || 0)),
             article: item.articleName,
-            size: item.size || 'Standard'
+            size: item.size || 'Standard',
+            isExtraDeliveryConfirmed: itemExtraQty > 0 ? true : extraMeta?.isExtraDeliveryConfirmed,
+            extraDeliveredQty: itemExtraQty
           });
         } else if (db) {
           const normId = item.articleName.replace(/[^a-zA-Z0-9_-]/g, '_');
           const deliveryRef = doc(collection(db, 'stock_delivery_history'));
           const articleRef = doc(db, 'article_stock', normId);
+          const extraNote = itemExtraQty > 0 ? `${qty} Delivered - Is me ${itemExtraQty} Extra Delivered - User ne YES kiya` : '';
 
           const deliveryDoc = {
             id: deliveryRef.id,
@@ -1281,6 +1635,7 @@ export const StockManagement: React.FC = () => {
             rate: item.rate || 0,
             amount: item.amount || 0,
             detail: item.detail || '',
+            ...(itemExtraQty > 0 ? { isExtraDeliveryConfirmed: true, extraDeliveredQty: itemExtraQty, notes: extraNote } : {}),
             createdAt: now
           };
 
@@ -1328,7 +1683,8 @@ export const StockManagement: React.FC = () => {
               quantity: qty,
               article: item.articleName,
               size: item.size || 'Standard',
-              notes: bulkReferenceNo ? `Receipt Ref: ${bulkReferenceNo}` : `${bulkBillNo} from Stock Management`,
+              notes: extraNote || (bulkReferenceNo ? `Receipt Ref: ${bulkReferenceNo}` : `${bulkBillNo} from Stock Management`),
+              ...(itemExtraQty > 0 ? { isExtraDeliveryConfirmed: true, extraDeliveredQty: itemExtraQty } : {}),
               createdAt: now
             });
           }
@@ -1344,6 +1700,92 @@ export const StockManagement: React.FC = () => {
     } finally {
       setIsSavingBulkDelivery(false);
     }
+  };
+
+  const handleSaveBulkDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (deliveredItems.length === 0) {
+      showToast('Please add at least one article to deliver using [+ Add Item].', 'error');
+      return;
+    }
+    if (!bulkDeliveryDate) {
+      showToast('Please select a delivery date.', 'error');
+      return;
+    }
+
+    const targetOrder = bulkCustomerType === 'existing' ? orders.find(o => o.id === bulkSelectedOrderId) : undefined;
+    if (targetOrder) {
+      const breakdown: ExtraDeliveryLineBreakdown[] = [];
+      let totalOrdered = 0;
+      let totalDelivering = 0;
+      let totalExtra = 0;
+      const byArtQty = new Map<string, { articleName: string; size: string; qty: number }>();
+      deliveredItems.forEach(item => {
+        const k = item.articleName.trim().toLowerCase();
+        const cur = byArtQty.get(k) || { articleName: item.articleName, size: item.size || 'Standard', qty: 0 };
+        cur.qty += item.qty;
+        byArtQty.set(k, cur);
+      });
+      byArtQty.forEach(agg => {
+        const stats = getOrderArticleRemaining(targetOrder.id, agg.articleName);
+        if (agg.qty > stats.remaining) {
+          const extra = agg.qty - stats.remaining;
+          totalOrdered += stats.ordered;
+          totalDelivering += stats.delivered + agg.qty;
+          totalExtra += extra;
+          breakdown.push({
+            article: agg.articleName,
+            size: agg.size,
+            orderedQty: stats.ordered,
+            deliveringTotalQty: stats.delivered + agg.qty,
+            thisDeliveryQty: agg.qty,
+            extraQty: extra
+          });
+        }
+      });
+      if (breakdown.length > 0) {
+        setPendingExtraDeliveryConfirm({
+          mode: 'bulk',
+          orderedQty: totalOrdered,
+          deliveringQty: totalDelivering,
+          extraQty: totalExtra,
+          breakdown
+        });
+        return;
+      }
+    }
+
+    await executeBulkOrderDelivery();
+  };
+
+  const handleConfirmExtraDeliveryYes = async () => {
+    if (!pendingExtraDeliveryConfirm) return;
+    setIsSubmittingExtraConfirm(true);
+    try {
+      if (pendingExtraDeliveryConfirm.mode === 'single') {
+        await executeSingleOrderDelivery({
+          isExtraDeliveryConfirmed: true,
+          extraDeliveredQty: pendingExtraDeliveryConfirm.extraQty
+        });
+      } else {
+        const breakdownMap = new Map<string, number>();
+        pendingExtraDeliveryConfirm.breakdown.forEach(b => {
+          breakdownMap.set(b.article.trim().toLowerCase(), (breakdownMap.get(b.article.trim().toLowerCase()) || 0) + b.extraQty);
+        });
+        await executeBulkOrderDelivery({
+          isExtraDeliveryConfirmed: true,
+          breakdownMap
+        });
+      }
+      setPendingExtraDeliveryConfirm(null);
+    } finally {
+      setIsSubmittingExtraConfirm(false);
+    }
+  };
+
+  const handleCancelExtraDeliveryNo = () => {
+    setPendingExtraDeliveryConfirm(null);
+    showToast('Extra Deliver Cancel - Aap ne NO kiya', 'info');
   };
 
   // Handle Opening Add Item Modal
@@ -1475,22 +1917,25 @@ export const StockManagement: React.FC = () => {
     setIsSavingTransfer(true);
     try {
       const now = new Date().toISOString();
-      if (db) {
-        // 1. If row has raw entry id, update it in cuttingEntries
-        if (transferTargetRow.id) {
-          const cuttingRef = doc(db, 'cuttingEntries', transferTargetRow.id);
-          await updateDoc(cuttingRef, {
-            orderId: chosenOrder.id,
-            orderNo: chosenOrder.orderNo,
-            customerOrder: `${chosenOrder.customerName || ''} (${chosenOrder.orderNo})`.trim(),
-            transferDate: transferDate,
-            updatedAt: now
-          }).catch(() => {
-            // Document might be in another collection or local
-          });
-        }
+      const matchedCutting =
+        cuttingEntries.find(c => c.id === transferTargetRow.id) ||
+        cuttingTransactions.find(t => t.id === transferTargetRow.id);
 
-        // 2. Add to Order Cutting History (sub-collection customer_orders/{id}/order_history)
+      if (matchedCutting && updateCuttingEntry) {
+        const transferNotes = transferNote?.trim() || `Transferred from Stock (Received: ${formatDate(transferTargetRow.date)})`;
+        await updateCuttingEntry(matchedCutting.id, {
+          orderId: chosenOrder.id,
+          orderNo: chosenOrder.orderNo,
+          customerName: chosenOrder.customerName,
+          customerOrder: `${chosenOrder.customerName} - ${chosenOrder.orderNo}`,
+          isDirectStock: false,
+          transferDate,
+          remarks: matchedCutting.remarks
+            ? matchedCutting.remarks
+            : transferNotes
+        });
+      } else if (db) {
+        // Standalone article_stock / manual receipt without a cuttingEntries doc
         const subHistoryRef = doc(collection(db, 'customer_orders', chosenOrder.id, 'order_history'));
         await setDoc(subHistoryRef, {
           date: transferDate,
@@ -1502,7 +1947,6 @@ export const StockManagement: React.FC = () => {
           createdAt: now
         });
 
-        // 3. Add to order_dispatch_history
         const topHistoryRef = doc(collection(db, 'order_dispatch_history'));
         await setDoc(topHistoryRef, {
           orderId: chosenOrder.id,
@@ -1598,8 +2042,628 @@ export const StockManagement: React.FC = () => {
     );
   }, [groupedDeliveries, searchQuery]);
 
+  const sharedModalsJSX = (
+    <>
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingArticleName)}
+        title="Delete Entire Article?"
+        itemLabel={deletingArticleName ? `Article: ${deletingArticleName}` : undefined}
+        description="This article and its stock balances will be moved to the Recycle Bin. You can restore it anytime from Recycle Bin."
+        confirmButtonLabel="Delete Article"
+        onClose={() => setDeletingArticleName(null)}
+        onConfirm={handleConfirmDeleteArticle}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingItem)}
+        title={deletingItem?.type === 'OUT' ? 'Delete Delivery Entry?' : 'Delete Stock History Record?'}
+        itemLabel={deletingItem ? `${deletingItem.article || selectedArticleName || 'Stock'} · ${deletingItem.label}` : undefined}
+        description="Deleting this entry updates stock balances automatically and archives a backup in Recycle Bin."
+        confirmButtonLabel="Delete & Archive"
+        onClose={() => setDeletingItem(null)}
+        onConfirm={handleConfirmDelete}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingDelivery)}
+        title="Delete Delivery Entry?"
+        itemLabel={
+          deletingDelivery
+            ? `${deletingDelivery.customerName} · ${deletingDelivery.totalPairs.toLocaleString()} Pairs (${deletingDelivery.items.map(i => `${i.article} Size ${i.size}`).join(', ')})`
+            : undefined
+        }
+        description="Deleting returns dispatched pairs back to Stock and moves this delivery pass to Recycle Bin."
+        confirmButtonLabel={deletingDelivery ? `Delete & Return ${deletingDelivery.totalPairs.toLocaleString()} Pairs` : 'Delete Delivery'}
+        onClose={() => setDeletingDelivery(null)}
+        onConfirm={handleConfirmDeleteDelivery}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isClearAllStockOutOpen}
+        title="Clear All Stock Out Data?"
+        itemLabel="All Stock Out Deliveries & Dispatches"
+        description="Clears all Stock Out shipments permanently and archives a snapshot in Recycle Bin before restoring balances."
+        requireReason
+        confirmButtonLabel="Clear All Stock Out"
+        onClose={() => setIsClearAllStockOutOpen(false)}
+        onConfirm={handleConfirmClearAllStockOut}
+      />
+
+      <ExtraDeliveryConfirmModal
+        isOpen={Boolean(pendingExtraDeliveryConfirm)}
+        orderedQty={pendingExtraDeliveryConfirm?.orderedQty || 0}
+        deliveringQty={pendingExtraDeliveryConfirm?.deliveringQty || 0}
+        extraQty={pendingExtraDeliveryConfirm?.extraQty || 0}
+        breakdown={pendingExtraDeliveryConfirm?.breakdown}
+        isSubmitting={isSubmittingExtraConfirm}
+        onConfirmYes={handleConfirmExtraDeliveryYes}
+        onCancelNo={handleCancelExtraDeliveryNo}
+      />
+
+      {isSyncCheckModalOpen && (
+        <div
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
+          onClick={e => {
+            if (e.target === e.currentTarget) setIsSyncCheckModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto max-h-[88vh] flex flex-col"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <RefreshCw className="h-5 w-5 text-blue-600" />
+                <div>
+                  <h3 className="text-base font-black text-slate-900">Stock &amp; Order Sync Diagnostic</h3>
+                  <p className="text-xs text-slate-500">Manual check comparing Order / Cutting history against live Stock Ledger</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSyncCheckModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 flex-1 overflow-y-auto space-y-3">
+              {stockSyncDiagnostics.mismatchMap.size === 0 && stockSyncDiagnostics.deletedWithOrders.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-center">
+                  <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-600 mb-2" />
+                  <p className="text-sm font-black text-emerald-900">All Articles Are 100% In Sync</p>
+                  <p className="text-xs text-emerald-700 mt-1">Stock IN, Stock OUT, and Balances match Cutting &amp; Delivery history.</p>
+                </div>
+              ) : (
+                <>
+                  {Array.from(stockSyncDiagnostics.mismatchMap.values()).map(m => (
+                    <div key={m.articleName} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs">
+                      <div>
+                        <span className="font-black text-slate-900">{m.articleName}</span>
+                        <span className="ml-2 text-amber-800 font-semibold">{m.reason}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={resyncingArticleName === m.articleName}
+                        onClick={() => handleResyncSingleArticle(m.articleName)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${resyncingArticleName === m.articleName ? 'animate-spin' : ''}`} />
+                        <span>Re-Sync</span>
+                      </button>
+                    </div>
+                  ))}
+                  {stockSyncDiagnostics.deletedWithOrders.map(delArt => (
+                    <div key={delArt.articleName} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                      <div>
+                        <span className="font-black text-slate-900">{delArt.articleName}</span>
+                        <span className="ml-2 text-slate-600">
+                          Deleted article referenced in orders (Cut: {delArt.cuttingIn.toLocaleString()}, Del: {delArt.deliveredOut.toLocaleString()})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={resyncingArticleName === delArt.articleName}
+                        onClick={async () => {
+                          setResyncingArticleName(delArt.articleName);
+                          try {
+                            await restoreArticle(delArt.articleName);
+                            showToast('Article restored & synced.');
+                          } finally {
+                            setResyncingArticleName(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Restore &amp; Sync</span>
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setIsSyncCheckModalOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await handleRebuildAllStock();
+                  setIsSyncCheckModalOpen(false);
+                }}
+                disabled={isRebuildingStock}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isRebuildingStock ? 'animate-spin' : ''}`} />
+                <span>{isRebuildingStock ? 'Rebuilding...' : 'Rebuild & Re-Sync All'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: IN / BUY */}
+      {isInModalOpen && selectedArticleName && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsInModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-black text-emerald-800">Add Stock IN / Buy</h3>
+              <button
+                type="button"
+                onClick={() => setIsInModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
+                aria-label="Close / Back"
+                title="Close / Back (Esc)"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveStockIn} className="mt-4 space-y-3.5">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-600">Article</label>
+                <input readOnly value={selectedArticleName} className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-100 p-2.5 text-xs font-bold text-slate-800" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Date *</label>
+                  <input type="date" required value={inFormDate} onChange={e => setInFormDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Quantity (Pairs) *</label>
+                  <input type="number" required min="1" placeholder="e.g. 500" value={inFormQty} onChange={e => setInFormQty(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs font-mono font-bold" />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700">Source / Cutting Master</label>
+                <input type="text" placeholder="e.g. Cutting Master (Manik) or Supplier" value={inFormSource} onChange={e => setInFormSource(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Size</label>
+                  <input type="text" placeholder="Standard / XL" value={inFormSize} onChange={e => setInFormSize(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Bill No</label>
+                  <input type="text" placeholder="e.g. Bill 04" value={inFormBillNo} onChange={e => setInFormBillNo(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs font-mono" />
+                </div>
+              </div>
+              <div className="mt-5 flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsInModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Cancel / Back</span>
+                </button>
+                <button type="submit" disabled={isSavingIn} className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer">
+                  {isSavingIn ? 'Saving...' : 'Add Stock IN'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: OUT / SELL */}
+      {isOutModalOpen && selectedArticleName && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsOutModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-lg font-black text-purple-800">Dispatch Stock OUT / Sell</h3>
+              <button
+                type="button"
+                onClick={() => setIsOutModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
+                aria-label="Close / Back"
+                title="Close / Back (Esc)"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveStockOut} className="mt-4 space-y-3.5">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-600">Article</label>
+                <input
+                  readOnly
+                  value={`${selectedArticleName}${selectedSizeName ? ` · Size ${selectedSizeName}` : ''} (${selectedArticleSummary ? selectedArticleSummary.availableStock : 0} available)`}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-100 p-2.5 text-xs font-bold text-slate-800"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Date *</label>
+                  <input type="date" required value={outFormDate} onChange={e => setOutFormDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Quantity (Pairs) *</label>
+                  <input type="number" required min="1" placeholder="e.g. 200" value={outFormQty} onChange={e => setOutFormQty(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs font-mono font-bold" />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700">Customer / Destination *</label>
+                <input type="text" required placeholder="e.g. BESTWAY / Walk-in Customer" value={outFormCustomer} onChange={e => setOutFormCustomer(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700">Link to Customer Order (Optional)</label>
+                <select value={outFormOrderId} onChange={e => setOutFormOrderId(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-2.5 text-xs">
+                  <option value="">-- Direct Delivery (No Order Link) --</option>
+                  {orders.map(o => (
+                    <option key={o.id} value={o.id}>Order #{o.orderNo} - {o.customerName} ({o.totalPairs} pairs)</option>
+                  ))}
+                </select>
+              </div>
+              <div className="mt-5 flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsOutModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Cancel / Back</span>
+                </button>
+                <button type="submit" disabled={isSavingOut} className="rounded-xl bg-purple-600 px-5 py-2 text-xs font-bold text-white hover:bg-purple-700 disabled:opacity-50 transition cursor-pointer">
+                  {isSavingOut ? 'Saving...' : 'Dispatch OUT'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   // =========================================================================
-  // FULL PAGE VIEW (When Article is Clicked - Like NAEM Ledger / Wasooli Page)
+  // LEVEL 3: SIZE DETAIL PAGE (Article + Size Ledger with SECTION IN & SECTION OUT)
+  // =========================================================================
+  if (selectedArticleName && selectedSizeName && sizeDetailData) {
+    return (
+      <div className="space-y-6 animate-in fade-in duration-200">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleBackToSizeList}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-50 hover:text-blue-600 transition cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>&larr; Back to Size List</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleBackToDirectory}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+            >
+              <span>All Articles</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-lg bg-blue-100 px-3 py-1 font-mono text-xs font-black text-blue-800 uppercase">
+              {selectedArticleName}
+            </span>
+            <span className="rounded-lg bg-slate-900 px-3 py-1 font-mono text-xs font-black text-white">
+              Size {selectedSizeName}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setInFormSize(selectedSizeName);
+                setIsInModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>+ IN ({selectedSizeName})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsOutModalOpen(true)}
+              className="inline-flex items-center gap-1 rounded-xl bg-purple-600 hover:bg-purple-700 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+            >
+              <ArrowUpRight className="h-3.5 w-3.5" />
+              <span>OUT / Deliver</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Top 3 Metric Cards for Selected Size */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 shadow-xs">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 block">
+              Total Stock IN ({selectedSizeName})
+            </span>
+            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-emerald-800">
+              +{sizeDetailData.totalIn.toLocaleString()} <span className="text-sm font-semibold">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] text-emerald-700">{sizeDetailData.inEntries.length} IN entries</p>
+          </div>
+
+          <div className="rounded-2xl border border-purple-200 bg-purple-50/70 p-5 shadow-xs">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-purple-800 block">
+              Total Stock OUT ({selectedSizeName})
+            </span>
+            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-purple-900">
+              -{sizeDetailData.totalOut.toLocaleString()} <span className="text-sm font-semibold">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] text-purple-700">{sizeDetailData.outEntries.length} OUT entries</p>
+          </div>
+
+          <div className={`rounded-2xl border p-5 shadow-xs ${
+            sizeDetailData.balance < 0
+              ? 'border-rose-300 bg-rose-50'
+              : sizeDetailData.balance === 0
+                ? 'border-slate-300 bg-slate-50'
+                : 'border-blue-200 bg-blue-50/70'
+          }`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                Balance (Total IN - Total OUT)
+              </span>
+              {sizeDetailData.balance < 0 ? (
+                <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">MINUS</span>
+              ) : sizeDetailData.balance === 0 ? (
+                <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">Out of Stock - 0</span>
+              ) : (
+                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">In Stock</span>
+              )}
+            </div>
+            <div className={`mt-2 font-mono text-2xl sm:text-3xl font-black ${
+              sizeDetailData.balance < 0 ? 'text-rose-700' : sizeDetailData.balance === 0 ? 'text-slate-700' : 'text-blue-900'
+            }`}>
+              {sizeDetailData.balance.toLocaleString()} <span className="text-sm font-semibold">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] font-mono text-slate-600">
+              {sizeDetailData.totalIn.toLocaleString()} - {sizeDetailData.totalOut.toLocaleString()} = {sizeDetailData.balance.toLocaleString()}
+            </p>
+          </div>
+        </div>
+
+        {/* SECTION IN */}
+        <div className="rounded-2xl border border-emerald-200 bg-white shadow-xs overflow-hidden">
+          <div className="border-b border-emerald-200 bg-emerald-50/70 p-4 sm:px-6 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <ArrowDownLeft className="h-4 w-4 text-emerald-700" />
+              <h3 className="text-sm font-black text-emerald-900 uppercase tracking-wider">
+                SECTION IN &mdash; Received &amp; Added ({sizeDetailData.inEntries.length})
+              </h3>
+            </div>
+            <span className="font-mono text-xs font-black text-emerald-800">
+              +{sizeDetailData.totalIn.toLocaleString()} Pairs
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">Date</th>
+                  <th className="px-4 py-3">Type IN</th>
+                  <th className="px-4 py-3">Order No.</th>
+                  <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Cutter / Sender</th>
+                  <th className="px-4 py-3 text-right">Qty</th>
+                  <th className="px-4 py-3 text-right">Balance After Entry</th>
+                  <th className="px-4 py-3 text-center">Act</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sizeDetailData.inEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-slate-400">No Stock IN entries for Size {selectedSizeName} yet.</td>
+                  </tr>
+                ) : (
+                  sizeDetailData.inEntries.map(entry => (
+                    <tr key={entry.id} className="hover:bg-emerald-50/30">
+                      <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                          {entry.typeLabel}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-mono whitespace-nowrap">
+                        {entry.isCompanyStockFromCutterDelete ? (
+                          <span className="inline-flex rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                            Company Stock - Kisi Order ke Against Update Nahi Hua
+                          </span>
+                        ) : entry.isDirectNoOrder ? (
+                          <span className="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                            Direct Stock IN - No Order
+                          </span>
+                        ) : (
+                          <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                            {entry.orderNo}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-slate-800">
+                        {entry.isCompanyStockFromCutterDelete ? (
+                          <span className="text-rose-700 font-bold">Company Stock - Kisi Order ke Against Update Nahi Hua</span>
+                        ) : entry.isDirectNoOrder ? (
+                          <span className="text-slate-500">Direct Stock IN - No Order</span>
+                        ) : (
+                          entry.customerName
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-semibold whitespace-nowrap">
+                        {entry.deletedCutterDisplay ? (
+                          <span className="font-black text-amber-600">{entry.deletedCutterDisplay}</span>
+                        ) : (
+                          <span className="text-slate-800">{entry.cutterOrSender}</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                        +{entry.qty.toLocaleString()}
+                      </td>
+                      <td className={`px-4 py-3 text-right font-mono font-black whitespace-nowrap ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                        {entry.balanceAfter.toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeletingItem({
+                              type: 'IN',
+                              id: entry.id,
+                              quantity: entry.qty,
+                              label: `IN (${entry.qty} pairs · Size ${selectedSizeName})`,
+                              date: entry.date,
+                              customerName: entry.customerName,
+                              article: selectedArticleName,
+                              size: selectedSizeName
+                            })
+                          }
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                          title="Delete Stock IN entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* SECTION OUT */}
+        <div className="rounded-2xl border border-purple-200 bg-white shadow-xs overflow-hidden">
+          <div className="border-b border-purple-200 bg-purple-50/70 p-4 sm:px-6 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <ArrowUpRight className="h-4 w-4 text-purple-700" />
+              <h3 className="text-sm font-black text-purple-900 uppercase tracking-wider">
+                SECTION OUT &mdash; Delivered &amp; Sold ({sizeDetailData.outEntries.length})
+              </h3>
+            </div>
+            <span className="font-mono text-xs font-black text-purple-900">
+              -{sizeDetailData.totalOut.toLocaleString()} Pairs
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">Date</th>
+                  <th className="px-4 py-3">Type OUT</th>
+                  <th className="px-4 py-3">Order No.</th>
+                  <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Gate Pass / Ref</th>
+                  <th className="px-4 py-3 text-right">Qty</th>
+                  <th className="px-4 py-3 text-right">Balance After Entry</th>
+                  <th className="px-4 py-3 text-center">Act</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sizeDetailData.outEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-slate-400">No Stock OUT entries for Size {selectedSizeName} yet.</td>
+                  </tr>
+                ) : (
+                  sizeDetailData.outEntries.map(entry => (
+                    <tr key={entry.id} className="hover:bg-purple-50/30">
+                      <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-flex rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                          {entry.typeLabel}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-mono whitespace-nowrap">
+                        {entry.orderNo && entry.orderNo !== '-' ? (
+                          <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                            {entry.orderNo}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Direct Dispatch</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-slate-800">{entry.customerName}</td>
+                      <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">{entry.cutterOrSender}</td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
+                        -{entry.qty.toLocaleString()}
+                      </td>
+                      <td className={`px-4 py-3 text-right font-mono font-black whitespace-nowrap ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                        {entry.balanceAfter.toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeletingItem({
+                              type: 'OUT',
+                              id: entry.id,
+                              quantity: entry.qty,
+                              label: `OUT (${entry.qty} pairs · Size ${selectedSizeName})`,
+                              date: entry.date,
+                              customerName: entry.customerName,
+                              article: selectedArticleName,
+                              size: selectedSizeName
+                            })
+                          }
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                          title="Delete Stock OUT entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {sharedModalsJSX}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // LEVEL 2: FULL PAGE VIEW (When Article is Clicked - Size-Wise Breakdown + History)
   // =========================================================================
   if (selectedArticleName && selectedArticleSummary) {
     return (
@@ -1624,6 +2688,25 @@ export const StockManagement: React.FC = () => {
               Article: {selectedArticleSummary.articleName}
             </h1>
             <div className="flex items-center gap-1.5 ml-2">
+              <button
+                type="button"
+                onClick={() => setIsSyncCheckModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition cursor-pointer"
+                title="Check Sync status manually"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-blue-600" />
+                <span>Check Sync</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleResyncSingleArticle(selectedArticleSummary.articleName)}
+                disabled={resyncingArticleName === selectedArticleSummary.articleName}
+                className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700 hover:bg-blue-100 shadow-2xs transition cursor-pointer disabled:opacity-50"
+                title="Re-Sync this article's stock balance from Cutting & Delivery history"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${resyncingArticleName === selectedArticleSummary.articleName ? 'animate-spin' : ''}`} />
+                <span>Re-Sync</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleOpenEditArticle(selectedArticleSummary.articleName)}
@@ -1844,6 +2927,86 @@ export const StockManagement: React.FC = () => {
           </div>
         </div>
 
+        {/* Size-Wise Breakdown Table (Click any size to open Level 3 Size Ledger) */}
+        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+          <div className="border-b border-slate-200 bg-slate-50/80 p-4 sm:px-6 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-blue-600" />
+              <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider">
+                Size-Wise Stock Breakdown &mdash; Click Any Size for IN / OUT Detail
+              </h3>
+            </div>
+            <span className="font-mono text-xs font-bold text-slate-500">
+              {articleSizeBreakdown.length} Size(s)
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">Size</th>
+                  <th className="px-4 py-3 text-right">Stock IN</th>
+                  <th className="px-4 py-3 text-right">Stock OUT</th>
+                  <th className="px-4 py-3 text-right">Balance (IN - OUT)</th>
+                  <th className="px-4 py-3 text-center">Status</th>
+                  <th className="px-4 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {articleSizeBreakdown.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-400">No size records found for this article yet.</td>
+                  </tr>
+                ) : (
+                  articleSizeBreakdown.map(sz => (
+                    <tr
+                      key={sz.size}
+                      onClick={() => handleSelectSize(sz.size)}
+                      className="hover:bg-blue-50/50 transition cursor-pointer group"
+                    >
+                      <td className="px-4 py-3 font-mono font-black text-slate-900 group-hover:text-blue-700">
+                        Size {sz.size}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
+                        +{sz.totalIn.toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-purple-700">
+                        -{sz.totalOut.toLocaleString()}
+                      </td>
+                      <td className={`px-4 py-3 text-right font-mono font-black ${
+                        sz.balance < 0 ? 'text-rose-600' : sz.balance === 0 ? 'text-slate-600' : 'text-slate-900'
+                      }`}>
+                        {sz.balance.toLocaleString()} Pairs
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        {sz.balance < 0 ? (
+                          <span className="inline-block rounded bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                            MINUS
+                          </span>
+                        ) : sz.balance === 0 ? (
+                          <span className="inline-block rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                            Out of Stock - 0
+                          </span>
+                        ) : (
+                          <span className="inline-block rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                            In Stock
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-bold text-blue-700 group-hover:bg-blue-600 group-hover:text-white transition">
+                          <span>Size Ledger</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         {/* Third Row - History Table (Full width like Factory Workers & Cutter Contractor table) */}
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           <div className="border-b border-slate-200 bg-slate-50/80 p-4 sm:px-6 flex items-center justify-between">
@@ -1902,29 +3065,56 @@ export const StockManagement: React.FC = () => {
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : row.type === 'OUT'
                               ? 'bg-rose-50 text-rose-700 border-rose-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                              : row.type === 'EXTRA_TRANSFER'
+                                ? 'bg-teal-50 text-teal-800 border-teal-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
                         }`}>
                           {row.typeLabel}
                         </span>
                       </td>
-                      <td className="px-3.5 py-3.5 text-slate-800 font-semibold whitespace-nowrap">
-                        {row.cutter}
+                      <td className="px-3.5 py-3.5 font-semibold whitespace-nowrap">
+                        {row.deletedCutterDisplay ? (
+                          <span className="font-black text-amber-600">{row.deletedCutterDisplay}</span>
+                        ) : (
+                          <span className="text-slate-800">{row.cutter}</span>
+                        )}
                       </td>
                       <td className="px-3.5 py-3.5 whitespace-nowrap">
-                        <span className={`text-xs font-semibold ${
-                          row.customer === 'Stock - No Order' ? 'text-slate-500' : 'text-slate-900'
-                        }`}>
-                          {row.customer}
-                        </span>
+                        {row.isCompanyStockFromCutterDelete ? (
+                          <span className="inline-flex rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                            Company Stock - Kisi Order ke Against Update Nahi Hua
+                          </span>
+                        ) : row.isDirectNoOrder ? (
+                          <span className="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                            Direct Stock IN - No Order
+                          </span>
+                        ) : (
+                          <span className="text-xs font-semibold text-slate-900">
+                            {row.customer}
+                          </span>
+                        )}
                       </td>
-                      <td className="px-3.5 py-3.5 font-mono whitespace-nowrap">
-                        {row.orderNo !== '-' && row.orderNo !== 'Stock - No Order' ? (
+                      <td className="px-3.5 py-3.5 font-mono">
+                        {row.type === 'EXTRA_TRANSFER' ? (
+                          <div className="space-y-0.5">
+                            <span className="rounded-md bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 text-[11px] font-bold inline-block">
+                              {row.orderNo}
+                            </span>
+                            <span className="block text-[10px] font-sans font-semibold text-teal-700">
+                              {row.source}
+                            </span>
+                          </div>
+                        ) : row.isCompanyStockFromCutterDelete ? (
+                          <span className="inline-flex items-center rounded-md bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 text-[11px] font-bold">
+                            Company Stock
+                          </span>
+                        ) : row.orderNo !== '-' && row.orderNo !== 'Direct Stock IN - No Order' ? (
                           <span className="rounded-md bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 text-[11px] font-bold">
                             {row.orderNo}
                           </span>
                         ) : row.type === 'IN' ? (
                           <span className="inline-flex items-center rounded-md bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 text-[11px] font-semibold">
-                            Stock - No Order
+                            Direct Stock IN - No Order
                           </span>
                         ) : (
                           <span className="text-slate-500 font-medium">Direct Dispatch</span>
@@ -1945,6 +3135,10 @@ export const StockManagement: React.FC = () => {
                           <span className="text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200 text-xs font-mono font-bold">
                             -{row.qtyOut.toLocaleString()}
                           </span>
+                        ) : row.transferQty !== undefined ? (
+                          <span className="text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200 text-xs font-mono font-bold">
+                            {row.transferQty.toLocaleString()} (Transfer)
+                          </span>
                         ) : (
                           <span className="text-slate-300">—</span>
                         )}
@@ -1955,6 +3149,9 @@ export const StockManagement: React.FC = () => {
                         {row.balance.toLocaleString()}
                       </td>
                       <td className="px-3.5 py-3.5 text-center">
+                        {row.type === 'EXTRA_TRANSFER' ? (
+                          <span className="text-[10px] font-bold text-teal-700">Audit Log</span>
+                        ) : (
                         <div className="flex items-center justify-center gap-1.5 flex-wrap">
                           {row.canTransfer && (
                             <button
@@ -2017,18 +3214,28 @@ export const StockManagement: React.FC = () => {
                           )}
                           <button
                             type="button"
-                            onClick={() => setDeletingItem({
-                              type: row.type,
-                              id: row.id,
-                              quantity: Number(row.qtyIn || row.qtyOut || 0),
-                              label: `${row.type} (${row.qtyIn || row.qtyOut} pairs)`
-                            })}
+                            onClick={() => {
+                              if (row.type === 'EXTRA_TRANSFER') return;
+                              setDeletingItem({
+                                type: row.type,
+                                id: row.id,
+                                quantity: Number(row.qtyIn || row.qtyOut || 0),
+                                label: `${row.type} (${row.qtyIn || row.qtyOut} pairs)`,
+                                date: row.date,
+                                billNo: row.billNo,
+                                gatePassNo: row.raw?.rawEntry?.gatePassNo || row.raw?.gatePassNo || '',
+                                customerName: row.customer,
+                                article: row.article,
+                                size: row.size
+                              });
+                            }}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
                             title="Delete record"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -2037,147 +3244,6 @@ export const StockManagement: React.FC = () => {
             </table>
           </div>
         </div>
-
-        {/* Modal: IN / BUY */}
-        {isInModalOpen && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setIsInModalOpen(false);
-            }}
-          >
-            <div
-              className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h3 className="text-lg font-black text-emerald-800">Add Stock IN / Buy</h3>
-                <button
-                  type="button"
-                  onClick={() => setIsInModalOpen(false)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
-                  aria-label="Close / Back"
-                  title="Close / Back (Esc)"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-              <form onSubmit={handleSaveStockIn} className="mt-4 space-y-3.5">
-                <div>
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600">Article</label>
-                  <input readOnly value={selectedArticleName} className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-100 p-2.5 text-xs font-bold text-slate-800" />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-bold text-slate-700">Date *</label>
-                    <input type="date" required value={inFormDate} onChange={e => setInFormDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700">Quantity (Pairs) *</label>
-                    <input type="number" required min="1" placeholder="e.g. 500" value={inFormQty} onChange={e => setInFormQty(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs font-mono font-bold" />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700">Source / Cutting Master</label>
-                  <input type="text" placeholder="e.g. Cutting Master (Manik) or Supplier" value={inFormSource} onChange={e => setInFormSource(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-bold text-slate-700">Size</label>
-                    <input type="text" placeholder="Standard / XL" value={inFormSize} onChange={e => setInFormSize(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700">Bill No</label>
-                    <input type="text" placeholder="e.g. Bill 04" value={inFormBillNo} onChange={e => setInFormBillNo(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs font-mono" />
-                  </div>
-                </div>
-                <div className="mt-5 flex justify-end gap-2.5 pt-3 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => setIsInModalOpen(false)}
-                    className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Cancel / Back</span>
-                  </button>
-                  <button type="submit" disabled={isSavingIn} className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer">
-                    {isSavingIn ? 'Saving...' : 'Add Stock IN'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* Modal: OUT / SELL */}
-        {isOutModalOpen && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setIsOutModalOpen(false);
-            }}
-          >
-            <div
-              className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h3 className="text-lg font-black text-purple-800">Dispatch Stock OUT / Sell</h3>
-                <button
-                  type="button"
-                  onClick={() => setIsOutModalOpen(false)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
-                  aria-label="Close / Back"
-                  title="Close / Back (Esc)"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-              <form onSubmit={handleSaveStockOut} className="mt-4 space-y-3.5">
-                <div>
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600">Article</label>
-                  <input readOnly value={`${selectedArticleName} (${selectedArticleSummary.availableStock} available)`} className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-100 p-2.5 text-xs font-bold text-slate-800" />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-bold text-slate-700">Date *</label>
-                    <input type="date" required value={outFormDate} onChange={e => setOutFormDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700">Quantity (Pairs) *</label>
-                    <input type="number" required min="1" placeholder="e.g. 200" value={outFormQty} onChange={e => setOutFormQty(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs font-mono font-bold" />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700">Customer / Destination *</label>
-                  <input type="text" required placeholder="e.g. BESTWAY / Walk-in Customer" value={outFormCustomer} onChange={e => setOutFormCustomer(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700">Link to Customer Order (Optional)</label>
-                  <select value={outFormOrderId} onChange={e => setOutFormOrderId(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-2.5 text-xs">
-                    <option value="">-- Direct Delivery (No Order Link) --</option>
-                    {orders.map(o => (
-                      <option key={o.id} value={o.id}>Order #{o.orderNo} - {o.customerName} ({o.totalPairs} pairs)</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="mt-5 flex justify-end gap-2.5 pt-3 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => setIsOutModalOpen(false)}
-                    className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Cancel / Back</span>
-                  </button>
-                  <button type="submit" disabled={isSavingOut} className="rounded-xl bg-purple-600 px-5 py-2 text-xs font-bold text-white hover:bg-purple-700 disabled:opacity-50 transition cursor-pointer">
-                    {isSavingOut ? 'Saving...' : 'Dispatch OUT'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
 
         {/* Modal: ALLOCATE TO ORDER */}
         {isAllocateModalOpen && (
@@ -2543,57 +3609,7 @@ export const StockManagement: React.FC = () => {
             </div>
           </div>
         )}
-        {deletingItem && (
-          <div
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setDeletingItem(null);
-            }}
-          >
-            <div
-              className="w-full max-w-sm rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <div className="flex items-center gap-2 text-rose-600">
-                  <AlertCircle className="h-5 w-5" />
-                  <h3 className="text-base font-bold">Delete History Record?</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDeletingItem(null)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
-                  aria-label="Close / Back"
-                  title="Close / Back (Esc)"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-              <p className="mt-3 text-xs text-slate-600">
-                Are you sure you want to remove <span className="font-semibold text-slate-800">{deletingItem.label}</span>?
-                This will automatically update the calculated available balance.
-              </p>
-              <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setDeletingItem(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Cancel / Back</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isDeleting}
-                  onClick={handleConfirmDelete}
-                  className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer"
-                >
-                  {isDeleting ? 'Deleting...' : 'Delete'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Edit Return / Wapsi Modal */}
 
         {/* Modal: Edit Article Name */}
         {editingArticleName && (
@@ -2673,68 +3689,7 @@ export const StockManagement: React.FC = () => {
           </div>
         )}
 
-        {/* Modal: Delete Whole Article */}
-        {deletingArticleName && (
-          <div
-            className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setDeletingArticleName(null);
-            }}
-          >
-            <div
-              className="w-full max-w-sm rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <div className="flex items-center gap-2 text-rose-600">
-                  <AlertCircle className="h-5 w-5" />
-                  <h3 className="text-base font-bold">Delete Entire Article?</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDeletingArticleName(null)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
-                  title="Close (Esc)"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              {(() => {
-                const deletingItem = distinctArticles.find(a => a.articleName.trim().toLowerCase() === (deletingArticleName || '').trim().toLowerCase());
-                const deletingPairs = deletingItem ? deletingItem.availableStock : 0;
-                return (
-                  <div className="mt-3 space-y-2 text-xs text-slate-600">
-                    <p className="text-slate-700 font-medium leading-relaxed">
-                      Delete Article <strong className="text-slate-900 font-bold">{deletingArticleName}</strong>? Total <strong className="text-rose-600 font-bold">{deletingPairs.toLocaleString()} Pairs</strong> will be removed permanently. This cannot be undone.
-                    </p>
-                    <p className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-rose-800">
-                      ⚠️ This will permanently remove all associated stock inventory, cutting records, and delivery history for this article from the system.
-                    </p>
-                  </div>
-                );
-              })()}
-
-              <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setDeletingArticleName(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isDeletingArticle}
-                  onClick={handleConfirmDeleteArticle}
-                  className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50 transition cursor-pointer"
-                >
-                  {isDeletingArticle ? 'Deleting...' : 'Delete Permanently'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {sharedModalsJSX}
       </div>
     );
   }
@@ -2760,15 +3715,36 @@ export const StockManagement: React.FC = () => {
               Automated glove stock tracking, receive cutting synchronization, and delivery management.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleOpenBulkDelivery}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-blue-600/20 transition active:scale-95 cursor-pointer whitespace-nowrap self-start sm:self-center"
-            title="Create Delivery / Deliver Stock to Customer"
-          >
-            <Truck className="h-4 w-4" />
-            <span>+ Deliver Stock / New Delivery</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+            <button
+              type="button"
+              onClick={() => setIsSyncCheckModalOpen(true)}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2.5 text-xs font-black text-slate-700 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+              title="Run manual sync diagnostic check"
+            >
+              <RefreshCw className="h-4 w-4 text-blue-600" />
+              <span>Check Sync</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRebuildAllStock}
+              disabled={isRebuildingStock}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 px-4 py-2.5 text-xs font-black text-amber-800 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap disabled:opacity-50"
+              title="Rebuild & Re-Sync Stock from Cutting & Delivery History"
+            >
+              <RefreshCw className={`h-4 w-4 ${isRebuildingStock ? 'animate-spin' : ''}`} />
+              <span>{isRebuildingStock ? 'Rebuilding Stock...' : 'Rebuild Stock'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenBulkDelivery}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-blue-600/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
+              title="Create Delivery / Deliver Stock to Customer"
+            >
+              <Truck className="h-4 w-4" />
+              <span>+ Deliver Stock / New Delivery</span>
+            </button>
+          </div>
         </div>
 
         {/* Total Stock Report Card 3-Metric Grid */}
@@ -2809,11 +3785,11 @@ export const StockManagement: React.FC = () => {
 
         {/* Tabs and Action Buttons Header Bar - clean row with zero overlap */}
         <div className="mt-6 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-4 border-t border-slate-100">
-          <div className="flex items-center gap-2 p-1 bg-slate-100 rounded-xl shrink-0">
+          <div className="flex flex-wrap items-center gap-2 p-1 bg-slate-100 rounded-xl shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('IN')}
-              className={`flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'IN'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -2825,7 +3801,7 @@ export const StockManagement: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('OUT')}
-              className={`flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'OUT'
                   ? 'bg-purple-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
@@ -2834,16 +3810,39 @@ export const StockManagement: React.FC = () => {
               <ArrowUpRight className="h-4 w-4" />
               Stock OUT Report
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('EXTRA')}
+              className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'EXTRA'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
+            >
+              <ArrowRightLeft className="h-4 w-4" />
+              <span>Extra Cutting Report</span>
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono font-black ${
+                activeTab === 'EXTRA' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
+              }`}>
+                {extraCuttingTransfers.length}
+              </span>
+            </button>
           </div>
 
           {/* Search Bar - small (w-52), clean right aligned */}
-          <div className="relative w-full sm:w-52 shrink-0">
+          <div className="relative w-full sm:w-56 shrink-0">
             <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder={activeTab === 'IN' ? "Search article..." : "Search delivery..."}
+              placeholder={
+                activeTab === 'IN'
+                  ? 'Search article...'
+                  : activeTab === 'OUT'
+                    ? 'Search delivery...'
+                    : 'Search extra transfer...'
+              }
               className="w-full rounded-xl border border-slate-300 py-2 pl-9 pr-3 text-xs bg-white text-slate-800 focus:border-blue-500 focus:outline-none"
             />
           </div>
@@ -2882,7 +3881,7 @@ export const StockManagement: React.FC = () => {
                 <div
                   key={article.articleName}
                   onClick={() => handleSelectArticle(article.articleName)}
-                  className="flex items-center justify-between p-4 sm:px-6 hover:bg-slate-50 transition cursor-pointer group"
+                  className="flex items-center justify-between p-4 sm:px-6 transition cursor-pointer group hover:bg-slate-50"
                 >
                   {/* Left Side: Article Name */}
                   <div className="flex items-center gap-3 sm:gap-4 min-w-0">
@@ -3036,7 +4035,7 @@ export const StockManagement: React.FC = () => {
             </div>
           )}
         </div>
-      ) : (
+      ) : activeTab === 'OUT' ? (
         /* ================= STOCK OUT DELIVERIES REPORT ================= */
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           <div className="border-b border-slate-200 bg-purple-50/70 p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3241,6 +4240,108 @@ export const StockManagement: React.FC = () => {
             )}
           </div>
         </div>
+      ) : (
+        /* ================= EXTRA CUTTING REPORT (TRANSFERS) ================= */
+        <div className="rounded-2xl border border-emerald-200 bg-white shadow-xs overflow-hidden">
+          <div className="border-b border-emerald-200 bg-emerald-50/70 p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />
+              <div>
+                <h2 className="text-sm font-black text-slate-800 uppercase tracking-wider">
+                  Extra Cutting Report
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  All extra cutting transfers between orders &mdash; tracked without duplicating physical Stock IN
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full bg-white border border-emerald-200 px-3 py-1 font-mono text-xs font-bold text-emerald-700">
+              {extraCuttingTransfers.length} Transfers &bull;{' '}
+              {extraCuttingTransfers.reduce((s, t) => s + (Number(t.qty) || 0), 0).toLocaleString()} Pairs Transferred
+            </span>
+          </div>
+
+          {(() => {
+            const q = searchQuery.trim().toLowerCase();
+            const filteredTransfers = [...extraCuttingTransfers]
+              .filter(t => {
+                if (!q) return true;
+                return (
+                  t.article.toLowerCase().includes(q) ||
+                  t.sourceOrderNo.toLowerCase().includes(q) ||
+                  t.targetOrderNo.toLowerCase().includes(q) ||
+                  (t.sourceCustomerName || '').toLowerCase().includes(q) ||
+                  (t.targetCustomerName || '').toLowerCase().includes(q) ||
+                  (t.logMessage || '').toLowerCase().includes(q)
+                );
+              })
+              .sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
+
+            return filteredTransfers.length === 0 ? (
+              <div className="p-12 text-center text-slate-400">
+                <ArrowRightLeft className="mx-auto mb-2 h-10 w-10 opacity-30 text-emerald-600" />
+                <p className="text-sm font-semibold text-slate-600">No extra cutting transfers recorded</p>
+                <p className="mt-1 text-xs text-slate-400">
+                  {searchQuery
+                    ? `No extra transfers matching "${searchQuery}".`
+                    : 'Use "Transfer Extra To New Order" inside Customer Order Detail to transfer extra pairs.'}
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[820px] text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">From Order</th>
+                      <th className="px-4 py-3">To Order</th>
+                      <th className="px-4 py-3">Target Customer</th>
+                      <th className="px-4 py-3">Article</th>
+                      <th className="px-4 py-3">Size</th>
+                      <th className="px-4 py-3 text-right">Qty</th>
+                      <th className="px-4 py-3">Description</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredTransfers.map(t => (
+                      <tr key={t.id} className="hover:bg-emerald-50/40 transition">
+                        <td className="px-4 py-3 font-mono font-bold text-slate-800 whitespace-nowrap">
+                          {formatDate(t.date)}
+                        </td>
+                        <td className="px-4 py-3 font-mono font-bold text-slate-700 whitespace-nowrap">
+                          {t.sourceOrderNo}
+                        </td>
+                        <td className="px-4 py-3 font-mono font-bold text-emerald-700 whitespace-nowrap">
+                          {t.targetOrderNo}
+                          {t.targetIsNewOrder && (
+                            <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-black text-emerald-800">
+                              NEW
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">
+                          {t.targetCustomerName || '-'}
+                        </td>
+                        <td className="px-4 py-3 font-bold text-slate-900">
+                          {t.article}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-slate-700">
+                          Size {t.size}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
+                          {t.qty.toLocaleString()} Pairs
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">
+                          Extra Cutting Transferred - {t.date} - From {t.sourceOrderNo} To {t.targetOrderNo} - Article {t.article} - Size {t.size} - Qty {t.qty}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </div>
       )}
 
       {/* Deliver Modal (Opened from Deliver button in front of each Article in list) */}
@@ -3324,7 +4425,6 @@ export const StockManagement: React.FC = () => {
                     type="number"
                     required
                     min="1"
-                    max={deliverTarget.availableStock}
                     placeholder="e.g. 200"
                     value={deliverQty}
                     onChange={e => setDeliverQty(e.target.value)}
@@ -3799,24 +4899,23 @@ export const StockManagement: React.FC = () => {
                         <div className="mt-3 pl-7 pt-2.5 border-t border-blue-100 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
                           <div>
                             <label className="text-[10px] font-bold text-slate-700 block mb-1">
-                              Qty * <span className="text-slate-400 font-normal">(Max {row.availableStock})</span>
+                              Qty * <span className="text-slate-400 font-normal">(Stock: {row.availableStock})</span>
                             </label>
                             <input
                               type="number"
                               min="1"
-                              max={row.availableStock}
                               value={row.qty}
                               onChange={e => handlePickerFieldChange(row.articleName, 'qty', e.target.value)}
                               placeholder="Required"
                               className={`w-full rounded-lg border p-1.5 text-xs font-mono font-bold focus:outline-none ${
                                 isOver
-                                  ? 'border-rose-500 bg-rose-50 text-rose-700'
+                                  ? 'border-amber-500 bg-amber-50 text-amber-800'
                                   : 'border-blue-400 bg-white text-blue-900'
                               }`}
                             />
                             {isOver && (
-                              <span className="text-[10px] text-rose-600 font-semibold block mt-0.5">
-                                Exceeds stock!
+                              <span className="text-[10px] text-amber-700 font-semibold block mt-0.5">
+                                Exceeds physical stock (balance goes minus)
                               </span>
                             )}
                           </div>
@@ -4399,68 +5498,6 @@ export const StockManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Modal: Delete Whole Article */}
-      {deletingArticleName && (
-        <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDeletingArticleName(null);
-          }}
-        >
-          <div
-            className="w-full max-w-sm rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <div className="flex items-center gap-2 text-rose-600">
-                <AlertCircle className="h-5 w-5" />
-                <h3 className="text-base font-bold">Delete Entire Article?</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDeletingArticleName(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
-                title="Close (Esc)"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {(() => {
-              const deletingItem = distinctArticles.find(a => a.articleName.trim().toLowerCase() === (deletingArticleName || '').trim().toLowerCase());
-              const deletingPairs = deletingItem ? deletingItem.availableStock : 0;
-              return (
-                <div className="mt-3 space-y-2 text-xs text-slate-600">
-                  <p className="text-slate-700 font-medium leading-relaxed">
-                    Delete Article <strong className="text-slate-900 font-bold">{deletingArticleName}</strong>? Total <strong className="text-rose-600 font-bold">{deletingPairs.toLocaleString()} Pairs</strong> will be removed permanently. This cannot be undone.
-                  </p>
-                  <p className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-rose-800">
-                    ⚠️ This will permanently remove all stock inventory for this article. This cannot be undone.
-                  </p>
-                </div>
-              );
-            })()}
-
-            <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setDeletingArticleName(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDeletingArticle}
-                onClick={handleConfirmDeleteArticle}
-                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50 transition cursor-pointer"
-              >
-                {isDeletingArticle ? 'Deleting...' : 'Delete Permanently'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {/* Modal: Edit Stock Delivery (Stock OUT) */}
       {editingDelivery && (
         <div
@@ -4629,134 +5666,7 @@ export const StockManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Modal: Delete Stock Delivery Confirmation */}
-      {deletingDelivery && (
-        <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDeletingDelivery(null);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <div className="flex items-center gap-2 text-rose-600">
-                <AlertCircle className="h-5 w-5" />
-                <h3 className="text-base font-bold">Delete Stock Delivery?</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDeletingDelivery(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
-                title="Close (Esc)"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="mt-3 space-y-3 text-xs text-slate-600">
-              <p className="text-slate-700 font-medium leading-relaxed">
-                Delete this delivery? <strong className="text-slate-900 font-bold">{deletingDelivery.customerName}</strong> &bull; <strong className="text-slate-900 font-bold">{deletingDelivery.referenceNo || 'Direct Dispatch'}</strong> &bull; <strong className="text-rose-600 font-bold font-mono">{deletingDelivery.totalPairs.toLocaleString()} Pairs</strong>?
-              </p>
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-900 font-medium text-xs">
-                ✅ <strong>Stock Return:</strong> This action will return <span className="font-bold font-mono text-emerald-700">+{deletingDelivery.totalPairs.toLocaleString()} Pairs</span> back into available stock and reduce Dispatched in {deletingDelivery.referenceNo || 'the customer order'}.
-              </div>
-
-              {(() => {
-                const linkedInvoice = invoices.find(inv => 
-                  (deletingDelivery?.referenceNo && inv.invoiceNo && inv.invoiceNo.toLowerCase().includes(deletingDelivery.referenceNo.toLowerCase())) ||
-                  (deletingDelivery?.customerName && inv.customerName?.toLowerCase() === deletingDelivery.customerName.toLowerCase())
-                );
-                if (!linkedInvoice) return null;
-                return (
-                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-amber-900 text-xs font-semibold">
-                    ⚠️ <strong>Warning:</strong> This delivery is billed in Invoice #{linkedInvoice.invoiceNo || linkedInvoice.id}. Deleting will affect invoice accounting!
-                  </div>
-                );
-              })()}
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2.5 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setDeletingDelivery(null)}
-                disabled={isDeletingDeliveryGroup}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
-              >
-                Cancel / Back
-              </button>
-              <button
-                type="button"
-                disabled={isDeletingDeliveryGroup}
-                onClick={handleConfirmDeleteDelivery}
-                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white shadow-md shadow-rose-600/20 disabled:opacity-50 transition cursor-pointer"
-              >
-                {isDeletingDeliveryGroup ? 'Deleting...' : `Delete & Return ${deletingDelivery.totalPairs.toLocaleString()} Pairs`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Clear All Stock Out Data Confirmation */}
-      {isClearAllStockOutOpen && (
-        <div
-          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !isClearingAllStockOut) setIsClearAllStockOutOpen(false);
-          }}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <div className="flex items-center gap-2 text-rose-600">
-                <AlertCircle className="h-5 w-5" />
-                <h3 className="text-base font-bold">Clear All Stock Out Data?</h3>
-              </div>
-              <button
-                type="button"
-                disabled={isClearingAllStockOut}
-                onClick={() => setIsClearAllStockOutOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="mt-3 space-y-2.5 text-xs text-slate-600">
-              <p className="text-slate-800 font-semibold leading-relaxed">
-                Are you sure you want to permanently clear all Stock Out Deliveries &amp; Dispatches (including archived/deleted entries) from Firestore and Local Storage?
-              </p>
-              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-rose-800 text-[11px] font-medium">
-                All Stock Out shipments will be deleted, delivered pairs will be restored to stock balance, and the page will refresh automatically.
-              </div>
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2.5 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                disabled={isClearingAllStockOut}
-                onClick={() => setIsClearAllStockOutOpen(false)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isClearingAllStockOut}
-                onClick={handleConfirmClearAllStockOut}
-                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white shadow-md shadow-rose-600/20 disabled:opacity-50 transition cursor-pointer"
-              >
-                {isClearingAllStockOut ? 'Clearing...' : 'Yes, Clear All Stock Out'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {sharedModalsJSX}
     </div>
   );
 };

@@ -152,6 +152,88 @@
         "balance": { "type": "number" }
       },
       "required": ["article"]
+    },
+    "DeletedOrderCompany": {
+      "title": "Deleted Order Company Blocklist",
+      "description": "Blocklist of deleted order companies to prevent re-appearance upon refresh",
+      "type": "object",
+      "properties": {
+        "normalizedName": { "type": "string" },
+        "name": { "type": "string" },
+        "deletedAt": { "type": "string" }
+      },
+      "required": ["normalizedName"]
+    },
+    "ExtraCuttingTransfer": {
+      "title": "Extra Cutting Transfer",
+      "description": "Log of over-cut extra pairs transferred from a source order to a new or existing target order",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sourceOrderId": { "type": "string" },
+        "sourceOrderNo": { "type": "string" },
+        "targetOrderId": { "type": "string" },
+        "targetOrderNo": { "type": "string" },
+        "article": { "type": "string" },
+        "size": { "type": "string" },
+        "qty": { "type": "number" },
+        "date": { "type": "string" }
+      },
+      "required": ["sourceOrderId", "targetOrderId", "article", "size", "qty", "date"]
+    },
+    "ExportBill": {
+      "title": "Export Ledger Bill",
+      "description": "Export party ledger invoices and payment status inside Export Ledger",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "billNo": { "type": "string" },
+        "date": { "type": "string" },
+        "partyId": { "type": "string" },
+        "companyName": { "type": "string" },
+        "orderNo": { "type": "string" },
+        "totalPairs": { "type": "number" },
+        "billAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["billNo", "date", "partyId", "companyName", "billAmount", "status"]
+    },
+    "ExtraCuttingSale": {
+      "title": "Extra Cutting Direct Sale",
+      "description": "Direct sales from an order's available extra cutting stock",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sourceOrderId": { "type": "string" },
+        "sourceOrderNo": { "type": "string" },
+        "article": { "type": "string" },
+        "size": { "type": "string" },
+        "customerName": { "type": "string" },
+        "qty": { "type": "number" },
+        "price": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "date": { "type": "string" },
+        "deliveryId": { "type": "string" }
+      },
+      "required": ["sourceOrderId", "article", "size", "customerName", "qty", "date"]
+    },
+    "RecycleBinItem": {
+      "title": "Recycle Bin Snapshot",
+      "description": "Soft-deleted record snapshots allowing 1-click Restore or permanent purge",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "deletedAt": { "type": "string" },
+        "whatWasDeleted": { "type": "string" },
+        "module": { "type": "string" },
+        "itemType": { "type": "string" },
+        "deletedBy": { "type": "string" },
+        "reason": { "type": "string" },
+        "originalData": { "type": "object" },
+        "relatedRecords": { "type": "object" }
+      },
+      "required": ["id", "deletedAt", "whatWasDeleted", "module", "itemType"]
     }
   },
   "firestore": {
@@ -194,6 +276,26 @@
     "/order_companies/{companyId}": {
       "schema": "OrderCompany",
       "description": "Companies and buyers for company-wise order tracking and history"
+    },
+    "/deleted_order_companies/{companyId}": {
+      "schema": "DeletedOrderCompany",
+      "description": "Blocklist of permanently deleted companies preventing re-appearance on reload"
+    },
+    "/extra_cutting_transfers/{transferId}": {
+      "schema": "ExtraCuttingTransfer",
+      "description": "Transfers of extra cutting pairs between customer orders"
+    },
+    "/export_bills/{billId}": {
+      "schema": "ExportBill",
+      "description": "Export Ledger bills and payment statuses"
+    },
+    "/extra_cutting_sales/{saleId}": {
+      "schema": "ExtraCuttingSale",
+      "description": "Direct sales fulfilled from order extra cutting stock"
+    },
+    "/recycle_bin/{itemId}": {
+      "schema": "RecycleBinItem",
+      "description": "Archived deleted items for Recycle Bin restore and audit"
     }
   }
 }
