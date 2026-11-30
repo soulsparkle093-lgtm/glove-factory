@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react';
+import React, { useRef, useEffect } from 'react';
 
 interface UseDragToScrollOptions {
   disabled?: boolean;
@@ -6,8 +6,9 @@ interface UseDragToScrollOptions {
 
 /**
  * Reusable hook that enables click-and-drag to scroll horizontally and vertically
- * on wide table containers with grab / grabbing cursor and a 5px threshold
- * to ensure interactive buttons and links inside the table are never blocked.
+ * on wide table containers with grab / grabbing cursor and a 5px threshold.
+ * Automatically suppresses accidental row/cell clicks when the user dragged > 5px,
+ * while never blocking direct clicks on buttons, inputs, selects, or links.
  */
 export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options: UseDragToScrollOptions = {}) {
   const ref = useRef<T | null>(null);
@@ -22,12 +23,13 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
     let initialScrollLeft = 0;
     let initialScrollTop = 0;
     let hasMoved = false;
+    let suppressNextClick = false;
 
     const onMouseDown = (e: MouseEvent) => {
       // Ignore if clicking on buttons, inputs, links, or dropdowns
       const target = e.target as HTMLElement | null;
       if (
-        target?.closest('button, input, select, textarea, a, [role="button"], [contenteditable="true"]')
+        target?.closest('button, input, select, textarea, a, label, [role="button"], [contenteditable="true"]')
       ) {
         return;
       }
@@ -37,6 +39,7 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
 
       isDown = true;
       hasMoved = false;
+      suppressNextClick = false;
       startX = e.pageX - el.offsetLeft;
       startY = e.pageY - el.offsetTop;
       initialScrollLeft = el.scrollLeft;
@@ -55,6 +58,7 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
       // 5px threshold: only scroll if dragged > 5px
       if (Math.abs(walkX) > 5 || Math.abs(walkY) > 5) {
         hasMoved = true;
+        suppressNextClick = true;
       }
 
       if (hasMoved) {
@@ -64,33 +68,41 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
       }
     };
 
-    const onMouseUp = () => {
+    const finishDrag = () => {
       if (!isDown) return;
       isDown = false;
       el.style.cursor = 'grab';
       el.style.removeProperty('user-select');
+      if (suppressNextClick) {
+        window.setTimeout(() => {
+          suppressNextClick = false;
+        }, 60);
+      }
     };
 
-    const onMouseLeave = () => {
-      if (!isDown) return;
-      isDown = false;
-      el.style.cursor = 'grab';
-      el.style.removeProperty('user-select');
+    const onClickCapture = (e: MouseEvent) => {
+      if (suppressNextClick) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressNextClick = false;
+      }
     };
 
     // Default hover cursor
     el.style.cursor = 'grab';
 
     el.addEventListener('mousedown', onMouseDown);
+    el.addEventListener('click', onClickCapture, true);
     window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    el.addEventListener('mouseleave', onMouseLeave);
+    window.addEventListener('mouseup', finishDrag);
+    el.addEventListener('mouseleave', finishDrag);
 
     return () => {
       el.removeEventListener('mousedown', onMouseDown);
+      el.removeEventListener('click', onClickCapture, true);
       window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      el.removeEventListener('mouseleave', onMouseLeave);
+      window.removeEventListener('mouseup', finishDrag);
+      el.removeEventListener('mouseleave', finishDrag);
       el.style.removeProperty('cursor');
       el.style.removeProperty('user-select');
     };
@@ -98,3 +110,21 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
 
   return ref;
 }
+
+export interface DragScrollDivProps extends React.HTMLAttributes<HTMLDivElement> {
+  disabled?: boolean;
+}
+
+/**
+ * Drop-in replacement for <div className="overflow-x-auto ..."> that gives every table
+ * its own independent click-and-drag horizontal/vertical scrolling without needing separate hooks.
+ */
+export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
+  disabled,
+  children,
+  className = '',
+  ...rest
+}) => {
+  const ref = useDragToScroll<HTMLDivElement>({ disabled });
+  return React.createElement('div', { ref, className, ...rest }, children);
+};

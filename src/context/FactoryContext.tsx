@@ -647,11 +647,26 @@ interface FactoryContextType {
     paymentMode: 'cash' | 'bank' | 'credit';
     notes?: string;
   }) => Purchase;
+  updatePurchase: (id: string, data: {
+    supplierId: string;
+    supplierName: string;
+    date: string;
+    material: string;
+    qty: number;
+    unit: string;
+    rate: number;
+    paid: number;
+    paymentMode: 'cash' | 'bank' | 'credit';
+    notes?: string;
+  }) => void;
+  deletePurchase: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
 
   // 5. Expenses & Cashbook
   addExpense: (data: Omit<Expense, 'id' | 'createdAt'>) => Expense;
+  updateExpense: (id: string, updates: Partial<Omit<Expense, 'id' | 'createdAt'>>) => void;
   deleteExpense: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   addCashbookEntry: (data: Omit<CashbookEntry, 'id' | 'createdAt'>) => CashbookEntry;
+  updateCashbookEntry: (id: string, updates: Partial<Omit<CashbookEntry, 'id' | 'createdAt'>>) => void;
   deleteCashbookEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
 
   // 6. Staff Attendance
@@ -8687,7 +8702,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
       const entry = articleMap.get(key)!;
-      if (rawSize && String(rawSize).trim()) entry.sizes.add(String(rawSize).trim());
+      if (rawSize && String(rawSize).trim()) {
+        splitCanonicalSizes(rawSize).forEach(sz => entry.sizes.add(sz));
+      }
       if (rate && !entry.sampleRate) entry.sampleRate = rate;
 
       if (usage && (usage.orderNo || usage.customerName || usage.date)) {
@@ -8725,15 +8742,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const ordDate = order.orderDate || order.createdAt || '';
       (order.items || []).forEach(item => {
         const art = item.title || item.gloveType || item.article;
-        const sizeLabel = item.customSizes && item.customSizes.length > 0
-          ? item.customSizes.map(cs => cs.size).filter(Boolean).join('/')
-          : item.size;
-        recordArticle(art, sizeLabel, Number(item.rate) || 0, {
-          date: ordDate,
-          orderNo: order.orderNo || '',
-          customerName: order.customerName || '',
-          source: 'Customer Order'
-        });
+        if (item.customSizes && item.customSizes.length > 0) {
+          item.customSizes.forEach(cs => {
+            recordArticle(art, cs.size, Number(item.rate) || 0, {
+              date: ordDate,
+              orderNo: order.orderNo || '',
+              customerName: order.customerName || '',
+              source: 'Customer Order'
+            });
+          });
+        } else {
+          recordArticle(art, item.size, Number(item.rate) || 0, {
+            date: ordDate,
+            orderNo: order.orderNo || '',
+            customerName: order.customerName || '',
+            source: 'Customer Order'
+          });
+        }
       });
       (order.cuttingArticleSizes || []).forEach(cas => {
         recordArticle(cas.article, cas.size, undefined, {
@@ -8908,14 +8933,38 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return result.sort((a, b) => a.articleName.localeCompare(b.articleName, undefined, { sensitivity: 'base' }));
   };
 
-  const normalizeSizeKey = (raw?: string): string => {
-    const cleaned = String(raw || '').trim().replace(/^size\s+/i, '').trim();
-    return (cleaned || 'Standard').toLowerCase();
-  };
-
   const formatSizeDisplay = (raw?: string): string => {
     const cleaned = String(raw || '').trim().replace(/^size\s+/i, '').trim();
     return cleaned || 'Standard';
+  };
+
+  const splitCanonicalSizes = (raw?: string): string[] => {
+    const rawStr = String(raw || '').trim();
+    if (!rawStr) return ['Standard'];
+    const parts = rawStr
+      .split(/[,/&]+/)
+      .map(part => formatSizeDisplay(part))
+      .filter(Boolean);
+    if (parts.length === 0) return ['Standard'];
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    parts.forEach(p => {
+      const k = p.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        unique.push(p);
+      }
+    });
+    return unique;
+  };
+
+  const resolvePrimarySize = (raw?: string): string => {
+    const parts = splitCanonicalSizes(raw);
+    return parts[0] || 'Standard';
+  };
+
+  const normalizeSizeKey = (raw?: string): string => {
+    return resolvePrimarySize(raw).toLowerCase();
   };
 
   const getArticleSizeBreakdown = (articleName: string): ArticleSizeStockSummary[] => {
@@ -8927,8 +8976,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const sizeMap = new Map<string, { display: string; totalIn: number; totalOut: number }>();
 
     const ensureSize = (rawSize?: string) => {
-      const display = formatSizeDisplay(rawSize);
-      const key = normalizeSizeKey(display);
+      const display = resolvePrimarySize(rawSize);
+      const key = display.toLowerCase();
       if (!sizeMap.has(key)) {
         sizeMap.set(key, { display, totalIn: 0, totalOut: 0 });
       }
@@ -8941,11 +8990,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       (ord.items || []).forEach(itm => {
         const itmArt = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
         if (itmArt !== targetArtNorm) return;
-        extractOrderItemSizesNormalized(itm).forEach(cs => ensureSize(cs.size));
+        extractOrderItemSizesNormalized(itm).forEach(cs => {
+          splitCanonicalSizes(cs.size).forEach(sz => ensureSize(sz));
+        });
       });
       (ord.cuttingArticleSizes || []).forEach(cas => {
         if ((cas.article || '').trim().toLowerCase() === targetArtNorm) {
-          ensureSize(cas.size);
+          splitCanonicalSizes(cas.size).forEach(sz => ensureSize(sz));
         }
       });
     });
@@ -8953,17 +9004,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // 2. Collect sizes from master & stock_management & products
     articlesMaster.forEach(a => {
       if (a.articleName.trim().toLowerCase() === targetArtNorm) {
-        (a.sizes || []).forEach(s => { if (s.sizeName) ensureSize(s.sizeName); });
+        (a.sizes || []).forEach(s => {
+          if (s.sizeName) splitCanonicalSizes(s.sizeName).forEach(sz => ensureSize(sz));
+        });
       }
     });
     stockManagement.forEach(s => {
       if ((s.article || s.articleName || '').trim().toLowerCase() === targetArtNorm && s.size) {
-        ensureSize(s.size);
+        splitCanonicalSizes(s.size).forEach(sz => ensureSize(sz));
       }
     });
     products.forEach(p => {
       if ((p.gloveName || '').trim().toLowerCase() === targetArtNorm && p.size) {
-        ensureSize(p.size);
+        splitCanonicalSizes(p.size).forEach(sz => ensureSize(sz));
       }
     });
 
@@ -9454,6 +9507,34 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if (orig?.id) {
             if (db) await setDoc(doc(db, 'cashbook', orig.id), stripUndefined(orig), { merge: true });
             setCashbook(prev => [orig, ...prev.filter(c => c.id !== orig.id)]);
+          }
+          break;
+        }
+        case 'purchase': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'purchases', orig.id), stripUndefined(orig), { merge: true });
+            setPurchases(prev => [orig, ...prev.filter(p => p.id !== orig.id)]);
+            const matNorm = (orig.material || '').trim().toLowerCase();
+            setRawMaterials(prev =>
+              prev.map(r => {
+                if ((r.material || '').trim().toLowerCase() !== matNorm) return r;
+                const nextRm = {
+                  ...r,
+                  currentStock: (r.currentStock || 0) + (orig.qty || 0),
+                  updatedAt: now
+                };
+                void syncFirestoreDoc('raw_materials', r.id, nextRm);
+                return nextRm;
+              })
+            );
+          }
+          if (rel.cashbook?.length) {
+            await batchWriteDocs('cashbook', rel.cashbook);
+            setCashbook(prev => [...rel.cashbook, ...prev.filter(c => !rel.cashbook.some((rc: any) => rc.id === c.id))]);
+          }
+          if (rel.partyTransactions?.length) {
+            await batchWriteDocs('party_transactions', rel.partyTransactions);
+            setPartyTransactions(prev => [...rel.partyTransactions, ...prev.filter(pt => !rel.partyTransactions.some((rpt: any) => rpt.id === pt.id))]);
           }
           break;
         }
@@ -11341,6 +11422,265 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return newPurchase;
   };
 
+  const updatePurchase = (
+    id: string,
+    data: {
+      supplierId: string;
+      supplierName: string;
+      date: string;
+      material: string;
+      qty: number;
+      unit: string;
+      rate: number;
+      paid: number;
+      paymentMode: 'cash' | 'bank' | 'credit';
+      notes?: string;
+    }
+  ) => {
+    const oldPurchase = purchases.find(p => p.id === id);
+    if (!oldPurchase) return;
+    const now = new Date().toISOString();
+    const total = data.qty * data.rate;
+    const remaining = Math.max(0, total - data.paid);
+
+    const updatedPurchase: Purchase = {
+      ...oldPurchase,
+      supplierId: data.supplierId,
+      supplierName: data.supplierName,
+      date: data.date,
+      material: data.material,
+      qty: data.qty,
+      unit: data.unit,
+      rate: data.rate,
+      total,
+      paid: data.paid,
+      remaining,
+      paymentMode: data.paymentMode,
+      notes: data.notes
+    };
+
+    // 1. Adjust Raw Material Stock
+    let nextRaw = [...rawMaterials];
+    const oldMatNorm = (oldPurchase.material || '').trim().toLowerCase();
+    const newMatNorm = (data.material || '').trim().toLowerCase();
+    if (oldMatNorm === newMatNorm) {
+      const qtyDelta = data.qty - (oldPurchase.qty || 0);
+      nextRaw = nextRaw.map(r => {
+        if ((r.material || '').trim().toLowerCase() !== newMatNorm) return r;
+        const nextRm = {
+          ...r,
+          unit: data.unit,
+          currentStock: Math.max(0, (r.currentStock || 0) + qtyDelta),
+          lastPurchaseRate: data.rate,
+          updatedAt: now
+        };
+        void syncFirestoreDoc('raw_materials', r.id, nextRm);
+        return nextRm;
+      });
+    } else {
+      nextRaw = nextRaw.map(r => {
+        if ((r.material || '').trim().toLowerCase() !== oldMatNorm) return r;
+        const nextRm = {
+          ...r,
+          currentStock: Math.max(0, (r.currentStock || 0) - (oldPurchase.qty || 0)),
+          updatedAt: now
+        };
+        void syncFirestoreDoc('raw_materials', r.id, nextRm);
+        return nextRm;
+      });
+      const existingNew = nextRaw.find(r => (r.material || '').trim().toLowerCase() === newMatNorm);
+      if (existingNew) {
+        nextRaw = nextRaw.map(r => {
+          if (r.id !== existingNew.id) return r;
+          const nextRm = {
+            ...r,
+            unit: data.unit,
+            currentStock: (r.currentStock || 0) + data.qty,
+            lastPurchaseRate: data.rate,
+            updatedAt: now
+          };
+          void syncFirestoreDoc('raw_materials', r.id, nextRm);
+          return nextRm;
+        });
+      } else {
+        const createdRm: RawMaterialStock = {
+          id: 'raw-' + Date.now(),
+          material: data.material,
+          unit: data.unit,
+          currentStock: data.qty,
+          lastPurchaseRate: data.rate,
+          updatedAt: now
+        };
+        nextRaw.push(createdRm);
+        void syncFirestoreDoc('raw_materials', createdRm.id, createdRm);
+      }
+    }
+    setRawMaterials(nextRaw);
+
+    // 2. Adjust supplier balances and linked party_transactions
+    let nextParties = [...parties];
+    if (oldPurchase.supplierId && oldPurchase.supplierId === data.supplierId) {
+      const remDelta = remaining - (oldPurchase.remaining || 0);
+      if (remDelta !== 0) {
+        nextParties = nextParties.map(p => {
+          if (p.id !== data.supplierId) return p;
+          const upd = { ...p, currentBalance: p.currentBalance - remDelta, updatedAt: now };
+          void syncFirestoreDoc('parties', p.id, upd);
+          return upd;
+        });
+      }
+    } else {
+      if (oldPurchase.supplierId) {
+        nextParties = nextParties.map(p => {
+          if (p.id !== oldPurchase.supplierId) return p;
+          const upd = { ...p, currentBalance: p.currentBalance + (oldPurchase.remaining || 0), updatedAt: now };
+          void syncFirestoreDoc('parties', p.id, upd);
+          return upd;
+        });
+      }
+      if (data.supplierId) {
+        nextParties = nextParties.map(p => {
+          if (p.id !== data.supplierId) return p;
+          const upd = { ...p, currentBalance: p.currentBalance - remaining, updatedAt: now };
+          void syncFirestoreDoc('parties', p.id, upd);
+          return upd;
+        });
+      }
+    }
+    setParties(nextParties);
+
+    setPartyTransactions(prev =>
+      prev.map(ptx => {
+        if (ptx.referenceType !== 'purchase' || ptx.referenceId !== id) return ptx;
+        const updPtx: PartyTransaction = {
+          ...ptx,
+          partyId: data.supplierId,
+          partyName: data.supplierName,
+          amount: remaining > 0 ? remaining : total,
+          date: data.date,
+          description: `Leather / Raw Material Purchase: ${data.qty} ${data.unit} ${data.material}`
+        };
+        void syncFirestoreDoc('party_transactions', ptx.id, updPtx);
+        return updPtx;
+      })
+    );
+
+    // 3. Sync linked Cashbook entry
+    const existingCb = cashbook.find(cb => cb.referenceId === id);
+    if (data.paid > 0 && (data.paymentMode === 'cash' || data.paymentMode === 'bank')) {
+      if (existingCb) {
+        const updCb: CashbookEntry = {
+          ...existingCb,
+          amount: data.paid,
+          date: data.date,
+          paymentMode: data.paymentMode,
+          description: `Purchase: ${data.material} from ${data.supplierName}`
+        };
+        setCashbook(prev => prev.map(cb => cb.id === existingCb.id ? updCb : cb));
+        void syncFirestoreDoc('cashbook', existingCb.id, updCb);
+      } else {
+        const cbId = 'cb-' + Date.now();
+        const newCb: CashbookEntry = {
+          id: cbId,
+          type: 'out',
+          amount: data.paid,
+          date: data.date,
+          category: 'Raw Leather Purchase',
+          paymentMode: data.paymentMode,
+          description: `Purchase: ${data.material} from ${data.supplierName}`,
+          referenceId: id,
+          createdAt: now
+        };
+        setCashbook(prev => [newCb, ...prev]);
+        void syncFirestoreDoc('cashbook', cbId, newCb);
+      }
+    } else if (existingCb) {
+      setCashbook(prev => prev.filter(cb => cb.id !== existingCb.id));
+      if (db) void deleteDoc(doc(db, 'cashbook', existingCb.id)).catch(console.error);
+    }
+
+    setPurchases(prev => prev.map(p => p.id === id ? updatedPurchase : p));
+    void syncFirestoreDoc('purchases', id, updatedPurchase);
+    showToast('Purchase entry updated successfully');
+  };
+
+  const deletePurchase = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    const targetPurchase = purchases.find(p => p.id === id);
+    if (!targetPurchase) return;
+    const now = new Date().toISOString();
+
+    if (!opts?.skipRecycleBin) {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Purchase: ${targetPurchase.material} (${targetPurchase.qty} ${targetPurchase.unit})`,
+        module: 'Raw Material Purchases',
+        itemType: 'purchase',
+        deletedBy: 'Admin',
+        reason: opts?.reason,
+        originalData: targetPurchase,
+        relatedRecords: {
+          cashbook: cashbook.filter(cb => cb.referenceId === id),
+          partyTransactions: partyTransactions.filter(pt => pt.referenceType === 'purchase' && pt.referenceId === id)
+        }
+      });
+    }
+
+    // Roll back raw material stock
+    const matNorm = (targetPurchase.material || '').trim().toLowerCase();
+    setRawMaterials(prev =>
+      prev.map(r => {
+        if ((r.material || '').trim().toLowerCase() !== matNorm) return r;
+        const nextRm = {
+          ...r,
+          currentStock: Math.max(0, (r.currentStock || 0) - (targetPurchase.qty || 0)),
+          updatedAt: now
+        };
+        void syncFirestoreDoc('raw_materials', r.id, nextRm);
+        return nextRm;
+      })
+    );
+
+    // Roll back supplier balance
+    if (targetPurchase.supplierId && (targetPurchase.remaining || 0) !== 0) {
+      setParties(prev =>
+        prev.map(p => {
+          if (p.id !== targetPurchase.supplierId) return p;
+          const upd = { ...p, currentBalance: p.currentBalance + (targetPurchase.remaining || 0), updatedAt: now };
+          void syncFirestoreDoc('parties', p.id, upd);
+          return upd;
+        })
+      );
+    }
+
+    if (db) {
+      try {
+        const [cbSnap, ptxSnap] = await Promise.all([
+          getDocs(collection(db, 'cashbook')),
+          getDocs(collection(db, 'party_transactions'))
+        ]);
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'purchases', id));
+        cbSnap.docs.forEach(d => {
+          if (d.data()?.referenceId === id) batch.delete(doc(db!, 'cashbook', d.id));
+        });
+        ptxSnap.docs.forEach(d => {
+          if (d.data()?.referenceType === 'purchase' && d.data()?.referenceId === id) {
+            batch.delete(doc(db!, 'party_transactions', d.id));
+          }
+        });
+        await batch.commit();
+      } catch (err) {
+        console.error('Error deleting purchase in Firestore:', err);
+        showToast('Failed to delete purchase.', 'error');
+        throw err;
+      }
+    }
+
+    setPurchases(prev => prev.filter(p => p.id !== id));
+    setCashbook(prev => prev.filter(cb => cb.referenceId !== id));
+    setPartyTransactions(prev => prev.filter(pt => !(pt.referenceType === 'purchase' && pt.referenceId === id)));
+    showToast('Purchase moved to Recycle Bin', 'info');
+  };
+
   // --- 5. Expenses & Cashbook ---
   const addExpense = (data: Omit<Expense, 'id' | 'createdAt'>): Expense => {
     const now = new Date().toISOString();
@@ -11371,6 +11711,31 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     showToast(`Expense of ${settings.currency} ${data.amount} recorded`);
     return newExpense;
+  };
+
+  const updateExpense = (id: string, updates: Partial<Omit<Expense, 'id' | 'createdAt'>>) => {
+    const existing = expenses.find(e => e.id === id);
+    if (!existing) return;
+    const updated: Expense = { ...existing, ...updates };
+    setExpenses(prev => prev.map(e => e.id === id ? updated : e));
+    void syncFirestoreDoc('expenses', id, updated);
+
+    setCashbook(prev =>
+      prev.map(cb => {
+        if (cb.referenceId !== id) return cb;
+        const updCb: CashbookEntry = {
+          ...cb,
+          amount: updated.amount,
+          date: updated.date,
+          category: updated.category,
+          paymentMode: updated.paymentMode,
+          description: `${updated.category}: ${updated.title}`
+        };
+        void syncFirestoreDoc('cashbook', cb.id, updCb);
+        return updCb;
+      })
+    );
+    showToast('Expense updated successfully');
   };
 
   const deleteExpense = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
@@ -11422,6 +11787,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     void syncFirestoreDoc('cashbook', id, newEntry);
     showToast(`Cashbook ${data.type === 'in' ? 'Cash Inflow' : 'Cash Outflow'} recorded`);
     return newEntry;
+  };
+
+  const updateCashbookEntry = (id: string, updates: Partial<Omit<CashbookEntry, 'id' | 'createdAt'>>) => {
+    const existing = cashbook.find(c => c.id === id);
+    if (!existing) return;
+    const updated: CashbookEntry = { ...existing, ...updates };
+    setCashbook(prev => prev.map(c => c.id === id ? updated : c));
+    void syncFirestoreDoc('cashbook', id, updated);
+    showToast('Cashbook entry updated successfully');
   };
 
   const deleteCashbookEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
@@ -11723,9 +12097,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createPurchase({ ...data }) {
           return createPurchase(data);
         },
+        updatePurchase,
+        deletePurchase,
         addExpense,
+        updateExpense,
         deleteExpense,
         addCashbookEntry,
+        updateCashbookEntry,
         deleteCashbookEntry,
         markAttendance,
         updateSettings,

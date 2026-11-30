@@ -6,8 +6,11 @@ import { formatDate } from './factoryFormatters';
 export type OrderPdfSectionKey =
   | 'full_order'
   | 'original_order'
+  | 'review_order'
+  | 'live_progress'
   | 'summary'
   | 'cutting_detail'
+  | 'delivery_detail'
   | 'order_history';
 
 export interface OrderPdfSizeRow {
@@ -109,11 +112,14 @@ export interface GeneratedOrderPdfResult {
 }
 
 const SECTION_HEADINGS: Record<OrderPdfSectionKey, string> = {
-  full_order: '1. FULL ORDER REPORT (ORIGINAL ORDER + SUMMARY + CUTTING + STITCHING + DELIVERY)',
-  original_order: '2. SECTION A — ORIGINAL CUSTOMER ORDER',
-  summary: '3. ORDER SUMMARY REPORT (ARTICLE TOTALS & BALANCES)',
-  cutting_detail: '4. CUTTING DETAIL & HISTORY (WORK BATCHES & STATUS)',
-  order_history: '5. SECTION C — ORDER HISTORY'
+  full_order: 'FULL ORDER REPORT (LIVE PROGRESS + ORIGINAL ORDER + SUMMARY + CUTTING + STITCHING + DELIVERY)',
+  original_order: 'SECTION B — ORIGINAL CUSTOMER ORDER',
+  review_order: 'ORIGINAL CUSTOMER ORDER — CLEAN PURCHASE ORDER REVIEW',
+  live_progress: 'SECTION A — LIVE ORDER PROGRESS & PIPELINE STATUS',
+  summary: 'ORDER SUMMARY REPORT (ARTICLE TOTALS & CUTTING/DELIVERY)',
+  cutting_detail: 'SECTION C — 2. CUTTING HISTORY & WORK BATCHES',
+  delivery_detail: 'SECTION C — 3. DELIVERY HISTORY & GATE PASSES',
+  order_history: 'SECTION C — ORDER HISTORY'
 };
 
 const formatPrintDateTime = (date: Date): string => {
@@ -273,9 +279,79 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     return getAutoTableFinalY() + 6;
   };
 
-  // Helper: Render Order Summary Section
+  // Helper: Render Review PO (Clean Original Order only — no cutting/delivery/balance figures)
+  const renderReviewOrderSection = (startY: number, sectionHeading: string): number => {
+    let curY = drawSubHeading('Original Customer Order — Articles & Size-Wise Ordered Quantities', startY, sectionHeading);
+
+    const byArticle = new Map<string, OrderPdfSizeRow[]>();
+    originalSizeRows.forEach(row => {
+      const list = byArticle.get(row.article) || [];
+      list.push(row);
+      byArticle.set(row.article, list);
+    });
+
+    const tableBody: Array<Array<string | number>> = [];
+    byArticle.forEach((rows, artName) => {
+      let artOrdered = 0;
+      rows.forEach((r, idx) => {
+        artOrdered += r.ordered;
+        tableBody.push([
+          idx === 0 ? artName : '',
+          `Size ${r.size}`,
+          r.ordered.toLocaleString()
+        ]);
+      });
+      tableBody.push([
+        `ARTICLE TOTAL — ${artName}`,
+        `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
+        artOrdered.toLocaleString()
+      ]);
+    });
+
+    if (tableBody.length === 0) {
+      tableBody.push(['No order line items recorded', '-', '0']);
+    }
+
+    tableBody.push([
+      'GRAND TOTAL ORDERED',
+      'All Articles & Sizes',
+      totals.totalOriginalPairs.toLocaleString()
+    ]);
+
+    const startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Article / Glove', 'Size', 'Ordered Qty (Pairs)']],
+      body: tableBody,
+      styles: { fontSize: 8.5, cellPadding: 2.8, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 9 },
+      columnStyles: {
+        0: { fontStyle: 'bold' },
+        2: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal.startsWith('ARTICLE TOTAL')) {
+          data.cell.styles.fillColor = [239, 246, 255];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [30, 64, 175];
+        } else if (firstVal === 'GRAND TOTAL ORDERED') {
+          data.cell.styles.fillColor = [226, 232, 240];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [15, 23, 42];
+        }
+      }
+    });
+    const endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    return getAutoTableFinalY() + 6;
+  };
+
+  // Helper: Render Order Summary Section (No Balance column per specification)
   const renderSummarySection = (startY: number, sectionHeading: string): number => {
-    let curY = drawSubHeading('Order Summary — Article Totals, Cutting & Delivery Balance', startY, sectionHeading);
+    let curY = drawSubHeading('Order Summary — Article Totals, Cutting & Delivered', startY, sectionHeading);
 
     const byArticle = new Map<string, OrderPdfSummaryRow[]>();
     summaryRows.forEach(r => {
@@ -300,13 +376,11 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
           r.cuttingReceived.toLocaleString(),
           r.cuttingBalance.toLocaleString(),
           r.extraCutting > 0 ? r.extraCutting.toLocaleString() : '-',
-          r.delivered.toLocaleString(),
-          r.remaining.toLocaleString()
+          r.delivered.toLocaleString()
         ]);
       });
       const artCutBal = Math.max(0, artOrd - artCut);
       const artExtra = Math.max(0, artCut - artOrd);
-      const artRem = Math.max(0, artOrd - artDel);
       body.push([
         `ARTICLE TOTAL — ${artName}`,
         `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
@@ -314,13 +388,12 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
         artCut.toLocaleString(),
         artCutBal.toLocaleString(),
         artExtra > 0 ? artExtra.toLocaleString() : '-',
-        artDel.toLocaleString(),
-        artRem.toLocaleString()
+        artDel.toLocaleString()
       ]);
     });
 
     if (body.length === 0) {
-      body.push(['No summary data available', '-', '0', '0', '0', '-', '0', '0']);
+      body.push(['No summary data available', '-', '0', '0', '0', '-', '0']);
     }
 
     body.push([
@@ -330,8 +403,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       totals.cuttingReceivedPairs.toLocaleString(),
       totals.cuttingBalancePairs.toLocaleString(),
       totals.extraCuttingPairs > 0 ? totals.extraCuttingPairs.toLocaleString() : '-',
-      totals.totalDeliveredPairs.toLocaleString(),
-      totals.remainingToDeliverPairs.toLocaleString()
+      totals.totalDeliveredPairs.toLocaleString()
     ]);
 
     const startPage = doc.getNumberOfPages();
@@ -339,7 +411,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       startY: curY,
       margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
       theme: 'grid',
-      head: [['Article', 'Size', 'Ordered Qty', 'Cutting Recv', 'Cutting Bal', 'Extra Cut', 'Delivered', 'Remaining Balance']],
+      head: [['Article', 'Size', 'Ordered Qty', 'Cutting Recv', 'Cutting Bal', 'Extra Cut', 'Delivered']],
       body,
       styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
       headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
@@ -349,8 +421,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
         3: { halign: 'right' },
         4: { halign: 'right' },
         5: { halign: 'right' },
-        6: { halign: 'right' },
-        7: { halign: 'right', fontStyle: 'bold' }
+        6: { halign: 'right', fontStyle: 'bold' }
       },
       didParseCell: data => {
         const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
@@ -574,9 +645,9 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     return getAutoTableFinalY() + 6;
   };
 
-  // Helper: Render Section C - Order History (1. Order Created + 2. Cutting History + 3. Delivery History)
+  // Helper: Render Section C - Order History (1. Original Contract Specification + 2. Cutting History + 3. Delivery History)
   const renderOrderHistorySection = (startY: number, sectionHeading: string): number => {
-    let curY = drawSubHeading('1. Order Created — Original Contract Specification', startY, sectionHeading);
+    let curY = drawSubHeading('1. Original Contract Specification', startY, sectionHeading);
 
     const createdBody = orderCreatedRows.map(r => [
       r.index,
@@ -636,10 +707,14 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       renderDeliverySection(y, sectionHeading);
     } else if (sectionKey === 'original_order') {
       renderOriginalOrderSection(y, sectionHeading);
-    } else if (sectionKey === 'summary') {
+    } else if (sectionKey === 'review_order') {
+      renderReviewOrderSection(y, sectionHeading);
+    } else if (sectionKey === 'live_progress' || sectionKey === 'summary') {
       renderSummarySection(y, sectionHeading);
     } else if (sectionKey === 'cutting_detail') {
       renderCuttingSection(y, sectionHeading);
+    } else if (sectionKey === 'delivery_detail') {
+      renderDeliverySection(y, sectionHeading);
     } else if (sectionKey === 'order_history') {
       renderOrderHistorySection(y, sectionHeading);
     }

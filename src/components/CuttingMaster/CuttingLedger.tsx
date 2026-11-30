@@ -14,6 +14,7 @@ import {
 import { Cutter, CuttingEntry } from '../../types/factory';
 import { formatDate, safeStringCompare } from '../../utils/factoryFormatters';
 import { useFactory } from '../../context/FactoryContext';
+import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -479,7 +480,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
             </div>
 
             {/* Desktop Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full min-w-[1000px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                   <tr>
@@ -587,7 +588,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                   })}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </>
         )}
       </div>

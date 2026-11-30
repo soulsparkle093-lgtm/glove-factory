@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { BarChart3, Printer, Download, TrendingUp, TrendingDown, FileText, Boxes, Users } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
 
 export const ReportsPage: React.FC = () => {
   const { 
@@ -224,7 +225,7 @@ export const ReportsPage: React.FC = () => {
             </div>
 
             {/* Desktop Table */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
@@ -251,7 +252,7 @@ export const ReportsPage: React.FC = () => {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </div>
         </div>
       )}
@@ -282,7 +283,7 @@ export const ReportsPage: React.FC = () => {
           </div>
 
           {/* Desktop Table */}
-          <div className="erp-desktop-only overflow-x-auto">
+          <DragScrollDiv className="erp-desktop-only overflow-x-auto">
             <table className="w-full text-left text-xs sm:text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                 <tr>
@@ -305,7 +306,7 @@ export const ReportsPage: React.FC = () => {
                 ))}
               </tbody>
             </table>
-          </div>
+          </DragScrollDiv>
         </div>
       )}
     </div>

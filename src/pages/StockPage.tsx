@@ -20,12 +20,15 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { Product } from '../types/factory';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { useSubmitLock } from '../utils/formHelpers';
 
 export const StockPage: React.FC = () => {
   const { 
     products, 
     stockLedger, 
+    invoices,
     addProduct, 
     updateProduct, 
     deleteProduct, 
@@ -39,7 +42,13 @@ export const StockPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [deletingProduct, setDeletingProduct] = useState<Product | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    mode: 'confirm' | 'blocked';
+    title: string;
+    message: string;
+    itemLabel?: string;
+    onConfirm?: () => Promise<void> | void;
+  } | null>(null);
   const [showDeletedProducts, setShowDeletedProducts] = useState(false);
   const [restoringName, setRestoringName] = useState<string | null>(null);
 
@@ -55,14 +64,16 @@ export const StockPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isAddProductOpen]);
 
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+
   // Form states
   const [gloveName, setGloveName] = useState('');
   const [size, setSize] = useState('L');
   const [color, setColor] = useState('Yellow');
   const [leatherType, setLeatherType] = useState('Goatskin Leather');
-  const [purchasePrice, setPurchasePrice] = useState('300');
-  const [salePrice, setSalePrice] = useState('450');
-  const [lowStockLimit, setLowStockLimit] = useState('40');
+  const [purchasePrice, setPurchasePrice] = useState('');
+  const [salePrice, setSalePrice] = useState('');
+  const [lowStockLimit, setLowStockLimit] = useState('');
 
   // Filter out any products on the persistent deleted products blocklist
   const visibleProducts = products.filter(
@@ -100,9 +111,9 @@ export const StockPage: React.FC = () => {
     setSize('L');
     setColor('Yellow');
     setLeatherType('Goatskin Leather');
-    setPurchasePrice('300');
-    setSalePrice('450');
-    setLowStockLimit('40');
+    setPurchasePrice('');
+    setSalePrice('');
+    setLowStockLimit('');
     setIsAddProductOpen(true);
   };
 
@@ -112,39 +123,70 @@ export const StockPage: React.FC = () => {
     setSize(p.size);
     setColor(p.color);
     setLeatherType(p.leatherType);
-    setPurchasePrice(p.purchasePrice.toString());
-    setSalePrice(p.salePrice.toString());
-    setLowStockLimit(p.lowStockLimit.toString());
+    setPurchasePrice(p.purchasePrice ? p.purchasePrice.toString() : '');
+    setSalePrice(p.salePrice ? p.salePrice.toString() : '');
+    setLowStockLimit(p.lowStockLimit ? p.lowStockLimit.toString() : '');
     setIsAddProductOpen(true);
+  };
+
+  const handleRequestDelete = (p: Product) => {
+    const pNameNorm = p.gloveName.trim().toLowerCase();
+    const isReferenced =
+      stockLedger.some(
+        sl => sl.productId === p.id || (sl.productName || '').trim().toLowerCase() === pNameNorm
+      ) ||
+      invoices.some(inv => inv.items?.some(i => i.productId === p.id));
+
+    if (isReferenced) {
+      setConfirmModal({
+        mode: 'blocked',
+        title: 'Delete Nahi Ho Sakta',
+        message: 'Ye Product Stock / Invoice me use ho chuka hai, is ko Delete nahi kar sakte.',
+        itemLabel: `${p.gloveName} (${p.currentStock.toLocaleString()} Pairs)`
+      });
+      return;
+    }
+
+    setConfirmModal({
+      mode: 'confirm',
+      title: 'Product Delete Karein?',
+      message: 'Kya aap is Product ko Delete karna chahti hain?',
+      itemLabel: `${p.gloveName} (${p.currentStock.toLocaleString()} Pairs)`,
+      onConfirm: async () => {
+        await deleteProduct(p.id);
+      }
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!gloveName.trim()) return;
+    if (isSaveLocked || !gloveName.trim()) return;
 
-    if (editingProduct) {
-      updateProduct(editingProduct.id, {
-        gloveName,
-        size,
-        color,
-        leatherType,
-        purchasePrice: parseFloat(purchasePrice) || 0,
-        salePrice: parseFloat(salePrice) || 0,
-        lowStockLimit: parseFloat(lowStockLimit) || 0
-      });
-    } else {
-      addProduct({
-        gloveName,
-        size,
-        color,
-        leatherType,
-        purchasePrice: parseFloat(purchasePrice) || 0,
-        salePrice: parseFloat(salePrice) || 0,
-        lowStockLimit: parseFloat(lowStockLimit) || 0
-      });
-    }
+    void runSaveWithLock(() => {
+      if (editingProduct) {
+        updateProduct(editingProduct.id, {
+          gloveName,
+          size,
+          color,
+          leatherType,
+          purchasePrice: parseFloat(purchasePrice) || 0,
+          salePrice: parseFloat(salePrice) || 0,
+          lowStockLimit: parseFloat(lowStockLimit) || 0
+        });
+      } else {
+        addProduct({
+          gloveName,
+          size,
+          color,
+          leatherType,
+          purchasePrice: parseFloat(purchasePrice) || 0,
+          salePrice: parseFloat(salePrice) || 0,
+          lowStockLimit: parseFloat(lowStockLimit) || 0
+        });
+      }
 
-    setIsAddProductOpen(false);
+      setIsAddProductOpen(false);
+    });
   };
 
   return (
@@ -302,7 +344,7 @@ export const StockPage: React.FC = () => {
                               <Edit className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => setDeletingProduct(p)}
+                              onClick={() => handleRequestDelete(p)}
                               className="p-1.5 rounded-lg bg-rose-50 text-rose-600 cursor-pointer"
                               title="Delete Model"
                             >
@@ -316,7 +358,7 @@ export const StockPage: React.FC = () => {
                 </div>
 
                 {/* Desktop Table (>= 769px) */}
-                <div className="erp-desktop-only overflow-x-auto">
+                <DragScrollDiv className="erp-desktop-only overflow-x-auto">
                   <table className="w-full text-left text-xs sm:text-sm">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                       <tr>
@@ -380,7 +422,7 @@ export const StockPage: React.FC = () => {
                                   <Edit className="w-3.5 h-3.5" />
                                 </button>
                                 <button
-                                  onClick={() => setDeletingProduct(p)}
+                                  onClick={() => handleRequestDelete(p)}
                                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                                   title="Delete Model"
                                 >
@@ -393,7 +435,7 @@ export const StockPage: React.FC = () => {
                       })}
                     </tbody>
                   </table>
-                </div>
+                </DragScrollDiv>
               </>
             )}
 
@@ -496,7 +538,7 @@ export const StockPage: React.FC = () => {
                 </div>
 
                 {/* Desktop Table (>= 769px) */}
-                <div className="erp-desktop-only overflow-x-auto">
+                <DragScrollDiv className="erp-desktop-only overflow-x-auto">
                   <table className="w-full text-left text-xs sm:text-sm">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                       <tr>
@@ -541,7 +583,7 @@ export const StockPage: React.FC = () => {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </DragScrollDiv>
               </>
             )}
           </div>
@@ -649,7 +691,9 @@ export const StockPage: React.FC = () => {
                     type="number"
                     min="0"
                     step="any"
+                    placeholder="Cost price"
                     value={purchasePrice}
+                    onFocus={e => e.target.select()}
                     onChange={e => setPurchasePrice(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-semibold rounded-xl border border-slate-300"
                   />
@@ -664,7 +708,9 @@ export const StockPage: React.FC = () => {
                     required
                     min="0"
                     step="any"
+                    placeholder="Sale rate"
                     value={salePrice}
+                    onFocus={e => e.target.select()}
                     onChange={e => setSalePrice(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-black text-blue-700 rounded-xl border border-slate-300"
                   />
@@ -678,7 +724,9 @@ export const StockPage: React.FC = () => {
                 <input
                   type="number"
                   min="0"
+                  placeholder="Alert threshold"
                   value={lowStockLimit}
+                  onFocus={e => e.target.select()}
                   onChange={e => setLowStockLimit(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-bold text-rose-700 rounded-xl border border-slate-300"
                 />
@@ -695,9 +743,10 @@ export const StockPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition active:scale-95 cursor-pointer"
+                  disabled={isSaveLocked}
+                  className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white shadow-sm transition active:scale-95 cursor-pointer"
                 >
-                  {editingProduct ? 'Update Model' : 'Save Glove Model'}
+                  {isSaveLocked ? 'Saving...' : editingProduct ? 'Update Model' : 'Save Glove Model'}
                 </button>
               </div>
             </form>
@@ -705,18 +754,14 @@ export const StockPage: React.FC = () => {
         </div>
       )}
 
-      <PrivateKeyDeleteModal
-        isOpen={Boolean(deletingProduct)}
-        title="Delete Glove Product?"
-        itemLabel={deletingProduct ? `${deletingProduct.gloveName} (${deletingProduct.currentStock.toLocaleString()} Pairs)` : ''}
-        description="This glove model will be archived safely in Recycle Bin and blocked from auto-recreating on refresh."
-        confirmButtonLabel="Delete Product"
-        onClose={() => setDeletingProduct(null)}
-        onConfirm={async (reason) => {
-          if (!deletingProduct) return;
-          await deleteProduct(deletingProduct.id, { reason });
-          setDeletingProduct(null);
-        }}
+      <ActionConfirmModal
+        isOpen={Boolean(confirmModal)}
+        mode={confirmModal?.mode || 'confirm'}
+        title={confirmModal?.title || ''}
+        message={confirmModal?.message || ''}
+        itemLabel={confirmModal?.itemLabel}
+        onClose={() => setConfirmModal(null)}
+        onConfirm={confirmModal?.onConfirm}
       />
     </div>
   );

@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Trash2, FileText, CheckCircle2, User, Calendar, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { CustomerOrder, SizeMatrix } from '../../types/factory';
+import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
+import { findDuplicateOrderNo, useSubmitLock } from '../../utils/formHelpers';
 
 interface CreateOrderModalProps {
   isOpen: boolean;
@@ -54,6 +56,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [deliveryDate, setDeliveryDate] = useState('');
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isLocked: isSaveLocked, runWithLock: runOrderSaveWithLock } = useSubmitLock(2000);
+  const [duplicateOrderPrompt, setDuplicateOrderPrompt] = useState<{
+    message: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const computeNextCompanyOrderNo = (companyName: string): string => {
     const norm = companyName.trim().toLowerCase();
@@ -237,7 +244,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             if (sIdx === sizeIndex) {
               return {
                 ...s,
-                [field]: field === 'quantity' ? (val === '' ? '' : Math.max(0, parseInt(val, 10) || 0)) : val
+                [field]: field === 'quantity' ? val.replace(/[^\d]/g, '') : val
               };
             }
             return s;
@@ -259,98 +266,118 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   // Overall order Total Pairs = sum of all glove items total pairs
   const overallTotalPairs = rows.reduce((sum, r) => sum + getRowPairs(r), 0);
 
+  const executeSaveOrder = async (validRows: GloveFormRow[]) => {
+    await runOrderSaveWithLock(async () => {
+      setIsSubmitting(true);
+      try {
+        const itemsPayload = validRows.map(r => {
+          const customSizesList = r.sizesList
+            .filter(s => (s.size && s.size.length > 0) || Number(s.quantity) > 0)
+            .map(s => ({
+              id: s.id,
+              size: s.size || 'Standard',
+              quantity: s.quantity === '' ? 0 : Math.max(0, parseInt(String(s.quantity), 10) || 0)
+            }));
+
+          const total = customSizesList.reduce((sum, s) => sum + s.quantity, 0);
+
+          const legacySizes: SizeMatrix = { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 };
+          customSizesList.forEach(cs => {
+            const norm = (cs.size || '').trim().toLowerCase();
+            if (norm === 'small' || norm === 's') legacySizes.small += cs.quantity;
+            else if (norm === 'medium' || norm === 'm') legacySizes.medium += cs.quantity;
+            else if (norm === 'large' || norm === 'l') legacySizes.large += cs.quantity;
+            else if (norm === 'xl' || norm === 'extra large') legacySizes.xl += cs.quantity;
+            else if (norm === '2xl' || norm === 'xxl') legacySizes.xxl += cs.quantity;
+          });
+
+          return {
+            id: r.id,
+            title: r.title.trim(),
+            gloveType: r.title.trim(),
+            article: r.title.trim(),
+            color: r.color.trim(),
+            sizes: legacySizes,
+            size: customSizesList[0]?.size || '',
+            customSizes: customSizesList,
+            totalPairs: total
+          };
+        });
+
+        if (orderToEdit) {
+          const newTotal = itemsPayload.reduce((s, i) => s + i.totalPairs, 0);
+          const nextStatus =
+            orderToEdit.status === 'Zero Order - Editable' && newTotal > 0
+              ? 'In-Production'
+              : orderToEdit.status;
+          await updateCustomerOrder(orderToEdit.id, {
+            customerName: customerName.trim(),
+            customerPhone: customerPhone.trim(),
+            orderNo: orderNo.trim() || orderToEdit.orderNo,
+            orderDate,
+            deliveryDate,
+            items: itemsPayload,
+            notes: notes.trim(),
+            status: nextStatus
+          });
+        } else {
+          await createCustomerOrder({
+            customerName: customerName.trim(),
+            customerPhone: customerPhone.trim(),
+            orderNo: orderNo.trim() || undefined,
+            orderDate,
+            deliveryDate,
+            items: itemsPayload,
+            notes: notes.trim(),
+            createdBy: 'Factory Manager'
+          });
+          setCustomerName('');
+          setCustomerPhone('');
+          setOrderNo('');
+          setIsOrderNoManuallyEdited(false);
+          setNotes('');
+          setRows([createEmptyRow()]);
+        }
+
+        onClose();
+      } catch (err) {
+        console.error('Error saving order:', err);
+      } finally {
+        setIsSubmitting(false);
+      }
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting || isSaveLocked) return;
     if (!customerName.trim() || rows.length === 0) return;
 
-    // Validate that at least one row has a title (allow empty items if editing an existing Zero Order)
     const validRows = rows.filter(r => r.title.trim().length > 0);
     if (validRows.length === 0 && !orderToEdit) {
       showToast('Please enter at least one Glove Name.', 'error');
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      const itemsPayload = validRows.map(r => {
-        const customSizesList = r.sizesList
-          .filter(s => (s.size && s.size.length > 0) || Number(s.quantity) > 0)
-          .map(s => ({
-            id: s.id,
-            size: s.size || 'Standard',
-            quantity: s.quantity === '' ? 0 : Math.max(0, parseInt(String(s.quantity), 10) || 0)
-          }));
-
-        const total = customSizesList.reduce((sum, s) => sum + s.quantity, 0);
-
-        // Backward compatibility for legacy modules only when explicitly matching
-        const legacySizes: SizeMatrix = { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 };
-        customSizesList.forEach(cs => {
-          const norm = (cs.size || '').trim().toLowerCase();
-          if (norm === 'small' || norm === 's') legacySizes.small += cs.quantity;
-          else if (norm === 'medium' || norm === 'm') legacySizes.medium += cs.quantity;
-          else if (norm === 'large' || norm === 'l') legacySizes.large += cs.quantity;
-          else if (norm === 'xl' || norm === 'extra large') legacySizes.xl += cs.quantity;
-          else if (norm === '2xl' || norm === 'xxl') legacySizes.xxl += cs.quantity;
+    const trimmedOrderNo = orderNo.trim();
+    if (trimmedOrderNo) {
+      const companyOrders = orders.filter(
+        o => (o.customerName || '').trim().toLowerCase() === customerName.trim().toLowerCase()
+      );
+      const dup = findDuplicateOrderNo(trimmedOrderNo, companyOrders, orderToEdit?.id);
+      if (dup) {
+        setDuplicateOrderPrompt({
+          message: `Order No. "${trimmedOrderNo}" (${customerName.trim()}) pehle se maujood hai, kya aap dobara banana chahti hain?`,
+          onConfirm: async () => {
+            setDuplicateOrderPrompt(null);
+            await executeSaveOrder(validRows);
+          }
         });
-
-        return {
-          id: r.id,
-          title: r.title.trim(),
-          gloveType: r.title.trim(),
-          article: r.title.trim(),
-          color: r.color.trim(),
-          sizes: legacySizes,
-          size: customSizesList[0]?.size || '',
-          customSizes: customSizesList,
-          totalPairs: total
-        };
-      });
-
-      if (orderToEdit) {
-        const newTotal = itemsPayload.reduce((s, i) => s + i.totalPairs, 0);
-        const nextStatus =
-          orderToEdit.status === 'Zero Order - Editable' && newTotal > 0
-            ? 'In-Production'
-            : orderToEdit.status;
-        // UPDATE existing order
-        await updateCustomerOrder(orderToEdit.id, {
-          customerName: customerName.trim(),
-          customerPhone: customerPhone.trim(),
-          orderNo: orderNo.trim() || orderToEdit.orderNo,
-          orderDate,
-          deliveryDate,
-          items: itemsPayload,
-          notes: notes.trim(),
-          status: nextStatus
-        });
-      } else {
-        // SAVE & START new order
-        await createCustomerOrder({
-          customerName: customerName.trim(),
-          customerPhone: customerPhone.trim(),
-          orderNo: orderNo.trim() || undefined,
-          orderDate,
-          deliveryDate,
-          items: itemsPayload,
-          notes: notes.trim(),
-          createdBy: 'Factory Manager'
-        });
-        // Clear form to all blank/0 state for next entry
-        setCustomerName('');
-        setCustomerPhone('');
-        setOrderNo('');
-        setIsOrderNoManuallyEdited(false);
-        setNotes('');
-        setRows([createEmptyRow()]);
+        return;
       }
-
-      onClose();
-    } catch (err) {
-      console.error('Error saving order:', err);
-    } finally {
-      setIsSubmitting(false);
     }
+
+    await executeSaveOrder(validRows);
   };
 
   return (
@@ -623,8 +650,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             <input
                               type="number"
                               min="0"
-                              placeholder="e.g. 3000"
+                              placeholder="Qty"
                               value={sRow.quantity}
+                              onFocus={e => e.target.select()}
                               onChange={e => handleUpdateSizeRow(idx, sIdx, 'quantity', e.target.value)}
                               className="w-full px-3 py-2 text-xs sm:text-sm font-bold font-mono rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white placeholder-shown:border-dashed placeholder-shown:border-slate-300 placeholder-shown:bg-slate-50/50"
                             />
@@ -691,7 +719,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              disabled={isSubmitting}
+              disabled={isSubmitting || isSaveLocked}
               className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -699,12 +727,12 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || !customerName.trim()}
+              disabled={isSubmitting || isSaveLocked || !customerName.trim()}
               className="px-6 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white shadow-md shadow-blue-500/25 transition active:scale-95 flex items-center gap-2 cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>
-                {isSubmitting
+                {(isSubmitting || isSaveLocked)
                   ? 'Saving...'
                   : orderToEdit
                   ? 'Update Order'
@@ -714,6 +742,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           </div>
         </form>
       </div>
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicateOrderPrompt)}
+        title="Duplicate Order No."
+        message={duplicateOrderPrompt?.message || ''}
+        isBusy={isSubmitting || isSaveLocked}
+        onCancelNo={() => setDuplicateOrderPrompt(null)}
+        onConfirmYes={() => {
+          void duplicateOrderPrompt?.onConfirm();
+        }}
+      />
     </div>
   );
 };

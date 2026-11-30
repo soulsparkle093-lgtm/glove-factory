@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { TrendingDown, Search, Plus, Trash2, X, DollarSign, ArrowLeft } from 'lucide-react';
+import { TrendingDown, Search, Plus, Trash2, Edit, X, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { Expense } from '../types/factory';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 const FACTORY_EXPENSE_CATEGORIES = [
   'Factory Commercial Rent',
@@ -17,11 +20,23 @@ const FACTORY_EXPENSE_CATEGORIES = [
 ];
 
 export const ExpensePage: React.FC = () => {
-  const { expenses, addExpense, deleteExpense, settings } = useFactory();
+  const { expenses, addExpense, updateExpense, deleteExpense, settings } = useFactory();
 
   const [search, setSearch] = useState('');
   const [isAddOpen, setIsAddOpen] = useState(false);
-  const [expenseToDelete, setExpenseToDelete] = useState<Expense | null>(null);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    mode: 'confirm' | 'blocked';
+    title: string;
+    message: string;
+    itemLabel?: string;
+    onConfirm?: () => Promise<void> | void;
+  } | null>(null);
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -37,6 +52,8 @@ export const ExpensePage: React.FC = () => {
 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState(FACTORY_EXPENSE_CATEGORIES[0]);
+  const [isCustomCategory, setIsCustomCategory] = useState(false);
+  const [customCategoryText, setCustomCategoryText] = useState('');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank'>('cash');
@@ -52,23 +69,110 @@ export const ExpensePage: React.FC = () => {
     return true;
   });
 
+  const handleOpenAdd = () => {
+    setEditingExpense(null);
+    setTitle('');
+    setCategory(FACTORY_EXPENSE_CATEGORIES[0]);
+    setIsCustomCategory(false);
+    setCustomCategoryText('');
+    setAmount('');
+    setDate(new Date().toISOString().split('T')[0]);
+    setPaymentMode('cash');
+    setNotes('');
+    setIsAddOpen(true);
+  };
+
+  const handleOpenEdit = (exp: Expense) => {
+    setEditingExpense(exp);
+    setTitle(exp.title);
+    if (FACTORY_EXPENSE_CATEGORIES.includes(exp.category)) {
+      setIsCustomCategory(false);
+      setCategory(exp.category);
+      setCustomCategoryText('');
+    } else {
+      setIsCustomCategory(true);
+      setCategory('__custom__');
+      setCustomCategoryText(exp.category);
+    }
+    setAmount(exp.amount ? exp.amount.toString() : '');
+    setDate(exp.date);
+    setPaymentMode(exp.paymentMode);
+    setNotes(exp.notes || '');
+    setIsAddOpen(true);
+  };
+
+  const handleRequestDelete = (exp: Expense) => {
+    setConfirmModal({
+      mode: 'confirm',
+      title: 'Expense Delete Karein?',
+      message: 'Kya aap is Expense ko Delete karna chahti hain?',
+      itemLabel: `${exp.title} (${formatCurrency(exp.amount, settings.currency)})`,
+      onConfirm: async () => {
+        await deleteExpense(exp.id);
+      }
+    });
+  };
+
+  const effectiveCategory = isCustomCategory
+    ? customCategoryText.trim() || 'Misc Overheads'
+    : category;
+
+  const executeSaveExpense = (numAmount: number) => {
+    void runSaveWithLock(() => {
+      if (editingExpense) {
+        updateExpense(editingExpense.id, {
+          title: title.trim(),
+          category: effectiveCategory,
+          amount: numAmount,
+          date,
+          paymentMode,
+          notes: notes.trim() || undefined
+        });
+      } else {
+        addExpense({
+          title: title.trim(),
+          category: effectiveCategory,
+          amount: numAmount,
+          date,
+          paymentMode,
+          notes: notes.trim() || undefined
+        });
+      }
+
+      setTitle('');
+      setAmount('');
+      setEditingExpense(null);
+      setIsAddOpen(false);
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaveLocked) return;
     const numAmount = parseFloat(amount);
     if (!title.trim() || isNaN(numAmount) || numAmount <= 0) return;
 
-    addExpense({
-      title,
-      category,
-      amount: numAmount,
-      date,
-      paymentMode,
-      notes: notes || undefined
-    });
+    if (!editingExpense) {
+      const recentDup = findRecentDuplicateEntry(
+        expenses,
+        (exp) =>
+          exp.category === effectiveCategory &&
+          exp.date === date &&
+          Math.abs((exp.amount || 0) - numAmount) < 0.01
+      );
+      if (recentDup) {
+        setDuplicatePrompt({
+          message: `Ye Expense (${effectiveCategory} · ${formatCurrency(numAmount, settings.currency)}) abhi abhi Enter hua hai, kya dobara Enter karna hai?`,
+          onConfirm: () => {
+            setDuplicatePrompt(null);
+            executeSaveExpense(numAmount);
+          }
+        });
+        return;
+      }
+    }
 
-    setTitle('');
-    setAmount('');
-    setIsAddOpen(false);
+    executeSaveExpense(numAmount);
   };
 
   return (
@@ -87,7 +191,7 @@ export const ExpensePage: React.FC = () => {
             <p className="text-xs text-slate-500 mt-0.5">Every expense automatically logs a Cash Out in your factory Cashbook.</p>
           </div>
           <button
-            onClick={() => setIsAddOpen(true)}
+            onClick={handleOpenAdd}
             className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -140,20 +244,31 @@ export const ExpensePage: React.FC = () => {
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 erp-wrap-text">
                       {exp.category}
                     </span>
-                    <button
-                      onClick={() => setExpenseToDelete(exp)}
-                      className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer shrink-0"
-                      title="Delete Expense Permanently"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(exp)}
+                        className="p-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                        title="Edit Expense"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRequestDelete(exp)}
+                        className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                        title="Delete Expense"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
             </div>
 
             {/* Desktop Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
@@ -162,7 +277,7 @@ export const ExpensePage: React.FC = () => {
                     <th className="py-3 px-4">Category</th>
                     <th className="py-3 px-4">Channel</th>
                     <th className="py-3 px-4 text-right">Amount</th>
-                    <th className="py-3 px-4 text-center">Action</th>
+                    <th className="py-3 px-4 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -176,23 +291,34 @@ export const ExpensePage: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3.5 px-4 capitalize text-slate-600 font-medium">{exp.paymentMode}</td>
-                      <td className="py-3.5 px-4 text-right font-black text-rose-600">
+                      <td className="py-3.5 px-4 text-right font-black text-rose-600 whitespace-nowrap">
                         {formatCurrency(exp.amount, settings.currency)}
                       </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <button
-                          onClick={() => setExpenseToDelete(exp)}
-                          className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
-                          title="Delete Expense Permanently"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(exp)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition cursor-pointer"
+                            title="Edit Expense"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDelete(exp)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                            title="Delete Expense"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </>
         )}
       </div>
@@ -210,7 +336,7 @@ export const ExpensePage: React.FC = () => {
             className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[92vh] flex flex-col"
           >
             <div className="px-6 py-4 bg-rose-600 text-white flex items-center justify-between shrink-0">
-              <h3 className="font-bold text-lg">Log Factory Expense</h3>
+              <h3 className="font-bold text-lg">{editingExpense ? 'Edit Factory Expense' : 'Log Factory Expense'}</h3>
               <button 
                 onClick={() => setIsAddOpen(false)} 
                 className="p-1 text-white hover:bg-white/20 rounded-lg cursor-pointer"
@@ -237,14 +363,34 @@ export const ExpensePage: React.FC = () => {
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Expense Category</label>
                 <select
-                  value={category}
-                  onChange={e => setCategory(e.target.value)}
+                  value={isCustomCategory ? '__custom__' : category}
+                  onChange={e => {
+                    const val = e.target.value;
+                    if (val === '__custom__') {
+                      setIsCustomCategory(true);
+                      setCategory('__custom__');
+                    } else {
+                      setIsCustomCategory(false);
+                      setCategory(val);
+                    }
+                  }}
                   className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white"
                 >
                   {FACTORY_EXPENSE_CATEGORIES.map(c => (
                     <option key={c} value={c}>{c}</option>
                   ))}
+                  <option value="__custom__">+ Other / Custom Category...</option>
                 </select>
+                {isCustomCategory && (
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter custom category..."
+                    value={customCategoryText}
+                    onChange={e => setCustomCategoryText(e.target.value)}
+                    className="mt-2 w-full px-3 py-2 text-xs font-semibold rounded-xl border border-blue-300 bg-blue-50/40"
+                  />
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -255,7 +401,9 @@ export const ExpensePage: React.FC = () => {
                     required
                     min="1"
                     step="any"
+                    placeholder="Amount"
                     value={amount}
+                    onFocus={e => e.target.select()}
                     onChange={e => setAmount(e.target.value)}
                     className="w-full px-3 py-2 text-base font-black text-center text-rose-700 rounded-xl border border-slate-300"
                   />
@@ -295,27 +443,32 @@ export const ExpensePage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl text-sm font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm cursor-pointer"
+                  disabled={isSaveLocked}
+                  className="px-5 py-2 rounded-xl text-sm font-bold bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white shadow-sm cursor-pointer"
                 >
-                  Save Expense
+                  {isSaveLocked ? 'Saving...' : editingExpense ? 'Update Expense' : 'Save Expense'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
-      <PrivateKeyDeleteModal
-        isOpen={Boolean(expenseToDelete)}
-        title="Delete Factory Expense?"
-        itemLabel={expenseToDelete ? `${expenseToDelete.title} (${formatCurrency(expenseToDelete.amount, settings.currency)})` : ''}
-        description="The expense and its linked Cashbook entry will be archived safely in Recycle Bin."
-        confirmButtonLabel="Delete Expense"
-        onClose={() => setExpenseToDelete(null)}
-        onConfirm={async (reason) => {
-          if (!expenseToDelete) return;
-          await deleteExpense(expenseToDelete.id, { reason });
-          setExpenseToDelete(null);
-        }}
+      <ActionConfirmModal
+        isOpen={Boolean(confirmModal)}
+        mode={confirmModal?.mode || 'confirm'}
+        title={confirmModal?.title || ''}
+        message={confirmModal?.message || ''}
+        itemLabel={confirmModal?.itemLabel}
+        onClose={() => setConfirmModal(null)}
+        onConfirm={confirmModal?.onConfirm}
+      />
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicatePrompt)}
+        title="Duplicate Expense Warning"
+        message={duplicatePrompt?.message || ''}
+        isBusy={isSaveLocked}
+        onCancelNo={() => setDuplicatePrompt(null)}
+        onConfirmYes={() => duplicatePrompt?.onConfirm()}
       />
     </div>
   );

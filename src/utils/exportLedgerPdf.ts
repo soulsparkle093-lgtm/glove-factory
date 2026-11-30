@@ -1,7 +1,8 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ExportBill, Party } from '../types/factory';
+import { ExportBill, Party, PartyTransaction } from '../types/factory';
 import { FactorySettings } from '../data/initialFactoryData';
+import { formatGloveItemName } from './formHelpers';
 
 export const formatDDMMYYYY = (dateStr?: string): string => {
   if (!dateStr || dateStr === '-') return '-';
@@ -19,7 +20,7 @@ export const formatDDMMYYYY = (dateStr?: string): string => {
 };
 
 export const formatKhataDateTime = (dateStr?: string, timestampStr?: string): string => {
-  const baseDate = dateStr && dateStr !== '-' ? dateStr.slice(0, 10) : (timestampStr ? timestampStr.slice(0, 10) : '');
+  const baseDate = dateStr && dateStr !== '-' ? dateStr.slice(0, 10) : timestampStr ? timestampStr.slice(0, 10) : '';
   if (!baseDate) return '-';
 
   const parsedDate = new Date(`${baseDate}T12:00:00`);
@@ -62,6 +63,20 @@ const formatRs = (amount: number, currency = 'Rs.'): string => {
   return `${currency} ${Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 };
 
+const drawWhiteHeader = (doc: jsPDF, sellerName: string, subtitle: string) => {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(0, 0, 0);
+  doc.rect(14, 12, pageWidth - 28, 16, 'S');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(0, 0, 0);
+  doc.text(sellerName, 18, 21);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text(subtitle, pageWidth - 18, 21, { align: 'right' });
+};
+
 export const downloadExportPartyListPdf = (params: {
   tabLabel: string;
   rows: Array<{
@@ -77,32 +92,22 @@ export const downloadExportPartyListPdf = (params: {
 }) => {
   const { tabLabel, rows, netTotal, settings } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const pageWidth = doc.internal.pageSize.getWidth();
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
 
-  doc.setFillColor(37, 99, 235);
-  doc.rect(14, 12, pageWidth - 28, 16, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(255, 255, 255);
-  doc.text(sellerName, 18, 20);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Export Ledger — PARTY (${tabLabel})`, pageWidth - 18, 20, { align: 'right' });
+  drawWhiteHeader(doc, sellerName, `Export Ledger — PARTY (${tabLabel})`);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(0, 0, 0);
   doc.text(
     `Net Summary (${tabLabel}): ${formatRs(netTotal, currency)} (${netTotal >= 0 ? 'You will get' : 'You will give'})`,
     14,
     36
   );
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(100, 116, 139);
-  doc.text(`Generated: ${new Date().toLocaleString()} • Total Parties: ${rows.length}`, 14, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text(`Generated: ${new Date().toLocaleString()}  |  Total Parties: ${rows.length}`, 14, 42);
 
   autoTable(doc, {
     startY: 47,
@@ -119,8 +124,20 @@ export const downloadExportPartyListPdf = (params: {
       formatRs(r.balanceDue, currency),
       r.balanceDue > 0 ? "You'll Get" : r.balanceDue < 0 ? "You'll Give" : 'Settled'
     ]),
-    styles: { fontSize: 8, cellPadding: 2.5, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
-    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold' },
+    styles: {
+      fontSize: 8,
+      cellPadding: 2.5,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
     columnStyles: {
       0: { halign: 'center', cellWidth: 8 },
       4: { halign: 'right' },
@@ -152,28 +169,19 @@ export const downloadExportPartyKhataPdf = (params: {
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
 
-  doc.setFillColor(37, 99, 235);
-  doc.rect(14, 12, pageWidth - 28, 16, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(255, 255, 255);
-  doc.text(sellerName, 18, 20);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text('Party Khata Statement', pageWidth - 18, 20, { align: 'right' });
+  drawWhiteHeader(doc, sellerName, 'Party Khata Statement');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(0, 0, 0);
   doc.text(`Party: ${party.name}`, 14, 36);
-  doc.setFont('helvetica', 'normal');
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.setTextColor(71, 85, 105);
   doc.text(`Phone: ${party.phone || '-'}  |  Address: ${party.address || '-'}`, 14, 42);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.setTextColor(party.currentBalance >= 0 ? 5 : 220, party.currentBalance >= 0 ? 150 : 38, party.currentBalance >= 0 ? 105 : 38);
+  doc.setTextColor(0, 0, 0);
   doc.text(
     `${formatRs(party.currentBalance, currency)} (${party.currentBalance >= 0 ? 'You will get' : 'You will give'})`,
     pageWidth - 14,
@@ -189,18 +197,33 @@ export const downloadExportPartyKhataPdf = (params: {
     margin: { left: 14, right: 14, bottom: 18 },
     theme: 'grid',
     head: [['Date & Time', 'Entries', 'You Gave', 'You Got', 'Balance']],
-    body: chronological.map(r => [
-      r.date !== '-' ? formatKhataDateTime(r.date, r.createdAt) : '-',
-      r.billNo !== '-' ? `${r.billNo} — ${r.description}` : r.description,
-      r.billAmount > 0 ? formatRs(r.billAmount, currency) : '-',
-      r.paymentReceived > 0 ? formatRs(r.paymentReceived, currency) : '-',
-      `${formatRs(r.balance, currency)} ${r.balance > 0 ? 'Dr' : r.balance < 0 ? 'Cr' : ''}`
-    ]),
-    styles: { fontSize: 8, cellPadding: 2.5, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
-    headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold' },
+    body: chronological.map(r => {
+      const cleanDesc = formatGloveItemName(r.description);
+      return [
+        r.date !== '-' ? formatKhataDateTime(r.date, r.createdAt) : '-',
+        r.billNo !== '-' ? `${r.billNo} — ${cleanDesc}` : cleanDesc,
+        r.billAmount > 0 ? formatRs(r.billAmount, currency) : '-',
+        r.paymentReceived > 0 ? formatRs(r.paymentReceived, currency) : '-',
+        `${formatRs(r.balance, currency)} ${r.balance > 0 ? 'Dr' : r.balance < 0 ? 'Cr' : ''}`
+      ];
+    }),
+    styles: {
+      fontSize: 8,
+      cellPadding: 2.5,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
     columnStyles: {
-      2: { halign: 'right', textColor: [220, 38, 38] },
-      3: { halign: 'right', textColor: [5, 150, 105] },
+      2: { halign: 'right' },
+      3: { halign: 'right' },
       4: { halign: 'right', fontStyle: 'bold' }
     }
   });
@@ -220,68 +243,72 @@ export const downloadExportBillPdf = (params: {
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
 
-  // Clean White PDF Invoice matching Page 4 layout
+  // Pure White background + Black Bold text
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(17);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(0, 0, 0);
   doc.text(sellerName, 14, 20);
 
-  doc.setFont('helvetica', 'normal');
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.setTextColor(71, 85, 105);
+  doc.setTextColor(0, 0, 0);
   const sellerAddress = [settings.address, settings.city].filter(Boolean).join(', ');
   if (settings.phone) doc.text(`Phone: ${settings.phone}`, 14, 26);
   if (sellerAddress) doc.text(sellerAddress, 14, 31);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
-  doc.setTextColor(37, 99, 235);
-  doc.text('Bill', pageWidth - 14, 22, { align: 'right' });
+  doc.setTextColor(0, 0, 0);
+  doc.text('BILL', pageWidth - 14, 22, { align: 'right' });
 
-  doc.setDrawColor(203, 213, 225);
+  doc.setDrawColor(0, 0, 0);
   doc.line(14, 36, pageWidth - 14, 36);
 
   // Bill To & Bill No / Date
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.setTextColor(100, 116, 139);
+  doc.setTextColor(0, 0, 0);
   doc.text('BILL TO', 14, 44);
   doc.text('BILL NO.', pageWidth - 60, 44);
   doc.text('DATE', pageWidth - 60, 56);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(0, 0, 0);
   doc.text(bill.companyName, 14, 50);
-  doc.setFont('helvetica', 'normal');
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.setTextColor(71, 85, 105);
   if (party?.phone) doc.text(party.phone, 14, 56);
   if (party?.address) doc.text(party.address, 14, 61);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42);
   doc.text(bill.billNo, pageWidth - 14, 44, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.text(formatDDMMYYYY(bill.date), pageWidth - 14, 56, { align: 'right' });
 
-  const items = bill.items && bill.items.length > 0
-    ? bill.items.map((it, idx) => [
-        idx + 1,
-        it.size && it.size.toLowerCase() !== 'standard' ? `${it.article} (${it.size})` : it.article,
-        (Number(it.qty) || 0).toLocaleString(),
-        formatRs(Number(it.rate) || 0, currency),
-        formatRs(Number(it.amount) || 0, currency)
-      ])
-    : [[
-        1,
-        bill.description || 'Export Gloves',
-        (Number(bill.totalPairs) || 0).toLocaleString(),
-        '-',
-        formatRs(bill.billAmount, currency)
-      ]];
+  const items =
+    bill.items && bill.items.length > 0
+      ? bill.items.map((it, idx) => {
+          const articleName = formatGloveItemName(it.article);
+          return [
+            idx + 1,
+            it.size && it.size.toLowerCase() !== 'standard' ? `${articleName} (${it.size})` : articleName,
+            (Number(it.qty) || 0).toLocaleString(),
+            formatRs(Number(it.rate) || 0, currency),
+            formatRs(Number(it.amount) || 0, currency)
+          ];
+        })
+      : [
+          [
+            1,
+            formatGloveItemName(bill.description || 'Export Gloves'),
+            (Number(bill.totalPairs) || 0).toLocaleString(),
+            '-',
+            formatRs(bill.billAmount, currency)
+          ]
+        ];
 
   autoTable(doc, {
     startY: 70,
@@ -289,8 +316,20 @@ export const downloadExportBillPdf = (params: {
     theme: 'grid',
     head: [['#', 'Name', 'Qty', 'Price', 'Amount']],
     body: items,
-    styles: { fontSize: 9, cellPadding: 3, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
-    headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+    styles: {
+      fontSize: 9,
+      cellPadding: 3,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
     columnStyles: {
       0: { halign: 'center', cellWidth: 12 },
       2: { halign: 'right' },
@@ -302,38 +341,229 @@ export const downloadExportBillPdf = (params: {
   const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
   let y = (typeof last?.finalY === 'number' ? last.finalY : 120) + 10;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Total', pageWidth - 65, y);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(9.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text('Total', pageWidth - 65, y);
   doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y, { align: 'right' });
 
   y += 7;
-  doc.setDrawColor(203, 213, 225);
+  doc.setDrawColor(0, 0, 0);
   doc.line(pageWidth - 70, y - 4, pageWidth - 14, y - 4);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
+  doc.setTextColor(0, 0, 0);
   doc.text('Grand Total', pageWidth - 65, y + 2);
-  doc.setTextColor(37, 99, 235);
   doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y + 2, { align: 'right' });
 
   if (bill.description || bill.orderNo) {
     y += 14;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
-    doc.setTextColor(71, 85, 105);
+    doc.setTextColor(0, 0, 0);
     doc.text('Details:', 14, y);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(30, 41, 59);
     const detailsText = [
       bill.orderNo ? `Order: ${bill.orderNo}` : '',
-      bill.description || ''
-    ].filter(Boolean).join(' • ');
+      formatGloveItemName(bill.description || '')
+    ]
+      .filter(Boolean)
+      .join(' • ');
     doc.text(detailsText, 14, y + 5, { maxWidth: pageWidth - 28 });
   }
 
   const slug = (bill.billNo || 'bill').replace(/[^a-z0-9_-]+/gi, '-');
   doc.save(`bill-${slug}.pdf`);
+};
+
+export const downloadAllExportBillsPdf = (params: {
+  bills: ExportBill[];
+  settings: FactorySettings;
+}) => {
+  const { bills, settings } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const sellerName = getExportSellerName(settings.factoryName);
+  const currency = settings.currency || 'Rs.';
+
+  drawWhiteHeader(doc, sellerName, 'Total Bills Ki List PDF');
+
+  const totalAmount = bills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
+  const totalPairs = bills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text(
+    `Total Bills: ${bills.length}  |  Total Qty: ${totalPairs.toLocaleString()} Pairs  |  Total Amount: ${formatRs(totalAmount, currency)}`,
+    14,
+    36
+  );
+  doc.setFontSize(8.5);
+  doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 42);
+
+  autoTable(doc, {
+    startY: 47,
+    margin: { left: 14, right: 14, bottom: 18 },
+    theme: 'grid',
+    head: [['#', 'Date', 'Bill No', 'Party / Company', 'Items / Description', 'Pairs', 'Bill Amount', 'Status']],
+    body: bills.map((b, idx) => {
+      const desc =
+        b.items && b.items.length > 0
+          ? b.items.map(it => formatGloveItemName(it.article)).join(', ')
+          : formatGloveItemName(b.description || '-');
+      return [
+        idx + 1,
+        formatDDMMYYYY(b.date),
+        b.billNo,
+        b.companyName,
+        desc,
+        (Number(b.totalPairs) || 0).toLocaleString(),
+        formatRs(Number(b.billAmount) || 0, currency),
+        b.status || 'Unpaid'
+      ];
+    }),
+    styles: {
+      fontSize: 8,
+      cellPadding: 2.5,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 8 },
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' }
+    }
+  });
+
+  doc.save('total-export-bills-list.pdf');
+};
+
+export const downloadExportStockPdf = (params: {
+  items: Array<{
+    name: string;
+    category?: string;
+    size?: string;
+    qty: number;
+    unit?: string;
+  }>;
+  settings: FactorySettings;
+}) => {
+  const { items, settings } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const sellerName = getExportSellerName(settings.factoryName);
+
+  drawWhiteHeader(doc, sellerName, 'Stock Ki PDF');
+
+  const totalQty = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text(`Total Articles: ${items.length}  |  Total Stock Qty: ${totalQty.toLocaleString()} Pairs`, 14, 36);
+  doc.setFontSize(8.5);
+  doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 42);
+
+  autoTable(doc, {
+    startY: 47,
+    margin: { left: 14, right: 14, bottom: 18 },
+    theme: 'grid',
+    head: [['#', 'Item / Article Name', 'Category', 'Size', 'Available Qty', 'Unit']],
+    body: items.map((it, idx) => [
+      idx + 1,
+      formatGloveItemName(it.name),
+      it.category || '-',
+      it.size || 'Standard',
+      (Number(it.qty) || 0).toLocaleString(),
+      it.unit || 'Pairs'
+    ]),
+    styles: {
+      fontSize: 8.5,
+      cellPadding: 2.5,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      4: { halign: 'right', fontStyle: 'bold' }
+    }
+  });
+
+  doc.save('export-stock-report.pdf');
+};
+
+export const downloadExportPaymentsPdf = (params: {
+  transactions: PartyTransaction[];
+  parties: Party[];
+  settings: FactorySettings;
+}) => {
+  const { transactions, parties, settings } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const sellerName = getExportSellerName(settings.factoryName);
+  const currency = settings.currency || 'Rs.';
+
+  drawWhiteHeader(doc, sellerName, 'Payment Ki PDF');
+
+  const partyNameById = new Map(parties.map(p => [p.id, p.name]));
+  const totalGave = transactions.filter(t => t.type === 'debit').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const totalGot = transactions.filter(t => t.type === 'credit').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text(
+    `Entries: ${transactions.length}  |  Total You Gave: ${formatRs(totalGave, currency)}  |  Total You Got: ${formatRs(totalGot, currency)}`,
+    14,
+    36
+  );
+  doc.setFontSize(8.5);
+  doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 42);
+
+  autoTable(doc, {
+    startY: 47,
+    margin: { left: 14, right: 14, bottom: 18 },
+    theme: 'grid',
+    head: [['#', 'Date & Time', 'Party Name', 'Type', 'Details', 'Amount']],
+    body: transactions.map((t, idx) => [
+      idx + 1,
+      formatKhataDateTime(t.date, t.createdAt),
+      t.partyName || partyNameById.get(t.partyId) || '-',
+      t.type === 'debit' ? 'You Gave' : 'You Got',
+      formatGloveItemName(t.description || '-'),
+      formatRs(Number(t.amount) || 0, currency)
+    ]),
+    styles: {
+      fontSize: 8,
+      cellPadding: 2.5,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      fontStyle: 'bold'
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 8 },
+      5: { halign: 'right', fontStyle: 'bold' }
+    }
+  });
+
+  doc.save('export-payments-report.pdf');
 };

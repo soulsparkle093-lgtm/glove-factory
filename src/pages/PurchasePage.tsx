@@ -1,8 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { ShoppingBag, Search, Plus, Layers, AlertCircle, X, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { ShoppingBag, Search, Plus, Layers, X, ArrowLeft, Pencil, Trash2 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { Purchase } from '../types/factory';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 const RAW_MATERIAL_PRESETS = [
   'Goatskin Leather (Grade A)',
@@ -15,12 +19,20 @@ const RAW_MATERIAL_PRESETS = [
 ];
 
 export const PurchasePage: React.FC = () => {
-  const { purchases, rawMaterials, parties, createPurchase, settings } = useFactory();
+  const { purchases, rawMaterials, parties, createPurchase, updatePurchase, deletePurchase, settings } = useFactory();
 
   const suppliers = parties.filter(p => p.type === 'supplier');
 
   const [search, setSearch] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    mode: 'confirm' | 'blocked';
+    title: string;
+    message: string;
+    itemLabel?: string;
+    onConfirm?: () => Promise<void> | void;
+  } | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -34,15 +46,23 @@ export const PurchasePage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen]);
 
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
+
   // Form
   const [supplierId, setSupplierId] = useState('');
   const [supplierName, setSupplierName] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [material, setMaterial] = useState(RAW_MATERIAL_PRESETS[0]);
-  const [qty, setQty] = useState('500');
+  const [isCustomMaterial, setIsCustomMaterial] = useState(false);
+  const [customMaterialText, setCustomMaterialText] = useState('');
+  const [qty, setQty] = useState('');
   const [unit, setUnit] = useState('sqft');
-  const [rate, setRate] = useState('180');
-  const [paid, setPaid] = useState('0');
+  const [rate, setRate] = useState('');
+  const [paid, setPaid] = useState('');
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank' | 'credit'>('credit');
   const [notes, setNotes] = useState('');
 
@@ -59,6 +79,7 @@ export const PurchasePage: React.FC = () => {
   });
 
   const handleOpenAdd = () => {
+    setEditingPurchase(null);
     setDate(new Date().toISOString().split('T')[0]);
     if (suppliers.length > 0) {
       setSupplierId(suppliers[0].id);
@@ -68,13 +89,63 @@ export const PurchasePage: React.FC = () => {
       setSupplierName('Tannery Supplier');
     }
     setMaterial(RAW_MATERIAL_PRESETS[0]);
-    setQty('500');
+    setIsCustomMaterial(false);
+    setCustomMaterialText('');
+    setQty('');
     setUnit('sqft');
-    setRate('180');
-    setPaid('0');
+    setRate('');
+    setPaid('');
     setPaymentMode('credit');
     setNotes('');
     setIsModalOpen(true);
+  };
+
+  const handleOpenEdit = (pur: Purchase) => {
+    setEditingPurchase(pur);
+    setDate(pur.date);
+    setSupplierId(pur.supplierId || '');
+    setSupplierName(pur.supplierName || '');
+    if (RAW_MATERIAL_PRESETS.includes(pur.material)) {
+      setIsCustomMaterial(false);
+      setMaterial(pur.material);
+      setCustomMaterialText('');
+    } else {
+      setIsCustomMaterial(true);
+      setMaterial('__custom__');
+      setCustomMaterialText(pur.material);
+    }
+    setQty(pur.qty ? pur.qty.toString() : '');
+    setUnit(pur.unit || 'sqft');
+    setRate(pur.rate ? pur.rate.toString() : '');
+    setPaid(pur.paid ? pur.paid.toString() : '');
+    setPaymentMode(pur.paymentMode || 'credit');
+    setNotes(pur.notes || '');
+    setIsModalOpen(true);
+  };
+
+  const handleRequestDelete = (pur: Purchase) => {
+    const existingRaw = rawMaterials.find(
+      rm => rm.material.trim().toLowerCase() === pur.material.trim().toLowerCase()
+    );
+    if (existingRaw && existingRaw.currentStock < pur.qty) {
+      setConfirmModal({
+        mode: 'blocked',
+        title: 'Delete Nahi Ho Sakta',
+        message: 'Ye Maal use ho chuka hai, is ko Delete nahi kar sakte, pehle us ki Entry khatam karein.',
+        itemLabel: `${pur.material} — ${pur.qty} ${pur.unit} (Current Stock: ${existingRaw.currentStock} ${existingRaw.unit})`
+      });
+      return;
+    }
+
+    setConfirmModal({
+      mode: 'confirm',
+      title: 'Purchase Delete Karein?',
+      message: 'Kya aap is Purchase ko Delete karna chahti hain?',
+      itemLabel: `${pur.material} · ${pur.qty} ${pur.unit} (${pur.supplierName})`,
+      onConfirm: async () => {
+        await deletePurchase(pur.id);
+      }
+    });
   };
 
   const handleSupplierChange = (id: string) => {
@@ -83,30 +154,73 @@ export const PurchasePage: React.FC = () => {
     if (sup) setSupplierName(sup.name);
   };
 
+  const effectiveMaterial = isCustomMaterial ? customMaterialText.trim() : material.trim();
   const numQty = parseFloat(qty) || 0;
   const numRate = parseFloat(rate) || 0;
   const total = numQty * numRate;
   const numPaid = parseFloat(paid) || 0;
   const dueToSupplier = Math.max(0, total - numPaid);
 
+  const executeSavePurchase = () => {
+    void runSaveWithLock(() => {
+      if (editingPurchase) {
+        updatePurchase(editingPurchase.id, {
+          supplierId: supplierId || 'generic-supplier',
+          supplierName: supplierName || 'Leather Supplier',
+          date,
+          material: effectiveMaterial,
+          qty: numQty,
+          unit,
+          rate: numRate,
+          paid: numPaid,
+          paymentMode,
+          notes
+        });
+      } else {
+        createPurchase({
+          supplierId: supplierId || 'generic-supplier',
+          supplierName: supplierName || 'Leather Supplier',
+          date,
+          material: effectiveMaterial,
+          qty: numQty,
+          unit,
+          rate: numRate,
+          paid: numPaid,
+          paymentMode,
+          notes
+        });
+      }
+      setIsModalOpen(false);
+      setEditingPurchase(null);
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!material.trim() || numQty <= 0) return;
+    if (isSaveLocked || !effectiveMaterial || numQty <= 0) return;
 
-    createPurchase({
-      supplierId: supplierId || 'generic-supplier',
-      supplierName: supplierName || 'Leather Supplier',
-      date,
-      material,
-      qty: numQty,
-      unit,
-      rate: numRate,
-      paid: numPaid,
-      paymentMode,
-      notes
-    });
+    if (!editingPurchase) {
+      const recentDup = findRecentDuplicateEntry(
+        purchases,
+        (p) =>
+          p.material === effectiveMaterial &&
+          Math.abs((p.qty || 0) - numQty) < 0.01 &&
+          Math.abs((p.rate || 0) - numRate) < 0.01 &&
+          p.date === date
+      );
+      if (recentDup) {
+        setDuplicatePrompt({
+          message: `Ye Purchase (${effectiveMaterial} · ${numQty} ${unit}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+          onConfirm: () => {
+            setDuplicatePrompt(null);
+            executeSavePurchase();
+          }
+        });
+        return;
+      }
+    }
 
-    setIsModalOpen(false);
+    executeSavePurchase();
   };
 
   return (
@@ -222,13 +336,31 @@ export const PurchasePage: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-100">
-                    <span className="capitalize text-slate-500 font-medium">Mode: {pur.paymentMode}</span>
-                    <div className="space-x-2 font-bold">
+                  <div className="flex items-center justify-between gap-2 text-[11px] pt-1.5 border-t border-slate-100">
+                    <div className="min-w-0 space-x-2 font-bold">
+                      <span className="capitalize text-slate-500 font-medium">{pur.paymentMode}</span>
                       <span className="text-emerald-600">Paid: {formatCurrency(pur.paid, settings.currency)}</span>
                       {pur.remaining > 0 && (
                         <span className="text-rose-600">Due: {formatCurrency(pur.remaining, settings.currency)}</span>
                       )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(pur)}
+                        className="p-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                        title="Edit Purchase"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRequestDelete(pur)}
+                        className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                        title="Delete Purchase"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -236,7 +368,7 @@ export const PurchasePage: React.FC = () => {
             </div>
 
             {/* Desktop Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
@@ -248,6 +380,7 @@ export const PurchasePage: React.FC = () => {
                     <th className="py-3 px-4 text-right">Total Amount</th>
                     <th className="py-3 px-4 text-right">Paid / Due</th>
                     <th className="py-3 px-4 text-center">Payment Channel</th>
+                    <th className="py-3 px-4 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -262,16 +395,16 @@ export const PurchasePage: React.FC = () => {
                       <td className="py-3.5 px-4 text-slate-800 font-semibold">
                         {pur.supplierName}
                       </td>
-                      <td className="py-3.5 px-4 text-center font-bold text-blue-700">
+                      <td className="py-3.5 px-4 text-center font-bold text-blue-700 whitespace-nowrap">
                         {pur.qty} {pur.unit}
                       </td>
-                      <td className="py-3.5 px-4 text-right text-slate-600">
+                      <td className="py-3.5 px-4 text-right text-slate-600 whitespace-nowrap">
                         {formatCurrency(pur.rate, settings.currency)}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-black text-slate-900">
+                      <td className="py-3.5 px-4 text-right font-black text-slate-900 whitespace-nowrap">
                         {formatCurrency(pur.total, settings.currency)}
                       </td>
-                      <td className="py-3.5 px-4 text-right">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <div className="text-emerald-600 font-bold text-xs">
                           Paid: {formatCurrency(pur.paid, settings.currency)}
                         </div>
@@ -284,11 +417,31 @@ export const PurchasePage: React.FC = () => {
                       <td className="py-3.5 px-4 text-center capitalize text-slate-600 font-medium">
                         {pur.paymentMode}
                       </td>
+                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(pur)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition cursor-pointer"
+                            title="Edit Purchase"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDelete(pur)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                            title="Delete Purchase"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </>
         )}
       </div>
@@ -306,7 +459,9 @@ export const PurchasePage: React.FC = () => {
             className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[92vh] flex flex-col"
           >
             <div className="px-6 py-4 bg-blue-700 text-white flex items-center justify-between shrink-0">
-              <h3 className="font-bold text-lg">Record Leather / Raw Material Purchase</h3>
+              <h3 className="font-bold text-lg">
+                {editingPurchase ? 'Edit Material Purchase' : 'Record Leather / Raw Material Purchase'}
+              </h3>
               <button 
                 onClick={() => setIsModalOpen(false)} 
                 className="p-1 text-white hover:bg-white/20 rounded-lg cursor-pointer"
@@ -345,14 +500,34 @@ export const PurchasePage: React.FC = () => {
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Material Description *</label>
                 <select
-                  value={material}
-                  onChange={e => setMaterial(e.target.value)}
+                  value={isCustomMaterial ? '__custom__' : material}
+                  onChange={e => {
+                    const val = e.target.value;
+                    if (val === '__custom__') {
+                      setIsCustomMaterial(true);
+                      setMaterial('__custom__');
+                    } else {
+                      setIsCustomMaterial(false);
+                      setMaterial(val);
+                    }
+                  }}
                   className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
                 >
                   {RAW_MATERIAL_PRESETS.map(m => (
                     <option key={m} value={m}>{m}</option>
                   ))}
+                  <option value="__custom__">+ Other / Custom Material...</option>
                 </select>
+                {isCustomMaterial && (
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter custom material name..."
+                    value={customMaterialText}
+                    onChange={e => setCustomMaterialText(e.target.value)}
+                    className="mt-2 w-full px-3 py-2 text-xs font-semibold rounded-lg border border-blue-300 bg-blue-50/40"
+                  />
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -362,7 +537,9 @@ export const PurchasePage: React.FC = () => {
                     type="number"
                     required
                     min="1"
+                    placeholder="Qty"
                     value={qty}
+                    onFocus={e => e.target.select()}
                     onChange={e => setQty(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-black text-center rounded-lg border border-slate-300"
                   />
@@ -390,7 +567,9 @@ export const PurchasePage: React.FC = () => {
                     required
                     min="0"
                     step="any"
+                    placeholder="Rate"
                     value={rate}
+                    onFocus={e => e.target.select()}
                     onChange={e => setRate(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-bold text-right rounded-lg border border-slate-300"
                   />
@@ -407,6 +586,19 @@ export const PurchasePage: React.FC = () => {
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Payment Channel</label>
+                <select
+                  value={paymentMode}
+                  onChange={e => setPaymentMode(e.target.value as 'cash' | 'bank' | 'credit')}
+                  className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
+                >
+                  <option value="credit">Credit / Udhar</option>
+                  <option value="cash">Cash in Hand</option>
+                  <option value="bank">Bank Transfer</option>
+                </select>
+              </div>
+
               <div className="grid grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Paid Amount</label>
@@ -414,7 +606,9 @@ export const PurchasePage: React.FC = () => {
                     type="number"
                     min="0"
                     step="any"
+                    placeholder="Paid amount"
                     value={paid}
+                    onFocus={e => e.target.select()}
                     onChange={e => setPaid(e.target.value)}
                     className="w-full px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 bg-white"
                   />
@@ -438,15 +632,33 @@ export const PurchasePage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-700 hover:bg-blue-800 text-white shadow-sm transition active:scale-95 cursor-pointer"
+                  disabled={isSaveLocked}
+                  className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white shadow-sm transition active:scale-95 cursor-pointer"
                 >
-                  Save Leather Purchase
+                  {isSaveLocked ? 'Saving...' : editingPurchase ? 'Update Purchase' : 'Save Leather Purchase'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+      <ActionConfirmModal
+        isOpen={Boolean(confirmModal)}
+        mode={confirmModal?.mode || 'confirm'}
+        title={confirmModal?.title || ''}
+        message={confirmModal?.message || ''}
+        itemLabel={confirmModal?.itemLabel}
+        onClose={() => setConfirmModal(null)}
+        onConfirm={confirmModal?.onConfirm}
+      />
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicatePrompt)}
+        title="Duplicate Purchase Warning"
+        message={duplicatePrompt?.message || ''}
+        isBusy={isSaveLocked}
+        onCancelNo={() => setDuplicatePrompt(null)}
+        onConfirmYes={() => duplicatePrompt?.onConfirm()}
+      />
     </div>
   );
 };

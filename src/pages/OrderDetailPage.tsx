@@ -31,14 +31,15 @@ import {
   AlertTriangle,
   RefreshCw,
   Lock,
-  ArrowRightLeft
+  ArrowRightLeft,
+  Eye
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/factoryFormatters';
 import { db, collection, doc, onSnapshot, updateDoc } from '../firebase';
 import { CustomerOrder, OrderItem, SizeMatrix } from '../types/factory';
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
-import { useDragToScroll } from '../hooks/useDragToScroll';
+import { useDragToScroll, DragScrollDiv } from '../hooks/useDragToScroll';
 import {
   generateOrderPdfDocument,
   GeneratedOrderPdfResult,
@@ -51,6 +52,7 @@ import {
 
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../components/common/ExtraDeliveryConfirmModal';
+import { useSubmitLock } from '../utils/formHelpers';
 
 interface OrderDetailPageProps {
   orderId: string;
@@ -203,6 +205,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [cuttingTypeFilter, setCuttingTypeFilter] = useState<'all' | 'normal_extra' | 'mismatch'>('all');
   const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false);
   const [isClosingOrder, setIsClosingOrder] = useState(false);
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
   const [pendingNewOrderTransferConfirm, setPendingNewOrderTransferConfirm] = useState<{
     article: string;
     size: string;
@@ -367,6 +370,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const deliveryTableScrollRef = useDragToScroll<HTMLDivElement>();
   const cuttingTableScrollRef = useDragToScroll<HTMLDivElement>();
   const poTableScrollRef = useDragToScroll<HTMLDivElement>();
+  const [isReviewOrderOpen, setIsReviewOrderOpen] = useState(false);
 
   // Auto-adjusting top header on scroll (Full Big at top -> <=40px single line on scroll down)
   const [isHeaderCompact, setIsHeaderCompact] = useState(false);
@@ -442,7 +446,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       !pdfPreviewResult &&
       splitItemIndex === null &&
       !editingSizeRow &&
-      !isEditOrderNoOpen
+      !isEditOrderNoOpen &&
+      !isReviewOrderOpen
     ) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -455,6 +460,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         setIsSellExtraOpen(false);
         setIsTransferExtraOpen(false);
         setIsPdfSelectModalOpen(false);
+        setIsReviewOrderOpen(false);
         setSplitItemIndex(null);
         setEditingSizeRow(null);
         setIsEditOrderNoOpen(false);
@@ -1456,7 +1462,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const handleConfirmSellExtra = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSellingExtra) return;
+    if (isSellingExtra || isSaveLocked) return;
     setSellExtraError('');
 
     const availableRows = orderExtraCuttingStockRows.filter(r => r.available > 0);
@@ -1488,28 +1494,30 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return;
     }
 
-    setIsSellingExtra(true);
-    try {
-      await sellFromExtraCutting({
-        sourceOrderId: order.id,
-        article: matchedRow.article,
-        size: matchedRow.size,
-        customerName: sellExtraCustomer.trim(),
-        qty: qtyNum,
-        price: priceNum,
-        date: sellExtraDate || new Date().toISOString().slice(0, 10)
-      });
-      setIsSellExtraOpen(false);
-    } catch (err: any) {
-      setSellExtraError(err?.message || 'Could not sell from extra cutting.');
-    } finally {
-      setIsSellingExtra(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsSellingExtra(true);
+      try {
+        await sellFromExtraCutting({
+          sourceOrderId: order.id,
+          article: matchedRow.article,
+          size: matchedRow.size,
+          customerName: sellExtraCustomer.trim(),
+          qty: qtyNum,
+          price: priceNum,
+          date: sellExtraDate || new Date().toISOString().slice(0, 10)
+        });
+        setIsSellExtraOpen(false);
+      } catch (err: any) {
+        setSellExtraError(err?.message || 'Could not sell from extra cutting.');
+      } finally {
+        setIsSellingExtra(false);
+      }
+    });
   };
 
   const handleConfirmTransferExtra = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isTransferringExtra) return;
+    if (isTransferringExtra || isSaveLocked) return;
     setTransferExtraError('');
     setTransferCustomerError('');
     setTransferOrderNoError('');
@@ -1565,53 +1573,58 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return;
     }
 
-    setIsTransferringExtra(true);
-    try {
-      await transferExtraCutting({
-        sourceOrderId: order.id,
-        article: matchedRow.article,
-        size: matchedRow.size,
-        qty: qtyNum,
-        date: transferDate || new Date().toISOString().slice(0, 10),
-        targetMode: 'existing',
-        targetOrderId: transferTargetOrderId
-      });
-      setIsTransferExtraOpen(false);
-    } catch (err: any) {
-      setTransferExtraError(err?.message || 'Could not transfer extra cutting.');
-    } finally {
-      setIsTransferringExtra(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsTransferringExtra(true);
+      try {
+        await transferExtraCutting({
+          sourceOrderId: order.id,
+          article: matchedRow.article,
+          size: matchedRow.size,
+          qty: qtyNum,
+          date: transferDate || new Date().toISOString().slice(0, 10),
+          targetMode: 'existing',
+          targetOrderId: transferTargetOrderId
+        });
+        setIsTransferExtraOpen(false);
+      } catch (err: any) {
+        setTransferExtraError(err?.message || 'Could not transfer extra cutting.');
+      } finally {
+        setIsTransferringExtra(false);
+      }
+    });
   };
 
   const handleExecuteNewOrderTransfer = async () => {
-    if (!pendingNewOrderTransferConfirm || isTransferringExtra) return;
-    setIsTransferringExtra(true);
-    try {
-      const rec = await transferExtraCutting({
-        sourceOrderId: order.id,
-        article: pendingNewOrderTransferConfirm.article,
-        size: pendingNewOrderTransferConfirm.size,
-        qty: pendingNewOrderTransferConfirm.qty,
-        date: pendingNewOrderTransferConfirm.date,
-        targetMode: 'new',
-        newCustomerName: pendingNewOrderTransferConfirm.customerName,
-        newOrderNo: pendingNewOrderTransferConfirm.orderNo
-      });
-      setPendingNewOrderTransferConfirm(null);
-      setIsTransferExtraOpen(false);
-      setSelectedCompanyName(rec.targetCustomerName);
-      setSelectedOrderId(rec.targetOrderId);
-    } catch (err: any) {
-      setPendingNewOrderTransferConfirm(null);
-      setTransferExtraError(err?.message || 'Could not create new order and transfer extra cutting.');
-    } finally {
-      setIsTransferringExtra(false);
-    }
+    if (!pendingNewOrderTransferConfirm || isTransferringExtra || isSaveLocked) return;
+    await runSaveWithLock(async () => {
+      setIsTransferringExtra(true);
+      try {
+        const rec = await transferExtraCutting({
+          sourceOrderId: order.id,
+          article: pendingNewOrderTransferConfirm.article,
+          size: pendingNewOrderTransferConfirm.size,
+          qty: pendingNewOrderTransferConfirm.qty,
+          date: pendingNewOrderTransferConfirm.date,
+          targetMode: 'new',
+          newCustomerName: pendingNewOrderTransferConfirm.customerName,
+          newOrderNo: pendingNewOrderTransferConfirm.orderNo
+        });
+        setPendingNewOrderTransferConfirm(null);
+        setIsTransferExtraOpen(false);
+        setSelectedCompanyName(rec.targetCustomerName);
+        setSelectedOrderId(rec.targetOrderId);
+      } catch (err: any) {
+        setPendingNewOrderTransferConfirm(null);
+        setTransferExtraError(err?.message || 'Could not create new order and transfer extra cutting.');
+      } finally {
+        setIsTransferringExtra(false);
+      }
+    });
   };
 
   const handleSaveArticleSize = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (isSavingArticleSize || isSaveLocked) return;
     const article = newCuttingArticle.trim();
     const size = newCuttingSize.trim();
     if (!article || !size) {
@@ -1630,21 +1643,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       showToast('This article and size are already listed.', 'error');
       return;
     }
-    setIsSavingArticleSize(true);
-    try {
-      await updateDoc(doc(db, 'customer_orders', order.id), {
-        cuttingArticleSizes: [...(order.cuttingArticleSizes || []), { article, size }]
-      });
-      setNewCuttingArticle('');
-      setNewCuttingSize('');
-      setIsAddArticleSizeOpen(false);
-      showToast('Article and size added successfully.');
-    } catch (error) {
-      console.error('Error saving order article and size:', error);
-      showToast('The article and size could not be saved. Please try again.', 'error');
-    } finally {
-      setIsSavingArticleSize(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsSavingArticleSize(true);
+      try {
+        await updateDoc(doc(db, 'customer_orders', order.id), {
+          cuttingArticleSizes: [...(order.cuttingArticleSizes || []), { article, size }]
+        });
+        setNewCuttingArticle('');
+        setNewCuttingSize('');
+        setIsAddArticleSizeOpen(false);
+        showToast('Article and size added successfully.');
+      } catch (error) {
+        console.error('Error saving order article and size:', error);
+        showToast('The article and size could not be saved. Please try again.', 'error');
+      } finally {
+        setIsSavingArticleSize(false);
+      }
+    });
   };
 
   // Split / Fix Size Breakdown Handlers
@@ -1676,7 +1691,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           setSplitSizes(sz.map(([s, q], i) => ({ id: `sz-${i}`, size: s.toUpperCase(), quantity: Number(q) })));
         } else {
           setSplitSizes([
-            { id: 'sz-1', size: isSizeTenK ? '8' : (rawSize || '8'), quantity: origQty > 0 ? origQty : 1000 }
+            { id: 'sz-1', size: isSizeTenK ? '8' : (rawSize || '8'), quantity: origQty > 0 ? origQty : '' }
           ]);
         }
       }
@@ -1685,7 +1700,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const handleSaveSplitSizes = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (splitItemIndex === null || !order) return;
+    if (splitItemIndex === null || !order || isSavingSplitSizes || isSaveLocked) return;
     const itemToUpdate = (order.items || [])[splitItemIndex] || validOrderItems[splitItemIndex];
     if (!itemToUpdate) return;
 
@@ -1703,40 +1718,42 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     }
 
     const newTotal = cleaned.reduce((sum, s) => sum + s.quantity, 0);
-    setIsSavingSplitSizes(true);
-    try {
-      const updatedItems = (order.items || []).map((itm, idx) => {
-        const matches = itemToUpdate.id ? itm.id === itemToUpdate.id : idx === splitItemIndex;
-        if (!matches) return itm;
-        return {
-          ...itm,
-          customSizes: cleaned,
-          totalPairs: newTotal,
-          originalQty: newTotal,
-          qty: newTotal,
-          size: cleaned[0]?.size || ''
-        };
-      });
+    await runSaveWithLock(async () => {
+      setIsSavingSplitSizes(true);
+      try {
+        const updatedItems = (order.items || []).map((itm, idx) => {
+          const matches = itemToUpdate.id ? itm.id === itemToUpdate.id : idx === splitItemIndex;
+          if (!matches) return itm;
+          return {
+            ...itm,
+            customSizes: cleaned,
+            totalPairs: newTotal,
+            originalQty: newTotal,
+            qty: newTotal,
+            size: cleaned[0]?.size || ''
+          };
+        });
 
-      await updateCustomerOrder(order.id, {
-        customerName: order.customerName,
-        customerPhone: order.customerPhone,
-        orderNo: order.orderNo,
-        orderDate: order.orderDate,
-        deliveryDate: order.deliveryDate,
-        items: updatedItems,
-        notes: order.notes,
-        status: order.status
-      });
+        await updateCustomerOrder(order.id, {
+          customerName: order.customerName,
+          customerPhone: order.customerPhone,
+          orderNo: order.orderNo,
+          orderDate: order.orderDate,
+          deliveryDate: order.deliveryDate,
+          items: updatedItems,
+          notes: order.notes,
+          status: order.status
+        });
 
-      showToast(`Size breakdown updated for ${itemToUpdate.title || 'Article'} (${newTotal.toLocaleString()} pairs total).`);
-      setSplitItemIndex(null);
-    } catch (err: any) {
-      console.error('Error updating size breakdown:', err);
-      showToast(err?.message || 'Could not update size breakdown.', 'error');
-    } finally {
-      setIsSavingSplitSizes(false);
-    }
+        showToast(`Size breakdown updated for ${itemToUpdate.title || 'Article'} (${newTotal.toLocaleString()} pairs total).`);
+        setSplitItemIndex(null);
+      } catch (err: any) {
+        console.error('Error updating size breakdown:', err);
+        showToast(err?.message || 'Could not update size breakdown.', 'error');
+      } finally {
+        setIsSavingSplitSizes(false);
+      }
+    });
   };
 
   // Single Size Row Edit & Delete Handlers
@@ -1763,7 +1780,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const handleSaveEditSizeRow = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingSizeRow || !order) return;
+    if (!editingSizeRow || !order || isSavingSizeEdit || isSaveLocked) return;
     const cleanSize = editSizeName.trim();
     const parsedQty = parseInt(editSizeQty, 10);
     if (!cleanSize) {
@@ -1774,21 +1791,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       showToast('Ordered quantity must be greater than 0.', 'error');
       return;
     }
-    setIsSavingSizeEdit(true);
-    try {
-      await updateOrderSizeRow(
-        order.id,
-        { id: editingSizeRow.itemId, index: editingSizeRow.itemIndex },
-        { sizeIndex: editingSizeRow.sizeIndex, oldSizeName: editingSizeRow.oldSizeName },
-        { newSizeName: cleanSize, newOrderedQty: parsedQty }
-      );
-      setEditingSizeRow(null);
-    } catch (err: any) {
-      console.error('Error saving size row:', err);
-      showToast(err?.message || 'Could not update size.', 'error');
-    } finally {
-      setIsSavingSizeEdit(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsSavingSizeEdit(true);
+      try {
+        await updateOrderSizeRow(
+          order.id,
+          { id: editingSizeRow.itemId, index: editingSizeRow.itemIndex },
+          { sizeIndex: editingSizeRow.sizeIndex, oldSizeName: editingSizeRow.oldSizeName },
+          { newSizeName: cleanSize, newOrderedQty: parsedQty }
+        );
+        setEditingSizeRow(null);
+      } catch (err: any) {
+        console.error('Error saving size row:', err);
+        showToast(err?.message || 'Could not update size.', 'error');
+      } finally {
+        setIsSavingSizeEdit(false);
+      }
+    });
   };
 
   const handleConfirmDeleteSizeRowWithKey = async (reason?: string) => {
@@ -1809,21 +1828,24 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const handleSaveOrderNo = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingOrderNo || isSaveLocked) return;
     const trimmed = editOrderNoValue.trim();
     if (!trimmed) {
       showToast('Order number cannot be empty.', 'error');
       return;
     }
-    setIsSavingOrderNo(true);
-    try {
-      await updateCustomerOrderNo(order.id, trimmed);
-      setIsEditOrderNoOpen(false);
-    } catch (err: any) {
-      console.error('Error updating order number:', err);
-      showToast(err?.message || 'Could not update order number.', 'error');
-    } finally {
-      setIsSavingOrderNo(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsSavingOrderNo(true);
+      try {
+        await updateCustomerOrderNo(order.id, trimmed);
+        setIsEditOrderNoOpen(false);
+      } catch (err: any) {
+        console.error('Error updating order number:', err);
+        showToast(err?.message || 'Could not update order number.', 'error');
+      } finally {
+        setIsSavingOrderNo(false);
+      }
+    });
   };
 
   // Bulk Multi-Article Delivery Handlers
@@ -1954,26 +1976,29 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     totalExtraDeliveredQty?: number;
     items: Array<{ article: string; size: string; quantity: number; extraDeliveredQty?: number }>;
   }) => {
-    setIsSavingBulkDeliver(true);
-    try {
-      const result = await deliverBulkFromStock(payload);
-      setIsBulkDeliverOpen(false);
-      setPendingExtraDeliveryConfirm(null);
-      setActiveTab('delivery');
-      showToast(
-        `Bulk Delivery ${result.gatePassNo} saved: ${result.totalPairs.toLocaleString()} pairs across ${payload.items.length} line(s).`
-      );
-    } catch (err: any) {
-      console.error('Error saving bulk delivery:', err);
-      showToast(err?.message || 'Could not save bulk delivery. Please try again.', 'error');
-    } finally {
-      setIsSavingBulkDeliver(false);
-    }
+    if (isSavingBulkDeliver || isSaveLocked) return;
+    await runSaveWithLock(async () => {
+      setIsSavingBulkDeliver(true);
+      try {
+        const result = await deliverBulkFromStock(payload);
+        setIsBulkDeliverOpen(false);
+        setPendingExtraDeliveryConfirm(null);
+        setActiveTab('delivery');
+        showToast(
+          `Bulk Delivery ${result.gatePassNo} saved: ${result.totalPairs.toLocaleString()} pairs across ${payload.items.length} line(s).`
+        );
+      } catch (err: any) {
+        console.error('Error saving bulk delivery:', err);
+        showToast(err?.message || 'Could not save bulk delivery. Please try again.', 'error');
+      } finally {
+        setIsSavingBulkDeliver(false);
+      }
+    });
   };
 
   const handleSaveBulkDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!order || isSavingBulkDeliver) return;
+    if (!order || isSavingBulkDeliver || isSaveLocked) return;
 
     const cleanDate = bulkDate.trim();
     const cleanPass = bulkGatePassNo.trim() || getNextBulkPassNo();
@@ -2208,8 +2233,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       gatePassNo: row.gatePassNo,
       article: row.article,
       size: row.size,
-      qty: String(row.qty),
-      rate: String(row.rate ?? 0),
+      qty: row.qty ? String(row.qty) : '',
+      rate: row.rate ? String(row.rate) : '',
       vehicleNo: row.vehicleNo || '',
       driverName: row.driverName || '',
       biltyNo: row.biltyNo || ''
@@ -2218,38 +2243,40 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const handleSaveDeliveryUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingDelivery) return;
+    if (!editingDelivery || isUpdatingDelivery || isSaveLocked) return;
     const qty = Number(editDeliveryForm.qty);
     if (!Number.isFinite(qty) || qty <= 0) {
       showToast('Enter a valid delivery quantity in pairs.', 'error');
       return;
     }
     const rate = Number(editDeliveryForm.rate) || 0;
-    setIsUpdatingDelivery(true);
-    try {
-      if (updateStockDelivery) {
-        await updateStockDelivery(editingDelivery.id, {
-          date: editDeliveryForm.date,
-          billNo: String(editDeliveryForm.billNo || '').trim(),
-          gatePassNo: String(editDeliveryForm.gatePassNo || '').trim(),
-          article: String(editDeliveryForm.article || '').trim(),
-          size: String(editDeliveryForm.size || '').trim(),
-          quantity: qty,
-          rate,
-          amount: qty * rate,
-          vehicleNo: String(editDeliveryForm.vehicleNo || '').trim(),
-          driverName: String(editDeliveryForm.driverName || '').trim(),
-          biltyNo: String(editDeliveryForm.biltyNo || '').trim()
-        });
+    await runSaveWithLock(async () => {
+      setIsUpdatingDelivery(true);
+      try {
+        if (updateStockDelivery) {
+          await updateStockDelivery(editingDelivery.id, {
+            date: editDeliveryForm.date,
+            billNo: String(editDeliveryForm.billNo || '').trim(),
+            gatePassNo: String(editDeliveryForm.gatePassNo || '').trim(),
+            article: String(editDeliveryForm.article || '').trim(),
+            size: String(editDeliveryForm.size || '').trim(),
+            quantity: qty,
+            rate,
+            amount: qty * rate,
+            vehicleNo: String(editDeliveryForm.vehicleNo || '').trim(),
+            driverName: String(editDeliveryForm.driverName || '').trim(),
+            biltyNo: String(editDeliveryForm.biltyNo || '').trim()
+          });
+        }
+        showToast('Delivery updated successfully.');
+        setEditingDelivery(null);
+      } catch (err: any) {
+        console.error('Error updating delivery:', err);
+        showToast(err?.message || 'Could not update delivery.', 'error');
+      } finally {
+        setIsUpdatingDelivery(false);
       }
-      showToast('Delivery updated successfully.');
-      setEditingDelivery(null);
-    } catch (err: any) {
-      console.error('Error updating delivery:', err);
-      showToast(err?.message || 'Could not update delivery.', 'error');
-    } finally {
-      setIsUpdatingDelivery(false);
-    }
+    });
   };
 
   const executeQuickDelivery = async (payload: {
@@ -2265,43 +2292,45 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     totalExtraDeliveredQty?: number;
     items: Array<{ article: string; size: string; quantity: number; extraDeliveredQty?: number }>;
   }) => {
-    if (savingDeliveryLockRef.current || isSavingDelivery) return;
+    if (savingDeliveryLockRef.current || isSavingDelivery || isSaveLocked) return;
     const totalDeliveredNow = payload.items.reduce((s, i) => s + i.quantity, 0);
     const uniqueArts = Array.from(new Set(payload.items.map(i => i.article)));
 
-    savingDeliveryLockRef.current = true;
-    setIsSavingDelivery(true);
+    await runSaveWithLock(async () => {
+      savingDeliveryLockRef.current = true;
+      setIsSavingDelivery(true);
 
-    try {
-      const result = await deliverBulkFromStock(payload);
-      setPendingExtraDeliveryConfirm(null);
-      setDeliverySuccessModal({
-        isOpen: true,
-        gatePassNo: result.gatePassNo,
-        billNo: payload.billNo || '-',
-        article: uniqueArts.join(', '),
-        size:
-          payload.items.length === 1
-            ? `Size ${payload.items[0].size}`
-            : `${payload.items.length} Size Entries`,
-        qty: totalDeliveredNow,
-        customerName: payload.customerName,
-        remainingAfter: remainingToDeliverPairs - totalDeliveredNow
-      });
-    } catch (err: any) {
-      console.error('Error saving delivery:', err);
-      showToast(err?.message || 'Could not record delivery. Please try again.', 'error');
-    } finally {
-      setIsSavingDelivery(false);
-      setTimeout(() => {
-        savingDeliveryLockRef.current = false;
-      }, 500);
-    }
+      try {
+        const result = await deliverBulkFromStock(payload);
+        setPendingExtraDeliveryConfirm(null);
+        setDeliverySuccessModal({
+          isOpen: true,
+          gatePassNo: result.gatePassNo,
+          billNo: payload.billNo || '-',
+          article: uniqueArts.join(', '),
+          size:
+            payload.items.length === 1
+              ? `Size ${payload.items[0].size}`
+              : `${payload.items.length} Size Entries`,
+          qty: totalDeliveredNow,
+          customerName: payload.customerName,
+          remainingAfter: remainingToDeliverPairs - totalDeliveredNow
+        });
+      } catch (err: any) {
+        console.error('Error saving delivery:', err);
+        showToast(err?.message || 'Could not record delivery. Please try again.', 'error');
+      } finally {
+        setIsSavingDelivery(false);
+        setTimeout(() => {
+          savingDeliveryLockRef.current = false;
+        }, 500);
+      }
+    });
   };
 
   const handleSaveQuickDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingDeliveryLockRef.current || isSavingDelivery) return;
+    if (savingDeliveryLockRef.current || isSavingDelivery || isSaveLocked) return;
 
     const deliveryDate = String(deliveryForm.date || '').trim();
     if (!deliveryDate) {
@@ -2494,8 +2523,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     setPdfPreviewResult(null);
   };
 
-  const handleGenerateOrderPdf = () => {
-    if (selectedPdfSections.length === 0) {
+  const handleGenerateOrderPdf = (overrideSections?: OrderPdfSectionKey[]) => {
+    const sectionsToExport = overrideSections && overrideSections.length > 0 ? overrideSections : selectedPdfSections;
+    if (sectionsToExport.length === 0) {
       showToast('Please select at least one PDF section.', 'error');
       return;
     }
@@ -2670,10 +2700,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       };
     });
 
-    // Maintain section order 1..5 cleanly
-    const orderedKeys: OrderPdfSectionKey[] = (
-      ['full_order', 'original_order', 'summary', 'cutting_detail', 'order_history'] as OrderPdfSectionKey[]
-    ).filter(k => selectedPdfSections.includes(k));
+    // Maintain section order cleanly
+    const orderedKeys: OrderPdfSectionKey[] = overrideSections && overrideSections.length > 0
+      ? overrideSections
+      : (
+          ['full_order', 'original_order', 'summary', 'cutting_detail', 'order_history'] as OrderPdfSectionKey[]
+        ).filter(k => sectionsToExport.includes(k));
 
     if (pdfPreviewResult?.blobUrl) {
       URL.revokeObjectURL(pdfPreviewResult.blobUrl);
@@ -2747,11 +2779,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="p-1 rounded-md text-slate-500 hover:text-blue-700 hover:bg-slate-100 transition shrink-0 cursor-pointer"
-                title="Back to Customer Orders"
-                aria-label="Back to Customer Orders"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 font-bold transition shrink-0 cursor-pointer"
+                title="View All Customer Orders"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
+                <ArrowLeft className="w-3 h-3" />
+                <span>View All Orders</span>
               </button>
               <span className="font-mono font-black text-blue-700 shrink-0">
                 #{order.orderNo}
@@ -2806,11 +2838,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               {/* Back & Order Meta */}
               <div className="flex items-center gap-3 min-w-0">
                 <button
+                  type="button"
                   onClick={onBack}
-                  className="p-2 rounded-xl text-slate-600 hover:text-blue-700 hover:bg-slate-100 transition shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition shrink-0 cursor-pointer"
                   title="Back to Customer Orders"
                 >
-                  <ArrowLeft className="w-5 h-5" />
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>View All Orders</span>
                 </button>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -2952,6 +2986,22 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setIsReviewOrderOpen(true)}
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Review Order</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateOrderPdf(['full_order'])}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-700 hover:bg-blue-800 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Full Order PDF</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsPdfSelectModalOpen(true)}
                   className="col-span-2 sm:col-span-1 px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
@@ -3021,7 +3071,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       )}
 
       {/* =========================================================================
-          SECTION B - LIVE ORDER PROGRESS & PIPELINE STATUS (FIRST ON TOP):
+          SECTION A - LIVE ORDER PROGRESS & PIPELINE STATUS (FIRST ON TOP):
           Calculated by querying history collections, NOT by modifying main order.
           ========================================================================= */}
       <section className="space-y-3">
@@ -3029,20 +3079,30 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           <div>
             <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-blue-600" />
-              <span>Section B: Live Order Progress &amp; Pipeline Status</span>
+              <span>Section A: Live Order Progress &amp; Pipeline Status</span>
             </h2>
             <p className="text-xs text-slate-500">
               Live calculated metrics from transaction history collections &bull; Main contract quantity is untouched
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsSyncCheckModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
-            <span>Check Sync</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsSyncCheckModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
+              <span>Check Sync</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleGenerateOrderPdf(['live_progress'])}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-600" />
+              <span>PDF</span>
+            </button>
+          </div>
         </div>
 
         {/* 4 Progress Cards - 2x2 on Mobile, 4 in 1 Row on Laptop - Thin Clean Borders */}
@@ -3171,7 +3231,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       </section>
 
       {/* =========================================================================
-          SECTION A - ORDER DETAIL (SECOND - DIRECTLY BELOW SECTION B):
+          SECTION B - ORIGINAL CUSTOMER ORDER (SECOND - DIRECTLY BELOW SECTION A):
           "Original Customer Order - Never Changes"
           ========================================================================= */}
       <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -3183,7 +3243,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-base font-black tracking-tight">
-                  Section A: Original Customer Order
+                  Section B: Original Customer Order
                 </h2>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 border border-emerald-400/30 uppercase tracking-wider">
                   Never Changes &bull; Immutable
@@ -3195,9 +3255,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </div>
           </div>
 
-          <div className="text-left sm:text-right">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Original PO Quantity</span>
-            <span className="text-base sm:text-lg font-black text-blue-300 font-mono">{totalOriginalPairs} Pairs</span>
+          <div className="flex items-center gap-3">
+            <div className="text-left sm:text-right">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Original PO Quantity</span>
+              <span className="text-base sm:text-lg font-black text-blue-300 font-mono">{totalOriginalPairs} Pairs</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleGenerateOrderPdf(['original_order'])}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 px-3 py-1.5 text-xs font-bold text-white transition cursor-pointer shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-300" />
+              <span>PDF</span>
+            </button>
           </div>
         </div>
 
@@ -3342,7 +3412,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             </span>
                           </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
                           <button
                             type="button"
                             onClick={() => handleOpenEditSizeRow({
@@ -3361,14 +3431,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleOpenQuickDeliver(itemArticle, sr.size, Math.max(0, remainingForSize))}
-                            className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 cursor-pointer"
-                          >
-                            <Truck className="w-3 h-3" />
-                            <span>Deliver</span>
-                          </button>
-                          <button
-                            type="button"
                             onClick={() => setPendingDeleteSizeRow({
                               itemId: item.id,
                               itemIndex: resolvedItemIdx,
@@ -3378,10 +3440,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               orderedQty: sr.quantity,
                               deliveredQty: deliveredForSize
                             })}
-                            className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
+                            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
                             title={`Delete Size ${sr.size}`}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
                           </button>
                         </div>
                       </div>
@@ -3402,7 +3465,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </div>
 
                 {/* Size-Wise Breakdown Table (>= 769px) */}
-                <div className="erp-desktop-only overflow-x-auto">
+                <DragScrollDiv className="erp-desktop-only overflow-x-auto">
                   <table className="w-full text-left text-xs bg-white">
                     <thead className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
                       <tr>
@@ -3443,7 +3506,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 : `${remainingForSize.toLocaleString()} Pairs`}
                             </td>
                             <td className="py-2.5 px-4 text-center">
-                              <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+                              <div className="inline-flex items-center justify-center gap-2">
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -3463,18 +3526,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 >
                                   <Pencil className="w-3 h-3 text-blue-600" />
                                   <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleOpenQuickDeliver(itemArticle, sr.size, Math.max(0, remainingForSize));
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 transition active:scale-95 cursor-pointer"
-                                  title={`Record delivery for Size ${sr.size}`}
-                                >
-                                  <Truck className="w-3 h-3 text-emerald-600" />
-                                  <span>Deliver Size</span>
                                 </button>
                                 <button
                                   type="button"
@@ -3530,7 +3581,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </tr>
                     </tfoot>
                   </table>
-                </div>
+                </DragScrollDiv>
               </div>
             );
           })}
@@ -3541,7 +3592,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <span>Cutting-Linked Articles &amp; Sizes (Ordered Qty: 0 — Zero Order)</span>
                 <span className="font-mono">Total Cutting: {cuttingReceivedPairs.toLocaleString()} Pairs</span>
               </div>
-              <div className="overflow-x-auto">
+              <DragScrollDiv className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[10px] border-b border-slate-200">
                     <tr>
@@ -3575,7 +3626,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     })}
                   </tbody>
                 </table>
-              </div>
+              </DragScrollDiv>
             </div>
           )}
 
@@ -3604,7 +3655,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <span>Section C: Order History</span>
             </h2>
             <p className="text-xs text-slate-500">
-              Chronological journey of this order: Order Created &rarr; Cutting History &rarr; Delivery History
+              Chronological journey of this order: Original Contract &rarr; Cutting History &rarr; Delivery History
             </p>
           </div>
 
@@ -3627,7 +3678,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              1. Order Created
+              1. Original Contract
             </button>
             <button
               onClick={() => setActiveTab('cutting')}
@@ -3652,14 +3703,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           </div>
         </div>
 
-        {/* 1. ORDER CREATED SECTION (Shown in 'all' or 'items') */}
+        {/* 1. ORIGINAL CONTRACT SPECIFICATION SECTION (Shown in 'all' or 'items') */}
         {(activeTab === 'all' || activeTab === 'items') && (
           <div className="border-b border-slate-200 last:border-b-0">
             <div className="bg-[#F8F9FA] px-4 py-3 sm:px-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-lg border border-slate-300 bg-white text-slate-800 flex items-center justify-center text-xs font-black">1</span>
                 <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
-                  Order Created — Original Contract Specification
+                  Original Contract Specification
                 </h3>
               </div>
               <span className="text-xs font-mono font-bold text-slate-800 bg-white px-2.5 py-1 rounded-md border border-slate-200">
@@ -3785,6 +3836,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 >
                   <Plus className="h-3.5 w-3.5" />
                   + Receive Cutting
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateOrderPdf(['cutting_detail'])}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5 text-blue-600" />
+                  <span>PDF</span>
                 </button>
               </div>
             </div>
@@ -4085,6 +4144,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Deliver Stock / Gate Pass</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateOrderPdf(['delivery_detail'])}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-blue-600" />
+                  <span>PDF</span>
                 </button>
               </div>
             </div>
@@ -4537,7 +4604,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           )}
         </div>
 
-        <div className="erp-desktop-only overflow-x-auto">
+        <DragScrollDiv className="erp-desktop-only overflow-x-auto">
           <table className="w-full min-w-[640px] text-left text-xs sm:text-sm bg-white">
             <thead className="bg-[#F2F2F2] border-b border-[#D0D0D0] text-black font-bold text-xs uppercase tracking-wide">
               <tr>
@@ -4606,7 +4673,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               )}
             </tbody>
           </table>
-        </div>
+        </DragScrollDiv>
 
         {(orderExtraTransferLogs.length > 0 || orderExtraSaleLogs.length > 0) && (
           <div className="border-t border-slate-200 bg-white px-4 py-3 sm:px-5 space-y-1.5">
@@ -4742,10 +4809,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isSavingArticleSize}
+                disabled={isSavingArticleSize || isSaveLocked}
                 className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
               >
-                {isSavingArticleSize ? 'Saving...' : 'Save Article & Size'}
+                {(isSavingArticleSize || isSaveLocked) ? 'Saving...' : 'Save Article & Size'}
               </button>
             </div>
           </form>
@@ -4883,7 +4950,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </button>
                 </div>
 
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-100 text-slate-700 font-black uppercase text-[10px] tracking-wider border-b border-slate-200">
                       <tr>
@@ -4954,6 +5021,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         type="number"
                                         min="0"
                                         value={rawVal}
+                                        onFocus={e => e.target.select()}
                                         onChange={e => handleChangeGatePassSizeQty(gpRow.rowId, szMeta.size, e.target.value)}
                                         placeholder="Qty"
                                         className={`mt-1 w-full rounded-lg border px-2 py-1 text-right font-mono font-black text-xs focus:outline-none ${
@@ -4992,7 +5060,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </DragScrollDiv>
               </div>
 
               {/* Grand Total Summary (NO Rate, NO Price, NO Amount) */}
@@ -5047,13 +5115,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isSavingDelivery}
+                disabled={isSavingDelivery || isSaveLocked}
                 className="rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2 text-xs font-black text-white disabled:opacity-60 cursor-pointer flex items-center gap-1.5 shadow-sm"
               >
-                {isSavingDelivery ? (
+                {(isSavingDelivery || isSaveLocked) ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Saving Gate Pass...</span>
+                    <span>Saving...</span>
                   </>
                 ) : (
                   <>
@@ -5213,7 +5281,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   required
                   type="number"
                   min="1"
+                  placeholder="Pairs"
                   value={editDeliveryForm.qty}
+                  onFocus={e => e.target.select()}
                   onChange={e => setEditDeliveryForm({ ...editDeliveryForm, qty: e.target.value })}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold text-emerald-700"
                 />
@@ -5260,10 +5330,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isUpdatingDelivery}
+                disabled={isUpdatingDelivery || isSaveLocked}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20 transition active:scale-95 disabled:opacity-50 cursor-pointer"
               >
-                {isUpdatingDelivery ? 'Saving...' : 'Save Changes'}
+                {(isUpdatingDelivery || isSaveLocked) ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>
@@ -5556,11 +5626,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   },
                   {
                     key: 'original_order',
-                    label: '2. Original Customer Order PDF - Only Section A - Original Customer Order (Article, Size, Ordered Qty)'
+                    label: '2. Original Customer Order PDF - Only Section B - Original Customer Order (Article, Size, Ordered Qty)'
                   },
                   {
                     key: 'summary',
-                    label: '3. Summary PDF - Only Order Summary (Ordered, Delivered, Remaining Balance, Article Totals)'
+                    label: '3. Summary PDF - Only Order Summary (Ordered, Cutting Received, Delivered, Extra Cutting)'
                   },
                   {
                     key: 'cutting_detail',
@@ -5621,7 +5691,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleGenerateOrderPdf}
+                onClick={() => handleGenerateOrderPdf()}
                 disabled={selectedPdfSections.length === 0}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white shadow-sm transition cursor-pointer flex items-center gap-1.5"
               >
@@ -5712,6 +5782,159 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       )}
 
       {/* =========================================================================
+          READ-ONLY REVIEW ORDER MODAL (ORIGINAL CUSTOMER ORDER - CLEAN PO VIEW)
+          ========================================================================= */}
+      {isReviewOrderOpen && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget) setIsReviewOrderOpen(false);
+          }}
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/65 p-3 sm:p-5 backdrop-blur-xs overflow-y-auto"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-3xl rounded-2xl bg-white shadow-2xl overflow-hidden border border-slate-200 my-auto max-h-[92vh] flex flex-col"
+          >
+            <div className="px-5 py-4 bg-blue-700 text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <Eye className="w-5 h-5 text-blue-100 shrink-0" />
+                <div>
+                  <h3 className="font-black text-base leading-tight">
+                    Original Customer Order - Review
+                  </h3>
+                  <p className="text-[11px] text-blue-100 mt-0.5">
+                    Clean Read-Only Purchase Order Specification &bull; #{order.orderNo}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsReviewOrderOpen(false);
+                    handleGenerateOrderPdf(['review_order']);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-xs font-bold shadow-xs cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print / PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsReviewOrderOpen(false)}
+                  className="p-1.5 rounded-lg text-white hover:bg-white/20 cursor-pointer"
+                  title="Close (Esc)"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-5 bg-white">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-xl bg-blue-50/70 border border-blue-100 text-xs">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Order No</span>
+                  <span className="font-mono font-black text-blue-800 text-sm mt-0.5 block">#{order.orderNo}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Company / Customer</span>
+                  <span className="font-bold text-slate-900 text-sm mt-0.5 block">{order.customerName}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Order Date</span>
+                  <span className="font-bold text-slate-800 mt-0.5 block">{formatDate(order.orderDate)}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Delivery Date</span>
+                  <span className="font-bold text-blue-700 mt-0.5 block">{formatDate(order.deliveryDate)}</span>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                {validOrderItems.map((item, idx) => {
+                  const itemArticle = item.title || item.gloveType || item.article || 'Unspecified Article';
+                  const origQty = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
+                  let sizeRows: { size: string; quantity: number }[] = [];
+                  if (item.customSizes && item.customSizes.length > 0) {
+                    sizeRows = item.customSizes
+                      .filter(cs => Number(cs.quantity) > 0 || (cs.size && cs.size.trim().length > 0))
+                      .map(cs => ({ size: cs.size || 'Standard', quantity: Number(cs.quantity || 0) }));
+                  } else if (item.size) {
+                    sizeRows = [{ size: item.size, quantity: origQty }];
+                  } else {
+                    const sz = Object.entries(item.sizes || {}).filter(([, q]) => Number(q) > 0);
+                    sizeRows = sz.length
+                      ? sz.map(([s, q]) => ({ size: s.toUpperCase(), quantity: Number(q || 0) }))
+                      : [{ size: 'Standard', quantity: origQty }];
+                  }
+                  sizeRows.sort((a, b) => a.size.localeCompare(b.size, undefined, { numeric: true }));
+                  const artTotal = sizeRows.reduce((s, r) => s + r.quantity, 0);
+                  return (
+                    <div key={item.id || idx} className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                        <span className="font-black text-slate-900 text-sm">
+                          {idx + 1}. Article: {itemArticle}
+                        </span>
+                        <span className="font-mono font-black text-xs text-blue-800 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-md">
+                          {artTotal.toLocaleString()} Pairs
+                        </span>
+                      </div>
+                      <DragScrollDiv className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[10px]">
+                            <tr>
+                              <th className="py-2 px-4">Size</th>
+                              <th className="py-2 px-4 text-right">Ordered Qty (Pairs)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {sizeRows.map((sr, sIdx) => (
+                              <tr key={`${sr.size}-${sIdx}`}>
+                                <td className="py-2 px-4 font-mono font-bold text-slate-800">Size {sr.size}</td>
+                                <td className="py-2 px-4 text-right font-mono font-bold text-slate-900">
+                                  {sr.quantity.toLocaleString()} Pairs
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </DragScrollDiv>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="p-4 rounded-xl bg-blue-700 text-white flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider">Grand Total Ordered</span>
+                <span className="text-lg font-black font-mono">{totalOriginalPairs.toLocaleString()} Pairs</span>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsReviewOrderOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReviewOrderOpen(false);
+                  handleGenerateOrderPdf(['review_order']);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-blue-700 hover:bg-blue-800 text-white shadow-xs cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print / PDF</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
           EDIT SIZE MODAL (HIGH Z-INDEX, EDITS SIZE NAME & ORDERED QUANTITY)
           ========================================================================= */}
       {editingSizeRow && (
@@ -5790,6 +6013,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   required
                   min="1"
                   value={editSizeQty}
+                  onFocus={e => e.target.select()}
                   onChange={e => setEditSizeQty(e.target.value)}
                   placeholder="Enter ordered pairs"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-black text-blue-700 focus:border-blue-600 focus:outline-none"
@@ -5807,11 +6031,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isSavingSizeEdit}
+                disabled={isSavingSizeEdit || isSaveLocked}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>{isSavingSizeEdit ? 'Saving...' : 'Save Changes'}</span>
+                <span>{(isSavingSizeEdit || isSaveLocked) ? 'Saving...' : 'Save Changes'}</span>
               </button>
             </div>
           </form>
@@ -5924,11 +6148,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isSavingOrderNo}
+                disabled={isSavingOrderNo || isSaveLocked}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>{isSavingOrderNo ? 'Saving...' : 'Save Order No.'}</span>
+                <span>{(isSavingOrderNo || isSaveLocked) ? 'Saving...' : 'Save Order No.'}</span>
               </button>
             </div>
           </form>
@@ -5992,7 +6216,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       type="number"
                       required
                       min="1"
+                      placeholder="Qty"
                       value={sr.quantity}
+                      onFocus={e => e.target.select()}
                       onChange={e =>
                         setSplitSizes(prev => prev.map((row, idx) => (idx === sIdx ? { ...row, quantity: e.target.value } : row)))
                       }
@@ -6041,11 +6267,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingSplitSizes}
+                  disabled={isSavingSplitSizes || isSaveLocked}
                   className="px-5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{isSavingSplitSizes ? 'Saving...' : 'Save Breakdown'}</span>
+                  <span>{(isSavingSplitSizes || isSaveLocked) ? 'Saving...' : 'Save Breakdown'}</span>
                 </button>
               </div>
             </div>
@@ -6183,7 +6409,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         )}
                       </div>
 
-                      <div className="overflow-x-auto">
+                      <DragScrollDiv className="overflow-x-auto">
                         <table className="w-full text-left text-xs">
                           <thead className="bg-slate-50 text-slate-600 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                             <tr>
@@ -6238,6 +6464,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       type="number"
                                       min="0"
                                       value={row.qty}
+                                      onFocus={e => e.target.select()}
                                       onChange={e =>
                                         handleChangeBulkSizeRow(block.blockId, row.rowId, { qty: e.target.value })
                                       }
@@ -6271,7 +6498,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             })}
                           </tbody>
                         </table>
-                      </div>
+                      </DragScrollDiv>
 
                       <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-100">
                         <button
@@ -6327,13 +6554,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingBulkDeliver}
+                  disabled={isSavingBulkDeliver || isSaveLocked}
                   className="px-5 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                 >
-                  {isSavingBulkDeliver ? (
+                  {(isSavingBulkDeliver || isSaveLocked) ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Saving Bulk Delivery...</span>
+                      <span>Saving...</span>
                     </>
                   ) : (
                     <>
@@ -6357,7 +6584,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         deliveringQty={pendingExtraDeliveryConfirm?.deliveringQty || 0}
         extraQty={pendingExtraDeliveryConfirm?.extraQty || 0}
         breakdown={pendingExtraDeliveryConfirm?.breakdown || []}
-        isSubmitting={isSavingDelivery || isSavingBulkDeliver}
+        isSubmitting={isSavingDelivery || isSavingBulkDeliver || isSaveLocked}
         onConfirmYes={handleConfirmExtraDeliveryYes}
         onCancelNo={handleCancelExtraDeliveryNo}
       />
@@ -6552,7 +6779,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           type="number"
                           min={1}
                           required
+                          placeholder="Qty"
                           value={sellExtraQty}
+                          onFocus={e => e.target.select()}
                           onChange={e => {
                             const val = e.target.value;
                             setSellExtraQty(val);
@@ -6585,8 +6814,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           min={0}
                           step="any"
                           value={sellExtraPrice}
+                          onFocus={e => e.target.select()}
                           onChange={e => setSellExtraPrice(e.target.value)}
-                          placeholder="0"
+                          placeholder="Rate"
                           className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold"
                         />
                       </div>
@@ -6620,10 +6850,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isSellingExtra}
+                disabled={isSellingExtra || isSaveLocked}
                 className="px-5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer disabled:opacity-50"
               >
-                {isSellingExtra ? 'Selling...' : 'Confirm Sale'}
+                {(isSellingExtra || isSaveLocked) ? 'Saving...' : 'Confirm Sale'}
               </button>
             </div>
           </form>
@@ -6744,7 +6974,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         <input
                           type="number"
                           min={1}
+                          placeholder="Qty"
                           value={transferExtraQty}
+                          onFocus={e => e.target.select()}
                           onChange={e => {
                             const val = e.target.value;
                             setTransferExtraQty(val);
@@ -6941,13 +7173,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isTransferringExtra}
+                disabled={isTransferringExtra || isSaveLocked}
                 className="px-5 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
               >
-                {isTransferringExtra ? (
+                {(isTransferringExtra || isSaveLocked) ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Transferring...</span>
+                    <span>Saving...</span>
                   </>
                 ) : (
                   <>
@@ -7005,11 +7237,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isTransferringExtra}
+                disabled={isTransferringExtra || isSaveLocked}
                 onClick={handleExecuteNewOrderTransfer}
                 className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer disabled:opacity-50"
               >
-                {isTransferringExtra ? 'Transferring...' : 'YES - New Order Banayein aur Transfer Karein'}
+                {(isTransferringExtra || isSaveLocked) ? 'Saving...' : 'YES - New Order Banayein aur Transfer Karein'}
               </button>
             </div>
           </div>

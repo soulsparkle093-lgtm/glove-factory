@@ -3,6 +3,7 @@ import { X, Scissors, User, Building, AlertCircle, CheckCircle2, ArrowLeft } fro
 import { useFactory } from '../../context/FactoryContext';
 import { CuttingType } from '../../types/factory';
 import { formatCurrency } from '../../utils/factoryFormatters';
+import { useSubmitLock } from '../../utils/formHelpers';
 
 interface CreateCuttingModalProps {
   isOpen: boolean;
@@ -18,6 +19,7 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
   preselectedOrderItemId
 }) => {
   const { orders, staff, parties, createCutting, settings } = useFactory();
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
 
   // Close on Escape key
   useEffect(() => {
@@ -36,8 +38,8 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
   // Radio button as required by user:
   const [cuttingType, setCuttingType] = useState<CuttingType>('cutting_man');
   const [personId, setPersonId] = useState('');
-  const [qty, setQty] = useState<string>('100');
-  const [rate, setRate] = useState<string>('25');
+  const [qty, setQty] = useState<string>('');
+  const [rate, setRate] = useState<string>('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState('');
 
@@ -65,7 +67,8 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
         if (itm) {
           setOrderItemId(itm.id);
           const remainingToCut = Math.max(0, itm.qty - itm.cuttingGivenQty);
-          setQty(remainingToCut > 0 ? remainingToCut.toString() : itm.qty.toString());
+          const nextQty = remainingToCut > 0 ? remainingToCut : itm.qty;
+          setQty(nextQty > 0 ? nextQty.toString() : '');
         }
       }
 
@@ -73,16 +76,18 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
       if (cuttingType === 'cutting_man') {
         if (factoryCutters.length > 0) {
           setPersonId(factoryCutters[0].id);
-          setRate(factoryCutters[0].perPairRate?.toString() || '25');
+          setRate(factoryCutters[0].perPairRate ? factoryCutters[0].perPairRate.toString() : '');
         } else {
           setPersonId('');
+          setRate('');
         }
       } else {
         if (outsideCutterMakers.length > 0) {
           setPersonId(outsideCutterMakers[0].id);
-          setRate('30');
+          setRate('');
         } else {
           setPersonId('');
+          setRate('');
         }
       }
     }
@@ -94,16 +99,18 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
     if (type === 'cutting_man') {
       if (factoryCutters.length > 0) {
         setPersonId(factoryCutters[0].id);
-        setRate(factoryCutters[0].perPairRate?.toString() || '25');
+        setRate(factoryCutters[0].perPairRate ? factoryCutters[0].perPairRate.toString() : '');
       } else {
         setPersonId('');
+        setRate('');
       }
     } else {
       if (outsideCutterMakers.length > 0) {
         setPersonId(outsideCutterMakers[0].id);
-        setRate('30');
+        setRate('');
       } else {
         setPersonId('');
+        setRate('');
       }
     }
   };
@@ -129,20 +136,22 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!orderId || !orderItemId || !personId || numQty <= 0) return;
+    if (isSaveLocked || !orderId || !orderItemId || !personId || numQty <= 0) return;
 
-    createCutting({
-      orderId,
-      orderItemId,
-      cuttingType,
-      personId,
-      qty: numQty,
-      rate: numRate,
-      date,
-      notes
+    void runSaveWithLock(() => {
+      createCutting({
+        orderId,
+        orderItemId,
+        cuttingType,
+        personId,
+        qty: numQty,
+        rate: numRate,
+        date,
+        notes
+      });
+
+      onClose();
     });
-
-    onClose();
   };
 
   return (
@@ -349,7 +358,9 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
                 type="number"
                 required
                 min="1"
+                placeholder="Qty"
                 value={qty}
+                onFocus={e => e.target.select()}
                 onChange={e => setQty(e.target.value)}
                 className="w-full px-3 py-2 text-sm font-black text-center rounded-xl border border-slate-300 bg-amber-50/50"
               />
@@ -364,7 +375,9 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
                 required
                 min="0"
                 step="any"
+                placeholder="Rate"
                 value={rate}
+                onFocus={e => e.target.select()}
                 onChange={e => setRate(e.target.value)}
                 className="w-full px-3 py-2 text-sm font-bold text-right rounded-xl border border-slate-300"
               />
@@ -422,11 +435,11 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!personId || numQty <= 0}
-              className="px-5 py-2 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+              disabled={isSaveLocked || !personId || numQty <= 0}
+              className="px-5 py-2 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
             >
               <Scissors className="w-4 h-4" />
-              <span>Confirm & Assign Cutting</span>
+              <span>{isSaveLocked ? 'Saving...' : 'Confirm & Assign Cutting'}</span>
             </button>
           </div>
         </form>

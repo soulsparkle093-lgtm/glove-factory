@@ -10,6 +10,9 @@ import { useFactory } from '../context/FactoryContext';
 import { Stitcher, StitcherCategory, StitchingHistoryEntry, StitchingOrder, StitchingOrderStatus } from '../types/factory';
 import { formatCurrency, formatDate, safeStringCompare } from '../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 type StitchingView = 'dashboard' | 'orders' | 'ready' | 'khata';
 
@@ -70,6 +73,11 @@ export const StitchingPage: React.FC = () => {
   const [deleteStitcherTarget, setDeleteStitcherTarget] = useState<Stitcher | null>(null);
   const [selectedStitcherId, setSelectedStitcherId] = useState<string | null>(getStitcherIdFromPath);
   const [saving, setSaving] = useState(false);
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicatePayPrompt, setDuplicatePayPrompt] = useState<{
+    message: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
   const [khataTypeFilter, setKhataTypeFilter] = useState<'all' | 'issue' | 'receiving' | 'payment'>('all');
   const [khataCustomerFilter, setKhataCustomerFilter] = useState('all');
   const [khataFromDate, setKhataFromDate] = useState('');
@@ -81,11 +89,11 @@ export const StitchingPage: React.FC = () => {
   const [stitcherStatusFilter, setStitcherStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
 
   const [form, setForm] = useState({
-    orderId: '', orderItemId: '', stitcherId: '', qty: '', small: '0', medium: '0', large: '0', xl: '0',
-    issueDate: today(), dueDate: '', rate: '', advancePaid: '0', status: 'Pending' as StitchingOrderStatus, remarks: ''
+    orderId: '', orderItemId: '', stitcherId: '', qty: '', small: '', medium: '', large: '', xl: '',
+    issueDate: today(), dueDate: '', rate: '', advancePaid: '', status: 'Pending' as StitchingOrderStatus, remarks: ''
   });
   const [stitcherForm, setStitcherForm] = useState({ name: '', phone: '', city: '', perPairRate: '', stitcherType: 'factory_worker' as StitcherCategory, isActive: true });
-  const [receiveForm, setReceiveForm] = useState({ stitchingOrderId: '', date: today(), receivedQuantity: '', lossQuantity: '0', remarks: '' });
+  const [receiveForm, setReceiveForm] = useState({ stitchingOrderId: '', date: today(), receivedQuantity: '', lossQuantity: '', remarks: '' });
   const [paymentForm, setPaymentForm] = useState({
     type: 'ADVANCE' as 'ADVANCE' | 'PAYMENT_RETURN', date: today(), amount: '', description: '', stitchingOrderId: ''
   });
@@ -240,15 +248,15 @@ export const StitchingPage: React.FC = () => {
       orderId: initialOrder?.id || '',
       orderItemId: item?.id || '',
       stitcherId: initialStitcher?.id || '',
-      qty: String(item?.totalPairs || item?.qty || ''),
-      small: String(sizes?.small || 0),
-      medium: String(sizes?.medium || 0),
-      large: String(sizes?.large || 0),
-      xl: String(sizes?.xl || 0),
+      qty: item?.totalPairs || item?.qty ? String(item?.totalPairs || item?.qty) : '',
+      small: sizes?.small ? String(sizes.small) : '',
+      medium: sizes?.medium ? String(sizes.medium) : '',
+      large: sizes?.large ? String(sizes.large) : '',
+      xl: sizes?.xl ? String(sizes.xl) : '',
       issueDate: today(),
       dueDate: initialOrder?.deliveryDate || '',
-      rate: String(initialStitcher?.perPairRate || ''),
-      advancePaid: '0',
+      rate: initialStitcher?.perPairRate ? String(initialStitcher.perPairRate) : '',
+      advancePaid: '',
       status: 'Pending',
       remarks: ''
     });
@@ -266,6 +274,7 @@ export const StitchingPage: React.FC = () => {
 
   const handleCreateOrder = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (saving || isSaveLocked) return;
     if (!selectedCustomerOrder || !selectedItem || !form.stitcherId) {
       showToast('Choose a customer order, article, and stitcher.', 'error');
       return;
@@ -282,82 +291,87 @@ export const StitchingPage: React.FC = () => {
       showToast('The selected stitcher could not be found.', 'error');
       return;
     }
-    setSaving(true);
-    try {
-      await createStitchingOrder({
-        orderId: selectedCustomerOrder.id,
-        orderNo: selectedCustomerOrder.orderNo,
-        orderItemId: selectedItem.id,
-        article: selectedItem.title || selectedItem.gloveType,
-        customerName: selectedCustomerOrder.customerName,
-        stitcherId: stitcher.id,
-        stitcherName: stitcher.name,
-        stitcherPhone: stitcher.phone,
-        qty,
-        sizes: {
-          small: numberValue(form.small),
-          medium: numberValue(form.medium),
-          large: numberValue(form.large),
-          xl: numberValue(form.xl)
-        },
-        issueDate: form.issueDate,
-        dueDate: form.dueDate,
-        rate,
-        totalAmount: qty * rate,
-        advancePaid,
-        remainingBalance: qty * rate - advancePaid,
-        status: form.status,
-        remarks: form.remarks.trim()
-      });
-      showToast('Stitching order created successfully.');
-      setIsOrderModalOpen(false);
-    } catch (error) {
-      console.error('Unable to create stitching order:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to save the stitching order.', 'error');
-    } finally {
-      setSaving(false);
-    }
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        await createStitchingOrder({
+          orderId: selectedCustomerOrder.id,
+          orderNo: selectedCustomerOrder.orderNo,
+          orderItemId: selectedItem.id,
+          article: selectedItem.title || selectedItem.gloveType,
+          customerName: selectedCustomerOrder.customerName,
+          stitcherId: stitcher.id,
+          stitcherName: stitcher.name,
+          stitcherPhone: stitcher.phone,
+          qty,
+          sizes: {
+            small: numberValue(form.small),
+            medium: numberValue(form.medium),
+            large: numberValue(form.large),
+            xl: numberValue(form.xl)
+          },
+          issueDate: form.issueDate,
+          dueDate: form.dueDate,
+          rate,
+          totalAmount: qty * rate,
+          advancePaid,
+          remainingBalance: qty * rate - advancePaid,
+          status: form.status,
+          remarks: form.remarks.trim()
+        });
+        showToast('Stitching order created successfully.');
+        setIsOrderModalOpen(false);
+      } catch (error) {
+        console.error('Unable to create stitching order:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to save the stitching order.', 'error');
+      } finally {
+        setSaving(false);
+      }
+    });
   };
 
   const handleAddStitcher = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (saving || isSaveLocked) return;
     if (!stitcherForm.name.trim()) {
       showToast('Enter a stitcher name.', 'error');
       return;
     }
-    setSaving(true);
-    try {
-      if (editingStitcher) {
-        await updateStitcher(editingStitcher.id, {
-          name: stitcherForm.name,
-          phone: stitcherForm.phone,
-          city: stitcherForm.city,
-          perPairRate: numberValue(stitcherForm.perPairRate),
-          stitcherType: stitcherForm.stitcherType,
-          isActive: stitcherForm.isActive
-        });
-        showToast('Stitcher updated successfully.');
-      } else {
-        const stitcher = await addStitcher({
-          name: stitcherForm.name,
-          phone: stitcherForm.phone,
-          city: stitcherForm.city,
-          perPairRate: numberValue(stitcherForm.perPairRate),
-          stitcherType: stitcherForm.stitcherType,
-          isActive: stitcherForm.isActive
-        });
-        setForm(current => ({ ...current, stitcherId: stitcher.id, rate: String(stitcher.perPairRate || current.rate) }));
-        showToast('Stitcher added successfully.');
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        if (editingStitcher) {
+          await updateStitcher(editingStitcher.id, {
+            name: stitcherForm.name,
+            phone: stitcherForm.phone,
+            city: stitcherForm.city,
+            perPairRate: numberValue(stitcherForm.perPairRate),
+            stitcherType: stitcherForm.stitcherType,
+            isActive: stitcherForm.isActive
+          });
+          showToast('Stitcher updated successfully.');
+        } else {
+          const stitcher = await addStitcher({
+            name: stitcherForm.name,
+            phone: stitcherForm.phone,
+            city: stitcherForm.city,
+            perPairRate: numberValue(stitcherForm.perPairRate),
+            stitcherType: stitcherForm.stitcherType,
+            isActive: stitcherForm.isActive
+          });
+          setForm(current => ({ ...current, stitcherId: stitcher.id, rate: stitcher.perPairRate ? String(stitcher.perPairRate) : current.rate }));
+          showToast('Stitcher added successfully.');
+        }
+        setEditingStitcher(null);
+        setStitcherForm({ name: '', phone: '', city: '', perPairRate: '', stitcherType: stitcherCategory, isActive: true });
+        setIsStitcherModalOpen(false);
+      } catch (error) {
+        console.error('Unable to save stitcher:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to save stitcher.', 'error');
+      } finally {
+        setSaving(false);
       }
-      setEditingStitcher(null);
-      setStitcherForm({ name: '', phone: '', city: '', perPairRate: '', stitcherType: stitcherCategory, isActive: true });
-      setIsStitcherModalOpen(false);
-    } catch (error) {
-      console.error('Unable to save stitcher:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to save stitcher.', 'error');
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const openStitcherEditor = (stitcher?: Stitcher) => {
@@ -409,11 +423,12 @@ export const StitchingPage: React.FC = () => {
       order.status !== 'Cancelled' &&
       (order.receivedQuantity || 0) + (order.lossQuantity || 0) < order.qty
     );
+    const remQty = Math.max(0, (availableOrder?.qty || 0) - (availableOrder?.receivedQuantity || 0) - (availableOrder?.lossQuantity || 0));
     setReceiveForm({
       stitchingOrderId: availableOrder?.id || '',
       date: today(),
-      receivedQuantity: String(Math.max(0, (availableOrder?.qty || 0) - (availableOrder?.receivedQuantity || 0) - (availableOrder?.lossQuantity || 0))),
-      lossQuantity: '0',
+      receivedQuantity: remQty > 0 ? String(remQty) : '',
+      lossQuantity: '',
       remarks: ''
     });
     setShowStitcherModal(false);
@@ -422,47 +437,79 @@ export const StitchingPage: React.FC = () => {
 
   const handleReceiveStitching = async (event: React.FormEvent) => {
     event.preventDefault();
-    setSaving(true);
-    try {
-      await receiveStitchingOrder({
-        stitchingOrderId: receiveForm.stitchingOrderId,
-        date: receiveForm.date,
-        receivedQuantity: numberValue(receiveForm.receivedQuantity),
-        lossQuantity: numberValue(receiveForm.lossQuantity),
-        remarks: receiveForm.remarks
-      });
-      setIsReceiveModalOpen(false);
-      showToast('Stitching receipt recorded and history updated.');
-    } catch (error) {
-      console.error('Unable to receive stitching:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to save stitching receipt.', 'error');
-    } finally {
-      setSaving(false);
-    }
+    if (saving || isSaveLocked) return;
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        await receiveStitchingOrder({
+          stitchingOrderId: receiveForm.stitchingOrderId,
+          date: receiveForm.date,
+          receivedQuantity: numberValue(receiveForm.receivedQuantity),
+          lossQuantity: numberValue(receiveForm.lossQuantity),
+          remarks: receiveForm.remarks
+        });
+        setIsReceiveModalOpen(false);
+        showToast('Stitching receipt recorded and history updated.');
+      } catch (error) {
+        console.error('Unable to receive stitching:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to save stitching receipt.', 'error');
+      } finally {
+        setSaving(false);
+      }
+    });
+  };
+
+  const executeSaveStitcherPayment = async () => {
+    if (!selectedStitcher) return;
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        await addStitcherKhataPayment({
+          stitcherId: selectedStitcher.id,
+          stitchingOrderId: paymentForm.stitchingOrderId || undefined,
+          type: paymentForm.type,
+          date: paymentForm.date,
+          amount: numberValue(paymentForm.amount),
+          description: paymentForm.description
+        });
+        setIsPaymentModalOpen(false);
+        setPaymentForm({ type: 'ADVANCE', date: today(), amount: '', description: '', stitchingOrderId: '' });
+        showToast(paymentForm.type === 'ADVANCE' ? 'Advance payment recorded.' : 'Payment return recorded.');
+      } catch (error) {
+        console.error('Unable to save stitcher payment:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to save payment.', 'error');
+      } finally {
+        setSaving(false);
+      }
+    });
   };
 
   const handleSavePayment = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedStitcher) return;
-    setSaving(true);
-    try {
-      await addStitcherKhataPayment({
-        stitcherId: selectedStitcher.id,
-        stitchingOrderId: paymentForm.stitchingOrderId || undefined,
-        type: paymentForm.type,
-        date: paymentForm.date,
-        amount: numberValue(paymentForm.amount),
-        description: paymentForm.description
+    if (saving || isSaveLocked || !selectedStitcher) return;
+    const amt = numberValue(paymentForm.amount);
+    if (amt <= 0) return;
+
+    const recentDup = findRecentDuplicateEntry(
+      stitcherKhataTransactions,
+      (tx) =>
+        tx.stitcherId === selectedStitcher.id &&
+        tx.type === paymentForm.type &&
+        tx.date === paymentForm.date &&
+        Math.abs((tx.amount || 0) - amt) < 0.01
+    );
+    if (recentDup) {
+      setDuplicatePayPrompt({
+        message: `Ye Payment (${selectedStitcher.name} · ${formatCurrency(amt)}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+        onConfirm: async () => {
+          setDuplicatePayPrompt(null);
+          await executeSaveStitcherPayment();
+        }
       });
-      setIsPaymentModalOpen(false);
-      setPaymentForm({ type: 'ADVANCE', date: today(), amount: '', description: '', stitchingOrderId: '' });
-      showToast(paymentForm.type === 'ADVANCE' ? 'Advance payment recorded.' : 'Payment return recorded.');
-    } catch (error) {
-      console.error('Unable to save stitcher payment:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to save payment.', 'error');
-    } finally {
-      setSaving(false);
+      return;
     }
+
+    await executeSaveStitcherPayment();
   };
 
   const openLedgerRowEditor = (row: StitcherLedgerRow) => {
@@ -474,11 +521,11 @@ export const StitchingPage: React.FC = () => {
     }
     setLedgerEditForm({
       date: row.date,
-      quantity: String(historyEntry?.quantity ?? ''),
-      rate: String(historyEntry?.rate ?? ''),
+      quantity: historyEntry?.quantity ? String(historyEntry.quantity) : '',
+      rate: historyEntry?.rate ? String(historyEntry.rate) : '',
       article: historyEntry?.article || row.article,
       remarks: historyEntry?.remarks || '',
-      amount: String(payment?.amount ?? ''),
+      amount: payment?.amount ? String(payment.amount) : '',
       description: payment?.description || '',
       paymentType: payment?.type === 'PAYMENT_RETURN' ? 'PAYMENT_RETURN' : 'ADVANCE'
     });
@@ -487,37 +534,39 @@ export const StitchingPage: React.FC = () => {
 
   const handleSaveLedgerEdit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!editingLedgerRow) return;
-    setSaving(true);
-    try {
-      const historyEntry = stitchingHistory.find(entry => entry.id === editingLedgerRow.id);
-      const payment = stitcherKhataTransactions.find(tx => tx.id === editingLedgerRow.id && tx.type !== 'WORK');
-      if (historyEntry) {
-        await updateStitchingHistoryEntry(historyEntry.id, {
-          date: ledgerEditForm.date,
-          quantity: numberValue(ledgerEditForm.quantity),
-          rate: numberValue(ledgerEditForm.rate),
-          article: ledgerEditForm.article,
-          remarks: ledgerEditForm.remarks
-        });
-      } else if (payment) {
-        await updateStitcherKhataPayment(payment.id, {
-          date: ledgerEditForm.date,
-          amount: numberValue(ledgerEditForm.amount),
-          description: ledgerEditForm.description,
-          type: ledgerEditForm.paymentType
-        });
-      } else {
-        throw new Error('The selected ledger entry could not be found.');
+    if (saving || isSaveLocked || !editingLedgerRow) return;
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        const historyEntry = stitchingHistory.find(entry => entry.id === editingLedgerRow.id);
+        const payment = stitcherKhataTransactions.find(tx => tx.id === editingLedgerRow.id && tx.type !== 'WORK');
+        if (historyEntry) {
+          await updateStitchingHistoryEntry(historyEntry.id, {
+            date: ledgerEditForm.date,
+            quantity: numberValue(ledgerEditForm.quantity),
+            rate: numberValue(ledgerEditForm.rate),
+            article: ledgerEditForm.article,
+            remarks: ledgerEditForm.remarks
+          });
+        } else if (payment) {
+          await updateStitcherKhataPayment(payment.id, {
+            date: ledgerEditForm.date,
+            amount: numberValue(ledgerEditForm.amount),
+            description: ledgerEditForm.description,
+            type: ledgerEditForm.paymentType
+          });
+        } else {
+          throw new Error('The selected ledger entry could not be found.');
+        }
+        setEditingLedgerRow(null);
+        showToast('Stitching ledger entry updated.');
+      } catch (error) {
+        console.error('Unable to update stitching ledger entry:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to update ledger entry.', 'error');
+      } finally {
+        setSaving(false);
       }
-      setEditingLedgerRow(null);
-      showToast('Stitching ledger entry updated.');
-    } catch (error) {
-      console.error('Unable to update stitching ledger entry:', error);
-      showToast(error instanceof Error ? error.message : 'Unable to update ledger entry.', 'error');
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const handleDeleteLedgerRow = async (reason?: string) => {
@@ -696,7 +745,7 @@ export const StitchingPage: React.FC = () => {
   ];
 
   const renderOrderTable = (rows: StitchingOrder[]) => (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+    <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
       <table className="w-full min-w-[900px] text-left text-sm">
         <thead className="bg-slate-50 text-xs uppercase text-slate-500">
           <tr><th className="px-4 py-3">Order / Article</th><th className="px-4 py-3">Stitcher</th><th className="px-4 py-3">Qty</th><th className="px-4 py-3">Rate / Total</th><th className="px-4 py-3">Issue / Due</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Actions</th></tr>
@@ -716,7 +765,7 @@ export const StitchingPage: React.FC = () => {
           {rows.length === 0 && <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-500">No stitching orders match the current filters.</td></tr>}
         </tbody>
       </table>
-    </div>
+    </DragScrollDiv>
   );
 
   return (
@@ -863,7 +912,7 @@ export const StitchingPage: React.FC = () => {
                 <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">{filteredLedgerRows.length} Entries</span>
               </div>
             </div>
-            <div className="overflow-x-auto">
+            <DragScrollDiv className="overflow-x-auto">
               {filteredLedgerRows.length === 0 ? (
                 <div className="p-12 text-center text-slate-400"><BookOpen className="mx-auto mb-2 h-8 w-8 opacity-40" /><p className="text-xs">No entries in {selectedStitcher.name}'s notebook yet.</p><p className="mt-1 text-xs text-slate-500">Select "Issue Stitching" or "Record Payment" above to add the first record.</p></div>
               ) : (
@@ -901,7 +950,7 @@ export const StitchingPage: React.FC = () => {
                   <tfoot><tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900"><td className="px-4 py-3" colSpan={4}>TOTAL</td><td className="px-4 py-3 text-right font-mono">{filteredLedgerRows.reduce((sum, row) => sum + row.issueQty, 0).toLocaleString()}</td><td></td><td></td><td className="px-4 py-3 text-right font-mono">{formatCurrency(filteredLedgerRows.reduce((sum, row) => sum + (row.type === 'issue' ? row.issueQty * row.rate : 0), 0))}</td><td></td></tr></tfoot>
                 </table>
               )}
-            </div>
+            </DragScrollDiv>
           </section>
         </div>
       ) : (
@@ -996,12 +1045,12 @@ export const StitchingPage: React.FC = () => {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <label className="block text-xs font-bold text-slate-700">Job Card / Customer Order *<select required value={form.orderId} onChange={event => { const order = orders.find(item => item.id === event.target.value); const item = order?.items[0]; setForm(current => ({ ...current, orderId: event.target.value, orderItemId: item?.id || '', qty: String(item?.totalPairs || item?.qty || ''), small: String(item?.sizes?.small || 0), medium: String(item?.sizes?.medium || 0), large: String(item?.sizes?.large || 0), xl: String(item?.sizes?.xl || 0), dueDate: order?.deliveryDate || current.dueDate })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm">{orders.length === 0 && <option value="">No customer orders</option>}{orders.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.customerName}</option>)}</select></label>
-            {selectedCustomerOrder && <label className="block text-xs font-bold text-slate-700">Article No / Style No *<select required value={form.orderItemId} onChange={event => { const item = selectedCustomerOrder.items.find(entry => entry.id === event.target.value); setForm(current => ({ ...current, orderItemId: event.target.value, qty: String(item?.totalPairs || item?.qty || ''), small: String(item?.sizes?.small || 0), medium: String(item?.sizes?.medium || 0), large: String(item?.sizes?.large || 0), xl: String(item?.sizes?.xl || 0) })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm">{selectedCustomerOrder.items.map(item => <option key={item.id} value={item.id}>{item.title || item.gloveType}</option>)}</select></label>}
-            <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="block text-xs font-bold text-slate-700">Stitcher *<select required value={form.stitcherId} onChange={event => { const worker = stitchers.find(item => item.id === event.target.value); setForm(current => ({ ...current, stitcherId: event.target.value, rate: String(worker?.perPairRate || current.rate) })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"><option value="">Select stitcher</option>{stitchers.filter(worker => worker.isActive).map(worker => <option key={worker.id} value={worker.id}>{worker.name}{worker.phone ? ` · ${worker.phone}` : ''}</option>)}</select></label><button type="button" onClick={() => openStitcherEditor()} className="self-end rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"><Plus className="mr-1 inline h-4 w-4" />Add New Stitcher</button></div>
+            <label className="block text-xs font-bold text-slate-700">Job Card / Customer Order *<select required value={form.orderId} onChange={event => { const order = orders.find(item => item.id === event.target.value); const item = order?.items[0]; setForm(current => ({ ...current, orderId: event.target.value, orderItemId: item?.id || '', qty: item?.totalPairs || item?.qty ? String(item?.totalPairs || item?.qty) : '', small: item?.sizes?.small ? String(item.sizes.small) : '', medium: item?.sizes?.medium ? String(item.sizes.medium) : '', large: item?.sizes?.large ? String(item.sizes.large) : '', xl: item?.sizes?.xl ? String(item.sizes.xl) : '', dueDate: order?.deliveryDate || current.dueDate })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm">{orders.length === 0 && <option value="">No customer orders</option>}{orders.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.customerName}</option>)}</select></label>
+            {selectedCustomerOrder && <label className="block text-xs font-bold text-slate-700">Article No / Style No *<select required value={form.orderItemId} onChange={event => { const item = selectedCustomerOrder.items.find(entry => entry.id === event.target.value); setForm(current => ({ ...current, orderItemId: event.target.value, qty: item?.totalPairs || item?.qty ? String(item?.totalPairs || item?.qty) : '', small: item?.sizes?.small ? String(item.sizes.small) : '', medium: item?.sizes?.medium ? String(item.sizes.medium) : '', large: item?.sizes?.large ? String(item.sizes.large) : '', xl: item?.sizes?.xl ? String(item.sizes.xl) : '' })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm">{selectedCustomerOrder.items.map(item => <option key={item.id} value={item.id}>{item.title || item.gloveType}</option>)}</select></label>}
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="block text-xs font-bold text-slate-700">Stitcher *<select required value={form.stitcherId} onChange={event => { const worker = stitchers.find(item => item.id === event.target.value); setForm(current => ({ ...current, stitcherId: event.target.value, rate: worker?.perPairRate ? String(worker.perPairRate) : current.rate })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"><option value="">Select stitcher</option>{stitchers.filter(worker => worker.isActive).map(worker => <option key={worker.id} value={worker.id}>{worker.name}{worker.phone ? ` · ${worker.phone}` : ''}</option>)}</select></label><button type="button" onClick={() => openStitcherEditor()} className="self-end rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"><Plus className="mr-1 inline h-4 w-4" />Add New Stitcher</button></div>
             {form.stitcherId && <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">Stitcher ID: <b>{form.stitcherId}</b><span className="mx-2 text-slate-300">|</span>Phone Number: <b>{stitchers.find(worker => worker.id === form.stitcherId)?.phone || 'Not provided'}</b></p>}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{(['small', 'medium', 'large', 'xl'] as const).map((size, index) => <label key={size} className="text-xs font-bold text-slate-700">{['S', 'M', 'L', 'XL'][index]} Quantity<input min="0" type="number" value={form[size]} onChange={event => { const next = { ...form, [size]: event.target.value }; setForm({ ...next, qty: String(numberValue(next.small) + numberValue(next.medium) + numberValue(next.large) + numberValue(next.xl)) }); }} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label>)}</div>
-            <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-700">Quantity *<input required min="1" type="number" value={form.qty} onChange={event => setForm({ ...form, qty: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Rate Per Piece *<input required min="0" type="number" step="0.01" value={form.rate} onChange={event => setForm({ ...form, rate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Issue Date *<input required type="date" value={form.issueDate} onChange={event => setForm({ ...form, issueDate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Due Date<input type="date" value={form.dueDate} onChange={event => setForm({ ...form, dueDate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Advance Paid<input min="0" type="number" step="0.01" value={form.advancePaid} onChange={event => setForm({ ...form, advancePaid: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Status<select value={form.status} onChange={event => setForm({ ...form, status: event.target.value as StitchingOrderStatus })} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"><option>Pending</option><option>In Progress</option><option>Completed</option><option>Received</option><option>Returned</option><option>Cancelled</option></select></label></div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{(['small', 'medium', 'large', 'xl'] as const).map((size, index) => <label key={size} className="text-xs font-bold text-slate-700">{['S', 'M', 'L', 'XL'][index]} Quantity<input min="0" type="number" placeholder="Qty" value={form[size]} onFocus={e => e.target.select()} onChange={event => { const next = { ...form, [size]: event.target.value }; const total = numberValue(next.small) + numberValue(next.medium) + numberValue(next.large) + numberValue(next.xl); setForm({ ...next, qty: total > 0 ? String(total) : '' }); }} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label>)}</div>
+            <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-700">Quantity *<input required min="1" type="number" placeholder="Qty" value={form.qty} onFocus={e => e.target.select()} onChange={event => setForm({ ...form, qty: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Rate Per Piece *<input required min="0" type="number" step="0.01" placeholder="Rate" value={form.rate} onFocus={e => e.target.select()} onChange={event => setForm({ ...form, rate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Issue Date *<input required type="date" value={form.issueDate} onChange={event => setForm({ ...form, issueDate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Due Date<input type="date" value={form.dueDate} onChange={event => setForm({ ...form, dueDate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Advance Paid<input min="0" type="number" step="0.01" placeholder="Advance" value={form.advancePaid} onFocus={e => e.target.select()} onChange={event => setForm({ ...form, advancePaid: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Status<select value={form.status} onChange={event => setForm({ ...form, status: event.target.value as StitchingOrderStatus })} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"><option>Pending</option><option>In Progress</option><option>Completed</option><option>Received</option><option>Returned</option><option>Cancelled</option></select></label></div>
             <div className="rounded-xl bg-blue-50 p-3 text-sm"><span className="font-semibold text-blue-800">Total Amount: </span><b className="text-blue-950">{formatCurrency(numberValue(form.qty) * numberValue(form.rate))}</b><span className="ml-4 font-semibold text-amber-800">Remaining: </span><b>{formatCurrency(Math.max(0, numberValue(form.qty) * numberValue(form.rate) - numberValue(form.advancePaid)))}</b></div>
             <label className="block text-xs font-bold text-slate-700">Remarks / Notes<textarea value={form.remarks} onChange={event => setForm({ ...form, remarks: event.target.value })} rows={2} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label>
             <div className="flex justify-end gap-2">
@@ -1013,7 +1062,7 @@ export const StitchingPage: React.FC = () => {
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Cancel / Back
               </button>
-              <button disabled={saving || !selectedItem} className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60 cursor-pointer">{saving ? 'Saving...' : selectedStitcherForActions && form.stitcherId === selectedStitcherForActions.id ? 'Issue Stitching' : 'Create Stitching Order'}</button>
+              <button disabled={saving || isSaveLocked || !selectedItem} className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : selectedStitcherForActions && form.stitcherId === selectedStitcherForActions.id ? 'Issue Stitching' : 'Create Stitching Order'}</button>
             </div>
           </form>
         </div>
@@ -1050,7 +1099,7 @@ export const StitchingPage: React.FC = () => {
             <label className="block text-xs font-bold text-slate-700">Category<select value={stitcherForm.stitcherType} onChange={event => setStitcherForm({ ...stitcherForm, stitcherType: event.target.value as StitcherCategory })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="factory_worker">Stitching Man</option><option value="stitching_maker">Stitching Maker / Outside Contractors</option><option value="product">Product / Purchase</option></select></label>
             <label className="block text-xs font-bold text-slate-700">Phone Number<input value={stitcherForm.phone} onChange={event => setStitcherForm({ ...stitcherForm, phone: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
             <label className="block text-xs font-bold text-slate-700">City<input value={stitcherForm.city} onChange={event => setStitcherForm({ ...stitcherForm, city: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="block text-xs font-bold text-slate-700">Rate Per Piece<input min="0" type="number" step="0.01" value={stitcherForm.perPairRate} onChange={event => setStitcherForm({ ...stitcherForm, perPairRate: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
+            <label className="block text-xs font-bold text-slate-700">Rate Per Piece<input min="0" type="number" step="0.01" placeholder="Rate" value={stitcherForm.perPairRate} onFocus={e => e.target.select()} onChange={event => setStitcherForm({ ...stitcherForm, perPairRate: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
             <label className="flex items-center gap-2 text-xs font-bold text-slate-700"><input type="checkbox" checked={stitcherForm.isActive} onChange={event => setStitcherForm({ ...stitcherForm, isActive: event.target.checked })} className="h-4 w-4 rounded border-slate-300" />Active stitcher</label>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button 
@@ -1061,7 +1110,7 @@ export const StitchingPage: React.FC = () => {
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Cancel / Back
               </button>
-              <button disabled={saving} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving ? 'Saving...' : editingStitcher ? 'Update Stitcher' : 'Save Stitcher'}</button>
+              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : editingStitcher ? 'Update Stitcher' : 'Save Stitcher'}</button>
             </div>
           </form>
         </div>
@@ -1137,8 +1186,8 @@ export const StitchingPage: React.FC = () => {
                 <label className="block text-xs font-bold text-slate-700">Date<input required type="date" value={ledgerEditForm.date} onChange={event => setLedgerEditForm(current => ({ ...current, date: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
                 <label className="block text-xs font-bold text-slate-700">Article<input required value={ledgerEditForm.article} onChange={event => setLedgerEditForm(current => ({ ...current, article: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="block text-xs font-bold text-slate-700">Pairs<input required min="1" type="number" value={ledgerEditForm.quantity} onChange={event => setLedgerEditForm(current => ({ ...current, quantity: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                  <label className="block text-xs font-bold text-slate-700">Rate (Rs.)<input required min="0" step="0.01" type="number" value={ledgerEditForm.rate} onChange={event => setLedgerEditForm(current => ({ ...current, rate: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
+                  <label className="block text-xs font-bold text-slate-700">Pairs<input required min="1" type="number" placeholder="Qty" value={ledgerEditForm.quantity} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, quantity: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
+                  <label className="block text-xs font-bold text-slate-700">Rate (Rs.)<input required min="0" step="0.01" type="number" placeholder="Rate" value={ledgerEditForm.rate} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, rate: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
                 </div>
                 <label className="block text-xs font-bold text-slate-700">Remarks<textarea rows={2} value={ledgerEditForm.remarks} onChange={event => setLedgerEditForm(current => ({ ...current, remarks: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
                 <p className="rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800">Changing issued or received pairs also updates the linked stitching order and its balance.</p>
@@ -1147,7 +1196,7 @@ export const StitchingPage: React.FC = () => {
               <>
                 <label className="block text-xs font-bold text-slate-700">Entry Type<select value={ledgerEditForm.paymentType} onChange={event => setLedgerEditForm(current => ({ ...current, paymentType: event.target.value as 'ADVANCE' | 'PAYMENT_RETURN' }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="ADVANCE">Cash Payment / Advance</option><option value="PAYMENT_RETURN">Payment Return</option></select></label>
                 <label className="block text-xs font-bold text-slate-700">Date<input required type="date" value={ledgerEditForm.date} onChange={event => setLedgerEditForm(current => ({ ...current, date: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                <label className="block text-xs font-bold text-slate-700">Amount (Rs.)<input required min="0.01" step="0.01" type="number" value={ledgerEditForm.amount} onChange={event => setLedgerEditForm(current => ({ ...current, amount: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
+                <label className="block text-xs font-bold text-slate-700">Amount (Rs.)<input required min="0.01" step="0.01" type="number" placeholder="Amount" value={ledgerEditForm.amount} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, amount: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
                 <label className="block text-xs font-bold text-slate-700">Description<input value={ledgerEditForm.description} onChange={event => setLedgerEditForm(current => ({ ...current, description: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
                 <p className="rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800">Changing a linked payment type or amount also recalculates the order advance and remaining balance.</p>
               </>
@@ -1161,7 +1210,7 @@ export const StitchingPage: React.FC = () => {
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Cancel / Back
               </button>
-              <button disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving ? 'Saving...' : 'Save Changes'}</button>
+              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : 'Save Changes'}</button>
             </div>
           </form>
         </div>
@@ -1228,11 +1277,11 @@ export const StitchingPage: React.FC = () => {
                 <X className="h-5 w-5 text-slate-500" />
               </button>
             </div>
-            <label className="block text-xs font-bold text-slate-700">Stitching Order *<select required value={receiveForm.stitchingOrderId} onChange={event => { const order = stitcherOrdersForReceiving.find(item => item.id === event.target.value); setReceiveForm(current => ({ ...current, stitchingOrderId: event.target.value, receivedQuantity: String(Math.max(0, (order?.qty || 0) - (order?.receivedQuantity || 0) - (order?.lossQuantity || 0))) })); }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">{stitcherOrdersForReceiving.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.article} · Issued {order.qty}</option>)}</select></label>
+            <label className="block text-xs font-bold text-slate-700">Stitching Order *<select required value={receiveForm.stitchingOrderId} onChange={event => { const order = stitcherOrdersForReceiving.find(item => item.id === event.target.value); const rem = Math.max(0, (order?.qty || 0) - (order?.receivedQuantity || 0) - (order?.lossQuantity || 0)); setReceiveForm(current => ({ ...current, stitchingOrderId: event.target.value, receivedQuantity: rem > 0 ? String(rem) : '' })); }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">{stitcherOrdersForReceiving.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.article} · Issued {order.qty}</option>)}</select></label>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="text-xs font-bold text-slate-700">Receiving Date *<input required type="date" value={receiveForm.date} onChange={event => setReceiveForm({ ...receiveForm, date: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-              <label className="text-xs font-bold text-slate-700">Received Quantity *<input required min="0" type="number" value={receiveForm.receivedQuantity} onChange={event => setReceiveForm({ ...receiveForm, receivedQuantity: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-              <label className="text-xs font-bold text-slate-700">Loss Quantity<input required min="0" type="number" value={receiveForm.lossQuantity} onChange={event => setReceiveForm({ ...receiveForm, lossQuantity: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
+              <label className="text-xs font-bold text-slate-700">Received Quantity *<input required min="0" type="number" placeholder="Qty" value={receiveForm.receivedQuantity} onFocus={e => e.target.select()} onChange={event => setReceiveForm({ ...receiveForm, receivedQuantity: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
+              <label className="text-xs font-bold text-slate-700">Loss Quantity<input min="0" type="number" placeholder="Loss qty" value={receiveForm.lossQuantity} onFocus={e => e.target.select()} onChange={event => setReceiveForm({ ...receiveForm, lossQuantity: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
               {receivingOrder && <div className="self-end rounded-lg bg-slate-50 p-2.5 text-xs text-slate-600">Issued: <b>{receivingOrder.qty}</b> · Previously received: <b>{receivingOrder.receivedQuantity || 0}</b></div>}
             </div>
             <label className="block text-xs font-bold text-slate-700">Remarks<textarea rows={2} value={receiveForm.remarks} onChange={event => setReceiveForm({ ...receiveForm, remarks: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
@@ -1245,7 +1294,7 @@ export const StitchingPage: React.FC = () => {
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Cancel / Back
               </button>
-              <button disabled={saving || !receivingOrder} className="rounded-lg bg-green-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving ? 'Saving...' : 'Save Receipt'}</button>
+              <button disabled={saving || isSaveLocked || !receivingOrder} className="rounded-lg bg-green-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : 'Save Receipt'}</button>
             </div>
           </form>
         </div>
@@ -1291,7 +1340,7 @@ export const StitchingPage: React.FC = () => {
             <label className="block text-xs font-bold text-slate-700">Entry Type<select value={paymentForm.type} onChange={event => setPaymentForm({ ...paymentForm, type: event.target.value as 'ADVANCE' | 'PAYMENT_RETURN' })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="ADVANCE">Advance Dena / Jama (Paid to stitcher)</option><option value="PAYMENT_RETURN">Payment Return (Received from stitcher)</option></select></label>
             <label className="block text-xs font-bold text-slate-700">Link Stitching Order (optional)<select value={paymentForm.stitchingOrderId} onChange={event => setPaymentForm({ ...paymentForm, stitchingOrderId: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="">No linked order</option>{selectedStitcherOrders.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.article}</option>)}</select></label>
             <label className="block text-xs font-bold text-slate-700">Date<input required type="date" value={paymentForm.date} onChange={event => setPaymentForm({ ...paymentForm, date: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="block text-xs font-bold text-slate-700">Amount<input required min="0.01" type="number" step="0.01" value={paymentForm.amount} onChange={event => setPaymentForm({ ...paymentForm, amount: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
+            <label className="block text-xs font-bold text-slate-700">Amount<input required min="0.01" type="number" step="0.01" placeholder="Amount" value={paymentForm.amount} onFocus={e => e.target.select()} onChange={event => setPaymentForm({ ...paymentForm, amount: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
             <label className="block text-xs font-bold text-slate-700">Description<input value={paymentForm.description} onChange={event => setPaymentForm({ ...paymentForm, description: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" placeholder="Payment note" /></label>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button 
@@ -1302,11 +1351,21 @@ export const StitchingPage: React.FC = () => {
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Cancel / Back
               </button>
-              <button disabled={saving} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving ? 'Saving...' : 'Save Entry'}</button>
+              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : 'Save Entry'}</button>
             </div>
           </form>
         </div>
       )}
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicatePayPrompt)}
+        title="Duplicate Payment Warning"
+        message={duplicatePayPrompt?.message || ''}
+        isBusy={saving || isSaveLocked}
+        onCancelNo={() => setDuplicatePayPrompt(null)}
+        onConfirmYes={() => {
+          void duplicatePayPrompt?.onConfirm();
+        }}
+      />
     </div>
   );
 };

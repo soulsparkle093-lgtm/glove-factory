@@ -1,18 +1,43 @@
 import React, { useState, useEffect } from 'react';
-import { Wallet, ArrowDownLeft, ArrowUpRight, Search, Plus, Trash2, X, ArrowLeft } from 'lucide-react';
+import { Wallet, ArrowDownLeft, ArrowUpRight, Search, Plus, Trash2, Edit, X, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { CashbookEntry } from '../types/factory';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 export const CashbookPage: React.FC = () => {
-  const { cashbook, addCashbookEntry, deleteCashbookEntry, settings } = useFactory();
+  const {
+    cashbook,
+    purchases,
+    expenses,
+    invoices,
+    staffLedger,
+    addCashbookEntry,
+    updateCashbookEntry,
+    deleteCashbookEntry,
+    settings
+  } = useFactory();
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'in' | 'out'>('all');
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<CashbookEntry | null>(null);
   const [entryType, setEntryType] = useState<'in' | 'out'>('in');
-  const [entryToDelete, setEntryToDelete] = useState<CashbookEntry | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    mode: 'confirm' | 'blocked';
+    title: string;
+    message: string;
+    itemLabel?: string;
+    onConfirm?: () => Promise<void> | void;
+  } | null>(null);
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -61,29 +86,112 @@ export const CashbookPage: React.FC = () => {
     });
 
   const handleOpenModal = (type: 'in' | 'out') => {
+    setEditingEntry(null);
     setEntryType(type);
     setAmount('');
     setDescription('');
     setCategory(type === 'in' ? 'Factory Capital' : 'Cash Withdrawal');
+    setPaymentMode('cash');
     setDate(new Date().toISOString().split('T')[0]);
     setIsAddOpen(true);
   };
 
+  const handleOpenEdit = (entry: CashbookEntry) => {
+    setEditingEntry(entry);
+    setEntryType(entry.type);
+    setAmount(entry.amount ? entry.amount.toString() : '');
+    setDescription(entry.description || '');
+    setCategory(entry.category || '');
+    setPaymentMode(entry.paymentMode || 'cash');
+    setDate(entry.date);
+    setIsAddOpen(true);
+  };
+
+  const handleRequestDelete = (entry: CashbookEntry) => {
+    const refId = entry.referenceId;
+    const isLinked = Boolean(
+      refId &&
+        (purchases.some(p => p.id === refId) ||
+          expenses.some(ex => ex.id === refId) ||
+          invoices.some(inv => inv.id === refId) ||
+          staffLedger.some(sl => sl.id === refId))
+    );
+
+    if (isLinked) {
+      setConfirmModal({
+        mode: 'blocked',
+        title: 'Delete Nahi Ho Sakta',
+        message: 'Ye Record use ho chuka hai, is ko Delete nahi kar sakte.',
+        itemLabel: `${entry.description} (${formatCurrency(entry.amount, settings.currency)})`
+      });
+      return;
+    }
+
+    setConfirmModal({
+      mode: 'confirm',
+      title: 'Cash Entry Delete Karein?',
+      message: 'Kya aap is Cash Entry ko Delete karna chahti hain?',
+      itemLabel: `${entry.description} (${formatCurrency(entry.amount, settings.currency)})`,
+      onConfirm: async () => {
+        await deleteCashbookEntry(entry.id);
+      }
+    });
+  };
+
+  const executeSaveCashbook = (numAmount: number) => {
+    void runSaveWithLock(() => {
+      if (editingEntry) {
+        updateCashbookEntry(editingEntry.id, {
+          type: entryType,
+          amount: numAmount,
+          date,
+          category: category.trim() || 'General',
+          paymentMode,
+          description: description.trim()
+        });
+      } else {
+        addCashbookEntry({
+          type: entryType,
+          amount: numAmount,
+          date,
+          category: category.trim() || 'General',
+          paymentMode,
+          description: description.trim()
+        });
+      }
+      setEditingEntry(null);
+      setIsAddOpen(false);
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaveLocked) return;
     const numAmount = parseFloat(amount);
     if (!description.trim() || isNaN(numAmount) || numAmount <= 0) return;
 
-    addCashbookEntry({
-      type: entryType,
-      amount: numAmount,
-      date,
-      category,
-      paymentMode,
-      description
-    });
+    if (!editingEntry) {
+      const recentDup = findRecentDuplicateEntry(
+        cashbook,
+        (c) =>
+          c.type === entryType &&
+          c.date === date &&
+          Math.abs((c.amount || 0) - numAmount) < 0.01 &&
+          c.description.trim().toLowerCase() === description.trim().toLowerCase()
+      );
+      if (recentDup) {
+        setDuplicatePrompt({
+          message: `Ye Cashbook Entry (${entryType === 'in' ? 'Cash In' : 'Cash Out'} · ${formatCurrency(numAmount, settings.currency)}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+          onConfirm: () => {
+            setDuplicatePrompt(null);
+            executeSaveCashbook(numAmount);
+          }
+        });
+        return;
+      }
+    }
 
-    setIsAddOpen(false);
+    executeSaveCashbook(numAmount);
   };
 
   return (
@@ -113,27 +221,58 @@ export const CashbookPage: React.FC = () => {
 
       {/* Main Cashbook Table Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="p-3.5 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h3 className="font-bold text-slate-900 text-base sm:text-lg">Daily Cashbook Register</h3>
-            <p className="text-xs text-slate-500">Live consolidated cash and bank inflows and outflows</p>
+        <div className="p-3.5 sm:p-5 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="font-bold text-slate-900 text-base sm:text-lg">Daily Cashbook Register</h3>
+              <p className="text-xs text-slate-500">Live consolidated cash and bank inflows and outflows</p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => handleOpenModal('out')}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ArrowUpRight className="w-4 h-4" />
+                <span>Cash Out</span>
+              </button>
+              <button
+                onClick={() => handleOpenModal('in')}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ArrowDownLeft className="w-4 h-4" />
+                <span>Cash In</span>
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => handleOpenModal('out')}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <ArrowUpRight className="w-4 h-4" />
-              <span>Cash Out</span>
-            </button>
-            <button
-              onClick={() => handleOpenModal('in')}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <ArrowDownLeft className="w-4 h-4" />
-              <span>Cash In</span>
-            </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-fit">
+              {(['all', 'in', 'out'] as const).map(t => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTypeFilter(t)}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    typeFilter === t
+                      ? 'bg-white text-blue-700 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t === 'all' ? 'All Entries' : t === 'in' ? 'Cash In (+)' : 'Cash Out (-)'}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                placeholder="Search narration or category..."
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-300"
+              />
+            </div>
           </div>
         </div>
 
@@ -165,20 +304,31 @@ export const CashbookPage: React.FC = () => {
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
                       {entry.category}
                     </span>
-                    <button
-                      onClick={() => setEntryToDelete(entry)}
-                      className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer shrink-0"
-                      title="Delete Entry Permanently"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(entry)}
+                        className="p-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                        title="Edit Entry"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRequestDelete(entry)}
+                        className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                        title="Delete Entry"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
             </div>
 
             {/* Desktop Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
@@ -188,7 +338,7 @@ export const CashbookPage: React.FC = () => {
                     <th className="py-3 px-4">Channel</th>
                     <th className="py-3 px-4 text-right text-emerald-600 font-bold">Cash In (+)</th>
                     <th className="py-3 px-4 text-right text-rose-600 font-bold">Cash Out (-)</th>
-                    <th className="py-3 px-4 text-center">Action</th>
+                    <th className="py-3 px-4 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -202,26 +352,37 @@ export const CashbookPage: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3.5 px-4 capitalize text-slate-600 font-medium">{entry.paymentMode}</td>
-                      <td className="py-3.5 px-4 text-right font-black text-emerald-600">
+                      <td className="py-3.5 px-4 text-right font-black text-emerald-600 whitespace-nowrap">
                         {entry.type === 'in' ? formatCurrency(entry.amount, settings.currency) : '-'}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-black text-rose-600">
+                      <td className="py-3.5 px-4 text-right font-black text-rose-600 whitespace-nowrap">
                         {entry.type === 'out' ? formatCurrency(entry.amount, settings.currency) : '-'}
                       </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <button
-                          onClick={() => setEntryToDelete(entry)}
-                          className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
-                          title="Delete Entry Permanently"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(entry)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition cursor-pointer"
+                            title="Edit Entry"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDelete(entry)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                            title="Delete Entry"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </>
         )}
       </div>
@@ -242,7 +403,9 @@ export const CashbookPage: React.FC = () => {
               entryType === 'in' ? 'bg-emerald-600' : 'bg-rose-600'
             }`}>
               <h3 className="font-bold text-lg">
-                {entryType === 'in' ? 'Record Cash In' : 'Record Cash Out'}
+                {editingEntry
+                  ? entryType === 'in' ? 'Edit Cash In' : 'Edit Cash Out'
+                  : entryType === 'in' ? 'Record Cash In' : 'Record Cash Out'}
               </h3>
               <button 
                 onClick={() => setIsAddOpen(false)} 
@@ -262,7 +425,9 @@ export const CashbookPage: React.FC = () => {
                   required
                   min="1"
                   step="any"
+                  placeholder="Amount"
                   value={amount}
+                  onFocus={e => e.target.select()}
                   onChange={e => setAmount(e.target.value)}
                   className="w-full px-3 py-2 text-base font-black text-center rounded-xl border border-slate-300"
                 />
@@ -325,29 +490,34 @@ export const CashbookPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className={`px-5 py-2 rounded-xl text-sm font-bold text-white shadow-sm cursor-pointer ${
+                  disabled={isSaveLocked}
+                  className={`px-5 py-2 rounded-xl text-sm font-bold text-white shadow-sm cursor-pointer disabled:opacity-60 ${
                     entryType === 'in' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
                   }`}
                 >
-                  Confirm Entry
+                  {isSaveLocked ? 'Saving...' : editingEntry ? 'Update Entry' : 'Confirm Entry'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
-      <PrivateKeyDeleteModal
-        isOpen={Boolean(entryToDelete)}
-        title="Delete Cashbook Entry?"
-        itemLabel={entryToDelete ? `${entryToDelete.description} (${formatCurrency(entryToDelete.amount, settings.currency)})` : ''}
-        description="This Cashbook entry will be archived safely in Recycle Bin and can be restored anytime."
-        confirmButtonLabel="Delete Entry"
-        onClose={() => setEntryToDelete(null)}
-        onConfirm={async (reason) => {
-          if (!entryToDelete) return;
-          await deleteCashbookEntry(entryToDelete.id, { reason });
-          setEntryToDelete(null);
-        }}
+      <ActionConfirmModal
+        isOpen={Boolean(confirmModal)}
+        mode={confirmModal?.mode || 'confirm'}
+        title={confirmModal?.title || ''}
+        message={confirmModal?.message || ''}
+        itemLabel={confirmModal?.itemLabel}
+        onClose={() => setConfirmModal(null)}
+        onConfirm={confirmModal?.onConfirm}
+      />
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicatePrompt)}
+        title="Duplicate Cashbook Entry"
+        message={duplicatePrompt?.message || ''}
+        isBusy={isSaveLocked}
+        onCancelNo={() => setDuplicatePrompt(null)}
+        onConfirmYes={() => duplicatePrompt?.onConfirm()}
       />
     </div>
   );

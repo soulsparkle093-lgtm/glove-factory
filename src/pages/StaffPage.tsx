@@ -1,14 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { Users, Search, Plus, DollarSign, Calendar, CheckCircle2, Trash2, Edit, X, Wallet, ArrowLeft } from 'lucide-react';
+import { Users, Search, Plus, Trash2, Edit, X, Wallet, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate } from '../utils/factoryFormatters';
+import { formatCurrency } from '../utils/factoryFormatters';
 import { Staff } from '../types/factory';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 export const StaffPage: React.FC = () => {
   const { 
     staff, 
     staffLedger, 
+    cuttingEntries,
+    cuttingTransactions,
+    cuttings,
     attendance, 
     addStaff, 
     updateStaff, 
@@ -20,9 +26,16 @@ export const StaffPage: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
+  const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
   const [isPayWageOpen, setIsPayWageOpen] = useState(false);
   const [selectedStaffForPay, setSelectedStaffForPay] = useState<Staff | null>(null);
-  const [staffToDelete, setStaffToDelete] = useState<Staff | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    mode: 'confirm' | 'blocked';
+    title: string;
+    message: string;
+    itemLabel?: string;
+    onConfirm?: () => Promise<void> | void;
+  } | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -38,11 +51,18 @@ export const StaffPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isAddStaffOpen, isPayWageOpen]);
 
+  const { isLocked: isSaveStaffLocked, runWithLock: runSaveStaffWithLock } = useSubmitLock(2000);
+  const { isLocked: isPayLocked, runWithLock: runPayWithLock } = useSubmitLock(2000);
+  const [duplicatePayPrompt, setDuplicatePayPrompt] = useState<{
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
+
   // Form states for staff
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [role, setRole] = useState<'cutter' | 'stitcher' | 'finisher'>('cutter');
-  const [perPairRate, setPerPairRate] = useState('25');
+  const [perPairRate, setPerPairRate] = useState('');
 
   // Form states for paying wage
   const [payAmount, setPayAmount] = useState('');
@@ -60,16 +80,59 @@ export const StaffPage: React.FC = () => {
   });
 
   const handleOpenAdd = () => {
+    setEditingStaff(null);
     setName('');
     setPhone('');
     setRole('cutter');
-    setPerPairRate('25');
+    setPerPairRate('');
     setIsAddStaffOpen(true);
+  };
+
+  const handleOpenEdit = (st: Staff) => {
+    setEditingStaff(st);
+    setName(st.name);
+    setPhone(st.phone || '');
+    setRole(st.role);
+    setPerPairRate(st.perPairRate ? st.perPairRate.toString() : '');
+    setIsAddStaffOpen(true);
+  };
+
+  const handleRequestDelete = (st: Staff) => {
+    const stNameNorm = st.name.trim().toLowerCase();
+    const isUsed =
+      cuttingEntries.some(e => (e.cutterName || '').trim().toLowerCase() === stNameNorm) ||
+      cuttingTransactions.some(t => t.cutterId === st.id || (t.cutterName || '').trim().toLowerCase() === stNameNorm) ||
+      cuttings.some(c => c.personId === st.id || (c.personName || '').trim().toLowerCase() === stNameNorm) ||
+      staffLedger.some(l => l.staffId === st.id);
+
+    if (isUsed) {
+      setConfirmModal({
+        mode: 'blocked',
+        title: 'Delete Nahi Ho Sakta',
+        message: 'Is Staff ki Entry use ho chuki hai, is ko Delete nahi kar sakte.',
+        itemLabel: `${st.name} (${st.role})`
+      });
+      return;
+    }
+
+    setConfirmModal({
+      mode: 'confirm',
+      title: 'Staff Delete Karein?',
+      message: 'Kya aap is Staff ko Delete karna chahti hain?',
+      itemLabel: `${st.name} (${st.role})`,
+      onConfirm: async () => {
+        await deleteStaff(st.id);
+        if (selectedStaffForPay?.id === st.id) {
+          setIsPayWageOpen(false);
+          setSelectedStaffForPay(null);
+        }
+      }
+    });
   };
 
   const handleOpenPay = (st: Staff) => {
     setSelectedStaffForPay(st);
-    setPayAmount(st.currentBalance.toString());
+    setPayAmount(st.currentBalance > 0 ? st.currentBalance.toString() : '');
     setPaymentMode('cash');
     setPayNote(`Weekly cutting wage payment to ${st.name}`);
     setIsPayWageOpen(true);
@@ -77,26 +140,63 @@ export const StaffPage: React.FC = () => {
 
   const handleSaveStaff = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (isSaveStaffLocked || !name.trim()) return;
 
-    addStaff({
-      name,
-      phone: phone || undefined,
-      role,
-      perPairRate: parseFloat(perPairRate) || 25
+    void runSaveStaffWithLock(() => {
+      if (editingStaff) {
+        updateStaff(editingStaff.id, {
+          name: name.trim(),
+          phone: phone.trim() || undefined,
+          role,
+          perPairRate: parseFloat(perPairRate) || 0
+        });
+      } else {
+        addStaff({
+          name: name.trim(),
+          phone: phone.trim() || undefined,
+          role,
+          perPairRate: parseFloat(perPairRate) || 0
+        });
+      }
+
+      setIsAddStaffOpen(false);
+      setEditingStaff(null);
     });
+  };
 
-    setIsAddStaffOpen(false);
+  const executePayWage = (amount: number) => {
+    if (!selectedStaffForPay) return;
+    void runPayWithLock(() => {
+      payStaffWage(selectedStaffForPay.id, amount, paymentMode, payNote);
+      setIsPayWageOpen(false);
+    });
   };
 
   const handleConfirmPay = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStaffForPay) return;
+    if (isPayLocked || !selectedStaffForPay) return;
     const amount = parseFloat(payAmount) || 0;
     if (amount <= 0) return;
 
-    payStaffWage(selectedStaffForPay.id, amount, paymentMode, payNote);
-    setIsPayWageOpen(false);
+    const recentDup = findRecentDuplicateEntry(
+      staffLedger,
+      (tx) =>
+        tx.staffId === selectedStaffForPay.id &&
+        tx.type === 'debit' &&
+        Math.abs((tx.amount || 0) - amount) < 0.01
+    );
+    if (recentDup) {
+      setDuplicatePayPrompt({
+        message: `Ye Payment (${selectedStaffForPay.name} · ${formatCurrency(amount, settings.currency)}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+        onConfirm: () => {
+          setDuplicatePayPrompt(null);
+          executePayWage(amount);
+        }
+      });
+      return;
+    }
+
+    executePayWage(amount);
   };
 
   const todayStr = new Date().toISOString().split('T')[0];
@@ -232,9 +332,18 @@ export const StaffPage: React.FC = () => {
                           <span>Pay</span>
                         </button>
                         <button
-                          onClick={() => setStaffToDelete(st)}
+                          type="button"
+                          onClick={() => handleOpenEdit(st)}
+                          className="p-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                          title="Edit Staff"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRequestDelete(st)}
                           className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
-                          title="Delete Staff Permanently"
+                          title="Delete Staff"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -246,7 +355,7 @@ export const StaffPage: React.FC = () => {
             </div>
 
             {/* Desktop Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
@@ -323,9 +432,18 @@ export const StaffPage: React.FC = () => {
                               <span>Pay Wages</span>
                             </button>
                             <button
-                              onClick={() => setStaffToDelete(st)}
-                              className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
-                              title="Delete Staff Permanently"
+                              type="button"
+                              onClick={() => handleOpenEdit(st)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition cursor-pointer"
+                              title="Edit Staff"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRequestDelete(st)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                              title="Delete Staff"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -336,7 +454,7 @@ export const StaffPage: React.FC = () => {
                   })}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </>
         )}
       </div>
@@ -354,7 +472,7 @@ export const StaffPage: React.FC = () => {
             className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[92vh] flex flex-col"
           >
             <div className="px-6 py-4 bg-blue-600 text-white flex items-center justify-between shrink-0">
-              <h3 className="font-bold text-lg">Register Factory Staff</h3>
+              <h3 className="font-bold text-lg">{editingStaff ? 'Edit Factory Staff' : 'Register Factory Staff'}</h3>
               <button 
                 onClick={() => setIsAddStaffOpen(false)} 
                 className="p-1 text-white hover:bg-white/20 rounded-lg cursor-pointer"
@@ -409,7 +527,9 @@ export const StaffPage: React.FC = () => {
                     type="number"
                     required
                     min="1"
+                    placeholder="Rate / pair"
                     value={perPairRate}
+                    onFocus={e => e.target.select()}
                     onChange={e => setPerPairRate(e.target.value)}
                     className="w-full px-3 py-2 text-sm font-black text-center rounded-xl border border-slate-300"
                   />
@@ -427,9 +547,10 @@ export const StaffPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer"
+                  disabled={isSaveStaffLocked}
+                  className="px-5 py-2 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white shadow-sm cursor-pointer"
                 >
-                  Save Worker
+                  {isSaveStaffLocked ? 'Saving...' : editingStaff ? 'Update Worker' : 'Save Worker'}
                 </button>
               </div>
             </form>
@@ -487,7 +608,9 @@ export const StaffPage: React.FC = () => {
                   required
                   min="1"
                   max={selectedStaffForPay.currentBalance}
+                  placeholder="Amount"
                   value={payAmount}
+                  onFocus={e => e.target.select()}
                   onChange={e => setPayAmount(e.target.value)}
                   className="w-full px-3 py-2 text-base font-black text-center rounded-xl border border-slate-300"
                 />
@@ -529,31 +652,32 @@ export const StaffPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer"
+                  disabled={isPayLocked}
+                  className="px-5 py-2 rounded-xl text-sm font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white shadow-sm cursor-pointer"
                 >
-                  Confirm & Deduct Cashbook
+                  {isPayLocked ? 'Saving...' : 'Confirm & Deduct Cashbook'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
-      <PrivateKeyDeleteModal
-        isOpen={Boolean(staffToDelete)}
-        title="Delete Staff Member?"
-        itemLabel={staffToDelete ? `${staffToDelete.name} (${staffToDelete.role})` : ''}
-        description="All linked staff ledger and attendance records will be archived safely in Recycle Bin and can be restored anytime."
-        confirmButtonLabel="Delete Staff"
-        onClose={() => setStaffToDelete(null)}
-        onConfirm={async (reason) => {
-          if (!staffToDelete) return;
-          await deleteStaff(staffToDelete.id, { reason });
-          if (selectedStaffForPay?.id === staffToDelete.id) {
-            setIsPayWageOpen(false);
-            setSelectedStaffForPay(null);
-          }
-          setStaffToDelete(null);
-        }}
+      <ActionConfirmModal
+        isOpen={Boolean(confirmModal)}
+        mode={confirmModal?.mode || 'confirm'}
+        title={confirmModal?.title || ''}
+        message={confirmModal?.message || ''}
+        itemLabel={confirmModal?.itemLabel}
+        onClose={() => setConfirmModal(null)}
+        onConfirm={confirmModal?.onConfirm}
+      />
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicatePayPrompt)}
+        title="Duplicate Payment Warning"
+        message={duplicatePayPrompt?.message || ''}
+        isBusy={isPayLocked}
+        onCancelNo={() => setDuplicatePayPrompt(null)}
+        onConfirmYes={() => duplicatePayPrompt?.onConfirm()}
       />
     </div>
   );

@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { useFactory } from '../../context/FactoryContext';
+import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
 interface OrderSummaryRow {
   key: string;
@@ -322,7 +323,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
               )}
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              Article-wise &amp; size-wise cutting and delivery summary. Balance tracks Ordered minus Delivered; over-cut pairs accumulate separately in EXTRA CUTTING.
+              Article-wise &amp; size-wise cutting and delivery summary. Over-cut pairs accumulate separately in EXTRA CUTTING.
             </p>
           </div>
         </div>
@@ -374,7 +375,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                    <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
                       <div>
                         <span className="text-[11px] text-slate-500 block">Cutting Received</span>
                         <span className="font-mono font-bold text-amber-800">{row.cutting.toLocaleString()}</span>
@@ -382,17 +383,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                           <span className="text-[10px] text-slate-400 block">Bal: {cuttingRemaining.toLocaleString()}</span>
                         )}
                       </div>
-                      <div className="text-right">
+                      <div className="text-center">
                         <span className="text-[11px] text-slate-500 block">Delivered</span>
                         <span className="font-mono font-bold text-slate-900">{row.delivered.toLocaleString()}</span>
-                      </div>
-                      <div>
-                        <span className="text-[11px] text-slate-500 block">Balance</span>
-                        <span className={`font-mono font-bold ${extraDeliveredQty > 0 ? 'text-amber-700' : rawRemaining === 0 ? 'text-emerald-700' : 'text-black'}`}>
-                          {extraDeliveredQty > 0
-                            ? `-${extraDeliveredQty.toLocaleString()} (Extra Del)`
-                            : rawRemaining.toLocaleString()}
-                        </span>
                       </div>
                       <div className="text-right">
                         <span className="text-[11px] text-slate-500 block">Extra Cutting</span>
@@ -425,15 +418,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   <span className="text-[14px] font-bold font-mono tabular-nums text-black">{totals.delivered.toLocaleString()}</span>
                 </div>
                 <div className="text-right">
-                  <span className="text-[11px] text-slate-500 block">Balance</span>
-                  <span className="text-[14px] font-bold font-mono tabular-nums text-black">
-                    {grandDeliveryBalance < 0
-                      ? `-${Math.abs(grandDeliveryBalance).toLocaleString()} (Extra)`
-                      : grandDeliveryBalance.toLocaleString()}
-                  </span>
-                </div>
-                <div className="col-span-2 flex items-center justify-between pt-1 border-t border-[#E5E7EB]">
-                  <span className="text-[11px] font-semibold text-slate-600">EXTRA CUTTING</span>
+                  <span className="text-[11px] text-slate-500 block">EXTRA CUTTING</span>
                   <span className="text-[14px] font-bold font-mono tabular-nums text-black">
                     {totals.extraCutting > 0 ? totals.extraCutting.toLocaleString() : '0'}
                   </span>
@@ -445,8 +430,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       </div>
 
       {/* Desktop Table (>= 769px) — Clean White & Light Grey Design */}
-      <div className="erp-desktop-only overflow-x-auto">
-        <table className="w-full min-w-[780px] border-collapse text-left text-sm bg-white">
+      <DragScrollDiv className="erp-desktop-only overflow-x-auto">
+        <table className="w-full min-w-[720px] border-collapse text-left text-sm bg-white">
           <thead>
             <tr className="bg-[#F2F2F2] text-xs font-bold uppercase tracking-wide text-black border-b border-[#D0D0D0]">
               <th className="border border-slate-200 px-3 py-2.5 bg-[#F2F2F2] text-black">Article</th>
@@ -454,7 +439,6 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">Ordered Qty</th>
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">Cutting Received</th>
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">Delivered</th>
-              <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">Balance</th>
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">EXTRA CUTTING</th>
             </tr>
           </thead>
@@ -500,17 +484,6 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                         <td className="border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs text-black bg-white">
                           {row.delivered.toLocaleString()}
                         </td>
-                        <td className={`border border-slate-200 px-3 py-2 text-right font-bold font-mono tabular-nums text-xs bg-white ${
-                          extraDeliveredQty > 0
-                            ? 'text-amber-700'
-                            : rawRemaining === 0
-                              ? 'text-emerald-700'
-                              : 'text-black'
-                        }`}>
-                          {extraDeliveredQty > 0
-                            ? `-${extraDeliveredQty.toLocaleString()} (Extra Del)`
-                            : rawRemaining.toLocaleString()}
-                        </td>
                         <td className={`border border-slate-200 px-3 py-2 text-right font-mono tabular-nums text-xs bg-white ${
                           hasExtra
                             ? 'text-emerald-700 font-bold'
@@ -524,7 +497,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 </React.Fragment>
             ))}
             {groupedArticles.length === 0 && (
-              <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500 bg-white">No order summary details are available yet.</td></tr>
+              <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500 bg-white">No order summary details are available yet.</td></tr>
             )}
           </tbody>
           {groupedArticles.length > 0 && (
@@ -543,18 +516,13 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   {totals.delivered.toLocaleString()}
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[14px] font-bold text-black">
-                  {grandDeliveryBalance < 0
-                    ? `-${Math.abs(grandDeliveryBalance).toLocaleString()} (Extra)`
-                    : grandDeliveryBalance.toLocaleString()}
-                </td>
-                <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[14px] font-bold text-black">
                   {totals.extraCutting > 0 ? totals.extraCutting.toLocaleString() : '0'}
                 </td>
               </tr>
             </tfoot>
           )}
         </table>
-      </div>
+      </DragScrollDiv>
     </section>
   );
 };

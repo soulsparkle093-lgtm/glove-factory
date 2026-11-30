@@ -13,6 +13,7 @@ import {
 import { useFactory } from '../../context/FactoryContext';
 import { CustomerOrder } from '../../types/factory';
 import { formatDate } from '../../utils/factoryFormatters';
+import { useSubmitLock } from '../../utils/formHelpers';
 
 interface ReceiveCuttingModalProps {
   isOpen: boolean;
@@ -122,6 +123,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     { id: '1', size: '', qty: '', average: '', rate: '' }
   ]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
   const [allowExtraCuttingForCompleted, setAllowExtraCuttingForCompleted] = useState(false);
   const [completedOrderAlert, setCompletedOrderAlert] = useState<{ order: CustomerOrder; triggeredOnSubmit?: boolean } | null>(null);
   const [confirmedWrongArticle, setConfirmedWrongArticle] = useState<{
@@ -364,6 +366,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     bypassCompletedCheck?: boolean;
     bypassWrongArticleCheck?: boolean;
   }) => {
+    if (isSubmitting || isSaveLocked) return;
     if (!selectedCutter) {
       showToast('Please select a Cutting Master / Cutter first.', 'error');
       return;
@@ -420,7 +423,8 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       return;
     }
 
-    setIsSubmitting(true);
+    await runSaveWithLock(async () => {
+      setIsSubmitting(true);
     try {
       const normArt = finalArticle.toLowerCase();
       const isDeleted = (deletedProductsList || []).some(d => d.name === normArt);
@@ -487,6 +491,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     } finally {
       setIsSubmitting(false);
     }
+    });
   };
 
   return (
@@ -737,8 +742,9 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                         type="number"
                         min="1"
                         required
-                        placeholder="e.g. 500"
+                        placeholder="Qty"
                         value={row.qty}
+                        onFocus={e => e.target.select()}
                         onChange={e => setSizeRows(prev => prev.map((r, i) => i === idx ? { ...r, qty: e.target.value } : r))}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold font-mono"
                       />
@@ -761,6 +767,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                         step="any"
                         placeholder="Rate"
                         value={row.rate}
+                        onFocus={e => e.target.select()}
                         onChange={e => setSizeRows(prev => prev.map((r, i) => i === idx ? { ...r, rate: e.target.value } : r))}
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
                       />
@@ -831,11 +838,11 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isSaveLocked}
                 className="px-5 py-2 rounded-xl text-xs sm:text-sm font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
               >
                 <Check className="w-4 h-4" />
-                <span>{isSubmitting ? 'Saving...' : 'Save Cutting Receive'}</span>
+                <span>{isSubmitting || isSaveLocked ? 'Saving...' : 'Save Cutting Receive'}</span>
               </button>
             </div>
           </form>

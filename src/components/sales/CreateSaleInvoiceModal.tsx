@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { X, Receipt, CheckCircle2, AlertTriangle, User, DollarSign, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { formatCurrency } from '../../utils/factoryFormatters';
+import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
+import { DragScrollDiv } from '../../hooks/useDragToScroll';
+import { findRecentDuplicateEntry, useSubmitLock } from '../../utils/formHelpers';
 
 interface CreateSaleInvoiceModalProps {
   isOpen: boolean;
@@ -17,7 +20,9 @@ interface BillingItemRow {
   availableStock: number;
   pendingOrderQty: number;
   qtyToBill: number;
+  qtyText: string;
   rate: number;
+  rateText: string;
   amount: number;
 }
 
@@ -29,11 +34,16 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
   const { 
     orders, 
     products, 
-    parties, 
+    invoices,
     createSaleInvoice, 
     setSelectedInvoiceId,
     settings 
   } = useFactory();
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    message: string;
+    onConfirm: () => void;
+  } | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -49,8 +59,8 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
 
   const [orderId, setOrderId] = useState('');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [discount, setDiscount] = useState<string>('0');
-  const [paidAmount, setPaidAmount] = useState<string>('0');
+  const [discount, setDiscount] = useState<string>('');
+  const [paidAmount, setPaidAmount] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank' | 'credit'>('credit');
   const [notes, setNotes] = useState('Safety & Leather Gloves Delivery');
 
@@ -59,7 +69,7 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setDate(new Date().toISOString().split('T')[0]);
-      setDiscount('0');
+      setDiscount('');
       setPaymentMode('credit');
       setNotes('Leather gloves delivered in export standard cartons.');
 
@@ -82,7 +92,8 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
       const pairs = Number(item.totalPairs) || Number(item.qty) || 0;
       const pending = Math.max(0, pairs - (item.billedQty || 0));
       const initialBillQty = Math.min(stock, pending);
-      const saleRate = item.rate || prod?.salePrice || 450;
+      const qtyVal = initialBillQty > 0 ? initialBillQty : pending;
+      const saleRate = item.rate || prod?.salePrice || 0;
 
       return {
         productId: item.productId || `prod-${item.id}`,
@@ -91,14 +102,15 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
         color: item.color || '',
         availableStock: stock,
         pendingOrderQty: pending,
-        qtyToBill: initialBillQty > 0 ? initialBillQty : pending,
+        qtyToBill: qtyVal,
+        qtyText: qtyVal > 0 ? String(qtyVal) : '',
         rate: saleRate,
-        amount: (initialBillQty > 0 ? initialBillQty : pending) * saleRate
+        rateText: saleRate > 0 ? String(saleRate) : '',
+        amount: qtyVal * saleRate
       };
     });
     setBillingRows(rows);
-    const initialSubtotal = rows.reduce((s, r) => s + r.amount, 0);
-    setPaidAmount('0'); // default credit
+    setPaidAmount('');
   };
 
   const handleOrderChange = (id: string) => {
@@ -107,12 +119,13 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
     if (ord) setupRowsForOrder(ord);
   };
 
-  const handleUpdateQty = (index: number, newQty: number) => {
+  const handleUpdateQty = (index: number, rawVal: string) => {
     const updated = billingRows.map((r, idx) => {
       if (idx === index) {
-        const qtyToBill = Math.max(0, newQty);
+        const qtyToBill = Math.max(0, parseFloat(rawVal) || 0);
         return {
           ...r,
+          qtyText: rawVal,
           qtyToBill,
           amount: qtyToBill * r.rate
         };
@@ -122,11 +135,13 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
     setBillingRows(updated);
   };
 
-  const handleUpdateRate = (index: number, newRate: number) => {
+  const handleUpdateRate = (index: number, rawVal: string) => {
     const updated = billingRows.map((r, idx) => {
       if (idx === index) {
+        const newRate = Math.max(0, parseFloat(rawVal) || 0);
         return {
           ...r,
+          rateText: rawVal,
           rate: newRate,
           amount: r.qtyToBill * newRate
         };
@@ -145,11 +160,8 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
   const paidNum = parseFloat(paidAmount) || 0;
   const remainingDue = Math.max(0, grandTotal - paidNum);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentOrder || billingRows.length === 0) return;
-
-    // Filter items with qtyToBill > 0
+  const executeCreateInvoice = () => {
+    if (!currentOrder) return;
     const itemsToBill = billingRows
       .filter(r => r.qtyToBill > 0)
       .map(r => ({
@@ -163,20 +175,50 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
 
     if (itemsToBill.length === 0) return;
 
-    const created = createSaleInvoice({
-      orderId: currentOrder.id,
-      customerId: currentOrder.customerId || 'walk-in',
-      customerName: currentOrder.customerName,
-      date,
-      items: itemsToBill,
-      discount: discountNum,
-      paidAmount: paidNum,
-      paymentMode,
-      notes
-    });
+    void runSaveWithLock(() => {
+      const created = createSaleInvoice({
+        orderId: currentOrder.id,
+        customerId: currentOrder.customerId || 'walk-in',
+        customerName: currentOrder.customerName,
+        date,
+        items: itemsToBill,
+        discount: discountNum,
+        paidAmount: paidNum,
+        paymentMode,
+        notes
+      });
 
-    onClose();
-    setSelectedInvoiceId(created.id);
+      onClose();
+      setSelectedInvoiceId(created.id);
+    });
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaveLocked || !currentOrder || billingRows.length === 0) return;
+
+    const itemsToBill = billingRows.filter(r => r.qtyToBill > 0);
+    if (itemsToBill.length === 0) return;
+
+    const recentDup = findRecentDuplicateEntry(
+      invoices,
+      (inv) =>
+        inv.orderId === currentOrder.id &&
+        inv.date === date &&
+        Math.abs((inv.grandTotal || 0) - grandTotal) < 0.01
+    );
+    if (recentDup) {
+      setDuplicatePrompt({
+        message: `Ye Sale Bill (#${currentOrder.orderNo} · ${formatCurrency(grandTotal, settings.currency)}) abhi abhi Enter hua hai, kya dobara Enter karna hai?`,
+        onConfirm: () => {
+          setDuplicatePrompt(null);
+          executeCreateInvoice();
+        }
+      });
+      return;
+    }
+
+    executeCreateInvoice();
   };
 
   return (
@@ -251,9 +293,9 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
                   const m = e.target.value as any;
                   setPaymentMode(m);
                   if (m === 'cash' || m === 'bank') {
-                    setPaidAmount(grandTotal.toString());
+                    setPaidAmount(grandTotal > 0 ? grandTotal.toString() : '');
                   } else {
-                    setPaidAmount('0');
+                    setPaidAmount('');
                   }
                 }}
                 className="w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white"
@@ -276,7 +318,7 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
               </span>
             </div>
 
-            <div className="overflow-x-auto">
+            <DragScrollDiv className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
@@ -314,8 +356,10 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
                         <input
                           type="number"
                           min="0"
-                          value={row.qtyToBill}
-                          onChange={e => handleUpdateQty(idx, parseFloat(e.target.value) || 0)}
+                          placeholder="Qty"
+                          value={row.qtyText}
+                          onFocus={e => e.target.select()}
+                          onChange={e => handleUpdateQty(idx, e.target.value)}
                           className="w-20 text-center font-black py-1 px-2 rounded-lg border border-slate-300 bg-blue-50/50"
                         />
                       </td>
@@ -325,8 +369,10 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
                           type="number"
                           min="0"
                           step="any"
-                          value={row.rate}
-                          onChange={e => handleUpdateRate(idx, parseFloat(e.target.value) || 0)}
+                          placeholder="Rate"
+                          value={row.rateText}
+                          onFocus={e => e.target.select()}
+                          onChange={e => handleUpdateRate(idx, e.target.value)}
                           className="w-20 text-right font-bold py-1 px-2 rounded-lg border border-slate-300"
                         />
                       </td>
@@ -338,7 +384,7 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </div>
 
           {/* Payment & Summary */}
@@ -357,7 +403,9 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
                     type="number"
                     min="0"
                     step="any"
+                    placeholder="Paid amount"
                     value={paidAmount}
+                    onFocus={e => e.target.select()}
                     onChange={e => setPaidAmount(e.target.value)}
                     className="w-full px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 bg-white"
                   />
@@ -396,7 +444,9 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
                 <input
                   type="number"
                   min="0"
+                  placeholder="Discount"
                   value={discount}
+                  onFocus={e => e.target.select()}
                   onChange={e => setDiscount(e.target.value)}
                   className="w-24 text-right px-2 py-0.5 rounded border border-slate-300 bg-white font-bold"
                 />
@@ -432,15 +482,23 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={subtotal <= 0}
-              className="px-6 py-2 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+              disabled={isSaveLocked || subtotal <= 0}
+              className="px-6 py-2 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white shadow-md shadow-blue-500/25 transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>Generate Invoice & Deduct Stock</span>
+              <span>{isSaveLocked ? 'Saving...' : 'Generate Invoice & Deduct Stock'}</span>
             </button>
           </div>
         </form>
       </div>
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicatePrompt)}
+        title="Duplicate Sale Bill Warning"
+        message={duplicatePrompt?.message || ''}
+        isBusy={isSaveLocked}
+        onCancelNo={() => setDuplicatePrompt(null)}
+        onConfirmYes={() => duplicatePrompt?.onConfirm()}
+      />
     </div>
   );
 };

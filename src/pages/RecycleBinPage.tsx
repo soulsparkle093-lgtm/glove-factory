@@ -11,6 +11,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { RecycleBinItem } from '../types/factory';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
 
 export const RecycleBinPage: React.FC = () => {
   const {
@@ -191,7 +192,7 @@ export const RecycleBinPage: React.FC = () => {
             </div>
 
             {/* Desktop Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600">
                   <tr>
@@ -262,7 +263,7 @@ export const RecycleBinPage: React.FC = () => {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </>
         )}
       </div>

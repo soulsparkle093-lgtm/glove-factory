@@ -825,6 +825,7 @@ export type RecycleBinItemType =
   | 'stitcher_khata'
   | 'expense'
   | 'cashbook'
+  | 'purchase'
   | 'product';
 
 export interface RecycleBinItem {

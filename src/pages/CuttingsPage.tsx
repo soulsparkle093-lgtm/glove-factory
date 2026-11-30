@@ -35,6 +35,8 @@ import { CustomerOrder, Cutter, CutterCategory, CuttingEntry, CuttingTransaction
 import { collection, db, deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, updateDoc } from '../firebase';
 import { useDragToScroll } from '../hooks/useDragToScroll';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 const formatConfirmationDate = (value: string): string => {
   const date = new Date(`${value}T00:00:00`);
@@ -192,6 +194,17 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [isCutterDeleteKeyModalOpen, setIsCutterDeleteKeyModalOpen] = useState(false);
   const [cutterStatusTarget, setCutterStatusTarget] = useState<Cutter | null>(null);
   const [isSavingCutter, setIsSavingCutter] = useState(false);
+  const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicateConfirm, setDuplicateConfirm] = useState<{
+    type: 'tx' | 'payment';
+    message: string;
+    txOptions?: {
+      bypassCompletedCheck?: boolean;
+      bypassWrongArticleCheck?: boolean;
+      bypassDirectStockConfirm?: boolean;
+      bypassDuplicateCheck?: boolean;
+    };
+  } | null>(null);
 
   // Transaction Modal State (Give / Receive)
   const [txModalType, setTxModalType] = useState<'GIVE' | 'RECEIVE' | null>(null);
@@ -1158,8 +1171,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     bypassCompletedCheck?: boolean;
     bypassWrongArticleCheck?: boolean;
     bypassDirectStockConfirm?: boolean;
+    bypassDuplicateCheck?: boolean;
   }) => {
-    if (!activeCutter || !txModalType) return;
+    if (!activeCutter || !txModalType || isSubmittingTx || isSaveLocked) return;
     const collected = collectTransactionRows();
     if (!collected) return;
 
@@ -1215,8 +1229,31 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       }
     }
 
-    setIsSubmittingTx(true);
-    try {
+    if (!options?.bypassDuplicateCheck) {
+      const firstRow = rowsToProcess[0];
+      const recentDupTx = findRecentDuplicateEntry(
+        cuttingEntries,
+        (ent) =>
+          ent.cutterId === activeCutter.id &&
+          ent.type === txModalType &&
+          ent.date === formDate &&
+          (ent.articleTitle || ent.article || '').trim().toLowerCase() === finalArticle.trim().toLowerCase() &&
+          Math.abs(Math.abs(Number(ent.pairs ?? (ent as any).totalQty ?? 0)) - (firstRow?.qty || 0)) < 0.01,
+        60000
+      );
+      if (recentDupTx) {
+        setDuplicateConfirm({
+          type: 'tx',
+          message: `Ye Cutting Entry (${finalArticle}, ${(firstRow?.qty || 0).toLocaleString()} Pairs) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+          txOptions: { ...options, bypassDuplicateCheck: true }
+        });
+        return;
+      }
+    }
+
+    await runSaveWithLock(async () => {
+      setIsSubmittingTx(true);
+      try {
       // Auto-save new article in master catalog if it doesn't already exist
       if (createArticleMaster) {
         const normArticle = finalArticle.trim().toLowerCase();
@@ -1355,12 +1392,13 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
             ? 'Cutting saved once to Ledger, Stock History & Customer Order.'
             : 'Saved as Direct Stock (Not linked to any Customer Order).'
       );
-    } catch (err) {
-      console.error('Error saving transaction:', err);
-      showToast(err instanceof Error ? err.message : 'The cutting entry could not be saved. Please try again.', 'error');
-    } finally {
-      setIsSubmittingTx(false);
-    }
+      } catch (err) {
+        console.error('Error saving transaction:', err);
+        showToast(err instanceof Error ? err.message : 'The cutting entry could not be saved. Please try again.', 'error');
+      } finally {
+        setIsSubmittingTx(false);
+      }
+    });
   };
 
   // Handle transaction submission (Dual Entry Batched Write)
@@ -1402,8 +1440,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       size: entry.sizeName || entry.size || '',
       average: entry.average || '',
       remarks: entry.remarks || '',
-      pairs: String(Math.abs(entry.pairs ?? (entry as any).totalQty ?? 0)),
-      rate: String(entry.rate ?? ''),
+      pairs: Math.abs(entry.pairs ?? (entry as any).totalQty ?? 0) > 0 ? String(Math.abs(entry.pairs ?? (entry as any).totalQty ?? 0)) : '',
+      rate: entry.rate && Number(entry.rate) !== 0 ? String(entry.rate) : '',
       billNo: entry.billNo || '',
       cutterId: matchedCutter?.id || entry.cutterId || activeCutterId || ''
     });
@@ -1451,15 +1489,15 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       size: editingEntry.sizeName || editingEntry.size || '',
       average: editingEntry.average || '',
       remarks: editingEntry.remarks || '',
-      pairs: String(Math.abs(editingEntry.pairs ?? (editingEntry as any).totalQty ?? 0)),
-      rate: String(editingEntry.rate ?? ''),
+      pairs: Math.abs(editingEntry.pairs ?? (editingEntry as any).totalQty ?? 0) > 0 ? String(Math.abs(editingEntry.pairs ?? (editingEntry as any).totalQty ?? 0)) : '',
+      rate: editingEntry.rate && Number(editingEntry.rate) !== 0 ? String(editingEntry.rate) : '',
       billNo: editingEntry.billNo || '',
       cutterId: matchedCutter?.id || editingEntry.cutterId || activeCutterId || ''
     });
   }, [editingEntry?.id]);
 
   const executeUpdateEntry = async (bypassWrongArticleCheck = false) => {
-    if (!editingEntry) return;
+    if (!editingEntry || isSavingEdit || isSaveLocked) return;
 
     const finalArticle = (editShowNewArticleInput ? editNewArticleInput.trim() : editForm.article.trim());
     const finalSize = editForm.size.trim() || 'Standard';
@@ -1504,8 +1542,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       }
     }
 
-    setIsSavingEdit(true);
-    try {
+    await runSaveWithLock(async () => {
+      setIsSavingEdit(true);
+      try {
       const targetOrderId = selectedOrder?.id || editForm.orderId || '';
       const targetOrderNo = selectedOrder?.orderNo || (targetOrderId ? (editForm.orderNo || '') : '');
       const targetCustomerName = selectedOrder?.customerName || (targetOrderId ? (editForm.customerName || '') : 'Direct Stock (No Order)');
@@ -1576,12 +1615,13 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
       setEditConfirmedWrongArticle(null);
       setEditingEntry(null);
-    } catch (err) {
-      console.error('Error updating cutting entry:', err);
-      showToast('The cutting entry could not be updated. Please try again.', 'error');
-    } finally {
-      setIsSavingEdit(false);
-    }
+      } catch (err) {
+        console.error('Error updating cutting entry:', err);
+        showToast('The cutting entry could not be updated. Please try again.', 'error');
+      } finally {
+        setIsSavingEdit(false);
+      }
+    });
   };
 
   const handleUpdateEntry = async (e: React.FormEvent) => {
@@ -1591,7 +1631,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
   const handleLinkOrphanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!linkingOrphanEntry) return;
+    if (!linkingOrphanEntry || isLinkingOrphan || isSaveLocked) return;
     if (!linkTargetOrderId) {
       showToast('Please select a Customer Order to link.', 'error');
       return;
@@ -1601,26 +1641,28 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       showToast('Selected order not found.', 'error');
       return;
     }
-    setIsLinkingOrphan(true);
-    try {
-      await updateCuttingEntry(linkingOrphanEntry.id, {
-        orderId: targetOrder.id,
-        orderNo: targetOrder.orderNo,
-        customerName: targetOrder.customerName,
-        customerOrder: `${targetOrder.customerName} - ${targetOrder.orderNo}`,
-        cutterId: linkingOrphanEntry.cutterId || activeCutterId || '',
-        cutterName: linkingOrphanEntry.cutterName || activeCutter?.name || '',
-        isDirectStock: false
-      });
-      showToast(`Entry Linked to ${targetOrder.orderNo} Successfully`);
-      setLinkingOrphanEntry(null);
-      setLinkTargetOrderId('');
-    } catch (err) {
-      console.error('Error linking orphan entry to order:', err);
-      showToast(err instanceof Error ? err.message : 'Could not link entry to order.', 'error');
-    } finally {
-      setIsLinkingOrphan(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsLinkingOrphan(true);
+      try {
+        await updateCuttingEntry(linkingOrphanEntry.id, {
+          orderId: targetOrder.id,
+          orderNo: targetOrder.orderNo,
+          customerName: targetOrder.customerName,
+          customerOrder: `${targetOrder.customerName} - ${targetOrder.orderNo}`,
+          cutterId: linkingOrphanEntry.cutterId || activeCutterId || '',
+          cutterName: linkingOrphanEntry.cutterName || activeCutter?.name || '',
+          isDirectStock: false
+        });
+        showToast(`Entry Linked to ${targetOrder.orderNo} Successfully`);
+        setLinkingOrphanEntry(null);
+        setLinkTargetOrderId('');
+      } catch (err) {
+        console.error('Error linking orphan entry to order:', err);
+        showToast(err instanceof Error ? err.message : 'Could not link entry to order.', 'error');
+      } finally {
+        setIsLinkingOrphan(false);
+      }
+    });
   };
 
   const handleDeleteEntry = async (reason?: string) => {
@@ -1650,27 +1692,29 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
   const handleSaveReturn = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!returnTarget || isSavingReturn) return;
+    if (!returnTarget || isSavingReturn || isSaveLocked) return;
     const quantity = Number(returnForm.quantity);
     if (!returnForm.date || !Number.isInteger(quantity) || quantity <= 0) {
       showToast('Enter a valid return date and whole-number quantity.', 'error');
       return;
     }
-    setIsSavingReturn(true);
-    try {
-      await returnCutting({
-        originalEntryId: returnTarget.id,
-        quantity,
-        reason: returnForm.reason,
-        date: returnForm.date
-      });
-      setReturnTarget(null);
-    } catch (error) {
-      console.error('Error recording cutting return:', error);
-      showToast(error instanceof Error ? error.message : 'The cutting return could not be saved.', 'error');
-    } finally {
-      setIsSavingReturn(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsSavingReturn(true);
+      try {
+        await returnCutting({
+          originalEntryId: returnTarget.id,
+          quantity,
+          reason: returnForm.reason,
+          date: returnForm.date
+        });
+        setReturnTarget(null);
+      } catch (error) {
+        console.error('Error recording cutting return:', error);
+        showToast(error instanceof Error ? error.message : 'The cutting return could not be saved.', 'error');
+      } finally {
+        setIsSavingReturn(false);
+      }
+    });
   };
 
   // Contractor return article list (P600, P601, P802 etc)
@@ -1742,7 +1786,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
   const handleSubmitReturnCutting = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!activeCutter || isSavingReturn) return;
+    if (!activeCutter || isSavingReturn || isSaveLocked) return;
     const qty = Number(returnCuttingPairs);
     if (!returnCuttingArticle.trim()) {
       showToast('Please select an article to return.', 'error');
@@ -1761,39 +1805,41 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       return;
     }
 
-    setIsSavingReturn(true);
-    try {
-      if (matchedReturnEntry) {
-        await returnCutting({
-          originalEntryId: matchedReturnEntry.id,
-          quantity: qty,
-          reason: returnCuttingReason,
-          date: returnCuttingDate,
-          remarks: `Return Cutting - ${returnCuttingArticle.trim()} - ${qty} pairs${returnCuttingNotes.trim() ? ` (${returnCuttingNotes.trim()})` : ''}`
-        });
-      } else {
-        await saveCuttingTransaction({
-          cutterId: activeCutter.id,
-          cutterName: (activeCutter.name || activeCutter.khataName || 'Cutting Master').trim(),
-          cutterType: activeCutter.cutterType || 'cutting_maker',
-          type: 'RECEIVE',
-          date: returnCuttingDate,
-          qty: -qty,
-          rate: returnRate,
-          article: returnCuttingArticle.trim(),
-          articleTitle: returnCuttingArticle.trim(),
-          remarks: `Return Cutting - ${returnCuttingArticle.trim()} - ${qty} pairs${returnCuttingNotes.trim() ? ` (${returnCuttingNotes.trim()})` : ''}`,
-          notes: returnCuttingNotes.trim() || ''
-        });
+    await runSaveWithLock(async () => {
+      setIsSavingReturn(true);
+      try {
+        if (matchedReturnEntry) {
+          await returnCutting({
+            originalEntryId: matchedReturnEntry.id,
+            quantity: qty,
+            reason: returnCuttingReason,
+            date: returnCuttingDate,
+            remarks: `Return Cutting - ${returnCuttingArticle.trim()} - ${qty} pairs${returnCuttingNotes.trim() ? ` (${returnCuttingNotes.trim()})` : ''}`
+          });
+        } else {
+          await saveCuttingTransaction({
+            cutterId: activeCutter.id,
+            cutterName: (activeCutter.name || activeCutter.khataName || 'Cutting Master').trim(),
+            cutterType: activeCutter.cutterType || 'cutting_maker',
+            type: 'RECEIVE',
+            date: returnCuttingDate,
+            qty: -qty,
+            rate: returnRate,
+            article: returnCuttingArticle.trim(),
+            articleTitle: returnCuttingArticle.trim(),
+            remarks: `Return Cutting - ${returnCuttingArticle.trim()} - ${qty} pairs${returnCuttingNotes.trim() ? ` (${returnCuttingNotes.trim()})` : ''}`,
+            notes: returnCuttingNotes.trim() || ''
+          });
+        }
+        setIsReturnCuttingModalOpen(false);
+        showToast(`Return Cutting successfully recorded: ${qty} pairs of ${returnCuttingArticle.trim()}`);
+      } catch (err) {
+        console.error('Error saving return cutting:', err);
+        showToast(err instanceof Error ? err.message : 'The return cutting entry could not be saved.', 'error');
+      } finally {
+        setIsSavingReturn(false);
       }
-      setIsReturnCuttingModalOpen(false);
-      showToast(`Return Cutting successfully recorded: ${qty} pairs of ${returnCuttingArticle.trim()}`);
-    } catch (err) {
-      console.error('Error saving return cutting:', err);
-      showToast(err instanceof Error ? err.message : 'The return cutting entry could not be saved.', 'error');
-    } finally {
-      setIsSavingReturn(false);
-    }
+    });
   };
 
   const saveInlineEdit = async () => {
@@ -2017,9 +2063,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setPaymentModalType(type);
   };
 
-  const handleSavePayment = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!activeCutter || !paymentModalType || savingPaymentRef.current) return;
+  const executeSavePayment = async (bypassDuplicateCheck = false) => {
+    if (!activeCutter || !paymentModalType || savingPaymentRef.current || isSaveLocked) return;
     const amount = Number(paymentForm.amount);
     if (!paymentForm.date || !Number.isFinite(amount) || amount <= 0) {
       showToast('Enter a valid payment date and amount.', 'error');
@@ -2028,6 +2073,25 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     if (!db) {
       showToast('Firestore is not available. The payment was not saved.', 'error');
       return;
+    }
+
+    if (!bypassDuplicateCheck) {
+      const recentDupPayment = findRecentDuplicateEntry(
+        ledgerPayments,
+        (p) =>
+          p.cutterId === activeCutter.id &&
+          p.type === paymentModalType &&
+          p.date === paymentForm.date &&
+          Math.abs(Number(p.amount) - amount) < 0.01,
+        60000
+      );
+      if (recentDupPayment) {
+        setDuplicateConfirm({
+          type: 'payment',
+          message: 'Ye Payment abhi abhi Enter hui hai, kya dobara Enter karni hai?'
+        });
+        return;
+      }
     }
 
     // Validate allocation
@@ -2082,94 +2146,106 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       });
     }
 
-    savingPaymentRef.current = true;
-    setIsSavingPayment(true);
-    try {
-      const billNo = paymentForm.billNo.trim();
-      const createdAtMillis = Date.now();
-      const paymentRef = doc(collection(db, 'nasim_ledger_payments'));
-      const idempotencyRef = doc(
-        db,
-        'nasim_ledger_payment_idempotency',
-        paymentIdempotencyId(JSON.stringify([
-          activeCutter.id,
-          paymentModalType,
-          paymentForm.date,
-          billNo.toLocaleLowerCase(),
-          amount,
-          resolvedLotId || ''
-        ]))
-      );
-      const result = await runTransaction(db, async transaction => {
-        const idempotencySnapshot = await transaction.get(idempotencyRef);
-        const existingPaymentId = String(idempotencySnapshot.data()?.paymentId || '');
-        const existingCreatedAtMillis = Number(idempotencySnapshot.data()?.createdAtMillis) || 0;
-        if (existingPaymentId && createdAtMillis - existingCreatedAtMillis >= 0 && createdAtMillis - existingCreatedAtMillis <= 5000) {
-          const existingPaymentRef = doc(db, 'nasim_ledger_payments', existingPaymentId);
-          const existingPaymentSnapshot = await transaction.get(existingPaymentRef);
-          if (existingPaymentSnapshot.exists()) return { id: existingPaymentId, duplicate: true };
+    await runSaveWithLock(async () => {
+      savingPaymentRef.current = true;
+      setIsSavingPayment(true);
+      try {
+        const billNo = paymentForm.billNo.trim();
+        const createdAtMillis = Date.now();
+        const paymentRef = doc(collection(db, 'nasim_ledger_payments'));
+        const idempotencyRef = doc(
+          db,
+          'nasim_ledger_payment_idempotency',
+          paymentIdempotencyId(JSON.stringify([
+            activeCutter.id,
+            paymentModalType,
+            paymentForm.date,
+            billNo.toLocaleLowerCase(),
+            amount,
+            resolvedLotId || ''
+          ]))
+        );
+        const result = await runTransaction(db, async transaction => {
+          const idempotencySnapshot = await transaction.get(idempotencyRef);
+          const existingPaymentId = String(idempotencySnapshot.data()?.paymentId || '');
+          const existingCreatedAtMillis = Number(idempotencySnapshot.data()?.createdAtMillis) || 0;
+          if (
+            !bypassDuplicateCheck &&
+            existingPaymentId &&
+            createdAtMillis - existingCreatedAtMillis >= 0 &&
+            createdAtMillis - existingCreatedAtMillis <= 5000
+          ) {
+            const existingPaymentRef = doc(db, 'nasim_ledger_payments', existingPaymentId);
+            const existingPaymentSnapshot = await transaction.get(existingPaymentRef);
+            if (existingPaymentSnapshot.exists()) return { id: existingPaymentId, duplicate: true };
+          }
+
+          const payload: Record<string, any> = {
+            id: paymentRef.id,
+            transactionId: paymentRef.id,
+            cutterId: activeCutter.id,
+            cutterName: activeCutter.name,
+            date: paymentForm.date,
+            amount,
+            paymentMethod: paymentForm.paymentMethod,
+            billNo,
+            type: paymentModalType,
+            createdAt: serverTimestamp()
+          };
+          if (resolvedLotId) {
+            payload.lotId = resolvedLotId;
+            payload.lotNo = resolvedLotNo || '';
+          }
+          if (resolvedSplits && resolvedSplits.length > 0) {
+            payload.splitAllocations = resolvedSplits;
+          }
+
+          transaction.set(paymentRef, payload);
+          transaction.set(idempotencyRef, {
+            paymentId: paymentRef.id,
+            createdAtMillis,
+            billNo,
+            amount,
+            cutterId: activeCutter.id
+          });
+          return { id: paymentRef.id, duplicate: false };
+        });
+
+        if (result.duplicate) {
+          setPaymentModalType(null);
+          showToast('This payment was already saved.');
+          return;
         }
 
-        const payload: Record<string, any> = {
-          id: paymentRef.id,
-          transactionId: paymentRef.id,
+        setLedgerPayments(previous => [{
+          id: result.id,
           cutterId: activeCutter.id,
           cutterName: activeCutter.name,
           date: paymentForm.date,
           amount,
           paymentMethod: paymentForm.paymentMethod,
           billNo,
+          lotId: resolvedLotId,
+          lotNo: resolvedLotNo,
+          splitAllocations: resolvedSplits,
           type: paymentModalType,
-          createdAt: serverTimestamp()
-        };
-        if (resolvedLotId) {
-          payload.lotId = resolvedLotId;
-          payload.lotNo = resolvedLotNo || '';
-        }
-        if (resolvedSplits && resolvedSplits.length > 0) {
-          payload.splitAllocations = resolvedSplits;
-        }
-
-        transaction.set(paymentRef, payload);
-        transaction.set(idempotencyRef, {
-          paymentId: paymentRef.id,
-          createdAtMillis,
-          billNo,
-          amount,
-          cutterId: activeCutter.id
-        });
-        return { id: paymentRef.id, duplicate: false };
-      });
-
-      if (result.duplicate) {
+          createdAt: new Date(createdAtMillis).toISOString()
+        }, ...previous.filter(payment => payment.id !== result.id)]);
         setPaymentModalType(null);
-        showToast('This payment was already saved.');
-        return;
+        showToast(paymentModalType === 'cash_in' ? 'Cash-in recorded.' : 'Cash-out (Lot Payment) recorded.');
+      } catch (error) {
+        console.error('Unable to save Nasim ledger payment:', error);
+        showToast(error instanceof Error ? error.message : 'The payment could not be saved.', 'error');
+      } finally {
+        savingPaymentRef.current = false;
+        setIsSavingPayment(false);
       }
+    });
+  };
 
-      setLedgerPayments(previous => [{
-        id: result.id,
-        cutterId: activeCutter.id,
-        cutterName: activeCutter.name,
-        date: paymentForm.date,
-        amount,
-        paymentMethod: paymentForm.paymentMethod,
-        billNo,
-        lotId: resolvedLotId,
-        lotNo: resolvedLotNo,
-        splitAllocations: resolvedSplits,
-        type: paymentModalType,
-        createdAt: new Date(createdAtMillis).toISOString()
-      }, ...previous.filter(payment => payment.id !== result.id)]);
-      setPaymentModalType(null);
-      showToast(paymentModalType === 'cash_in' ? 'Cash-in recorded.' : 'Cash-out (Lot Payment) recorded.');
-    } catch (error) {
-      console.error('Unable to save Nasim ledger payment:', error);
-      showToast(error instanceof Error ? error.message : 'The payment could not be saved.', 'error');
-    } finally {
-      savingPaymentRef.current = false;
-      setIsSavingPayment(false);
-    }
+  const handleSavePayment = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await executeSavePayment(false);
   };
 
   const handleDeletePayment = async (payment: NasimLedgerPayment, reason?: string) => {
@@ -2203,37 +2279,39 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
   const handleUpdatePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPayment || !db) return;
+    if (!editingPayment || !db || isSavingEditPayment || isSaveLocked) return;
     const amt = Number(editPaymentForm.amount);
     if (!editPaymentForm.date || isNaN(amt) || amt <= 0) {
       showToast('Enter a valid date and positive amount.', 'error');
       return;
     }
-    setIsSavingEditPayment(true);
-    try {
-      const pRef = doc(db, 'nasim_ledger_payments', editingPayment.id);
-      await updateDoc(pRef, {
-        date: editPaymentForm.date,
-        amount: amt,
-        paymentMethod: editPaymentForm.paymentMethod,
-        billNo: editPaymentForm.billNo.trim(),
-        updatedAt: serverTimestamp()
-      });
-      setLedgerPayments(prev => prev.map(p => p.id === editingPayment.id ? {
-        ...p,
-        date: editPaymentForm.date,
-        amount: amt,
-        paymentMethod: editPaymentForm.paymentMethod as any,
-        billNo: editPaymentForm.billNo.trim()
-      } : p));
-      setEditingPayment(null);
-      showToast('Payment updated successfully. Balance recalculated.');
-    } catch (err) {
-      console.error('Error updating payment:', err);
-      showToast('Failed to update payment.', 'error');
-    } finally {
-      setIsSavingEditPayment(false);
-    }
+    await runSaveWithLock(async () => {
+      setIsSavingEditPayment(true);
+      try {
+        const pRef = doc(db, 'nasim_ledger_payments', editingPayment.id);
+        await updateDoc(pRef, {
+          date: editPaymentForm.date,
+          amount: amt,
+          paymentMethod: editPaymentForm.paymentMethod,
+          billNo: editPaymentForm.billNo.trim(),
+          updatedAt: serverTimestamp()
+        });
+        setLedgerPayments(prev => prev.map(p => p.id === editingPayment.id ? {
+          ...p,
+          date: editPaymentForm.date,
+          amount: amt,
+          paymentMethod: editPaymentForm.paymentMethod as any,
+          billNo: editPaymentForm.billNo.trim()
+        } : p));
+        setEditingPayment(null);
+        showToast('Payment updated successfully. Balance recalculated.');
+      } catch (err) {
+        console.error('Error updating payment:', err);
+        showToast('Failed to update payment.', 'error');
+      } finally {
+        setIsSavingEditPayment(false);
+      }
+    });
   };
 
   const confirmDeletePayment = (payment: NasimLedgerPayment) => {
@@ -2243,39 +2321,41 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   // Handle add new cutter
   const handleCreateCutter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCutterName.trim()) return;
+    if (!newCutterName.trim() || isSavingCutter || isSaveLocked) return;
 
-    setIsSavingCutter(true);
-    try {
-      if (editingCutter) {
-        await updateCutter(editingCutter.id, {
-          name: newCutterName.trim(),
-          khataName: newCutterKhataName.trim(),
-          phone: newCutterPhone.trim(),
-          perPairRate: Number(newCutterRate) || 0
-        });
-      } else {
-        const created = await addCutter({
-          name: newCutterName.trim(),
-          khataName: newCutterKhataName.trim(),
-          phone: newCutterPhone.trim(),
-          perPairRate: Number(newCutterRate) || 0,
-          cutterType: selectedCategory
-        });
-        setActiveCutterId(created.id);
+    await runSaveWithLock(async () => {
+      setIsSavingCutter(true);
+      try {
+        if (editingCutter) {
+          await updateCutter(editingCutter.id, {
+            name: newCutterName.trim(),
+            khataName: newCutterKhataName.trim(),
+            phone: newCutterPhone.trim(),
+            perPairRate: Number(newCutterRate) || 0
+          });
+        } else {
+          const created = await addCutter({
+            name: newCutterName.trim(),
+            khataName: newCutterKhataName.trim(),
+            phone: newCutterPhone.trim(),
+            perPairRate: Number(newCutterRate) || 0,
+            cutterType: selectedCategory
+          });
+          setActiveCutterId(created.id);
+        }
+        setNewCutterName('');
+        setNewCutterKhataName('');
+        setNewCutterPhone('');
+        setNewCutterRate('');
+        setEditingCutter(null);
+        setIsAddCutterOpen(false);
+      } catch (e) {
+        console.error('Error creating cutter:', e);
+        showToast(editingCutter ? 'The ledger could not be updated.' : 'The cutter could not be added.', 'error');
+      } finally {
+        setIsSavingCutter(false);
       }
-      setNewCutterName('');
-      setNewCutterKhataName('');
-      setNewCutterPhone('');
-      setNewCutterRate('');
-      setEditingCutter(null);
-      setIsAddCutterOpen(false);
-    } catch (e) {
-      console.error('Error creating cutter:', e);
-      showToast(editingCutter ? 'The ledger could not be updated.' : 'The cutter could not be added.', 'error');
-    } finally {
-      setIsSavingCutter(false);
-    }
+    });
   };
 
   const openCutterEdit = (cutter: Cutter) => {
@@ -3029,7 +3109,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                   autoFocus
                                   type="number"
                                   min="1"
+                                  placeholder="Pairs"
                                   value={inlineEdit.value}
+                                  onFocus={e => e.target.select()}
                                   onChange={e => setInlineEdit({ ...inlineEdit, value: e.target.value })}
                                   onBlur={e => {
                                     if (e.currentTarget.dataset.cancelled !== 'true') void saveInlineEdit();
@@ -3078,7 +3160,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                   autoFocus
                                   type="number"
                                   min="0"
+                                  placeholder="Rate"
                                   value={inlineEdit.value}
+                                  onFocus={e => e.target.select()}
                                   onChange={e => setInlineEdit({ ...inlineEdit, value: e.target.value })}
                                   onBlur={e => {
                                     if (e.currentTarget.dataset.cancelled !== 'true') void saveInlineEdit();
@@ -3272,6 +3356,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   step="any"
                   placeholder="Rate"
                   value={newCutterRate}
+                  onFocus={e => e.target.select()}
                   onChange={e => setNewCutterRate(e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300"
                 />
@@ -3293,7 +3378,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <button
                   type="button"
                   onClick={() => setIsAddCutterOpen(false)}
-                  disabled={isSavingCutter}
+                  disabled={isSavingCutter || isSaveLocked}
                   className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 transition cursor-pointer flex items-center gap-1.5"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -3301,10 +3386,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingCutter}
-                  className="px-5 py-2.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition cursor-pointer"
+                  disabled={isSavingCutter || isSaveLocked}
+                  className="px-5 py-2.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition cursor-pointer disabled:opacity-50"
                 >
-                  {isSavingCutter ? 'Saving...' : editingCutter ? 'Update Cutter' : `Save ${catMeta.singular}`}
+                  {(isSavingCutter || isSaveLocked) ? 'Saving...' : editingCutter ? 'Update Cutter' : `Save ${catMeta.singular}`}
                 </button>
               </div>
             </form>
@@ -3538,7 +3623,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                       </label>
                       <label className="block text-xs font-bold text-slate-700">
                         Size / Pairs
-                        <input required type="number" min="0" value={newArticleForm.pairs} onChange={event => setNewArticleForm(form => ({ ...form, pairs: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal" />
+                        <input required type="number" min="0" placeholder="Pairs" value={newArticleForm.pairs} onFocus={e => e.target.select()} onChange={event => setNewArticleForm(form => ({ ...form, pairs: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-normal" />
                       </label>
                     </div>
                     <button type="button" onClick={() => void handleSaveNewArticle()} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700">Save Article</button>
@@ -3880,6 +3965,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                               required
                               placeholder="e.g. 1000"
                               value={row.qty}
+                              onFocus={e => e.target.select()}
                               onChange={e => {
                                 const val = e.target.value;
                                 setCuttingSizeRows(prev => prev.map((r, i) => i === rIdx ? { ...r, qty: val } : r));
@@ -3933,6 +4019,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                               step="any"
                               placeholder="Rate"
                               value={row.rate}
+                              onFocus={e => e.target.select()}
                               onChange={e => {
                                 const val = e.target.value;
                                 setCuttingSizeRows(prev => prev.map((r, i) => i === rIdx ? { ...r, rate: val } : r));
@@ -4027,8 +4114,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
                 <button
                   type="submit"
-                  disabled={isSubmittingTx}
-                  className={`px-6 py-2.5 rounded-xl text-xs sm:text-sm font-black text-white shadow-md transition flex items-center gap-2 ${
+                  disabled={isSubmittingTx || isSaveLocked}
+                  className={`px-6 py-2.5 rounded-xl text-xs sm:text-sm font-black text-white shadow-md transition flex items-center gap-2 disabled:opacity-50 ${
                     isBlockedCompletedOrder
                       ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/25 cursor-pointer'
                       : isExtraCuttingMode
@@ -4040,7 +4127,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 >
                   <Check className="w-4 h-4" />
                   <span>
-                    {isSubmittingTx
+                    {(isSubmittingTx || isSaveLocked)
                       ? 'Saving...'
                       : isBlockedCompletedOrder
                         ? 'Order Completed (Click to Review)'
@@ -4346,7 +4433,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   .filter(entry => entry.type === 'RETURN' && entry.returnReferenceId === returnTarget.id)
                   .reduce((sum, entry) => sum + Math.abs(entry.pairs), 0))}
                 step="1"
+                placeholder="Return Qty"
                 value={returnForm.quantity}
+                onFocus={e => e.target.select()}
                 onChange={event => setReturnForm(form => ({ ...form, quantity: event.target.value }))}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
               />
@@ -4367,7 +4456,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <button
                 type="button"
                 onClick={() => setReturnTarget(null)}
-                disabled={isSavingReturn}
+                disabled={isSavingReturn || isSaveLocked}
                 className="rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 transition cursor-pointer flex items-center gap-1.5"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -4375,10 +4464,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </button>
               <button
                 type="submit"
-                disabled={isSavingReturn}
+                disabled={isSavingReturn || isSaveLocked}
                 className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60 transition cursor-pointer"
               >
-                {isSavingReturn ? 'Saving...' : 'Confirm Return'}
+                {(isSavingReturn || isSaveLocked) ? 'Saving...' : 'Confirm Return'}
               </button>
             </div>
           </form>
@@ -4491,6 +4580,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   step="1"
                   placeholder="e.g. 50"
                   value={returnCuttingPairs}
+                  onFocus={e => e.target.select()}
                   onChange={e => setReturnCuttingPairs(e.target.value)}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:border-rose-500 focus:ring-1 focus:ring-rose-500 outline-none"
                 />
@@ -4563,7 +4653,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <button
                 type="button"
                 onClick={() => setIsReturnCuttingModalOpen(false)}
-                disabled={isSavingReturn}
+                disabled={isSavingReturn || isSaveLocked}
                 className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
               >
                 <ArrowLeft className="w-4 h-4" />
@@ -4571,11 +4661,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </button>
               <button
                 type="submit"
-                disabled={isSavingReturn || !returnCuttingArticle || !returnCuttingPairs || Number(returnCuttingPairs) <= 0}
+                disabled={isSavingReturn || isSaveLocked || !returnCuttingArticle || !returnCuttingPairs || Number(returnCuttingPairs) <= 0}
                 className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-700 hover:to-rose-700 px-5 py-2 text-sm font-bold text-white shadow-md shadow-rose-600/25 transition disabled:opacity-50"
               >
-                {isSavingReturn && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{isSavingReturn ? 'Saving Return...' : 'Submit Return Cutting'}</span>
+                {(isSavingReturn || isSaveLocked) && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{(isSavingReturn || isSaveLocked) ? 'Saving...' : 'Submit Return Cutting'}</span>
               </button>
             </div>
           </form>
@@ -4769,6 +4859,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                           type="number"
                           placeholder="Amount"
                           value={row.amount}
+                          onFocus={e => e.target.select()}
                           onChange={e => {
                             const val = e.target.value;
                             setPaymentForm(form => {
@@ -4811,7 +4902,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Amount (Rs.) <span className="text-rose-500">*</span>
               </label>
-              <input required min="1" step="any" type="number" placeholder="e.g. 10000" value={paymentForm.amount} onChange={event => setPaymentForm(form => ({ ...form, amount: event.target.value }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20" />
+              <input required min="1" step="any" type="number" placeholder="e.g. 10000" value={paymentForm.amount} onFocus={e => e.target.select()} onChange={event => setPaymentForm(form => ({ ...form, amount: event.target.value }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20" />
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -4831,14 +4922,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <button
                 type="button"
                 onClick={() => setPaymentModalType(null)}
-                disabled={isSavingPayment}
+                disabled={isSavingPayment || isSaveLocked}
                 className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Cancel / Back</span>
               </button>
-              <button type="submit" disabled={isSavingPayment} className={`rounded-xl px-5 py-2 text-sm font-bold text-white shadow-md transition cursor-pointer disabled:opacity-60 ${paymentModalType === 'cash_in' ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/25' : 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/25'}`}>
-                {isSavingPayment ? 'Saving…' : (paymentModalType === 'cash_out' ? 'Save Cash Out (- Payment)' : 'Save Cash In')}
+              <button type="submit" disabled={isSavingPayment || isSaveLocked} className={`rounded-xl px-5 py-2 text-sm font-bold text-white shadow-md transition cursor-pointer disabled:opacity-60 ${paymentModalType === 'cash_in' ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/25' : 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/25'}`}>
+                {(isSavingPayment || isSaveLocked) ? 'Saving...' : (paymentModalType === 'cash_out' ? 'Save Cash Out (- Payment)' : 'Save Cash In')}
               </button>
             </div>
           </form>
@@ -5124,6 +5215,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     min="1"
                     placeholder="Pairs quantity"
                     value={editForm.pairs}
+                    onFocus={e => e.target.select()}
                     onChange={e => setEditForm(current => ({ ...current, pairs: e.target.value }))}
                     className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900"
                   />
@@ -5137,6 +5229,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     step="any"
                     placeholder="Rate per pair"
                     value={editForm.rate}
+                    onFocus={e => e.target.select()}
                     onChange={e => setEditForm(current => ({ ...current, rate: e.target.value }))}
                     className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900"
                   />
@@ -5186,7 +5279,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <button
                   type="button"
                   onClick={() => setEditingEntry(null)}
-                  disabled={isSavingEdit}
+                  disabled={isSavingEdit || isSaveLocked}
                   className="rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 transition cursor-pointer flex items-center gap-1.5"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -5194,11 +5287,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingEdit}
+                  disabled={isSavingEdit || isSaveLocked}
                   className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60 transition cursor-pointer"
                 >
-                  {isSavingEdit && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {isSavingEdit ? 'Saving...' : 'Save Changes'}
+                  {(isSavingEdit || isSaveLocked) && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {(isSavingEdit || isSaveLocked) ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
@@ -5291,7 +5384,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   required
                   min="1"
                   step="any"
+                  placeholder="Amount"
                   value={editPaymentForm.amount}
+                  onFocus={e => e.target.select()}
                   onChange={e => setEditPaymentForm(f => ({ ...f, amount: e.target.value }))}
                   className="w-full rounded-xl border border-slate-300 p-2.5 text-xs font-mono font-bold text-slate-900 focus:border-blue-500 focus:outline-none"
                 />
@@ -5332,7 +5427,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <button
                   type="button"
                   onClick={() => setEditingPayment(null)}
-                  disabled={isSavingEditPayment}
+                  disabled={isSavingEditPayment || isSaveLocked}
                   className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer flex items-center gap-1.5"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -5340,10 +5435,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingEditPayment}
+                  disabled={isSavingEditPayment || isSaveLocked}
                   className="rounded-xl bg-blue-600 hover:bg-blue-700 px-5 py-2 text-xs font-bold text-white shadow-md shadow-blue-600/20 transition cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
                 >
-                  {isSavingEditPayment ? (
+                  {(isSavingEditPayment || isSaveLocked) ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       <span>Saving...</span>
@@ -5636,11 +5731,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </button>
               <button
                 type="submit"
-                disabled={isLinkingOrphan || !linkTargetOrderId}
+                disabled={isLinkingOrphan || isSaveLocked || !linkTargetOrderId}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
               >
-                {isLinkingOrphan && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{isLinkingOrphan ? 'Linking...' : 'Save & Link to Order'}</span>
+                {(isLinkingOrphan || isSaveLocked) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{(isLinkingOrphan || isSaveLocked) ? 'Saving...' : 'Save & Link to Order'}</span>
               </button>
             </div>
           </form>
@@ -5654,7 +5749,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         <div
           className="fixed inset-0 z-[96] flex items-center justify-center p-3 sm:p-4 bg-slate-900/70 backdrop-blur-xs overflow-y-auto"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !isSubmittingTx) setDirectStockConfirmPending(false);
+            if (e.target === e.currentTarget && !isSubmittingTx && !isSaveLocked) setDirectStockConfirmPending(false);
           }}
         >
           <div
@@ -5679,27 +5774,44 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <button
                 type="button"
                 onClick={() => setDirectStockConfirmPending(false)}
-                disabled={isSubmittingTx}
+                disabled={isSubmittingTx || isSaveLocked}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
               >
                 Cancel & Select Order
               </button>
               <button
                 type="button"
-                disabled={isSubmittingTx}
+                disabled={isSubmittingTx || isSaveLocked}
                 onClick={() => {
                   setDirectStockConfirmPending(false);
                   void executeSaveTransaction({ bypassDirectStockConfirm: true });
                 }}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm cursor-pointer flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
               >
-                {isSubmittingTx && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Confirm Direct Stock</span>
+                {(isSubmittingTx || isSaveLocked) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{(isSubmittingTx || isSaveLocked) ? 'Saving...' : 'Confirm Direct Stock'}</span>
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicateConfirm)}
+        message={duplicateConfirm?.message || ''}
+        isBusy={isSubmittingTx || isSavingPayment || isSaveLocked}
+        onConfirmYes={() => {
+          const pending = duplicateConfirm;
+          setDuplicateConfirm(null);
+          if (!pending) return;
+          if (pending.type === 'tx') {
+            void executeSaveTransaction(pending.txOptions);
+          } else {
+            void executeSavePayment(true);
+          }
+        }}
+        onCancelNo={() => setDuplicateConfirm(null)}
+      />
     </div>
   );
 };

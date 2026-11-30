@@ -4,6 +4,7 @@ import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { SaleInvoice } from '../types/factory';
 import { PrintInvoiceModal } from '../components/sales/PrintInvoiceModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
 
 interface SalesPageProps {
   onOpenCreateInvoice: () => void;
@@ -205,7 +206,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
             </div>
 
             {/* Desktop Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
@@ -282,7 +283,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                   ))}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </>
         )}
       </div>
