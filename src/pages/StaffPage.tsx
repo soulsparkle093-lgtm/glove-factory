@@ -102,108 +102,98 @@ export const StaffPage: React.FC = () => {
   const todayStr = new Date().toISOString().split('T')[0];
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
       {/* Top Metrics Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white rounded-2xl p-5 border border-blue-100 shadow-xs">
-          <span className="text-xs font-bold uppercase tracking-wider text-blue-700">Total Factory Staff</span>
-          <div className="text-2xl font-black text-slate-900 mt-1">{staff.length} Workers</div>
-          <p className="text-xs text-slate-500 mt-1">Cutters, stitchers & finishers</p>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
+        <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-blue-100 shadow-xs min-w-0">
+          <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-blue-700 block truncate">Total Factory Staff</span>
+          <div className="text-lg sm:text-2xl font-black text-slate-900 mt-1 truncate">{staff.length} Workers</div>
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1 truncate">Cutters, stitchers &amp; finishers</p>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-amber-200 shadow-xs">
-          <span className="text-xs font-bold uppercase tracking-wider text-amber-700">Unpaid Accumulated Wages</span>
-          <div className="text-2xl font-black text-amber-700 mt-1">{formatCurrency(totalUnpaidWages, settings.currency)}</div>
-          <p className="text-xs text-slate-500 mt-1">Earned from cutting batches</p>
+        <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-amber-200 shadow-xs min-w-0">
+          <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-amber-700 block truncate">Unpaid Wages</span>
+          <div className="text-lg sm:text-2xl font-black text-amber-700 mt-1 truncate">{formatCurrency(totalUnpaidWages, settings.currency)}</div>
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1 truncate">Earned from batches</p>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-emerald-100 shadow-xs">
-          <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">Today's Attendance</span>
-          <div className="text-2xl font-black text-emerald-600 mt-1">
+        <div className="col-span-2 sm:col-span-1 bg-white rounded-2xl p-3.5 sm:p-5 border border-emerald-100 shadow-xs min-w-0">
+          <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 block truncate">Today&apos;s Attendance</span>
+          <div className="text-lg sm:text-2xl font-black text-emerald-600 mt-1 truncate">
             {attendance.filter(a => a.date === todayStr && a.status === 'present').length} Present
           </div>
-          <p className="text-xs text-slate-500 mt-1">Factory workforce status</p>
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1 truncate">Factory workforce status</p>
         </div>
       </div>
 
       {/* Main Staff Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="font-bold text-slate-900 text-lg">Factory Staff & Cutters</h3>
+        <div className="p-3.5 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="font-bold text-slate-900 text-base sm:text-lg">Factory Staff &amp; Cutters</h3>
             <p className="text-xs text-slate-500">Manage piece-rate cutters, track accumulated wages, and disburse cash payroll</p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="relative">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
+            <div className="relative w-full sm:w-52">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
                 placeholder="Search staff..."
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                className="pl-9 pr-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300"
+                className="w-full pl-9 pr-3 py-1.5 text-xs sm:text-sm rounded-xl border border-slate-300"
               />
             </div>
 
             <button
               onClick={handleOpenAdd}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition active:scale-95"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition active:scale-95 cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Register Staff</span>
+              <span>Register Staff</span>
             </button>
           </div>
         </div>
 
-        {/* Table */}
-        <div className="overflow-x-auto">
-          {filteredStaff.length === 0 ? (
-            <div className="py-16 text-center text-slate-400 text-sm">
-              <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-              <p>No factory staff members added yet.</p>
-              <button onClick={handleOpenAdd} className="mt-3 text-xs font-bold text-blue-600 hover:underline">
-                + Register your first cutting man or worker
-              </button>
-            </div>
-          ) : (
-            <table className="w-full text-left text-xs sm:text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                <tr>
-                  <th className="py-3 px-4">Staff Member</th>
-                  <th className="py-3 px-4">Role / Department</th>
-                  <th className="py-3 px-4 text-center">Piece Rate / Pair</th>
-                  <th className="py-3 px-4 text-right">Earned Unpaid Wages</th>
-                  <th className="py-3 px-4 text-center">Quick Attendance</th>
-                  <th className="py-3 px-4 text-center">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredStaff.map(st => {
-                  const todayAtt = attendance.find(a => a.staffId === st.id && a.date === todayStr);
+        {filteredStaff.length === 0 ? (
+          <div className="py-16 text-center text-slate-400 text-sm">
+            <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+            <p>No factory staff members added yet.</p>
+            <button onClick={handleOpenAdd} className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer">
+              + Register your first cutting man or worker
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Mobile Card List (<= 768px) */}
+            <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+              {filteredStaff.map(st => {
+                const todayAtt = attendance.find(a => a.staffId === st.id && a.date === todayStr);
+                return (
+                  <div key={`${st.id}-mob`} className="p-3.5 bg-white space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[14px] font-bold text-slate-900 erp-wrap-text">{st.name}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-blue-50 text-blue-800 border border-blue-200">
+                            {st.role}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {st.phone ? `${st.phone} • ` : ''}{settings.currency} {st.perPairRate} / pair
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[15px] font-black text-amber-700">
+                          {formatCurrency(st.currentBalance, settings.currency)}
+                        </div>
+                        <div className="text-[10px] text-slate-400">Unpaid wages</div>
+                      </div>
+                    </div>
 
-                  return (
-                    <tr key={st.id} className="hover:bg-slate-50/70 transition">
-                      <td className="py-3.5 px-4">
-                        <div className="font-bold text-slate-900">{st.name}</div>
-                        {st.phone && <div className="text-[11px] text-slate-400">{st.phone}</div>}
-                      </td>
-
-                      <td className="py-3.5 px-4">
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-blue-50 text-blue-800 border border-blue-200">
-                          {st.role}
-                        </span>
-                      </td>
-
-                      <td className="py-3.5 px-4 text-center font-bold text-slate-800">
-                        {settings.currency} {st.perPairRate} / pair
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right font-black text-amber-700 text-base">
-                        {formatCurrency(st.currentBalance, settings.currency)}
-                      </td>
-
-                      <td className="py-3.5 px-4 text-center">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                      <div>
                         {todayAtt ? (
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                             todayAtt.status === 'present' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
@@ -211,53 +201,144 @@ export const StaffPage: React.FC = () => {
                             {todayAtt.status}
                           </span>
                         ) : (
-                          <div className="flex items-center justify-center gap-1">
+                          <div className="flex items-center gap-1">
                             <button
                               onClick={() => markAttendance({ staffId: st.id, staffName: st.name, date: todayStr, status: 'present' })}
-                              className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold hover:bg-emerald-100"
+                              className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer"
                             >
                               Present
                             </button>
                             <button
                               onClick={() => markAttendance({ staffId: st.id, staffName: st.name, date: todayStr, status: 'absent' })}
-                              className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold hover:bg-rose-100"
+                              className="px-2 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
                             >
                               Absent
                             </button>
                           </div>
                         )}
-                      </td>
+                      </div>
 
-                      <td className="py-3.5 px-4 text-center">
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            onClick={() => handleOpenPay(st)}
-                            disabled={st.currentBalance <= 0}
-                            className={`px-3 py-1 rounded-xl text-xs font-bold transition flex items-center gap-1 ${
-                              st.currentBalance > 0
-                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
-                                : 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                            }`}
-                          >
-                            <Wallet className="w-3.5 h-3.5" />
-                            <span>Pay Wages</span>
-                          </button>
-                          <button
-                            onClick={() => setStaffToDelete(st)}
-                            className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
-                            title="Delete Staff Permanently"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => handleOpenPay(st)}
+                          disabled={st.currentBalance <= 0}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
+                            st.currentBalance > 0
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                              : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                          }`}
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          <span>Pay</span>
+                        </button>
+                        <button
+                          onClick={() => setStaffToDelete(st)}
+                          className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                          title="Delete Staff Permanently"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table (>= 769px) */}
+            <div className="erp-desktop-only overflow-x-auto">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <tr>
+                    <th className="py-3 px-4">Staff Member</th>
+                    <th className="py-3 px-4">Role / Department</th>
+                    <th className="py-3 px-4 text-center">Piece Rate / Pair</th>
+                    <th className="py-3 px-4 text-right">Earned Unpaid Wages</th>
+                    <th className="py-3 px-4 text-center">Quick Attendance</th>
+                    <th className="py-3 px-4 text-center">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredStaff.map(st => {
+                    const todayAtt = attendance.find(a => a.staffId === st.id && a.date === todayStr);
+
+                    return (
+                      <tr key={st.id} className="hover:bg-slate-50/70 transition">
+                        <td className="py-3.5 px-4">
+                          <div className="font-bold text-slate-900">{st.name}</div>
+                          {st.phone && <div className="text-[11px] text-slate-400">{st.phone}</div>}
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-blue-50 text-blue-800 border border-blue-200">
+                            {st.role}
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4 text-center font-bold text-slate-800">
+                          {settings.currency} {st.perPairRate} / pair
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right font-black text-amber-700 text-base">
+                          {formatCurrency(st.currentBalance, settings.currency)}
+                        </td>
+
+                        <td className="py-3.5 px-4 text-center">
+                          {todayAtt ? (
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              todayAtt.status === 'present' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                            }`}>
+                              {todayAtt.status}
+                            </span>
+                          ) : (
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                onClick={() => markAttendance({ staffId: st.id, staffName: st.name, date: todayStr, status: 'present' })}
+                                className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold hover:bg-emerald-100 cursor-pointer"
+                              >
+                                Present
+                              </button>
+                              <button
+                                onClick={() => markAttendance({ staffId: st.id, staffName: st.name, date: todayStr, status: 'absent' })}
+                                className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold hover:bg-rose-100 cursor-pointer"
+                              >
+                                Absent
+                              </button>
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-4 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              onClick={() => handleOpenPay(st)}
+                              disabled={st.currentBalance <= 0}
+                              className={`px-3 py-1 rounded-xl text-xs font-bold transition flex items-center gap-1 ${
+                                st.currentBalance > 0
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer'
+                                  : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                              }`}
+                            >
+                              <Wallet className="w-3.5 h-3.5" />
+                              <span>Pay Wages</span>
+                            </button>
+                            <button
+                              onClick={() => setStaffToDelete(st)}
+                              className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
+                              title="Delete Staff Permanently"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Register Staff Modal */}

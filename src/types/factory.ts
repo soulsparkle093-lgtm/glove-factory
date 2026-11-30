@@ -1,4 +1,5 @@
 export type PartyType = 'customer' | 'supplier' | 'cutter_maker' | 'buyer';
+export type ExportPartyCategory = 'customer' | 'supplier' | 'bank';
 
 export interface Party {
   id: string;
@@ -7,6 +8,10 @@ export interface Party {
   address?: string;
   type: PartyType;
   ledgerScope?: 'local' | 'export';
+  exportCategory?: ExportPartyCategory;
+  dueDate?: string;
+  reminderDate?: string;
+  reminderNote?: string;
   openingBalance: number;
   currentBalance: number; // Auto: > 0 means Receivable (Maine Lene), < 0 means Payable (Maine Dene)
   createdAt: string;
@@ -82,7 +87,9 @@ export type OrderStatus =
   | 'In-Production' 
   | 'Stock-Ready' 
   | 'Partial-Billed' 
-  | 'Completed';
+  | 'Completed'
+  | 'Closed'
+  | 'Zero Order - Editable';
 
 export interface CustomerOrder {
   id: string;
@@ -200,6 +207,10 @@ export interface CuttingTransaction {
   isExtraTransferCredit?: boolean;
   extraTransferId?: string;
   transferredFromOrderNo?: string;
+  isMismatch?: boolean;
+  mismatchConfirmed?: boolean;
+  orderArticlesAtTime?: string[];
+  mismatchNote?: string;
   isDirectStock?: boolean;
   isDeleted?: boolean;
   hideInOrder?: boolean;
@@ -257,6 +268,10 @@ export interface CuttingEntry {
   isExtraTransferCredit?: boolean;
   extraTransferId?: string;
   transferredFromOrderNo?: string;
+  isMismatch?: boolean;
+  mismatchConfirmed?: boolean;
+  orderArticlesAtTime?: string[];
+  mismatchNote?: string;
   isDeleted?: boolean;
   hideInOrder?: boolean;
   hideInStock?: boolean;
@@ -280,9 +295,14 @@ export interface OrderDispatchHistory {
   notes?: string;
   remainingBalance?: number;
   article?: string;
+  size?: string;
   sizes?: SizeMatrix;
   isExtraCutting?: boolean;
   extraCuttingQty?: number;
+  isMismatch?: boolean;
+  mismatchConfirmed?: boolean;
+  orderArticlesAtTime?: string[];
+  mismatchNote?: string;
   createdAt: string;
 }
 
@@ -306,6 +326,10 @@ export interface Cutting {
   notes?: string;
   isExtraCutting?: boolean;
   extraCuttingQty?: number;
+  isMismatch?: boolean;
+  mismatchConfirmed?: boolean;
+  orderArticlesAtTime?: string[];
+  mismatchNote?: string;
   createdAt: string;
 }
 
@@ -505,6 +529,15 @@ export interface ExtraCuttingSale {
   createdAt: string;
 }
 
+export interface ExportBillItem {
+  id: string;
+  article: string;
+  size: string;
+  qty: number;
+  rate: number;
+  amount: number;
+}
+
 export interface ExportBill {
   id: string;
   billNo: string;
@@ -513,10 +546,14 @@ export interface ExportBill {
   companyName: string;
   orderId?: string;
   orderNo?: string;
+  entryMode?: 'automatic' | 'manual';
+  items?: ExportBillItem[];
   totalPairs: number;
   billAmount: number;
   paidAmount: number;
   status: 'paid' | 'unpaid';
+  isDispatched?: boolean;
+  dispatchedOn?: string;
   description?: string;
   createdAt: string;
   updatedAt?: string;
@@ -746,6 +783,7 @@ export interface ArticleSizeStockSummary {
 export interface SizeLedgerEntry {
   id: string;
   direction: 'IN' | 'OUT';
+  entryCategory?: 'RECEIVE' | 'EXTRA_TRANSFER' | 'STOCK_IN' | 'STOCK_OUT';
   date: string;
   typeLabel: string;
   orderNo: string;

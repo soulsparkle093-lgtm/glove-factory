@@ -36,7 +36,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/factoryFormatters';
 import { db, collection, doc, onSnapshot, updateDoc } from '../firebase';
-import { OrderItem, SizeMatrix } from '../types/factory';
+import { CustomerOrder, OrderItem, SizeMatrix } from '../types/factory';
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
 import { useDragToScroll } from '../hooks/useDragToScroll';
 import {
@@ -56,6 +56,8 @@ interface OrderDetailPageProps {
   orderId: string;
   onBack: () => void;
   onOpenNewOrder?: (customerName?: string) => void;
+  onEditOrder?: (order: CustomerOrder) => void;
+  onRequestDeleteOrder?: (order: CustomerOrder) => void;
   onOpenCuttingModalForOrder: (orderId: string, orderItemId?: string) => void;
   onOpenInvoiceModalForOrder: (orderId: string) => void;
 }
@@ -76,6 +78,10 @@ interface CuttingHistoryRow {
   isLegacyCut?: boolean;
   isExtraCutting?: boolean;
   isExtraTransferCredit?: boolean;
+  isMismatch?: boolean;
+  mismatchConfirmed?: boolean;
+  orderArticlesAtTime?: string[];
+  mismatchNote?: string;
 }
 
 interface CuttingArticleSizeGroup {
@@ -143,6 +149,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   orderId,
   onBack,
   onOpenNewOrder,
+  onEditOrder,
+  onRequestDeleteOrder,
   onOpenCuttingModalForOrder,
   onOpenInvoiceModalForOrder
 }) => {
@@ -172,10 +180,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     updateOrderSizeRow,
     deleteOrderSizeRow,
     updateCustomerOrderNo,
+    closeCustomerOrder,
+    reopenCustomerOrder,
     extraCuttingTransfers = [],
     extraCuttingSales = [],
     transferExtraCutting,
+    deleteExtraCuttingTransfer,
     sellFromExtraCutting,
+    exportBills = [],
+    setSelectedExportBillId,
+    setActiveModule,
+    setSelectedOrderId,
+    setSelectedCompanyName,
     showToast
   } = useFactory();
 
@@ -184,6 +200,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [subHistory, setSubHistory] = useState<any[]>([]);
   const [expandedCuttingGroup, setExpandedCuttingGroup] = useState<string | null>(null);
   const [cuttingArticleSearch, setCuttingArticleSearch] = useState('');
+  const [cuttingTypeFilter, setCuttingTypeFilter] = useState<'all' | 'normal_extra' | 'mismatch'>('all');
+  const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false);
+  const [isClosingOrder, setIsClosingOrder] = useState(false);
+  const [pendingNewOrderTransferConfirm, setPendingNewOrderTransferConfirm] = useState<{
+    article: string;
+    size: string;
+    qty: number;
+    customerName: string;
+    orderNo: string;
+    date: string;
+  } | null>(null);
+  const [transferCustomerError, setTransferCustomerError] = useState('');
+  const [transferOrderNoError, setTransferOrderNoError] = useState('');
   const [selectedCutterHistory, setSelectedCutterHistory] = useState<{ article: string; size: string; cutterName: string; rows: CuttingHistoryRow[] } | null>(null);
   const [isAddArticleSizeOpen, setIsAddArticleSizeOpen] = useState(false);
   const [newCuttingArticle, setNewCuttingArticle] = useState('');
@@ -567,7 +596,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         status: entry.isExtraCutting ? 'Extra Cutting' : entry.type === 'GIVE' ? 'Cutting Issued' : entry.type === 'RETURN' ? 'Cutting Returned' : 'Cutting Received',
         notes: entry.remarks || (entry.billNo ? `Bill #${entry.billNo}` : ''),
         isExtraCutting: Boolean(entry.isExtraCutting),
-        isExtraTransferCredit: Boolean(entry.isExtraTransferCredit)
+        isExtraTransferCredit: Boolean(entry.isExtraTransferCredit),
+        isMismatch: Boolean(entry.isMismatch),
+        mismatchConfirmed: Boolean(entry.mismatchConfirmed),
+        orderArticlesAtTime: entry.orderArticlesAtTime,
+        mismatchNote: entry.mismatchNote
       });
     });
 
@@ -591,7 +624,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             type: tx.type,
             status: tx.isExtraCutting ? 'Extra Cutting' : tx.type === 'GIVE' ? 'Cutting Issued' : 'Cutting Received',
             notes: tx.notes || tx.remarks || '',
-            isExtraCutting: Boolean(tx.isExtraCutting)
+            isExtraCutting: Boolean(tx.isExtraCutting),
+            isMismatch: Boolean(tx.isMismatch),
+            mismatchConfirmed: Boolean(tx.mismatchConfirmed),
+            orderArticlesAtTime: tx.orderArticlesAtTime,
+            mismatchNote: tx.mismatchNote
           });
         });
 
@@ -612,14 +649,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             status: cutting.isExtraCutting ? 'Extra Cutting' : cutting.status === 'Received' ? 'Cutting Received' : 'Cutting Issued',
             notes: cutting.notes || '',
             isLegacyCut: true,
-            isExtraCutting: Boolean(cutting.isExtraCutting)
+            isExtraCutting: Boolean(cutting.isExtraCutting),
+            isMismatch: Boolean(cutting.isMismatch),
+            mismatchConfirmed: Boolean(cutting.mismatchConfirmed),
+            orderArticlesAtTime: cutting.orderArticlesAtTime,
+            mismatchNote: cutting.mismatchNote
           });
         });
       }
     }
 
     return [...recordsById.values()]
-      .filter(record => record.qty > 0)
+      .filter(record => record.qty > 0 && record.type !== 'GIVE')
       .sort((a, b) =>
         safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id)
       );
@@ -1190,6 +1231,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       .sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
   }, [extraCuttingSales, orderId]);
 
+  const matchedExportBill = useMemo(() => {
+    if (!order) return null;
+    return (
+      exportBills.find(
+        b => b.orderId === order.id || (Boolean(order.orderNo) && b.orderNo === order.orderNo)
+      ) || null
+    );
+  }, [exportBills, order]);
+
   if (!order) {
     return (
       <div className="bg-white rounded-2xl p-8 text-center text-slate-500 max-w-2xl mx-auto border border-slate-200 shadow-sm mt-8">
@@ -1230,7 +1280,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
            orderCuttingTxs.filter(t => !t.isDeleted && t.type === 'RECEIVE').reduce((sum, t) => sum + Math.abs(Number(t.qty) || 0), 0) ||
            orderCuttings.reduce((sum, c) => sum + Math.abs(Number(c.qty) || 0), 0)));
 
-  const cuttingReceivedPairs = liveOrderCuttingEntries.length > 0
+  const rawCuttingReceivedPairs = liveOrderCuttingEntries.length > 0
     ? (liveReceive.reduce((sum, e) => sum + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0) -
        liveReturn.reduce((sum, e) => sum + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0))
     : (orderCuttingTxs.filter(t => !t.isDeleted).length > 0
@@ -1241,14 +1291,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             .filter(c => c.status === 'Received')
             .reduce((sum, c) => sum + Math.abs(Number(c.qty) || 0), 0));
 
+  const transferredOutPairs = extraCuttingTransfers
+    .filter(t => t.sourceOrderId === order.id)
+    .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+
+  const cuttingReceivedPairs = Math.max(0, rawCuttingReceivedPairs - transferredOutPairs);
+
   // Counted Cutting caps at Total Order Quantity; Balance never goes negative; Extra Cutting = net available extra per (article, size)
   const cuttingBalancePairs = Math.max(0, totalOriginalPairs - cuttingReceivedPairs);
   const netExtraFromRows = orderExtraCuttingStockRows.reduce((s, r) => s + r.available, 0);
   const extraCuttingPairs = orderExtraCuttingStockRows.length > 0
     ? netExtraFromRows
-    : Math.max(0, cuttingReceivedPairs - totalOriginalPairs);
+    : Math.max(0, rawCuttingReceivedPairs - totalOriginalPairs - transferredOutPairs);
   const isFulfilledByCutting = totalOriginalPairs > 0 && cuttingReceivedPairs >= totalOriginalPairs && cuttingBalancePairs === 0;
-  const isOrderCompleted = order.status === 'Completed' || isFulfilledByCutting;
+  const isOrderClosed = order.status === 'Closed';
+  const isOrderCompleted = !isOrderClosed && (order.status === 'Completed' || isFulfilledByCutting);
 
   // STOCK RECEIVED: strictly from Stitching receipts or non-cutting Stock IN entries (never copies cutting!)
   const cuttingRefIds = new Set<string>([
@@ -1318,7 +1375,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     : 0;
 
   const cuttingPct = totalOriginalPairs > 0 
-    ? Math.min(100, Math.round((cuttingGivenPairs / totalOriginalPairs) * 100)) 
+    ? Math.min(100, Math.round((cuttingReceivedPairs / totalOriginalPairs) * 100)) 
     : 0;
 
   const stockPct = totalOriginalPairs > 0 
@@ -1370,10 +1427,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     setTransferTargetMode('new');
     const otherOrders = orders.filter(o => o.id !== order.id);
     setTransferTargetOrderId(otherOrders[0]?.id || '');
-    setTransferNewCustomerName(order.customerName || '');
-    setTransferNewOrderNo(getNextAutoOrderNo());
+    setTransferNewCustomerName('');
+    setTransferNewOrderNo('');
     setTransferDate(new Date().toISOString().slice(0, 10));
     setTransferExtraError('');
+    setTransferCustomerError('');
+    setTransferOrderNoError('');
+    setPendingNewOrderTransferConfirm(null);
     setIsTransferExtraOpen(true);
   };
 
@@ -1451,6 +1511,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     e.preventDefault();
     if (isTransferringExtra) return;
     setTransferExtraError('');
+    setTransferCustomerError('');
+    setTransferOrderNoError('');
 
     const availableRows = orderExtraCuttingStockRows.filter(r => r.available > 0);
     const matchedRow = availableRows.find(
@@ -1473,10 +1535,31 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return;
     }
 
-    if (transferTargetMode === 'new' && !transferNewCustomerName.trim()) {
-      setTransferExtraError('Enter customer name for the new order.');
+    if (transferTargetMode === 'new') {
+      const custName = transferNewCustomerName.trim();
+      const newOrdName = transferNewOrderNo.trim();
+      let hasErr = false;
+      if (!custName) {
+        setTransferCustomerError('New Customer Name likhna zaroori hai');
+        hasErr = true;
+      }
+      if (!newOrdName) {
+        setTransferOrderNoError('New Order Name likhna zaroori hai');
+        hasErr = true;
+      }
+      if (hasErr) return;
+
+      setPendingNewOrderTransferConfirm({
+        article: matchedRow.article,
+        size: matchedRow.size,
+        qty: qtyNum,
+        customerName: custName,
+        orderNo: newOrdName,
+        date: transferDate || new Date().toISOString().slice(0, 10)
+      });
       return;
     }
+
     if (transferTargetMode === 'existing' && !transferTargetOrderId) {
       setTransferExtraError('Select an existing target order.');
       return;
@@ -1490,14 +1573,38 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         size: matchedRow.size,
         qty: qtyNum,
         date: transferDate || new Date().toISOString().slice(0, 10),
-        targetMode: transferTargetMode,
-        targetOrderId: transferTargetMode === 'existing' ? transferTargetOrderId : undefined,
-        newCustomerName: transferTargetMode === 'new' ? transferNewCustomerName.trim() : undefined,
-        newOrderNo: transferTargetMode === 'new' ? transferNewOrderNo.trim() : undefined
+        targetMode: 'existing',
+        targetOrderId: transferTargetOrderId
       });
       setIsTransferExtraOpen(false);
     } catch (err: any) {
       setTransferExtraError(err?.message || 'Could not transfer extra cutting.');
+    } finally {
+      setIsTransferringExtra(false);
+    }
+  };
+
+  const handleExecuteNewOrderTransfer = async () => {
+    if (!pendingNewOrderTransferConfirm || isTransferringExtra) return;
+    setIsTransferringExtra(true);
+    try {
+      const rec = await transferExtraCutting({
+        sourceOrderId: order.id,
+        article: pendingNewOrderTransferConfirm.article,
+        size: pendingNewOrderTransferConfirm.size,
+        qty: pendingNewOrderTransferConfirm.qty,
+        date: pendingNewOrderTransferConfirm.date,
+        targetMode: 'new',
+        newCustomerName: pendingNewOrderTransferConfirm.customerName,
+        newOrderNo: pendingNewOrderTransferConfirm.orderNo
+      });
+      setPendingNewOrderTransferConfirm(null);
+      setIsTransferExtraOpen(false);
+      setSelectedCompanyName(rec.targetCustomerName);
+      setSelectedOrderId(rec.targetOrderId);
+    } catch (err: any) {
+      setPendingNewOrderTransferConfirm(null);
+      setTransferExtraError(err?.message || 'Could not create new order and transfer extra cutting.');
     } finally {
       setIsTransferringExtra(false);
     }
@@ -2665,10 +2772,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <span className="text-slate-300 select-none shrink-0">|</span>
               <span
                 className={`font-bold shrink-0 ${
-                  isOrderCompleted ? 'text-emerald-700' : 'text-amber-700'
+                  isOrderClosed ? 'text-slate-600' : isOrderCompleted ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
-                {isOrderCompleted ? 'Completed' : 'In Progress'}
+                {isOrderClosed ? 'Closed' : isOrderCompleted ? 'Completed' : 'In Progress'}
               </span>
               <span className="text-slate-300 select-none shrink-0">|</span>
               <span className="font-mono font-bold text-blue-700 shrink-0">
@@ -2695,9 +2802,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           }`}
         >
           <div className="overflow-hidden">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               {/* Back & Order Meta */}
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <button
                   onClick={onBack}
                   className="p-2 rounded-xl text-slate-600 hover:text-blue-700 hover:bg-slate-100 transition shrink-0 cursor-pointer"
@@ -2705,7 +2812,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 >
                   <ArrowLeft className="w-5 h-5" />
                 </button>
-                <div>
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-black text-lg text-blue-700">
                       #{order.orderNo}
@@ -2721,17 +2828,41 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     </button>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                        isOrderCompleted
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                          : 'bg-amber-100 text-amber-800 border-amber-300'
+                        isOrderClosed
+                          ? 'bg-slate-200 text-slate-800 border-slate-300'
+                          : isOrderCompleted
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            : 'bg-amber-100 text-amber-800 border-amber-300'
                       }`}
                     >
-                      {isOrderCompleted ? 'Completed' : 'In Progress'}
+                      {isOrderClosed ? 'Closed' : isOrderCompleted ? 'Completed' : 'In Progress'}
                     </span>
                     {extraCuttingPairs > 0 && (
                       <span className="px-2.5 py-0.5 rounded-md text-xs font-black font-mono tabular-nums bg-emerald-100 text-emerald-800 border border-emerald-300">
                         Extra Cutting: {extraCuttingPairs.toLocaleString()} Pairs
                       </span>
+                    )}
+                    {matchedExportBill && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedExportBillId(matchedExportBill.id);
+                          setActiveModule('khata');
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
+                          matchedExportBill.isDispatched
+                            ? 'bg-blue-100 text-blue-900 border-blue-300 hover:bg-blue-200'
+                            : 'bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200'
+                        }`}
+                        title="Click to open Bill in Export Ledger"
+                      >
+                        <Receipt className="w-3.5 h-3.5" />
+                        <span>
+                          {matchedExportBill.isDispatched
+                            ? `Bill Dispatch - Dispatched on ${formatDate(matchedExportBill.dispatchedOn || matchedExportBill.date)}`
+                            : `Bill Attached - Bill No. ${matchedExportBill.billNo} - Date ${formatDate(matchedExportBill.date)}`}
+                        </span>
+                      </button>
                     )}
                     <button
                       type="button"
@@ -2743,94 +2874,90 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       <span>Check Sync</span>
                     </button>
                   </div>
-                  <h1 className="text-base sm:text-lg font-black text-slate-900 truncate">
+                  <h1 className="text-base sm:text-lg font-black text-slate-900 truncate mt-0.5">
                     {order.customerName}
                   </h1>
+                  {validOrderItems.length > 0 && (
+                    <p className="text-xs font-semibold text-slate-500 truncate">
+                      Articles: {Array.from(new Set(validOrderItems.map(i => i.title || i.gloveType || i.article).filter(Boolean))).join(', ')}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              {/* TOTAL ORIGINAL PAIRS, TOTAL CUTTING RECEIVED & DISPATCHED SUMMARY */}
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5 bg-blue-50/70 border border-blue-200/80 px-4 py-2.5 rounded-xl">
-                <div className="flex flex-wrap items-center gap-4 sm:gap-5">
-                  <div className="text-left sm:text-right">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-600 block">
-                      Total Original Pairs
-                    </span>
-                    <span className="text-xl sm:text-2xl font-black text-blue-700 font-mono tracking-tight">
-                      {totalOriginalPairs.toLocaleString()} <span className="text-xs font-bold text-blue-600">Pairs</span>
-                    </span>
-                  </div>
-
-                  <div className="h-8 w-px bg-blue-200 hidden sm:block" />
-
-                  <div className="text-left sm:text-right">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-700 block">
-                      Total Cutting Received
-                    </span>
-                    <span className="text-xl sm:text-2xl font-black text-amber-700 font-mono tracking-tight">
-                      {cuttingReceivedPairs.toLocaleString()} <span className="text-xs font-bold text-amber-600">Pairs</span>
-                    </span>
-                  </div>
-
-                  <div className="h-8 w-px bg-blue-200 hidden sm:block" />
-
-                  <div className="text-left sm:text-right">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 block">
-                      Dispatched to Customer
-                    </span>
-                    <span className="text-xl sm:text-2xl font-black text-emerald-700 font-mono tracking-tight">
-                      {dispatchedPairs.toLocaleString()} <span className="text-xs font-bold text-emerald-600">Pairs</span>
-                    </span>
-                  </div>
-                </div>
-
-                <div className="h-8 w-px bg-blue-200 hidden sm:block" />
-
-                {/* Quick Action Buttons */}
-                <div className="flex flex-wrap items-center gap-2">
-                  {onOpenNewOrder && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenNewOrder(order.customerName)}
-                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>+ New Order</span>
-                    </button>
-                  )}
+              {/* Clean Header Action Buttons */}
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenCuttingModalForOrder(order.id)}
+                  className="px-3 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Receive Cutting</span>
+                </button>
+                {onEditOrder && (
                   <button
                     type="button"
-                    onClick={() => setIsPdfSelectModalOpen(true)}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => onEditOrder(order)}
+                    className="px-3 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>Download PDF</span>
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Edit Order</span>
                   </button>
+                )}
+                {onRequestDeleteOrder && (
                   <button
                     type="button"
-                    onClick={handleOpenBulkDeliver}
-                    className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => onRequestDeleteOrder(order)}
+                    className="px-3 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Truck className="w-4 h-4" />
-                    <span>Deliver - Bulk / Multiple Articles</span>
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Delete Order</span>
                   </button>
+                )}
+                {isOrderClosed ? (
                   <button
                     type="button"
-                    onClick={() => onOpenCuttingModalForOrder(order.id)}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+                    disabled={isClosingOrder}
+                    onClick={async () => {
+                      setIsClosingOrder(true);
+                      try {
+                        await reopenCustomerOrder(order.id);
+                      } finally {
+                        setIsClosingOrder(false);
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    <Scissors className="w-4 h-4" />
-                    <span>+ Give Cutting</span>
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Re-Open Order</span>
                   </button>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => onOpenInvoiceModalForOrder(order.id)}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition active:scale-95 flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => setIsCloseConfirmOpen(true)}
+                    className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-900 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Receipt className="w-4 h-4" />
-                    <span>+ Create Bill / Dispatch</span>
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Close Order</span>
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenBulkDeliver}
+                  className="col-span-2 sm:col-span-1 px-3.5 py-2 rounded-xl text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Truck className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Deliver - Bulk / Multiple Articles</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPdfSelectModalOpen(true)}
+                  className="col-span-2 sm:col-span-1 px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Download PDF</span>
+                </button>
               </div>
             </div>
 
@@ -2878,17 +3005,173 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         </div>
       )}
 
-      {extraTransferReceivedPairs > 0 && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 flex items-center gap-2 text-xs font-bold text-emerald-900">
-          <ArrowRightLeft className="w-4 h-4 text-emerald-700 shrink-0" />
-          <span>
-            Cutting Received includes <strong className="font-mono">{extraTransferReceivedPairs.toLocaleString()} Pairs</strong> from Extra Transfer.
-          </span>
+      {orderExtraTransferLogs.filter(l => l.targetOrderId === order.id).length > 0 && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 space-y-1 text-xs font-bold text-emerald-900">
+          {orderExtraTransferLogs
+            .filter(l => l.targetOrderId === order.id)
+            .map(l => (
+              <div key={l.id} className="flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>
+                  From Extra Cutting Transfer - {l.article} - {Number((l as any).qty ?? (l as any).transferQty ?? 0).toLocaleString()} Pairs (Order {l.sourceOrderNo})
+                </span>
+              </div>
+            ))}
         </div>
       )}
 
       {/* =========================================================================
-          SECTION A - ORDER DETAIL (FIXED ON TOP):
+          SECTION B - LIVE ORDER PROGRESS & PIPELINE STATUS (FIRST ON TOP):
+          Calculated by querying history collections, NOT by modifying main order.
+          ========================================================================= */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-blue-600" />
+              <span>Section B: Live Order Progress &amp; Pipeline Status</span>
+            </h2>
+            <p className="text-xs text-slate-500">
+              Live calculated metrics from transaction history collections &bull; Main contract quantity is untouched
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsSyncCheckModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
+            <span>Check Sync</span>
+          </button>
+        </div>
+
+        {/* 4 Progress Cards - 2x2 on Mobile, 4 in 1 Row on Laptop - Thin Clean Borders */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+          {/* Card 1: Cutting Received */}
+          <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-amber-700 erp-wrap-text">
+                1. CUTTING RECEIVED
+              </span>
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-amber-600 flex items-center justify-center shrink-0">
+                <Scissors className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </div>
+            </div>
+            <div className="mt-2.5 sm:mt-3">
+              <div className="text-lg sm:text-2xl font-black text-amber-700 font-mono">
+                {cuttingReceivedPairs.toLocaleString()} <span className="text-[11px] sm:text-xs font-medium text-slate-500">Pairs</span>
+              </div>
+              <div className="mt-1 text-[11px] sm:text-xs text-slate-600 font-mono erp-wrap-text">
+                Order Qty: <strong>{totalOriginalPairs.toLocaleString()} Pairs</strong>
+              </div>
+              <div className={`mt-1 text-[11px] sm:text-xs font-mono font-bold erp-wrap-text ${cuttingBalancePairs > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                Remaining: {cuttingBalancePairs.toLocaleString()} Pairs
+              </div>
+              {extraCuttingPairs > 0 && (
+                <div className="mt-1 text-[11px] sm:text-xs font-mono font-bold text-rose-700">
+                  Extra Cutting: {extraCuttingPairs.toLocaleString()} Pairs
+                </div>
+              )}
+              <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between gap-1">
+                <span>{cuttingPct}% of PO</span>
+                <span className="font-semibold text-amber-800">{liveOrderCuttingEntries.length || orderCuttings.length} entries</span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                <div style={{ width: `${cuttingPct}%` }} className="h-full bg-amber-500 rounded-full" />
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenCuttingModalForOrder(order.id)}
+                className="mt-3 w-full inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 text-[11px] sm:text-xs font-black text-white shadow-2xs transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Receive Cutting</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Card 2: Stock Received (Strictly from Stitching / Stock - NEVER copied from Cutting) */}
+          <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 erp-wrap-text">
+                2. Stock Received
+              </span>
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-emerald-600 flex items-center justify-center shrink-0">
+                <Boxes className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </div>
+            </div>
+            <div className="mt-2.5 sm:mt-3">
+              <div className="text-lg sm:text-2xl font-black text-emerald-600 font-mono">
+                {stockReceivedPairs.toLocaleString()} <span className="text-[11px] sm:text-xs font-medium text-slate-500">pairs</span>
+              </div>
+              <div className="mt-2 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1">
+                <span>{stockPct}% ready</span>
+                <span className="font-semibold text-emerald-800">From Stitching / Stock</span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                <div style={{ width: `${stockPct}%` }} className="h-full bg-emerald-500 rounded-full" />
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3: Billed / Dispatched */}
+          <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-blue-700 erp-wrap-text">
+                3. Billed / Dispatched
+              </span>
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-blue-600 flex items-center justify-center shrink-0">
+                <Receipt className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </div>
+            </div>
+            <div className="mt-2.5 sm:mt-3">
+              <div className="text-lg sm:text-2xl font-black text-blue-700 font-mono">
+                {dispatchedPairs.toLocaleString()} <span className="text-[11px] sm:text-xs font-medium text-slate-500">pairs</span>
+              </div>
+              <div className="mt-2 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1">
+                <span>{dispatchedPct}% delivered</span>
+                <span className="font-semibold text-blue-800">{orderInvoices.length} Invoices</span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                <div style={{ width: `${dispatchedPct}%` }} className="h-full bg-blue-600 rounded-full" />
+              </div>
+            </div>
+          </div>
+
+          {/* Card 4: Pending Balance */}
+          <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-indigo-700 erp-wrap-text">
+                {pendingPairs < 0 ? '4. Extra Delivered' : '4. Pending to Dispatch'}
+              </span>
+              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-indigo-600 flex items-center justify-center shrink-0">
+                <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </div>
+            </div>
+            <div className="mt-2.5 sm:mt-3">
+              <div className={`text-lg sm:text-2xl font-black font-mono ${pendingPairs < 0 ? 'text-amber-700' : 'text-indigo-700'}`}>
+                {pendingPairs < 0 ? `-${Math.abs(pendingPairs).toLocaleString()}` : pendingPairs.toLocaleString()}{' '}
+                <span className="text-[11px] sm:text-xs font-medium text-slate-500">pairs</span>
+              </div>
+              <div className="mt-2 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1">
+                <span>PO - Dispatched</span>
+                <span className={`font-bold ${pendingPairs < 0 ? 'text-amber-700' : 'text-indigo-800'}`}>
+                  {pendingPairs < 0 ? 'Extra Delivered' : pendingPairs === 0 ? 'Fulfilled' : 'In Pipeline'}
+                </span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                <div 
+                  style={{ width: `${totalOriginalPairs > 0 ? Math.max(0, Math.min(100, (pendingPairs / totalOriginalPairs) * 100)) : 0}%` }} 
+                  className="h-full bg-indigo-500 rounded-full" 
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* =========================================================================
+          SECTION A - ORDER DETAIL (SECOND - DIRECTLY BELOW SECTION B):
           "Original Customer Order - Never Changes"
           ========================================================================= */}
       <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -3025,19 +3308,112 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </div>
                 </div>
 
-                {/* Size-Wise Breakdown Table */}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-100/70 text-slate-600 font-bold border-b border-slate-200 uppercase text-[10px] tracking-wider">
+                {/* Size-Wise Breakdown: Mobile Cards (<=768px) */}
+                <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+                  {sizeRows.map((sr, sIdx) => {
+                    const deliveredForSize = orderDeliveryRecords
+                      .filter(d =>
+                        normalizeArt(d.article) === normalizeArt(itemArticle) &&
+                        (normalizeSize(d.size) === normalizeSize(sr.size) || (sizeRows.length === 1 && (!d.size || d.size === '-')))
+                      )
+                      .reduce((sum, d) => sum + d.qty, 0);
+                    const remainingForSize = sr.quantity - deliveredForSize;
+                    return (
+                      <div key={`${sr.origIdx ?? sIdx}-${sr.size}-mob`} className="p-3.5 bg-white space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[14px] font-mono font-bold text-slate-900">
+                            Size {sr.size}
+                          </span>
+                          <span className="text-[15px] font-mono font-black text-slate-900">
+                            {sr.quantity.toLocaleString()} Pairs
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div>
+                            <span className="text-[11px] text-slate-500 block">Delivered</span>
+                            <span className="font-mono font-bold text-emerald-700">{deliveredForSize.toLocaleString()} Pairs</span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[11px] text-slate-500 block">Remaining Balance</span>
+                            <span className={`font-mono font-bold ${remainingForSize < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
+                              {remainingForSize < 0
+                                ? `Extra: ${Math.abs(remainingForSize).toLocaleString()}`
+                                : `${remainingForSize.toLocaleString()} Pairs`}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditSizeRow({
+                              itemId: item.id,
+                              itemIndex: resolvedItemIdx,
+                              article: itemArticle,
+                              sizeIndex: sr.origIdx ?? sIdx,
+                              sizeName: sr.size,
+                              orderedQty: sr.quantity,
+                              deliveredQty: deliveredForSize
+                            })}
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenQuickDeliver(itemArticle, sr.size, Math.max(0, remainingForSize))}
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 cursor-pointer"
+                          >
+                            <Truck className="w-3 h-3" />
+                            <span>Deliver</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteSizeRow({
+                              itemId: item.id,
+                              itemIndex: resolvedItemIdx,
+                              article: itemArticle,
+                              sizeIndex: sr.origIdx ?? sIdx,
+                              sizeName: sr.size,
+                              orderedQty: sr.quantity,
+                              deliveredQty: deliveredForSize
+                            })}
+                            className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
+                            title={`Delete Size ${sr.size}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div className="bg-white border-t border-b border-[#D0D0D0] p-3.5 text-black flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13px] font-bold uppercase text-black">
+                      ARTICLE TOTAL &bull; {itemArticle}
+                    </span>
+                    <div className="text-right text-xs font-mono font-bold text-black">
+                      <span>{articleTotalOrdered.toLocaleString()} Ord</span>
+                      <span className="mx-1.5 text-slate-400">|</span>
+                      <span>{articleTotalDelivered.toLocaleString()} Del</span>
+                      <span className="mx-1.5 text-slate-400">|</span>
+                      <span>{articleTotalRemaining.toLocaleString()} Bal</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Size-Wise Breakdown Table (>= 769px) */}
+                <div className="erp-desktop-only overflow-x-auto">
+                  <table className="w-full text-left text-xs bg-white">
+                    <thead className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
                       <tr>
-                        <th className="py-2.5 px-4">Size Name</th>
-                        <th className="py-2.5 px-4 text-right font-black text-slate-900">Ordered Quantity</th>
-                        <th className="py-2.5 px-4 text-right font-black text-emerald-700">Delivered</th>
-                        <th className="py-2.5 px-4 text-right font-black text-blue-700">Remaining Balance</th>
-                        <th className="py-2.5 px-4 text-center">Action</th>
+                        <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Size Name</th>
+                        <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Ordered Quantity</th>
+                        <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Delivered</th>
+                        <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Remaining Balance</th>
+                        <th className="py-2.5 px-4 text-center bg-[#F2F2F2] text-black">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium">
+                    <tbody className="divide-y divide-slate-200 font-medium bg-white">
                       {sizeRows.map((sr, sIdx) => {
                         const deliveredForSize = orderDeliveryRecords
                           .filter(d => 
@@ -3048,20 +3424,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         const remainingForSize = sr.quantity - deliveredForSize;
 
                         return (
-                          <tr key={`${sr.origIdx ?? sIdx}-${sr.size}`} className="hover:bg-slate-50/70 transition">
-                            <td className="py-2.5 px-4 font-mono font-bold text-slate-800">
+                          <tr key={`${sr.origIdx ?? sIdx}-${sr.size}`} className="bg-white hover:bg-[#F8F9FA] transition">
+                            <td className="py-2.5 px-4 font-mono font-bold text-black">
                               <span className="inline-flex items-center gap-1.5">
                                 <span className="w-2 h-2 rounded-full bg-blue-500"></span>
                                 Size {sr.size}
                               </span>
                             </td>
-                            <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                            <td className="py-2.5 px-4 text-right font-mono font-bold text-black">
                               {sr.quantity.toLocaleString()} Pairs
                             </td>
                             <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
                               {deliveredForSize.toLocaleString()} Pairs
                             </td>
-                            <td className={`py-2.5 px-4 text-right font-mono font-black ${remainingForSize < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
+                            <td className={`py-2.5 px-4 text-right font-mono font-bold ${remainingForSize < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
                               {remainingForSize < 0
                                 ? `Extra Delivered: ${Math.abs(remainingForSize).toLocaleString()} (-${Math.abs(remainingForSize).toLocaleString()})`
                                 : `${remainingForSize.toLocaleString()} Pairs`}
@@ -3126,24 +3502,24 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         );
                       })}
                     </tbody>
-                    <tfoot className="bg-slate-100/90 border-t-2 border-slate-300 font-bold text-xs">
-                      <tr>
-                        <td className="py-2.5 px-4 font-black uppercase text-slate-800">
+                    <tfoot className="bg-white border-t border-b border-[#D0D0D0] font-bold text-[14px] text-black">
+                      <tr className="bg-white text-black">
+                        <td className="py-2.5 px-4 font-bold uppercase text-black border-t border-b border-[#D0D0D0]">
                           ARTICLE TOTAL &bull; {itemArticle.toUpperCase()}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-black text-slate-900">
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
                           {articleTotalOrdered.toLocaleString()} Pairs
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700">
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
                           {articleTotalDelivered.toLocaleString()} Pairs
                         </td>
-                        <td className={`py-2.5 px-4 text-right font-mono font-black ${articleTotalRemaining < 0 ? 'text-amber-700' : 'text-blue-800'}`}>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
                           {articleTotalRemaining < 0
                             ? `Extra Delivered: ${Math.abs(articleTotalRemaining).toLocaleString()}`
                             : `${articleTotalRemaining.toLocaleString()} Pairs`}
                         </td>
-                        <td className="py-2.5 px-4 text-center">
-                          <span className="text-[10px] text-slate-500 font-normal">
+                        <td className="py-2.5 px-4 text-center border-t border-b border-[#D0D0D0]">
+                          <span className="text-[11px] text-slate-600 font-semibold">
                             {articleTotalRemaining < 0
                               ? 'Over-Delivered'
                               : articleTotalRemaining === 0
@@ -3203,33 +3579,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </div>
           )}
 
-          {/* Grand Total Summary Across All Articles */}
-          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <span className="text-xs font-black uppercase tracking-wider text-blue-800">ORDER GRAND TOTAL</span>
-              <p className="text-xs text-slate-500">Consolidated ordered, delivered, and pending balance across all articles and sizes.</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-4 text-xs font-mono font-bold">
-              <div className="bg-white px-3 py-1.5 rounded-lg border border-slate-200">
-                <span className="text-[10px] text-slate-500 block uppercase font-medium">Grand Ordered</span>
-                <span className="text-sm text-slate-900 font-black">{totalOriginalPairs.toLocaleString()} Pairs</span>
-              </div>
-              <div className="bg-white px-3 py-1.5 rounded-lg border border-emerald-200">
-                <span className="text-[10px] text-emerald-600 block uppercase font-medium">Grand Delivered</span>
-                <span className="text-sm text-emerald-700 font-black">{totalDeliveredPairs.toLocaleString()} Pairs</span>
-              </div>
-              <div className={`bg-white px-3 py-1.5 rounded-lg border ${remainingToDeliverPairs < 0 ? 'border-amber-300' : 'border-blue-200'}`}>
-                <span className={`text-[10px] block uppercase font-medium ${remainingToDeliverPairs < 0 ? 'text-amber-700' : 'text-blue-600'}`}>
-                  {remainingToDeliverPairs < 0 ? 'Extra Delivered' : 'Grand Remaining'}
-                </span>
-                <span className={`text-sm font-black ${remainingToDeliverPairs < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
-                  {remainingToDeliverPairs < 0
-                    ? `${Math.abs(remainingToDeliverPairs).toLocaleString()} Pairs (-${Math.abs(remainingToDeliverPairs).toLocaleString()})`
-                    : `${remainingToDeliverPairs.toLocaleString()} Pairs`}
-                </span>
-              </div>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -3238,284 +3587,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         articleName=""
         totalOrder={totalOriginalPairs}
       />
-
-      {/* =========================================================================
-          EXTRA CUTTING STOCK - THIS ORDER + TRANSFER TO NEW / EXISTING ORDER
-          ========================================================================= */}
-      <section className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-sm">
-        <div className="border-b border-emerald-200 bg-emerald-50/70 px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm sm:text-base font-black text-emerald-950 flex items-center gap-2">
-              <Scissors className="w-4 h-4 text-emerald-700" />
-              <span>Extra Cutting Stock - This Order</span>
-            </h3>
-            <p className="text-xs text-emerald-800/80 mt-0.5">
-              Accumulates automatically whenever Cutting Received exceeds Ordered Qty per Article &amp; Size
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleOpenSellExtraModal}
-              disabled={!orderExtraCuttingStockRows.some(r => r.available > 0)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-black text-white shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <Truck className="w-3.5 h-3.5" />
-              <span>Sell From Stock</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenTransferExtraModal}
-              disabled={!orderExtraCuttingStockRows.some(r => r.available > 0)}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-black text-white shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <ArrowRightLeft className="w-4 h-4" />
-              <span>Transfer Extra To New Order</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-left text-xs sm:text-sm">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold text-xs uppercase tracking-wide">
-              <tr>
-                <th className="px-4 py-2.5">Article</th>
-                <th className="px-4 py-2.5">Size</th>
-                <th className="px-4 py-2.5 text-right">Extra Qty</th>
-                <th className="px-4 py-2.5">Date Added</th>
-                <th className="px-4 py-2.5 text-center">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {orderExtraCuttingStockRows.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-400">
-                    No extra cutting recorded for this order yet.
-                  </td>
-                </tr>
-              ) : (
-                orderExtraCuttingStockRows.map(row => {
-                  const statusBadgeStyle =
-                    row.available > 0 && row.usedOut === 0
-                      ? 'border-emerald-300 bg-emerald-100 text-emerald-800'
-                      : row.available > 0 && row.usedOut > 0
-                        ? 'border-amber-300 bg-amber-100 text-amber-800'
-                        : 'border-rose-300 bg-rose-100 text-rose-800';
-                  const statusLabel =
-                    row.available > 0 && row.usedOut === 0
-                      ? 'Available'
-                      : row.available > 0 && row.usedOut > 0
-                        ? `Remaining ${row.available.toLocaleString()} - Used ${row.usedOut.toLocaleString()}`
-                        : row.status;
-                  return (
-                    <tr key={row.key} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5 font-bold text-slate-900">{row.article}</td>
-                      <td className="px-4 py-2.5 font-mono font-bold text-slate-700">Size {row.size}</td>
-                      <td className="px-4 py-2.5 text-right font-mono font-black">
-                        {row.available > 0 ? (
-                          <span className={row.usedOut > 0 ? 'text-amber-700' : 'text-emerald-700'}>
-                            {row.available.toLocaleString()} Pairs
-                            {row.usedOut > 0 && (
-                              <span className="block text-[10px] font-bold text-amber-600">
-                                ({row.usedOut.toLocaleString()} used of {row.rawExtra.toLocaleString()})
-                              </span>
-                            )}
-                          </span>
-                        ) : (
-                          <span className="text-rose-700">
-                            0 Pairs
-                            <span className="block text-[10px] font-medium text-rose-500">
-                              (Originally {row.rawExtra.toLocaleString()})
-                            </span>
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-600">{formatDate(row.dateAdded)}</td>
-                      <td className="px-4 py-2.5 text-center">
-                        <span
-                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${statusBadgeStyle}`}
-                        >
-                          {statusLabel}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {(orderExtraTransferLogs.length > 0 || orderExtraSaleLogs.length > 0) && (
-          <div className="border-t border-emerald-100 bg-slate-50/80 px-4 py-3 sm:px-5 space-y-1.5">
-            <div className="text-[11px] font-black uppercase tracking-wider text-slate-600">
-              Extra Cutting Transfer &amp; Sale Log
-            </div>
-            <div className="space-y-1">
-              {orderExtraTransferLogs.map(log => (
-                <div
-                  key={log.id}
-                  className="text-xs font-medium text-slate-700 flex items-center gap-2"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
-                  <span>{log.logMessage}</span>
-                </div>
-              ))}
-              {orderExtraSaleLogs.map(sale => (
-                <div
-                  key={sale.id}
-                  className="text-xs font-medium text-blue-900 flex items-center gap-2"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0" />
-                  <span>
-                    Sold {sale.qty.toLocaleString()} Pairs {sale.article} Size {sale.size} to {sale.customerName} on {formatDate(sale.date)}
-                    {sale.price > 0 ? ` @ Rs. ${sale.price.toLocaleString()} (Rs. ${sale.totalAmount.toLocaleString()})` : ''}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* =========================================================================
-          SECTION B - ORDER PROGRESS / LIVE STATUS (MIDDLE):
-          Calculated by querying history collections, NOT by modifying main order.
-          ========================================================================= */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-black text-slate-900 tracking-tight flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-blue-600" />
-              <span>Section B: Live Order Progress & Pipeline Status</span>
-            </h2>
-            <p className="text-xs text-slate-500">
-              Live calculated metrics from transaction history collections &bull; Main contract quantity is untouched
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsSyncCheckModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
-            <span>Check Sync</span>
-          </button>
-        </div>
-
-        {/* 4 Colored Progress Cards as specified */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Card 1: Cutting Given */}
-          <div className="bg-white rounded-2xl p-5 border border-amber-200 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-700">
-                1. Cutting Given
-              </span>
-              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                <Scissors className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="mt-3">
-              <div className="text-2xl font-black text-amber-700 font-mono">
-                {cuttingGivenPairs.toLocaleString()} <span className="text-xs font-medium text-slate-500">Pairs</span>
-              </div>
-              <div className="mt-1 text-xs text-slate-600 font-mono">
-                Received: <strong>{cuttingReceivedPairs.toLocaleString()}</strong> &bull; Balance: <strong>{cuttingBalancePairs.toLocaleString()} Pairs</strong>
-              </div>
-              {extraCuttingPairs > 0 && (
-                <div className="mt-1 text-xs font-mono font-black text-rose-700">
-                  Extra Cutting: {extraCuttingPairs.toLocaleString()} Pairs
-                </div>
-              )}
-              <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
-                <span>{cuttingPct}% of original PO</span>
-                <span className="font-semibold text-amber-800">{liveOrderCuttingEntries.length || orderCuttings.length} entries</span>
-              </div>
-              <div className="w-full h-1.5 bg-amber-100 rounded-full mt-2 overflow-hidden">
-                <div style={{ width: `${cuttingPct}%` }} className="h-full bg-amber-500 rounded-full" />
-              </div>
-            </div>
-          </div>
-
-          {/* Card 2: Stock Received (Strictly from Stitching / Stock - NEVER copied from Cutting) */}
-          <div className="bg-white rounded-2xl p-5 border border-emerald-200 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">
-                2. Stock Received
-              </span>
-              <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                <Boxes className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="mt-3">
-              <div className="text-2xl font-black text-emerald-600 font-mono">
-                {stockReceivedPairs.toLocaleString()} <span className="text-xs font-medium text-slate-500">pairs</span>
-              </div>
-              <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
-                <span>{stockPct}% ready in warehouse</span>
-                <span className="font-semibold text-emerald-800">From Stitching / Stock</span>
-              </div>
-              <div className="w-full h-1.5 bg-emerald-100 rounded-full mt-2 overflow-hidden">
-                <div style={{ width: `${stockPct}%` }} className="h-full bg-emerald-500 rounded-full" />
-              </div>
-            </div>
-          </div>
-
-          {/* Card 3: Billed / Dispatched */}
-          <div className="bg-white rounded-2xl p-5 border border-blue-200 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-blue-700">
-                3. Billed / Dispatched
-              </span>
-              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                <Receipt className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="mt-3">
-              <div className="text-2xl font-black text-blue-700 font-mono">
-                {dispatchedPairs} <span className="text-xs font-medium text-slate-500">pairs</span>
-              </div>
-              <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
-                <span>{dispatchedPct}% delivered to buyer</span>
-                <span className="font-semibold text-blue-800">{orderInvoices.length} Invoices</span>
-              </div>
-              <div className="w-full h-1.5 bg-blue-100 rounded-full mt-2 overflow-hidden">
-                <div style={{ width: `${dispatchedPct}%` }} className="h-full bg-blue-600 rounded-full" />
-              </div>
-            </div>
-          </div>
-
-          {/* Card 4: Pending Balance */}
-          <div className="bg-white rounded-2xl p-5 border border-indigo-200 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-indigo-700">
-                {pendingPairs < 0 ? '4. Extra Delivered' : '4. Pending to Dispatch'}
-              </span>
-              <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                <Clock className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="mt-3">
-              <div className={`text-2xl font-black font-mono ${pendingPairs < 0 ? 'text-amber-700' : 'text-indigo-700'}`}>
-                {pendingPairs < 0 ? `-${Math.abs(pendingPairs).toLocaleString()}` : pendingPairs.toLocaleString()}{' '}
-                <span className="text-xs font-medium text-slate-500">pairs</span>
-              </div>
-              <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
-                <span>Original Qty - Dispatched</span>
-                <span className={`font-bold ${pendingPairs < 0 ? 'text-amber-700' : 'text-indigo-800'}`}>
-                  {pendingPairs < 0 ? 'Extra Delivered' : pendingPairs === 0 ? 'Fully Fulfilled' : 'In Pipeline'}
-                </span>
-              </div>
-              <div className="w-full h-1.5 bg-indigo-100 rounded-full mt-2 overflow-hidden">
-                <div 
-                  style={{ width: `${totalOriginalPairs > 0 ? Math.max(0, Math.min(100, (pendingPairs / totalOriginalPairs) * 100)) : 0}%` }} 
-                  className="h-full bg-indigo-500 rounded-full" 
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
 
       {/* =========================================================================
           SECTION C - ORDER HISTORY (BOTTOM - TABS):
@@ -3584,75 +3655,70 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         {/* 1. ORDER CREATED SECTION (Shown in 'all' or 'items') */}
         {(activeTab === 'all' || activeTab === 'items') && (
           <div className="border-b border-slate-200 last:border-b-0">
-            <div className="bg-slate-50/80 px-4 py-3 sm:px-5 border-b border-slate-200 flex items-center justify-between">
+            <div className="bg-[#F8F9FA] px-4 py-3 sm:px-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center text-xs font-black">1</span>
+                <span className="w-6 h-6 rounded-lg border border-slate-300 bg-white text-slate-800 flex items-center justify-center text-xs font-black">1</span>
                 <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
                   Order Created — Original Contract Specification
                 </h3>
               </div>
-              <span className="text-xs font-mono font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200">
+              <span className="text-xs font-mono font-bold text-slate-800 bg-white px-2.5 py-1 rounded-md border border-slate-200">
                 Date: {formatDate(order.orderDate)} &bull; Total: {totalOriginalPairs.toLocaleString()} Pairs
               </span>
             </div>
-            <div className="overflow-x-auto" ref={poTableScrollRef}>
-              <table className="w-full text-left text-xs">
+            {/* Mobile Cards */}
+            <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+              {validOrderItems.map((itm, idx) => {
+                const rawIdx = (order.items || []).indexOf(itm);
+                const resolvedIdx = rawIdx >= 0 ? rawIdx : idx;
+                const orig = Number(itm.originalQty) || Number(itm.totalPairs) || Number(itm.qty) || 0;
+                const sz = itm.sizes || { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 };
+                const sizeText = itm.customSizes && itm.customSizes.length > 0
+                  ? itm.customSizes.map(cs => `${cs.size}:${cs.quantity}`).join(', ')
+                  : Object.entries(sz).filter(([, q]) => Number(q) > 0).map(([k, q]) => `${k.toUpperCase()}:${q}`).join(', ') || itm.size || '10';
+                return (
+                  <div key={itm.id || `${resolvedIdx}-mob`} className="p-3.5 bg-white space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[14px] font-bold text-slate-900 erp-wrap-text">{itm.title || itm.gloveType}</span>
+                      <span className="text-[15px] font-mono font-black text-black shrink-0">{orig.toLocaleString()} Pairs</span>
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 erp-wrap-text">
+                      #{order.orderNo} &bull; {order.customerName} &bull; Sizes: {sizeText}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="erp-desktop-only overflow-x-auto" ref={poTableScrollRef}>
+              <table className="w-full text-left text-xs bg-white">
                 <thead>
-                  <tr className="bg-slate-100/70 text-slate-600 font-bold border-b border-slate-200 uppercase text-[10px] tracking-wider">
-                    <th className="py-2.5 px-4">#</th>
-                    <th className="py-2.5 px-4">Order No</th>
-                    <th className="py-2.5 px-4">Customer</th>
-                    <th className="py-2.5 px-4">Article / Glove</th>
-                    <th className="py-2.5 px-4">Size Matrix</th>
-                    <th className="py-2.5 px-4 text-right">Unit Rate</th>
-                    <th className="py-2.5 px-4 text-right font-black text-blue-700">Original Qty (Pairs)</th>
-                    <th className="py-2.5 px-4 text-right font-black text-slate-900">Total Value</th>
+                  <tr className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
+                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">#</th>
+                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Order No</th>
+                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Customer</th>
+                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Article / Glove</th>
+                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Size Matrix</th>
+                    <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Original Qty (Pairs)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
+                <tbody className="divide-y divide-slate-200 font-medium bg-white">
                   {validOrderItems.map((itm, idx) => {
                     const rawIdx = (order.items || []).indexOf(itm);
                     const resolvedIdx = rawIdx >= 0 ? rawIdx : idx;
-                    const rowKey = itm.id || `row-${resolvedIdx}`;
                     const orig = Number(itm.originalQty) || Number(itm.totalPairs) || Number(itm.qty) || 0;
-                    const rawRateStr = manualRateInputs[rowKey] ?? '';
-                    const hasManualRate = rawRateStr.trim() !== '' && Number.isFinite(Number(rawRateStr));
-                    const manualRateVal = hasManualRate ? Number(rawRateStr) : null;
-                    const calculatedValue = manualRateVal !== null ? orig * manualRateVal : null;
                     const sz = itm.sizes || { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 };
                     return (
-                      <tr key={itm.id || resolvedIdx} className="hover:bg-slate-50/70 transition">
-                        <td className="py-3 px-4 font-mono text-slate-400">{idx + 1}</td>
+                      <tr key={itm.id || resolvedIdx} className="bg-white hover:bg-[#F8F9FA] transition">
+                        <td className="py-3 px-4 font-mono text-slate-500">{idx + 1}</td>
                         <td className="py-3 px-4 font-mono font-bold text-blue-700">#{order.orderNo}</td>
-                        <td className="py-3 px-4 font-bold text-slate-900">{order.customerName}</td>
-                        <td className="py-3 px-4 font-bold text-slate-800">{itm.title || itm.gloveType}</td>
+                        <td className="py-3 px-4 font-bold text-black">{order.customerName}</td>
+                        <td className="py-3 px-4 font-bold text-black">{itm.title || itm.gloveType}</td>
                         <td className="py-3 px-4 font-mono text-slate-600 text-[11px]">
                           {itm.customSizes && itm.customSizes.length > 0
                             ? itm.customSizes.map(cs => `${cs.size}:${cs.quantity}`).join(', ')
                             : Object.entries(sz).filter(([, q]) => Number(q) > 0).map(([k, q]) => `${k.toUpperCase()}:${q}`).join(', ') || itm.size || '10'}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono">
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={rawRateStr}
-                            onChange={e => handleManualRateInputChange(rowKey, e.target.value)}
-                            onBlur={e => handleCommitManualRate(itm, resolvedIdx, e.target.value)}
-                            onKeyDown={e => {
-                              if (e.key === 'Enter') {
-                                (e.target as HTMLInputElement).blur();
-                              }
-                            }}
-                            placeholder="—"
-                            aria-label={`Manual unit rate for ${itm.title || itm.gloveType || 'item'}`}
-                            className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right font-mono text-xs font-semibold text-slate-900 placeholder:text-slate-300 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                          />
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-black text-blue-700">{orig.toLocaleString()}</td>
-                        <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
-                          {calculatedValue !== null ? `Rs. ${calculatedValue.toLocaleString()}` : <span className="text-slate-300 font-normal">—</span>}
-                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-black">{orig.toLocaleString()}</td>
                       </tr>
                     );
                   })}
@@ -3665,14 +3731,43 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         {/* 2. CUTTING HISTORY SECTION (Shown in 'all' or 'cutting') */}
         {(activeTab === 'all' || activeTab === 'cutting') && (
           <div className="border-b border-slate-200 last:border-b-0">
-            <div className="bg-amber-50/80 px-4 py-3 sm:px-5 border-b border-amber-200/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="bg-[#F8F9FA] px-4 py-3 sm:px-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-amber-200 text-amber-800 flex items-center justify-center text-xs font-black">2</span>
-                <h3 className="text-sm font-black text-amber-950 uppercase tracking-wider">
-                  Cutting History — Work Batches Issued &amp; Received
+                <span className="w-6 h-6 rounded-lg border border-slate-300 bg-white text-slate-800 flex items-center justify-center text-xs font-black">2</span>
+                <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                  Cutting History — Cutting Received Batches
                 </h3>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-200 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setCuttingTypeFilter('all')}
+                    className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                      cuttingTypeFilter === 'all' ? 'bg-amber-500 text-white' : 'text-slate-600 hover:bg-amber-50'
+                    }`}
+                  >
+                    Show All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCuttingTypeFilter('normal_extra')}
+                    className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                      cuttingTypeFilter === 'normal_extra' ? 'bg-rose-600 text-white' : 'text-slate-600 hover:bg-rose-50'
+                    }`}
+                  >
+                    Show Normal Extra
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCuttingTypeFilter('mismatch')}
+                    className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                      cuttingTypeFilter === 'mismatch' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-orange-50'
+                    }`}
+                  >
+                    Show Mismatch Cutting
+                  </button>
+                </div>
                 <div className="relative">
                   <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
                   <input
@@ -3686,66 +3781,106 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenCuttingModalForOrder(order.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-600 shadow-xs cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 shadow-xs cursor-pointer"
                 >
-                  <Scissors className="h-3.5 w-3.5" />
-                  Add Cutting Entry
+                  <Plus className="h-3.5 w-3.5" />
+                  + Receive Cutting
                 </button>
               </div>
             </div>
 
             <div className="p-4 sm:p-5 space-y-3">
-              {cuttingArticleGroups.filter(group => {
+              {(() => {
                 const q = cuttingArticleSearch.trim().toLowerCase();
-                return !q || group.article.toLowerCase().includes(q) || group.size.toLowerCase().includes(q) ||
-                  group.rows.some(r => r.cutterName.toLowerCase().includes(q));
-              }).length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">
-                  <Scissors className="mx-auto mb-2 h-8 w-8 opacity-40 text-amber-600" />
-                  <p className="text-sm font-semibold">No cutting records found for this order.</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {cuttingArticleGroups
-                    .filter(group => {
-                      const q = cuttingArticleSearch.trim().toLowerCase();
-                      return !q || group.article.toLowerCase().includes(q) || group.size.toLowerCase().includes(q) ||
-                        group.rows.some(r => r.cutterName.toLowerCase().includes(q));
-                    })
-                    .map(group => {
-                      // EXACT FORMULA:
-                      // - Total Cutting Received = sum of RECEIVE minus RETURN entries in this group (counted ONCE)
-                      // - Remaining = Order Qty - Total Cutting Received (negative when over-cut)
-                      const issuedPairs = group.rows.reduce((sum, row) =>
-                        sum + (row.type === 'GIVE' || row.isLegacyCut ? row.qty : 0), 0);
-                      const receivedPairs = group.rows.reduce((sum, row) => {
+                const visibleGroups = cuttingArticleGroups
+                  .map(group => {
+                    const filteredRows = group.rows.filter(row => {
+                      if (cuttingTypeFilter === 'normal_extra') {
+                        return Boolean(row.isExtraCutting) && !row.isMismatch;
+                      }
+                      if (cuttingTypeFilter === 'mismatch') {
+                        return Boolean(row.isMismatch);
+                      }
+                      return true;
+                    });
+                    return { ...group, filteredRows };
+                  })
+                  .filter(group => {
+                    const matchesSearch =
+                      !q ||
+                      group.article.toLowerCase().includes(q) ||
+                      group.size.toLowerCase().includes(q) ||
+                      group.filteredRows.some(r => r.cutterName.toLowerCase().includes(q));
+                    if (!matchesSearch) return false;
+                    if (cuttingTypeFilter !== 'all' && group.filteredRows.length === 0) return false;
+                    return true;
+                  });
+
+                if (visibleGroups.length === 0) {
+                  return (
+                    <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">
+                      <Scissors className="mx-auto mb-2 h-8 w-8 opacity-40 text-amber-600" />
+                      <p className="text-sm font-semibold">No cutting records found for this filter.</p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-3">
+                    {visibleGroups.map(group => {
+                      const rawGroupReceived = group.rows.reduce((sum, row) => {
                         if (row.type === 'RECEIVE') return sum + row.qty;
                         if (row.type === 'RETURN') return sum - row.qty;
                         return sum;
                       }, 0);
+                      const groupTransferredOut = extraCuttingTransfers
+                        .filter(
+                          t =>
+                            t.sourceOrderId === order.id &&
+                            t.article.trim().toLowerCase() === group.article.trim().toLowerCase() &&
+                            normalizeArticleSize(t.size) === normalizeArticleSize(group.size)
+                        )
+                        .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+                      const groupSoldOut = extraCuttingSales
+                        .filter(
+                          s =>
+                            s.sourceOrderId === order.id &&
+                            s.article.trim().toLowerCase() === group.article.trim().toLowerCase() &&
+                            normalizeArticleSize(s.size) === normalizeArticleSize(group.size)
+                        )
+                        .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+                      const receivedPairs = Math.max(0, rawGroupReceived - groupTransferredOut);
                       const cuttingBalance = Math.max(0, group.orderedPairs - receivedPairs);
-                      const extraCutting = Math.max(0, receivedPairs - group.orderedPairs);
-                      const isOverCut = extraCutting > 0;
+                      const extraCutting = Math.max(0, Math.max(0, rawGroupReceived - group.orderedPairs) - groupTransferredOut - groupSoldOut);
+                      const hasMismatch = group.filteredRows.some(r => r.isMismatch);
+                      const isOverCut = extraCutting > 0 || hasMismatch;
                       const progress = group.orderedPairs > 0
                         ? Math.min(100, Math.round((Math.max(0, receivedPairs) / group.orderedPairs) * 100))
                         : 0;
                       const expanded = expandedCuttingGroup === group.key;
 
                       return (
-                        <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
+                        <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${hasMismatch ? 'border-orange-300' : isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
                           <button
                             type="button"
                             onClick={() => setExpandedCuttingGroup(expanded ? null : group.key)}
                             aria-expanded={expanded}
-                            className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(180px,1.3fr)_minmax(90px,.45fr)_repeat(3,minmax(115px,.7fr))_auto] sm:items-center ${expanded ? 'bg-amber-50/60' : ''}`}
+                            className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(190px,1.4fr)_minmax(90px,.45fr)_repeat(2,minmax(125px,.75fr))_auto] sm:items-center ${expanded ? 'bg-amber-50/60' : ''}`}
                           >
                             <span className="flex min-w-0 items-center gap-2">
                               {expanded ? <ChevronDown className="h-4 w-4 shrink-0 text-amber-700" /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />}
                               <span className="min-w-0">
-                                <span className="block truncate text-sm font-black text-slate-900">{group.article}</span>
+                                <span className="flex flex-wrap items-center gap-1.5">
+                                  <span className="truncate text-sm font-black text-slate-900">{group.article}</span>
+                                  {hasMismatch && (
+                                    <span className="px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-black text-orange-800">
+                                      MISMATCH
+                                    </span>
+                                  )}
+                                </span>
                                 <span className="block text-[11px] text-slate-500">
-                                  Total: {group.orderedPairs.toLocaleString()} Pairs &bull; Received: {receivedPairs.toLocaleString()} Pairs
-                                  {isOverCut && (
+                                  Total Ordered: {group.orderedPairs.toLocaleString()} Pairs &bull; Received: {receivedPairs.toLocaleString()} Pairs
+                                  {extraCutting > 0 && (
                                     <span className="ml-2 font-mono font-black text-rose-700">
                                       &bull; Extra Cutting: {extraCutting.toLocaleString()} Pairs
                                     </span>
@@ -3758,23 +3893,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               <span className="block text-[11px] text-slate-500">Size</span>
                             </span>
                             <span>
-                              <span className="block text-sm font-bold text-slate-800">{group.rows.length} Entries</span>
-                              <span className="block text-[11px] text-slate-500">Work batches</span>
-                            </span>
-                            <span>
-                              <span className="block text-sm font-black text-amber-700">{issuedPairs.toLocaleString()} Pairs</span>
-                              <span className="block text-[11px] text-slate-500">Issued</span>
+                              <span className="block text-sm font-black text-amber-700 font-mono">{receivedPairs.toLocaleString()} Pairs</span>
+                              <span className="block text-[11px] text-slate-500">{group.filteredRows.length} Cutting Received Batches</span>
                             </span>
                             <span>
                               <span className={`block text-sm font-black font-mono ${isOverCut ? 'text-rose-700' : 'text-blue-800'}`}>
                                 {cuttingBalance.toLocaleString()} Pairs
                               </span>
-                              {isOverCut ? (
+                              {extraCutting > 0 ? (
                                 <span className="block text-[11px] text-rose-600 font-black">
                                   Extra Cutting: {extraCutting.toLocaleString()} Pairs
                                 </span>
                               ) : (
-                                <span className="block text-[11px] text-slate-500">Balance</span>
+                                <span className="block text-[11px] text-slate-500">Remaining Balance</span>
                               )}
                             </span>
                             <span className="flex items-center gap-2 sm:min-w-[95px]">
@@ -3786,68 +3917,115 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </button>
 
                           {expanded && (
-                            <div className="border-t border-amber-200 bg-slate-50/80 p-3 sm:p-4">
-                              <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white" ref={cuttingTableScrollRef}>
-                                <table className="w-full min-w-[750px] border-collapse text-left text-xs">
+                            <div className="border-t border-slate-200 bg-white p-3 sm:p-4">
+                              {/* Mobile Batch Cards */}
+                              <div className="erp-mobile-only divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
+                                {group.filteredRows.map((row, rIdx) => {
+                                  const isMismatchRow = Boolean(row.isMismatch);
+                                  const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE';
+                                  return (
+                                    <div key={`${row.id}-mob`} className="p-3 bg-white space-y-1">
+                                      <div className="flex items-start justify-between gap-2">
+                                        <span className="text-[14px] font-bold text-slate-900 erp-wrap-text">
+                                          {rIdx + 1}. {row.deletedCutterDisplay || row.cutterName}
+                                        </span>
+                                        <span className={`text-[15px] font-mono font-bold shrink-0 ${isMismatchRow ? 'text-orange-700' : isExtra ? 'text-rose-700' : 'text-black'}`}>
+                                          {row.qty.toLocaleString()} Pairs
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] font-mono text-slate-500">
+                                        {formatDate(row.date)} &bull; {row.article} &bull; Size {row.size}
+                                      </div>
+                                      {isMismatchRow ? (
+                                        <div className="text-[11px] font-bold text-orange-700">
+                                          Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
+                                        </div>
+                                      ) : (
+                                        <div className="text-[11px] font-semibold text-slate-600">
+                                          {isExtra ? 'Normal Extra Cutting' : row.status}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                <div className="p-3 bg-white border-t border-b border-[#D0D0D0] flex items-center justify-between text-[14px] font-bold text-black">
+                                  <span>TOTAL CUTTING RECEIVED</span>
+                                  <span className="font-mono">{receivedPairs.toLocaleString()} Pairs</span>
+                                </div>
+                              </div>
+
+                              {/* Desktop Table */}
+                              <div className="erp-desktop-only overflow-x-auto rounded-lg border border-slate-200 bg-white" ref={cuttingTableScrollRef}>
+                                <table className="w-full min-w-[680px] border-collapse text-left text-xs bg-white">
                                   <thead>
-                                    <tr className="bg-amber-500 font-bold text-white">
-                                      <th className="border border-amber-600 px-3 py-2">Sr #</th>
-                                      <th className="border border-amber-600 px-3 py-2">Date</th>
-                                      <th className="border border-amber-600 px-3 py-2">Cutter Name</th>
-                                      <th className="border border-amber-600 px-3 py-2">Article</th>
-                                      <th className="border border-amber-600 px-3 py-2">Size</th>
-                                      <th className="border border-amber-600 px-3 py-2 text-right">Pairs</th>
-                                      <th className="border border-amber-600 px-3 py-2 text-right">Rate</th>
-                                      <th className="border border-amber-600 px-3 py-2 text-right">Amount</th>
-                                      <th className="border border-amber-600 px-3 py-2">Status</th>
+                                    <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0]">
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Sr #</th>
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Date</th>
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter Name</th>
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Article</th>
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Size</th>
+                                      <th className="border border-slate-200 px-3 py-2 text-right bg-[#F2F2F2] text-black">Pairs</th>
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Status / Tag</th>
                                     </tr>
                                   </thead>
-                                  <tbody>
-                                    {group.rows.map((row, rIdx) => {
+                                  <tbody className="bg-white">
+                                    {group.filteredRows.map((row, rIdx) => {
+                                      const isMismatchRow = Boolean(row.isMismatch);
                                       const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE';
                                       return (
-                                      <tr key={row.id} className={isExtra ? 'bg-rose-50 text-rose-900 font-semibold' : (rIdx % 2 ? 'bg-slate-50' : 'bg-white')}>
-                                        <td className="border border-slate-200 px-3 py-2 font-mono text-slate-500">{rIdx + 1}</td>
-                                        <td className="border border-slate-200 px-3 py-2 font-mono">{formatDate(row.date)}</td>
-                                        <td className={`border border-slate-200 px-3 py-2 font-bold ${row.deletedCutterDisplay ? 'text-amber-600 font-black' : isExtra ? 'text-rose-900' : 'text-slate-900'}`}>
+                                      <tr
+                                        key={row.id}
+                                        className="bg-white hover:bg-[#F8F9FA] text-black"
+                                      >
+                                        <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600">{rIdx + 1}</td>
+                                        <td className="border border-slate-200 px-3 py-2 font-mono text-black">{formatDate(row.date)}</td>
+                                        <td className={`border border-slate-200 px-3 py-2 font-bold ${row.deletedCutterDisplay ? 'text-amber-700 font-black' : 'text-black'}`}>
                                           {row.deletedCutterDisplay || row.cutterName}
                                         </td>
-                                        <td className="border border-slate-200 px-3 py-2">{row.article}</td>
-                                        <td className="border border-slate-200 px-3 py-2">{row.size}</td>
-                                        <td className={`border border-slate-200 px-3 py-2 text-right font-mono font-bold ${isExtra ? 'text-rose-700' : 'text-amber-800'}`}>
+                                        <td className="border border-slate-200 px-3 py-2">
+                                          <div className="font-bold text-black">{row.article}</div>
+                                          {isMismatchRow && (
+                                            <div className="text-[11px] font-bold text-orange-700 mt-0.5">
+                                              {row.mismatchNote ||
+                                                `${row.article} - ${row.qty.toLocaleString()} Pairs - Ye Article is Order ka hissa nahi tha - Order me ${row.orderArticlesAtTime?.join(', ') || '-'} tha - User ne OK karke Add kiya`}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="border border-slate-200 px-3 py-2 text-black">{row.size}</td>
+                                        <td className={`border border-slate-200 px-3 py-2 text-right font-mono font-bold ${isMismatchRow ? 'text-orange-700' : isExtra ? 'text-rose-700' : 'text-black'}`}>
                                           {row.qty.toLocaleString()}
                                         </td>
-                                        <td className="border border-slate-200 px-3 py-2 text-right font-mono">{row.rate > 0 ? `Rs. ${row.rate}` : '-'}</td>
-                                        <td className="border border-slate-200 px-3 py-2 text-right font-mono font-bold">{row.amount > 0 ? `Rs. ${row.amount.toLocaleString()}` : '-'}</td>
                                         <td className="border border-slate-200 px-3 py-2">
-                                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                            isExtra
-                                              ? 'bg-rose-600 text-white'
-                                              : row.type === 'GIVE'
-                                                ? 'bg-amber-100 text-amber-800'
-                                                : 'bg-emerald-100 text-emerald-800'
-                                          }`}>
-                                            {isExtra ? 'Extra Cutting' : row.status}
-                                          </span>
+                                          {isMismatchRow ? (
+                                            <span className="inline-block px-2 py-0.5 rounded border border-orange-300 bg-white text-[10px] font-bold text-orange-700">
+                                              Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
+                                            </span>
+                                          ) : (
+                                            <span className={`px-2 py-0.5 rounded border text-[10px] font-bold bg-white ${
+                                              isExtra
+                                                ? 'border-rose-300 text-rose-700'
+                                                : row.type === 'RETURN'
+                                                  ? 'border-rose-200 text-rose-700'
+                                                  : 'border-emerald-200 text-emerald-700'
+                                            }`}>
+                                              {isExtra ? 'Normal Extra Cutting' : row.status}
+                                            </span>
+                                          )}
                                         </td>
                                       </tr>
                                       );
                                     })}
-                                    <tr className="bg-amber-100/60 font-black">
-                                      <td className="border border-slate-300 px-3 py-2" colSpan={5}>TOTAL CUTTING ISSUED / RECEIVED</td>
-                                      <td className="border border-slate-300 px-3 py-2 text-right font-mono text-amber-900">
-                                        <span>{issuedPairs.toLocaleString()} / {receivedPairs.toLocaleString()}</span>
-                                        {isOverCut && (
-                                          <span className="block text-[10px] font-black text-rose-700">
+                                    <tr className="bg-white font-bold text-[14px] text-black border-t border-b border-[#D0D0D0]">
+                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-black" colSpan={5}>TOTAL CUTTING RECEIVED</td>
+                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-right font-mono text-black">
+                                        <span>{receivedPairs.toLocaleString()} Pairs</span>
+                                        {extraCutting > 0 && (
+                                          <span className="block text-[10px] font-bold text-rose-700">
                                             Extra Cutting: {extraCutting.toLocaleString()} Pairs
                                           </span>
                                         )}
                                       </td>
-                                      <td className="border border-slate-300 px-3 py-2" />
-                                      <td className="border border-slate-300 px-3 py-2 text-right font-mono text-slate-900">
-                                        Rs. {group.rows.reduce((sum, row) => sum + row.amount, 0).toLocaleString()}
-                                      </td>
-                                      <td className="border border-slate-300 px-3 py-2" />
+                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5" />
                                     </tr>
                                   </tbody>
                                 </table>
@@ -3857,8 +4035,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         </div>
                       );
                     })}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}
@@ -3866,11 +4045,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         {/* 3. DELIVERY HISTORY SECTION — ALL DELIVERIES WITH GATE PASS (Shown in 'all' or 'delivery') */}
         {(activeTab === 'all' || activeTab === 'delivery') && (
           <div>
-            <div className="bg-emerald-50/80 px-4 py-3 sm:px-5 border-b border-emerald-200/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-[#F8F9FA] px-4 py-3 sm:px-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-emerald-200 text-emerald-800 flex items-center justify-center text-xs font-black">3</span>
-                  <h3 className="text-sm font-black text-emerald-950 uppercase tracking-wider flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-lg border border-slate-300 bg-white text-slate-800 flex items-center justify-center text-xs font-black">3</span>
+                  <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                     <Truck className="w-4 h-4 text-emerald-600" />
                     <span>Delivery History — All Dispatches &amp; Gate Passes</span>
                   </h3>
@@ -3881,14 +4060,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
+                <div className="relative w-full sm:w-auto">
                   <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
                   <input
                     type="search"
                     value={deliverySearch}
                     onChange={e => setDeliverySearch(e.target.value)}
                     placeholder="Search Gate Pass (e.g. GP-001), Bill, Vehicle..."
-                    className="rounded-xl border border-slate-300 py-1.5 pl-8 pr-3 text-xs bg-white w-64 shadow-xs"
+                    className="rounded-xl border border-slate-300 py-1.5 pl-8 pr-3 text-xs bg-white w-full sm:w-64 shadow-xs"
                   />
                 </div>
                 <button
@@ -3910,8 +4089,95 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </div>
             </div>
 
-            {/* Delivery History Table */}
-            <div className="overflow-x-auto" ref={deliveryTableScrollRef}>
+            {/* Delivery History: Mobile Cards (<= 768px) */}
+            <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+              {deliveryPassGroups.length === 0 ? (
+                <div className="p-8 text-center text-slate-400">
+                  <Truck className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-600" />
+                  <p className="text-sm font-semibold text-slate-600">
+                    {deliverySearch ? `No deliveries matching "${deliverySearch}"` : 'No deliveries recorded yet for this order.'}
+                  </p>
+                </div>
+              ) : (
+                deliveryPassGroups.map((grp, idx) => {
+                  const uniqueArticles = Array.from(new Set(grp.items.map(i => i.article)));
+                  const row = grp.primaryRow;
+                  const bulkRowForPass: OrderDeliveryRow = {
+                    ...grp.primaryRow,
+                    article: uniqueArticles.join(', '),
+                    size: `${grp.items.length} size(s)`,
+                    qty: grp.totalQty,
+                    amount: grp.totalAmount,
+                    bulkItems: grp.items.map(i => ({ id: i.id, article: i.article, size: i.size, qty: i.qty }))
+                  };
+                  return (
+                    <div key={`${grp.key || idx}-mob`} className="p-3.5 bg-white space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">
+                            {grp.isBulk ? uniqueArticles.join(', ') : row.article}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                            {formatDate(grp.date)} &bull; {grp.gatePassNo} &bull; {grp.billNo}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[15px] font-mono font-bold text-emerald-700">
+                            {grp.totalQty.toLocaleString()} Pairs
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-600">
+                            Bal: {grp.balanceRemaining.toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {!grp.isBulk && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditDelivery(row)}
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold border border-slate-200 text-slate-700 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedGatePass(grp.isBulk ? bulkRowForPass : row)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold border border-blue-200 text-blue-700 cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Print GP</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingDeletePass({
+                              isBulk: grp.isBulk,
+                              deliveryIds: grp.isBulk ? grp.items.map(i => i.id) : [row.id],
+                              gatePassNo: grp.gatePassNo,
+                              billNo: grp.billNo,
+                              customerName: grp.deliveredTo || order.customerName,
+                              date: grp.date,
+                              totalQty: grp.totalQty,
+                              summaryLabel: grp.isBulk
+                                ? `${uniqueArticles.join(', ')} (${grp.items.length} size entries)`
+                                : `${row.article} (Size ${row.size})`
+                            })
+                          }
+                          className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Delivery History Table (>= 769px) */}
+            <div className="erp-desktop-only overflow-x-auto" ref={deliveryTableScrollRef}>
               {deliveryPassGroups.length === 0 ? (
                 <div className="p-8 text-center text-slate-400">
                   <Truck className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-600" />
@@ -3926,17 +4192,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </button>
                 </div>
               ) : (
-                <table className="w-full min-w-[1100px] text-left text-xs border-collapse">
+                <table className="w-full min-w-[1100px] text-left text-xs border-collapse bg-white">
                   <thead>
-                    <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200 uppercase text-[10px] tracking-wider">
+                    <tr className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
                       <th className="py-3 px-3">Date</th>
                       <th className="py-3 px-3">Delivery / Bill No.</th>
                       <th className="py-3 px-3">Gate Pass No.</th>
                       <th className="py-3 px-3">Article</th>
                       <th className="py-3 px-3">Size</th>
                       <th className="py-3 px-3 text-right font-black text-emerald-700">Qty Delivered (Pairs)</th>
-                      <th className="py-3 px-3 text-right">Rate</th>
-                      <th className="py-3 px-3 text-right font-bold">Amount</th>
                       <th className="py-3 px-3">Delivered To</th>
                       <th className="py-3 px-3">Vehicle / Driver / Receipt Ref</th>
                       <th className="py-3 px-3">Status</th>
@@ -3975,12 +4239,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             </td>
                             <td className="py-3 px-3 text-right font-mono font-black text-emerald-700 text-sm">
                               {row.qty.toLocaleString()}
-                            </td>
-                            <td className="py-3 px-3 text-right font-mono text-slate-600">
-                              {row.rate > 0 ? `Rs. ${row.rate.toLocaleString()}` : '-'}
-                            </td>
-                            <td className="py-3 px-3 text-right font-mono font-bold text-slate-900">
-                              {row.amount > 0 ? `Rs. ${row.amount.toLocaleString()}` : '-'}
                             </td>
                             <td className="py-3 px-3 font-bold text-slate-800">
                               {row.deliveredTo || order.customerName}
@@ -4108,8 +4366,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             <td className="py-3 px-3 text-right font-mono font-black text-emerald-700 text-sm">
                               {grp.totalQty.toLocaleString()}
                             </td>
-                            <td className="py-3 px-3 text-right font-mono text-slate-400">-</td>
-                            <td className="py-3 px-3 text-right font-mono text-slate-400">-</td>
                             <td className="py-3 px-3 font-bold text-slate-800">
                               {grp.deliveredTo || order.customerName}
                             </td>
@@ -4174,7 +4430,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </tr>
                           {isExpanded && (
                             <tr className="bg-slate-50/90">
-                              <td colSpan={13} className="p-3 sm:p-4 border-b border-emerald-200">
+                              <td colSpan={11} className="p-3 sm:p-4 border-b border-emerald-200">
                                 <div className="rounded-xl border border-emerald-200 bg-white overflow-hidden max-w-3xl">
                                   <div className="px-3.5 py-2 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between text-xs font-black text-emerald-900">
                                     <span>Gate Pass {grp.gatePassNo} — Articles &amp; Sizes Breakdown</span>
@@ -4213,38 +4469,218 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </table>
               )}
             </div>
+          </div>
+        )}
+      </section>
 
-            {/* Bottom Summary as explicitly shown in reference video */}
-            <div className="p-4 sm:p-5 bg-slate-50 border-t border-slate-200">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-3xl ml-auto">
-                <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs text-right">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Total Ordered</span>
-                  <span className="text-xl font-black font-mono text-slate-900 mt-0.5 block">
-                    {totalOriginalPairs.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
-                  </span>
+      {/* =========================================================================
+          SECTION D - EXTRA CUTTING STOCK - THIS ORDER + TRANSFER TO NEW / EXISTING ORDER
+          ========================================================================= */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-200 bg-[#F8F9FA] px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
+              <Scissors className="w-4 h-4 text-emerald-700" />
+              <span>Section D: Extra Cutting Stock - This Order</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Accumulates automatically whenever Cutting Received exceeds Ordered Qty per Article &amp; Size
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenSellExtraModal}
+              disabled={!orderExtraCuttingStockRows.some(r => r.available > 0)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-black text-white shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <Truck className="w-3.5 h-3.5" />
+              <span>Sell From Stock</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenTransferExtraModal}
+              disabled={!orderExtraCuttingStockRows.some(r => r.available > 0)}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-black text-white shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+              <span>Transfer Extra To New Order</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Extra Cutting Cards */}
+        <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+          {orderExtraCuttingStockRows.length === 0 ? (
+            <div className="px-4 py-6 text-center text-xs text-slate-400">
+              No extra cutting recorded for this order yet.
+            </div>
+          ) : (
+            orderExtraCuttingStockRows.map(row => (
+              <div key={`${row.key}-mob`} className="p-3.5 bg-white flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">{row.article}</div>
+                  <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    Size {row.size} &bull; {formatDate(row.dateAdded)}
+                  </div>
                 </div>
-                <div className="bg-white p-3.5 rounded-xl border border-emerald-200 shadow-xs text-right">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 block">Total Delivered</span>
-                  <span className="text-xl font-black font-mono text-emerald-700 mt-0.5 block">
-                    {totalDeliveredPairs.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
-                  </span>
-                </div>
-                <div className={`bg-white p-3.5 rounded-xl border shadow-xs text-right ${remainingToDeliverPairs < 0 ? 'border-amber-300' : 'border-blue-200'}`}>
-                  <span className={`text-[10px] font-bold uppercase tracking-wider block ${remainingToDeliverPairs < 0 ? 'text-amber-700' : 'text-blue-600'}`}>
-                    {remainingToDeliverPairs < 0 ? 'Extra Delivered' : 'Remaining To Deliver'}
-                  </span>
-                  <span className={`text-xl font-black font-mono mt-0.5 block ${remainingToDeliverPairs < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
-                    {remainingToDeliverPairs < 0
-                      ? `-${Math.abs(remainingToDeliverPairs).toLocaleString()}`
-                      : remainingToDeliverPairs.toLocaleString()}{' '}
-                    <span className="text-xs font-normal text-slate-500">Pairs</span>
-                  </span>
+                <div className="text-right shrink-0">
+                  <div className="text-[15px] font-mono font-bold text-black">
+                    {row.available > 0 ? `${row.available.toLocaleString()} Pairs` : '0 Pairs'}
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-600">
+                    {row.available > 0 && row.usedOut === 0 ? 'Available' : row.status}
+                  </div>
                 </div>
               </div>
+            ))
+          )}
+        </div>
+
+        <div className="erp-desktop-only overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-xs sm:text-sm bg-white">
+            <thead className="bg-[#F2F2F2] border-b border-[#D0D0D0] text-black font-bold text-xs uppercase tracking-wide">
+              <tr>
+                <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Article</th>
+                <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Size</th>
+                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Extra Qty</th>
+                <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Date Added</th>
+                <th className="px-4 py-2.5 text-center bg-[#F2F2F2] text-black">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 bg-white">
+              {orderExtraCuttingStockRows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-400 bg-white">
+                    No extra cutting recorded for this order yet.
+                  </td>
+                </tr>
+              ) : (
+                orderExtraCuttingStockRows.map(row => {
+                  const statusBadgeStyle =
+                    row.available > 0 && row.usedOut === 0
+                      ? 'border-emerald-300 bg-white text-emerald-700'
+                      : row.available > 0 && row.usedOut > 0
+                        ? 'border-amber-300 bg-white text-amber-700'
+                        : 'border-rose-300 bg-white text-rose-700';
+                  const statusLabel =
+                    row.available > 0 && row.usedOut === 0
+                      ? 'Available'
+                      : row.available > 0 && row.usedOut > 0
+                        ? `Remaining ${row.available.toLocaleString()} - Used ${row.usedOut.toLocaleString()}`
+                        : row.status;
+                  return (
+                    <tr key={row.key} className="bg-white hover:bg-[#F8F9FA]">
+                      <td className="px-4 py-2.5 font-bold text-black">{row.article}</td>
+                      <td className="px-4 py-2.5 font-mono font-bold text-slate-700">Size {row.size}</td>
+                      <td className="px-4 py-2.5 text-right font-mono font-bold">
+                        {row.available > 0 ? (
+                          <span className={row.usedOut > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                            {row.available.toLocaleString()} Pairs
+                            {row.usedOut > 0 && (
+                              <span className="block text-[10px] font-bold text-amber-600">
+                                ({row.usedOut.toLocaleString()} used of {row.rawExtra.toLocaleString()})
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-rose-700">
+                            0 Pairs
+                            <span className="block text-[10px] font-medium text-rose-500">
+                              (Originally {row.rawExtra.toLocaleString()})
+                            </span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-slate-600">{formatDate(row.dateAdded)}</td>
+                      <td className="px-4 py-2.5 text-center">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${statusBadgeStyle}`}
+                        >
+                          {statusLabel}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {(orderExtraTransferLogs.length > 0 || orderExtraSaleLogs.length > 0) && (
+          <div className="border-t border-slate-200 bg-white px-4 py-3 sm:px-5 space-y-1.5">
+            <div className="text-[11px] font-black uppercase tracking-wider text-slate-600">
+              Extra Cutting Transfer &amp; Sale Log
+            </div>
+            <div className="space-y-1">
+              {orderExtraTransferLogs.map(log => (
+                <div
+                  key={log.id}
+                  className="text-xs font-medium text-slate-700 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
+                    <span className="erp-wrap-text">{log.logMessage}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteExtraCuttingTransfer?.(log.id)}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
+                    title="Undo / Reverse this Extra Cutting Transfer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Undo</span>
+                  </button>
+                </div>
+              ))}
+              {orderExtraSaleLogs.map(sale => (
+                <div
+                  key={sale.id}
+                  className="text-xs font-medium text-slate-800 flex items-center gap-2"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0" />
+                  <span className="erp-wrap-text">
+                    Sold {sale.qty.toLocaleString()} Pairs {sale.article} Size {sale.size} to {sale.customerName} on {formatDate(sale.date)}
+                    {sale.price > 0 ? ` @ Rs. ${sale.price.toLocaleString()} (Rs. ${sale.totalAmount.toLocaleString()})` : ''}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
         )}
       </section>
+
+      {/* SINGLE CONSOLIDATED GRAND TOTAL BAR — Clean White Design */}
+      <div className="border-t border-b border-[#D0D0D0] bg-white px-4 sm:px-5 py-4 text-black">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <span className="text-[14px] font-bold uppercase tracking-wider text-black">GRAND TOTAL</span>
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-5 text-[14px] font-mono font-bold text-black">
+            <span className="text-black">
+              Ordered Qty: <span className="text-black font-bold">{totalOriginalPairs.toLocaleString()}</span>
+            </span>
+            <span className="hidden sm:inline text-slate-300">|</span>
+            <span className="text-black">
+              Cutting Received: <span className="text-black font-bold">{cuttingReceivedPairs.toLocaleString()}</span>
+            </span>
+            <span className="hidden sm:inline text-slate-300">|</span>
+            <span className="text-black">
+              Delivered: <span className="text-black font-bold">{totalDeliveredPairs.toLocaleString()}</span>
+            </span>
+            <span className="hidden sm:inline text-slate-300">|</span>
+            <span className="text-black">
+              Balance:{' '}
+              <span className="text-black font-bold">
+                {remainingToDeliverPairs.toLocaleString()}
+              </span>
+            </span>
+            <span className="hidden sm:inline text-slate-300">|</span>
+            <span className="text-black">
+              Extra Cutting: <span className="text-black font-bold">{extraCuttingPairs.toLocaleString()}</span>
+            </span>
+          </div>
+        </div>
+      </div>
 
       {isAddArticleSizeOpen && (
         <div 
@@ -4784,19 +5220,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </label>
 
               <label className="text-xs font-bold text-slate-700">
-                Rate per Pair (Rs.)
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={editDeliveryForm.rate}
-                  onChange={e => setEditDeliveryForm({ ...editDeliveryForm, rate: e.target.value })}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
-                  placeholder="0"
-                />
-              </label>
-
-              <label className="text-xs font-bold text-slate-700">
                 Vehicle No.
                 <input
                   value={editDeliveryForm.vehicleNo}
@@ -4939,8 +5362,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       <th className="py-2.5 px-3">Article Description</th>
                       <th className="py-2.5 px-3">Size</th>
                       <th className="py-2.5 px-3 text-right">Quantity (Pairs)</th>
-                      <th className="py-2.5 px-3 text-right">Rate</th>
-                      <th className="py-2.5 px-3 text-right">Total Amount</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 font-medium">
@@ -4953,8 +5374,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           <td className="py-3 px-3 text-right font-mono font-black text-slate-900 text-sm">
                             {bItem.qty.toLocaleString()} Pairs
                           </td>
-                          <td className="py-3 px-3 text-right font-mono">-</td>
-                          <td className="py-3 px-3 text-right font-mono font-bold text-slate-900">-</td>
                         </tr>
                       ))
                     ) : (
@@ -4964,12 +5383,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         <td className="py-3 px-3 font-mono">{selectedGatePass.size}</td>
                         <td className="py-3 px-3 text-right font-mono font-black text-slate-900 text-sm">
                           {selectedGatePass.qty.toLocaleString()} Pairs
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono">
-                          {selectedGatePass.rate > 0 ? `Rs. ${selectedGatePass.rate.toLocaleString()}` : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono font-bold text-slate-900">
-                          {selectedGatePass.amount > 0 ? `Rs. ${selectedGatePass.amount.toLocaleString()}` : '-'}
                         </td>
                       </tr>
                     )}
@@ -4981,10 +5394,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono text-sm text-emerald-800">
                         {selectedGatePass.qty.toLocaleString()} Pairs
-                      </td>
-                      <td className="py-2.5 px-3" />
-                      <td className="py-2.5 px-3 text-right font-mono text-sm text-slate-900">
-                        {selectedGatePass.amount > 0 ? `Rs. ${selectedGatePass.amount.toLocaleString()}` : '-'}
                       </td>
                     </tr>
                   </tfoot>
@@ -5084,13 +5493,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </div>
                   <div className="text-right">
                     <div className="font-mono font-bold text-slate-900">{row.qty.toLocaleString()} Pairs</div>
-                    <div className="mt-1 text-xs text-slate-500">{row.rate > 0 ? `Rs. ${row.amount.toLocaleString()}` : 'Rate not recorded'}</div>
                   </div>
                 </div>
               ))}
               <div className="rounded-lg bg-blue-50 p-3 text-right text-sm font-black text-blue-900">
-                Issued: {selectedCutterHistory.rows.reduce((sum, row) => sum + (row.type === 'GIVE' || row.isLegacyCut ? row.qty : 0), 0).toLocaleString()} Pairs
-                <span className="mx-2 text-blue-300">|</span>
                 Received: {selectedCutterHistory.rows.reduce((sum, row) => sum + (row.type === 'RECEIVE' ? row.qty : 0), 0).toLocaleString()} Pairs
               </div>
             </div>
@@ -6412,26 +6818,64 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             New Order will start with Ordered Qty = 0 (Cutting Only). Target Order ki Ordered Qty auto-add nahi hogi.
                           </div>
                           <div className="sm:col-span-2">
-                            <label className="block font-bold text-slate-700 mb-1">New Customer Name *</label>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              Field 1: New Customer Name <span className="text-rose-600">*</span>
+                            </label>
                             <input
                               type="text"
-                              required
                               value={transferNewCustomerName}
-                              onChange={e => setTransferNewCustomerName(e.target.value)}
-                              placeholder="Enter customer name"
-                              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
+                              onChange={e => {
+                                setTransferNewCustomerName(e.target.value);
+                                if (e.target.value.trim()) setTransferCustomerError('');
+                              }}
+                              placeholder="New Customer Name likhein"
+                              className={`w-full rounded-xl border px-3 py-2 text-xs bg-white ${
+                                transferCustomerError ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                              }`}
                             />
+                            {transferCustomerError && (
+                              <p className="mt-1 text-xs font-black text-rose-600">{transferCustomerError}</p>
+                            )}
                           </div>
-                          <div>
-                            <label className="block font-bold text-slate-700 mb-1">New Order No.</label>
+                          <div className="sm:col-span-2">
+                            <label className="block font-bold text-slate-700 mb-1">
+                              Field 2: New Order Name / Order No. <span className="text-rose-600">*</span>
+                            </label>
                             <input
                               type="text"
                               value={transferNewOrderNo}
-                              onChange={e => setTransferNewOrderNo(e.target.value)}
-                              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold bg-white"
+                              onChange={e => {
+                                setTransferNewOrderNo(e.target.value);
+                                if (e.target.value.trim()) setTransferOrderNoError('');
+                              }}
+                              placeholder="Order ka Naam likhein, e.g. AB 1202 New"
+                              className={`w-full rounded-xl border px-3 py-2 text-xs font-mono font-bold bg-white ${
+                                transferOrderNoError ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
+                              }`}
+                            />
+                            {transferOrderNoError && (
+                              <p className="mt-1 text-xs font-black text-rose-600">{transferOrderNoError}</p>
+                            )}
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">Field 3: Article (Auto-Filled)</label>
+                            <input
+                              type="text"
+                              readOnly
+                              value={selectedRow?.article || transferExtraArticle}
+                              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold bg-slate-100 text-slate-700"
                             />
                           </div>
                           <div>
+                            <label className="block font-bold text-slate-700 mb-1">Field 4: Qty (Auto-Filled)</label>
+                            <input
+                              type="text"
+                              readOnly
+                              value={`${(Math.max(0, Math.round(Number(transferExtraQty) || 0))).toLocaleString()} Pairs`}
+                              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono font-black bg-slate-100 text-emerald-800"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
                             <label className="block font-bold text-slate-700 mb-1">Order Date</label>
                             <input
                               type="date"
@@ -6514,6 +6958,118 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* NEW ORDER TRANSFER CONFIRMATION POPUP */}
+      {pendingNewOrderTransferConfirm && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isTransferringExtra) setPendingNewOrderTransferConfirm(null);
+          }}
+          className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-emerald-200 overflow-hidden">
+            <div className="px-5 py-4 bg-emerald-700 text-white flex items-center justify-between">
+              <h3 className="font-black text-sm">Kya aap New Order banana chahti hain?</h3>
+              <button
+                type="button"
+                disabled={isTransferringExtra}
+                onClick={() => setPendingNewOrderTransferConfirm(null)}
+                className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <p className="font-semibold leading-relaxed">
+                Aap <strong className="text-slate-900">{pendingNewOrderTransferConfirm.article} - {pendingNewOrderTransferConfirm.qty.toLocaleString()} Pairs</strong> Extra Cutting ko New Order{' '}
+                <strong className="font-mono text-blue-700">&apos;{pendingNewOrderTransferConfirm.orderNo}&apos;</strong> - Customer{' '}
+                <strong className="text-slate-900">&apos;{pendingNewOrderTransferConfirm.customerName}&apos;</strong> me Transfer kar rahi hain. Kya Confirm karein?
+              </p>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1 font-mono text-[11px]">
+                <div>Customer: <strong>{pendingNewOrderTransferConfirm.customerName}</strong></div>
+                <div>Order No: <strong>{pendingNewOrderTransferConfirm.orderNo}</strong></div>
+                <div>Article &amp; Size: <strong>{pendingNewOrderTransferConfirm.article} (Size {pendingNewOrderTransferConfirm.size})</strong></div>
+                <div>Transfer Qty: <strong className="text-emerald-700">{pendingNewOrderTransferConfirm.qty.toLocaleString()} Pairs</strong></div>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isTransferringExtra}
+                onClick={() => setPendingNewOrderTransferConfirm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+              >
+                NO - Wapis
+              </button>
+              <button
+                type="button"
+                disabled={isTransferringExtra}
+                onClick={handleExecuteNewOrderTransfer}
+                className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                {isTransferringExtra ? 'Transferring...' : 'YES - New Order Banayein aur Transfer Karein'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CLOSE ORDER CONFIRMATION POPUP */}
+      {isCloseConfirmOpen && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isClosingOrder) setIsCloseConfirmOpen(false);
+          }}
+          className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <h3 className="font-black text-sm flex items-center gap-2">
+                <Lock className="w-4 h-4 text-amber-400" />
+                <span>Close Order #{order.orderNo}?</span>
+              </h3>
+              <button
+                type="button"
+                disabled={isClosingOrder}
+                onClick={() => setIsCloseConfirmOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 text-xs text-slate-700 space-y-2">
+              <p className="font-semibold">Kya aap is Order ko Close karna chahti hain?</p>
+              <p className="text-slate-500">Order Close hone ke baad list me neeche chala jayega aur aap jab chahein Re-Open kar sakti hain.</p>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isClosingOrder}
+                onClick={() => setIsCloseConfirmOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isClosingOrder}
+                onClick={async () => {
+                  setIsClosingOrder(true);
+                  try {
+                    await closeCustomerOrder(order.id);
+                    setIsCloseConfirmOpen(false);
+                  } finally {
+                    setIsClosingOrder(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-black bg-slate-900 hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50"
+              >
+                {isClosingOrder ? 'Closing...' : 'YES - Close Order'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

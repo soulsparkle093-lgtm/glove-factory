@@ -1,5 +1,36 @@
 @import "tailwindcss";
 
+@layer base {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+}
+
+/* Exact Breakpoints: Mobile/Tablet <= 768px vs Laptop/Desktop >= 769px */
+.erp-mobile-only {
+  display: block;
+}
+.erp-desktop-only {
+  display: none;
+}
+
+@media (min-width: 769px) {
+  .erp-mobile-only {
+    display: none;
+  }
+  .erp-desktop-only {
+    display: block;
+  }
+}
+
+.erp-wrap-text {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 @media print {
   .no-print {
     display: none !important;

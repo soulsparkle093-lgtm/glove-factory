@@ -100,30 +100,30 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Top Category Selectors */}
       <div>
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h2 className="text-lg font-black text-slate-900">Cutting Management System</h2>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-black text-slate-900">Cutting Management System</h2>
             <p className="text-xs text-slate-500">Select cutting category to manage rosters and notebooks.</p>
           </div>
           <button
             type="button"
             onClick={onOpenAddCutter}
-            className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 transition"
+            className="w-full sm:w-auto flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 transition shrink-0 cursor-pointer"
           >
             <Plus className="h-4 w-4" />
-            + Add {catMeta.singular}
+            Add {catMeta.singular}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:gap-3 sm:grid-cols-3">
           {/* Option A: Cutting Man */}
           <button
             type="button"
             onClick={() => onSelectCategory('cutting_man')}
-            className={`rounded-xl border-2 p-4 text-left transition-all ${
+            className={`rounded-xl border-2 p-3.5 sm:p-4 text-left transition-all cursor-pointer ${
               selectedCategory === 'cutting_man'
                 ? 'border-amber-500 bg-amber-50/70 shadow-xs'
                 : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
@@ -137,15 +137,15 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                 {cutters.filter(c => c.cutterType === 'cutting_man').length} Cutters
               </span>
             </div>
-            <h3 className="mt-3 text-base font-black text-slate-900">Cutting Master / Man</h3>
-            <p className="mt-1 text-xs text-slate-500">Internal factory cutting workers</p>
+            <h3 className="mt-2.5 sm:mt-3 text-sm sm:text-base font-black text-slate-900">Cutting Master / Man</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Internal factory cutting workers</p>
           </button>
 
           {/* Option B: Cutting Maker */}
           <button
             type="button"
             onClick={() => onSelectCategory('cutting_maker')}
-            className={`rounded-xl border-2 p-4 text-left transition-all ${
+            className={`rounded-xl border-2 p-3.5 sm:p-4 text-left transition-all cursor-pointer ${
               selectedCategory === 'cutting_maker'
                 ? 'border-blue-600 bg-blue-50/70 shadow-xs'
                 : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
@@ -159,15 +159,15 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                 {cutters.filter(c => c.cutterType === 'cutting_maker').length} Makers
               </span>
             </div>
-            <h3 className="mt-3 text-base font-black text-slate-900">Cutting Maker</h3>
-            <p className="mt-1 text-xs text-slate-500">Outside specialist cutting contractors</p>
+            <h3 className="mt-2.5 sm:mt-3 text-sm sm:text-base font-black text-slate-900">Cutting Maker</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Outside specialist cutting contractors</p>
           </button>
 
           {/* Option C: Product */}
           <button
             type="button"
             onClick={() => onSelectCategory('product')}
-            className={`rounded-xl border-2 p-4 text-left transition-all ${
+            className={`rounded-xl border-2 p-3.5 sm:p-4 text-left transition-all cursor-pointer ${
               selectedCategory === 'product'
                 ? 'border-indigo-600 bg-indigo-50/70 shadow-xs'
                 : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
@@ -181,8 +181,8 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                 {cutters.filter(c => c.cutterType === 'product').length} Suppliers
               </span>
             </div>
-            <h3 className="mt-3 text-base font-black text-slate-900">Product / Purchase</h3>
-            <p className="mt-1 text-xs text-slate-500">Ready glove suppliers & purchasing</p>
+            <h3 className="mt-2.5 sm:mt-3 text-sm sm:text-base font-black text-slate-900">Product / Purchase</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Ready glove suppliers &amp; purchasing</p>
           </button>
         </div>
       </div>
@@ -190,8 +190,8 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
       {/* Cutters List Card */}
       <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
         {/* Search & Filter Header */}
-        <div className="border-b border-slate-200 p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative min-w-[240px] flex-1">
+        <div className="border-b border-slate-200 p-3.5 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative min-w-0 w-full flex-1">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
@@ -202,13 +202,13 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {(['all', 'active', 'deactive'] as const).map(filter => (
               <button
                 key={filter}
                 type="button"
                 onClick={() => setStatusFilter(filter)}
-                className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                className={`rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
                   statusFilter === filter
                     ? filter === 'deactive'
                       ? 'bg-rose-600 text-white'
@@ -228,7 +228,7 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
             <div className="p-12 text-center text-slate-400">
               <Scissors className="mx-auto mb-2 h-10 w-10 opacity-30" />
               <p className="text-sm font-semibold">No {catMeta.title} entries found</p>
-              <p className="mt-1 text-xs">Click "+ Add {catMeta.singular}" above to create a profile.</p>
+              <p className="mt-1 text-xs">Click &quot;+ Add {catMeta.singular}&quot; above to create a profile.</p>
             </div>
           ) : (
             filteredCutters.map((cutter, index) => {
@@ -239,18 +239,18 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                 <div
                   key={cutter.id}
                   onClick={() => handleCutterClick(cutter)}
-                  className={`flex items-center justify-between p-4 transition sm:px-6 cursor-pointer group ${
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 transition sm:px-6 cursor-pointer group ${
                     isActive ? 'hover:bg-amber-50/50' : 'bg-slate-100 opacity-75'
                   }`}
                 >
-                  <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                  <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
                     <div className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 font-mono text-sm font-black text-slate-700 transition-colors group-hover:bg-amber-500 group-hover:text-white">
                       {index + 1}
                     </div>
 
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-sm font-black text-slate-900 transition group-hover:text-amber-700 sm:text-base">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                        <h4 className="text-sm font-black text-slate-900 transition group-hover:text-amber-700 sm:text-base erp-wrap-text">
                           {cutter.name}
                         </h4>
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
@@ -269,8 +269,8 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                         )}
                       </div>
 
-                      <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                        <span className="font-semibold text-slate-600">
+                      <div className="mt-1 flex flex-wrap items-center gap-2 sm:gap-3 text-xs text-slate-500">
+                        <span className="font-semibold text-slate-600 erp-wrap-text">
                           {cutter.khataName || `${cutter.name} Ledger`}
                         </span>
                         <span className="text-[11px]">Rate: Rs.{cutter.perPairRate || 0}/Pair</span>
@@ -285,7 +285,7 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                   </div>
 
                   {/* Actions */}
-                  <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+                  <div className="flex items-center justify-end gap-1 sm:gap-2 shrink-0">
                     {onEditCutter && (
                       <button
                         type="button"

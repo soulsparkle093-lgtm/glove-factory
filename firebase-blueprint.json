@@ -191,11 +191,16 @@
         "date": { "type": "string" },
         "partyId": { "type": "string" },
         "companyName": { "type": "string" },
+        "orderId": { "type": "string" },
         "orderNo": { "type": "string" },
+        "entryMode": { "type": "string" },
+        "items": { "type": "array" },
         "totalPairs": { "type": "number" },
         "billAmount": { "type": "number" },
         "paidAmount": { "type": "number" },
-        "status": { "type": "string" }
+        "status": { "type": "string" },
+        "isDispatched": { "type": "boolean" },
+        "dispatchedOn": { "type": "string" }
       },
       "required": ["billNo", "date", "partyId", "companyName", "billAmount", "status"]
     },

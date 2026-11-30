@@ -29,7 +29,7 @@ import { RecycleBinPage } from './pages/RecycleBinPage';
 
 // Modals
 import { CreateOrderModal } from './components/orders/CreateOrderModal';
-import { CreateCuttingModal } from './components/cuttings/CreateCuttingModal';
+import { ReceiveCuttingModal } from './components/cuttings/ReceiveCuttingModal';
 import { CreateSaleInvoiceModal } from './components/sales/CreateSaleInvoiceModal';
 import { PrintInvoiceModal } from './components/sales/PrintInvoiceModal';
 
@@ -48,10 +48,9 @@ const FactoryAppContent: React.FC = () => {
   const [orderToEdit, setOrderToEdit] = useState<any>(null);
   const [orderModalInitialCustomer, setOrderModalInitialCustomer] = useState<string | undefined>(undefined);
   
-  // Cutting modal state
-  const [isCuttingModalOpen, setIsCuttingModalOpen] = useState(false);
-  const [cuttingOrderId, setCuttingOrderId] = useState<string | null>(null);
-  const [cuttingOrderItemId, setCuttingOrderItemId] = useState<string | null>(null);
+  // Receive Cutting modal state (for + Receive Cutting on Order Detail)
+  const [isReceiveCuttingModalOpen, setIsReceiveCuttingModalOpen] = useState(false);
+  const [receiveCuttingOrderId, setReceiveCuttingOrderId] = useState<string | null>(null);
 
   // Invoice modal state
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
@@ -71,10 +70,13 @@ const FactoryAppContent: React.FC = () => {
     setIsOrderModalOpen(true);
   };
 
-  const handleOpenCutting = (orderId?: string, orderItemId?: string) => {
-    setCuttingOrderId(orderId || null);
-    setCuttingOrderItemId(orderItemId || null);
-    setIsCuttingModalOpen(true);
+  const handleOpenCutting = (_orderId?: string, _orderItemId?: string) => {
+    // Give Cutting disabled; Receive Cutting remains active via ReceiveCuttingModal
+  };
+
+  const handleOpenReceiveCutting = (orderId?: string) => {
+    setReceiveCuttingOrderId(orderId || null);
+    setIsReceiveCuttingModalOpen(true);
   };
 
   const handleOpenSaleInvoice = (orderId?: string) => {
@@ -83,7 +85,7 @@ const FactoryAppContent: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900">
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-hidden max-w-full">
       {/* Sidebar Navigation */}
       <FactorySidebar 
         isOpen={isSidebarOpen} 
@@ -91,7 +93,7 @@ const FactoryAppContent: React.FC = () => {
       />
 
       {/* Main Content Area */}
-      <div className="lg:pl-72 flex flex-col flex-1 pb-16 lg:pb-0">
+      <div className="lg:pl-72 flex flex-col flex-1 min-w-0 pb-16 lg:pb-0">
         <FactoryHeader
           onOpenMobileMenu={() => setIsSidebarOpen(true)}
           onOpenNewOrder={handleOpenNewOrder}
@@ -99,7 +101,7 @@ const FactoryAppContent: React.FC = () => {
           onOpenNewStitching={() => window.dispatchEvent(new Event('factory:open-stitching-order'))}
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0">
           {activeModule === 'dashboard' && (
             <DashboardPage
               onOpenNewOrder={handleOpenNewOrder}
@@ -113,7 +115,7 @@ const FactoryAppContent: React.FC = () => {
               initialCompanyName={activeModule === 'company_detail' ? (selectedCompanyName || undefined) : undefined}
               onOpenCreateOrder={handleOpenNewOrder}
               onEditOrder={handleEditOrder}
-              onOpenCuttingForOrder={(orderId, itemId) => handleOpenCutting(orderId, itemId)}
+              onOpenCuttingForOrder={(orderId) => handleOpenReceiveCutting(orderId)}
               onOpenInvoiceForOrder={(orderId) => handleOpenSaleInvoice(orderId)}
             />
           )}
@@ -167,15 +169,13 @@ const FactoryAppContent: React.FC = () => {
         }}
       />
 
-      <CreateCuttingModal
-        isOpen={isCuttingModalOpen}
+      <ReceiveCuttingModal
+        isOpen={isReceiveCuttingModalOpen}
         onClose={() => {
-          setIsCuttingModalOpen(false);
-          setCuttingOrderId(null);
-          setCuttingOrderItemId(null);
+          setIsReceiveCuttingModalOpen(false);
+          setReceiveCuttingOrderId(null);
         }}
-        preselectedOrderId={cuttingOrderId}
-        preselectedOrderItemId={cuttingOrderItemId}
+        preselectedOrderId={receiveCuttingOrderId}
       />
 
       <CreateSaleInvoiceModal

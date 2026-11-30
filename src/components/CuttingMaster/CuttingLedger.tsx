@@ -388,52 +388,50 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
         </div>
 
         {/* Table Content */}
-        <div className="overflow-x-auto">
-          {visibleEntries.length === 0 ? (
-            <div className="p-12 text-center text-slate-400">
-              <BookOpen className="mx-auto mb-2 h-8 w-8 opacity-40" />
-              <p className="text-xs font-medium">
-                {searchQuery ? 'No matching cutting records.' : `No entries in ${cutter.name}'s notebook yet.`}
-              </p>
-              <p className="mt-1 text-xs text-slate-400">
-                Select "Issue Cutting" or "Receive Cutting" above to record the first lot.
-              </p>
-            </div>
-          ) : (
-            <table className="w-full min-w-[1000px] text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                <tr>
-                  <th className="px-4 py-3">1. Date</th>
-                  <th className="px-4 py-3">2. Customer</th>
-                  <th className="px-4 py-3">3. Order No / PO No</th>
-                  <th className="px-4 py-3">4. Article</th>
-                  <th className="px-4 py-3">5. Size</th>
-                  <th className="px-4 py-3 text-right">6. Pairs</th>
-                  <th className="px-4 py-3 text-right">7. Rate</th>
-                  <th className="px-4 py-3 text-right">8. Lot Total</th>
-                  <th className="px-4 py-3 text-right">9. Running Balance</th>
-                  {(onEditEntry || onDeleteEntry || onReturnCutting) && (
-                    <th className="px-4 py-3 text-center">10. Actions</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                {visibleEntries.map(entry => {
-                  const isReceive = entry.type === 'RECEIVE';
-                  const isReturn = entry.type === 'RETURN';
-                  return (
-                    <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap">
-                        {formatDate(entry.date)}
-                        {entry.billNo && (
-                          <span className="ml-1 text-[10px] text-slate-400">#{entry.billNo}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">
-                        {entry.customerName || 'Stock - No Order'}
-                      </td>
-                      <td className="px-4 py-3">
-                        {entry.orderNo ? (
+        {visibleEntries.length === 0 ? (
+          <div className="p-12 text-center text-slate-400">
+            <BookOpen className="mx-auto mb-2 h-8 w-8 opacity-40" />
+            <p className="text-xs font-medium">
+              {searchQuery ? 'No matching cutting records.' : `No entries in ${cutter.name}'s notebook yet.`}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              Select &quot;Issue Cutting&quot; or &quot;Receive Cutting&quot; above to record the first lot.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Mobile Card List (<= 768px) */}
+            <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+              {visibleEntries.map(entry => {
+                const isReceive = entry.type === 'RECEIVE';
+                const isReturn = entry.type === 'RETURN';
+                return (
+                  <div key={`${entry.id}-mob`} className="p-3.5 bg-white space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">
+                          {entry.article || '-'} {entry.size ? `(Size ${entry.size})` : ''}
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-600 erp-wrap-text">
+                          {entry.customerName || 'Stock - No Order'} &bull; {formatDate(entry.date)}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className={`text-[15px] font-mono font-bold ${isReturn ? 'text-rose-600' : isReceive ? 'text-emerald-700' : 'text-slate-900'}`}>
+                          {isReturn ? `-${Math.abs(entry.pairs)}` : entry.pairs} Pairs
+                        </div>
+                        <div className="text-[11px] font-mono font-bold text-blue-700">
+                          Bal: Rs. {(entry.runningBalance || 0).toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px]">
+                      <div className="text-slate-600">
+                        Rate: Rs. {entry.rate || 0} &bull; Lot: <strong>Rs. {(entry.lotTotal || (entry.pairs * (entry.rate || 0))).toLocaleString()}</strong>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {entry.orderNo && (
                           <button
                             type="button"
                             onClick={() => {
@@ -448,67 +446,150 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                                 setActiveModule('order_detail');
                               }
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 font-bold font-mono text-[11px] border border-blue-200 hover:bg-blue-100 hover:text-blue-900 transition cursor-pointer"
-                            title={`Click to view Order ${entry.orderNo}`}
+                            className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold font-mono border border-blue-200 cursor-pointer"
                           >
-                            <span>{entry.orderNo}</span>
-                            <span className="text-[10px]">&rarr;</span>
+                            {entry.orderNo}
                           </button>
-                        ) : (
-                          <span className="text-slate-400 font-mono text-[11px]">Stock - No Order</span>
                         )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="font-semibold text-slate-800">{entry.article || '-'}</span>
-                      </td>
-                      <td className="px-4 py-3 text-slate-500">{entry.size || '-'}</td>
-                      <td className="px-4 py-3 text-right font-mono font-bold">
-                        <span className={isReturn ? 'text-rose-600' : isReceive ? 'text-emerald-700' : 'text-slate-900'}>
-                          {isReturn ? `-${Math.abs(entry.pairs)}` : entry.pairs}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-600">
-                        Rs. {entry.rate || 0}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
-                        Rs. {(entry.lotTotal || (entry.pairs * (entry.rate || 0))).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-blue-700">
-                        Rs. {(entry.runningBalance || 0).toLocaleString()}
-                      </td>
-                      {(onEditEntry || onDeleteEntry) && (
-                        <td className="px-4 py-3 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            {onEditEntry && (
-                              <button
-                                type="button"
-                                onClick={() => onEditEntry(entry)}
-                                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                                title="Edit"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                            {onDeleteEntry && (
-                              <button
-                                type="button"
-                                onClick={() => onDeleteEntry(entry)}
-                                className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                title="Delete"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
+                        {onEditEntry && (
+                          <button
+                            type="button"
+                            onClick={() => onEditEntry(entry)}
+                            className="p-1.5 rounded bg-slate-100 text-slate-700 cursor-pointer"
+                            title="Edit"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {onDeleteEntry && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteEntry(entry)}
+                            className="p-1.5 rounded bg-rose-50 text-rose-600 cursor-pointer"
+                            title="Delete"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table (>= 769px) */}
+            <div className="erp-desktop-only overflow-x-auto">
+              <table className="w-full min-w-[1000px] text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3">1. Date</th>
+                    <th className="px-4 py-3">2. Customer</th>
+                    <th className="px-4 py-3">3. Order No / PO No</th>
+                    <th className="px-4 py-3">4. Article</th>
+                    <th className="px-4 py-3">5. Size</th>
+                    <th className="px-4 py-3 text-right">6. Pairs</th>
+                    <th className="px-4 py-3 text-right">7. Rate</th>
+                    <th className="px-4 py-3 text-right">8. Lot Total</th>
+                    <th className="px-4 py-3 text-right">9. Running Balance</th>
+                    {(onEditEntry || onDeleteEntry || onReturnCutting) && (
+                      <th className="px-4 py-3 text-center">10. Actions</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                  {visibleEntries.map(entry => {
+                    const isReceive = entry.type === 'RECEIVE';
+                    const isReturn = entry.type === 'RETURN';
+                    return (
+                      <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap">
+                          {formatDate(entry.date)}
+                          {entry.billNo && (
+                            <span className="ml-1 text-[10px] text-slate-400">#{entry.billNo}</span>
+                          )}
                         </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+                        <td className="px-4 py-3 font-semibold text-slate-900">
+                          {entry.customerName || 'Stock - No Order'}
+                        </td>
+                        <td className="px-4 py-3">
+                          {entry.orderNo ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const target = orders.find(o => o.orderNo === entry.orderNo || o.id === entry.orderId);
+                                if (target) {
+                                  setSelectedCompanyName(target.customerName);
+                                  setSelectedOrderId(target.id);
+                                  setActiveModule('order_detail');
+                                } else if (entry.orderId) {
+                                  setSelectedCompanyName(entry.customerName || null);
+                                  setSelectedOrderId(entry.orderId);
+                                  setActiveModule('order_detail');
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 font-bold font-mono text-[11px] border border-blue-200 hover:bg-blue-100 hover:text-blue-900 transition cursor-pointer"
+                              title={`Click to view Order ${entry.orderNo}`}
+                            >
+                              <span>{entry.orderNo}</span>
+                              <span className="text-[10px]">&rarr;</span>
+                            </button>
+                          ) : (
+                            <span className="text-slate-400 font-mono text-[11px]">Stock - No Order</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="font-semibold text-slate-800">{entry.article || '-'}</span>
+                        </td>
+                        <td className="px-4 py-3 text-slate-500">{entry.size || '-'}</td>
+                        <td className="px-4 py-3 text-right font-mono font-bold">
+                          <span className={isReturn ? 'text-rose-600' : isReceive ? 'text-emerald-700' : 'text-slate-900'}>
+                            {isReturn ? `-${Math.abs(entry.pairs)}` : entry.pairs}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-slate-600">
+                          Rs. {entry.rate || 0}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
+                          Rs. {(entry.lotTotal || (entry.pairs * (entry.rate || 0))).toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-blue-700">
+                          Rs. {(entry.runningBalance || 0).toLocaleString()}
+                        </td>
+                        {(onEditEntry || onDeleteEntry) && (
+                          <td className="px-4 py-3 text-center">
+                            <div className="flex items-center justify-center gap-1">
+                              {onEditEntry && (
+                                <button
+                                  type="button"
+                                  onClick={() => onEditEntry(entry)}
+                                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                                  title="Edit"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {onDeleteEntry && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteEntry(entry)}
+                                  className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                  title="Delete"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

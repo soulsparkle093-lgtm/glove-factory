@@ -42,7 +42,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   orderToEdit,
   initialCustomerName
 }) => {
-  const { parties, orders, articleStock, createCustomerOrder, updateCustomerOrder } = useFactory();
+  const { parties, orders, articleStock, createCustomerOrder, updateCustomerOrder, showToast } = useFactory();
 
   const customers = parties.filter(p => p.type === 'customer' || p.type === 'buyer');
 
@@ -147,6 +147,20 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             };
           });
           setRows(prefilledRows);
+        } else if (orderToEdit.cuttingArticleSizes && orderToEdit.cuttingArticleSizes.length > 0) {
+          setRows(
+            orderToEdit.cuttingArticleSizes.map(cas => ({
+              title: cas.article || '',
+              color: '',
+              sizesList: [
+                {
+                  id: 'sz-' + Math.random().toString(36).slice(2, 6),
+                  size: cas.size || 'Standard',
+                  quantity: ''
+                }
+              ]
+            }))
+          );
         } else {
           setRows([createEmptyRow()]);
         }
@@ -249,10 +263,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     e.preventDefault();
     if (!customerName.trim() || rows.length === 0) return;
 
-    // Validate that at least one row has a title
+    // Validate that at least one row has a title (allow empty items if editing an existing Zero Order)
     const validRows = rows.filter(r => r.title.trim().length > 0);
-    if (validRows.length === 0) {
-      alert('Please enter at least one Glove Name.');
+    if (validRows.length === 0 && !orderToEdit) {
+      showToast('Please enter at least one Glove Name.', 'error');
       return;
     }
 
@@ -294,6 +308,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       });
 
       if (orderToEdit) {
+        const newTotal = itemsPayload.reduce((s, i) => s + i.totalPairs, 0);
+        const nextStatus =
+          orderToEdit.status === 'Zero Order - Editable' && newTotal > 0
+            ? 'In-Production'
+            : orderToEdit.status;
         // UPDATE existing order
         await updateCustomerOrder(orderToEdit.id, {
           customerName: customerName.trim(),
@@ -302,7 +321,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           orderDate,
           deliveryDate,
           items: itemsPayload,
-          notes: notes.trim()
+          notes: notes.trim(),
+          status: nextStatus
         });
       } else {
         // SAVE & START new order

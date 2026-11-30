@@ -141,9 +141,16 @@ export const StockManagement: React.FC = () => {
   // Level 2 & Level 3 navigation: Selected article -> Selected size
   const [selectedArticleName, setSelectedArticleName] = useState<string | null>(null);
   const [selectedSizeName, setSelectedSizeName] = useState<string | null>(null);
+  const [expandedSizeLedgerKey, setExpandedSizeLedgerKey] = useState<string | null>(null);
 
   // History filter on article full page: ALL | IN | OUT
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'IN' | 'OUT'>('ALL');
+
+  // Rebuild Stock confirmation & Stock OUT sub-view state
+  const [isRebuildConfirmOpen, setIsRebuildConfirmOpen] = useState(false);
+  const [stockOutSubView, setStockOutSubView] = useState<'articles' | 'shipments'>('articles');
+  const [selectedOutArticle, setSelectedOutArticle] = useState<string | null>(null);
+  const [expandedOutSizeKey, setExpandedOutSizeKey] = useState<string | null>(null);
 
   // Action modals on the article full page
   const [isInModalOpen, setIsInModalOpen] = useState(false);
@@ -303,6 +310,7 @@ export const StockManagement: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (pendingExtraDeliveryConfirm) setPendingExtraDeliveryConfirm(null);
+        else if (isRebuildConfirmOpen) setIsRebuildConfirmOpen(false);
         else if (isSyncCheckModalOpen) setIsSyncCheckModalOpen(false);
         else if (isDeliverItemPickerOpen) setIsDeliverItemPickerOpen(false);
         else if (isBulkDeliveryOpen) setIsBulkDeliveryOpen(false);
@@ -327,6 +335,7 @@ export const StockManagement: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     pendingExtraDeliveryConfirm,
+    isRebuildConfirmOpen,
     isSyncCheckModalOpen,
     isDeliverItemPickerOpen,
     isBulkDeliveryOpen,
@@ -393,6 +402,7 @@ export const StockManagement: React.FC = () => {
   const handleSelectArticle = (articleName: string) => {
     setSelectedArticleName(articleName);
     setSelectedSizeName(null);
+    setExpandedSizeLedgerKey(null);
     window.location.hash = `#/stock-management/${encodeURIComponent(articleName)}`;
   };
 
@@ -412,6 +422,7 @@ export const StockManagement: React.FC = () => {
   const handleBackToDirectory = () => {
     setSelectedSizeName(null);
     setSelectedArticleName(null);
+    setExpandedSizeLedgerKey(null);
     if (window.location.hash.startsWith('#/stock-management')) {
       window.location.hash = '';
     }
@@ -2042,6 +2053,58 @@ export const StockManagement: React.FC = () => {
     );
   }, [groupedDeliveries, searchQuery]);
 
+  // Stock OUT By-Articles Summary (for Stock OUT -> By Articles view)
+  const stockOutArticlesSummary = useMemo(() => {
+    const norm = (s?: string) => (s || '').trim().toLowerCase();
+    const map = new Map<string, {
+      articleName: string;
+      totalOut: number;
+      deliveriesCount: number;
+      lastDispatchDate: string;
+      sizes: Set<string>;
+    }>();
+
+    distinctArticles.forEach(a => {
+      if (a.totalOut > 0) {
+        const key = norm(a.articleName);
+        map.set(key, {
+          articleName: a.articleName,
+          totalOut: a.totalOut,
+          deliveriesCount: 0,
+          lastDispatchDate: a.lastDeliveredDate || '',
+          sizes: new Set(a.sizes || [])
+        });
+      }
+    });
+
+    (deliveryHistory || []).forEach(d => {
+      const art = (d.article || '').trim();
+      if (!art) return;
+      const key = norm(art);
+      const existing = map.get(key);
+      if (existing) {
+        existing.deliveriesCount += 1;
+        if (d.size) existing.sizes.add(d.size);
+        if (d.date && (!existing.lastDispatchDate || d.date > existing.lastDispatchDate)) {
+          existing.lastDispatchDate = d.date;
+        }
+      } else {
+        map.set(key, {
+          articleName: art,
+          totalOut: Number(d.quantity) || 0,
+          deliveriesCount: 1,
+          lastDispatchDate: d.date || '',
+          sizes: new Set(d.size ? [d.size] : ['Standard'])
+        });
+      }
+    });
+
+    const q = searchQuery.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter(a => !q || a.articleName.toLowerCase().includes(q))
+      .sort((a, b) => safeStringCompare(b.lastDispatchDate, a.lastDispatchDate) || safeStringCompare(a.articleName, b.articleName));
+  }, [distinctArticles, deliveryHistory, searchQuery]);
+
   const sharedModalsJSX = (
     <>
       <PrivateKeyDeleteModal
@@ -2204,6 +2267,58 @@ export const StockManagement: React.FC = () => {
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isRebuildingStock ? 'animate-spin' : ''}`} />
                 <span>{isRebuildingStock ? 'Rebuilding...' : 'Rebuild & Re-Sync All'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal: Rebuild Stock - Dobara Hisab Banayein */}
+      {isRebuildConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+          onClick={e => {
+            if (e.target === e.currentTarget && !isRebuildingStock) setIsRebuildConfirmOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-amber-200 animate-in fade-in zoom-in-95 duration-150"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                <RefreshCw className={`h-5 w-5 ${isRebuildingStock ? 'animate-spin' : ''}`} />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">
+                  Rebuild Stock - Dobara Hisab Banayein?
+                </h3>
+                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                  Kya aap Rebuild Stock chalana chahti hain? Ye Cutting aur Delivery history se stock balance dobara calculate karega.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2.5 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                disabled={isRebuildingStock}
+                onClick={() => setIsRebuildConfirmOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isRebuildingStock}
+                onClick={async () => {
+                  await handleRebuildAllStock();
+                  setIsRebuildConfirmOpen(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-black text-white shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isRebuildingStock ? 'animate-spin' : ''}`} />
+                <span>{isRebuildingStock ? 'Rebuilding...' : 'YES - Rebuild Stock Karein'}</span>
               </button>
             </div>
           </div>
@@ -2692,20 +2807,20 @@ export const StockManagement: React.FC = () => {
                 type="button"
                 onClick={() => setIsSyncCheckModalOpen(true)}
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition cursor-pointer"
-                title="Check Sync status manually"
+                title="Check if Stock IN/OUT matches Cutting and Delivery history"
               >
                 <RefreshCw className="h-3.5 w-3.5 text-blue-600" />
-                <span>Check Sync</span>
+                <span>Check Sync - Hisab Check Karein</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleResyncSingleArticle(selectedArticleSummary.articleName)}
                 disabled={resyncingArticleName === selectedArticleSummary.articleName}
                 className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700 hover:bg-blue-100 shadow-2xs transition cursor-pointer disabled:opacity-50"
-                title="Re-Sync this article's stock balance from Cutting & Delivery history"
+                title="Rebuilds stock balances cleanly from raw Cutting & Delivery history"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${resyncingArticleName === selectedArticleSummary.articleName ? 'animate-spin' : ''}`} />
-                <span>Re-Sync</span>
+                <span>Re-Sync Article</span>
               </button>
               <button
                 type="button"
@@ -2927,13 +3042,13 @@ export const StockManagement: React.FC = () => {
           </div>
         </div>
 
-        {/* Size-Wise Breakdown Table (Click any size to open Level 3 Size Ledger) */}
+        {/* Size-Wise Breakdown Table (Click any size to expand inline Size Detail History) */}
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           <div className="border-b border-slate-200 bg-slate-50/80 p-4 sm:px-6 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Layers className="h-4 w-4 text-blue-600" />
               <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider">
-                Size-Wise Stock Breakdown &mdash; Click Any Size for IN / OUT Detail
+                Size-Wise Stock Breakdown &mdash; Click Any Size for Inline Detail History
               </h3>
             </div>
             <span className="font-mono text-xs font-bold text-slate-500">
@@ -2941,7 +3056,7 @@ export const StockManagement: React.FC = () => {
             </span>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-xs">
+            <table className="w-full min-w-[680px] text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                 <tr>
                   <th className="px-4 py-3">Size</th>
@@ -2958,287 +3073,329 @@ export const StockManagement: React.FC = () => {
                     <td colSpan={6} className="py-8 text-center text-slate-400">No size records found for this article yet.</td>
                   </tr>
                 ) : (
-                  articleSizeBreakdown.map(sz => (
-                    <tr
-                      key={sz.size}
-                      onClick={() => handleSelectSize(sz.size)}
-                      className="hover:bg-blue-50/50 transition cursor-pointer group"
-                    >
-                      <td className="px-4 py-3 font-mono font-black text-slate-900 group-hover:text-blue-700">
-                        Size {sz.size}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
-                        +{sz.totalIn.toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-purple-700">
-                        -{sz.totalOut.toLocaleString()}
-                      </td>
-                      <td className={`px-4 py-3 text-right font-mono font-black ${
-                        sz.balance < 0 ? 'text-rose-600' : sz.balance === 0 ? 'text-slate-600' : 'text-slate-900'
-                      }`}>
-                        {sz.balance.toLocaleString()} Pairs
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        {sz.balance < 0 ? (
-                          <span className="inline-block rounded bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                            MINUS
-                          </span>
-                        ) : sz.balance === 0 ? (
-                          <span className="inline-block rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                            Out of Stock - 0
-                          </span>
-                        ) : (
-                          <span className="inline-block rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                            In Stock
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-bold text-blue-700 group-hover:bg-blue-600 group-hover:text-white transition">
-                          <span>Size Ledger</span>
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                  articleSizeBreakdown.map(sz => {
+                    const normSzKey = (s?: string) =>
+                      String(s || 'Standard').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+                    const targetSzKey = normSzKey(sz.size);
+                    const isSizeExpanded = expandedSizeLedgerKey === sz.size;
 
-        {/* Third Row - History Table (Full width like Factory Workers & Cutter Contractor table) */}
-        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-          <div className="border-b border-slate-200 bg-slate-50/80 p-4 sm:px-6 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
-              <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider">
-                {selectedArticleSummary.articleName} · Transaction History
-              </h3>
-            </div>
-            <span className="font-mono text-xs text-slate-500 font-bold">
-              {filteredCombinedHistory.length} Total Records
-            </span>
-          </div>
+                    // Compute per-size chronological history with running balance
+                    const sizeChronoRows = combinedArticleHistory
+                      .filter(r => normSzKey(r.size) === targetSzKey)
+                      .slice()
+                      .reverse(); // oldest -> newest
+                    let sizeBal = 0;
+                    const sizeRowsWithBal = sizeChronoRows
+                      .map(r => {
+                        sizeBal += (r.qtyIn || 0) - (r.qtyOut || 0);
+                        return { ...r, sizeBalance: sizeBal };
+                      })
+                      .reverse(); // newest first
+                    const visibleSizeRows =
+                      historyFilter === 'ALL'
+                        ? sizeRowsWithBal
+                        : historyFilter === 'IN'
+                          ? sizeRowsWithBal.filter(r => r.type === 'IN' || r.type === 'RETURN')
+                          : sizeRowsWithBal.filter(r => r.type === 'OUT');
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                <tr>
-                  <th className="px-3.5 py-3.5">DATE</th>
-                  <th className="px-3.5 py-3.5">TYPE (IN / OUT)</th>
-                  <th className="px-3.5 py-3.5">CUTTER / LEDGER</th>
-                  <th className="px-3.5 py-3.5">CUSTOMER</th>
-                  <th className="px-3.5 py-3.5">ORDER NO</th>
-                  <th className="px-3.5 py-3.5">ARTICLE</th>
-                  <th className="px-3.5 py-3.5">SIZE</th>
-                  <th className="px-3.5 py-3.5 text-right">PAIRS</th>
-                  <th className="px-3.5 py-3.5 text-right">BALANCE</th>
-                  <th className="px-3.5 py-3.5 text-center">ACT</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                {filteredCombinedHistory.length === 0 ? (
-                  <tr>
-                    <td colSpan={10} className="py-12 text-center text-slate-400">
-                      <Boxes className="mx-auto mb-2 h-8 w-8 opacity-40" />
-                      <p className="font-semibold text-slate-600">No movement records found</p>
-                      <p className="mt-1 text-xs text-slate-400">Click [IN / BUY] or receive cutting lots to log stock movements.</p>
-                    </td>
-                  </tr>
-                ) : (
-                  filteredCombinedHistory.map(row => (
-                    <tr key={row.id} className="hover:bg-slate-50 transition">
-                      <td className="px-3.5 py-3.5 font-mono text-slate-900 font-semibold whitespace-nowrap">
-                        <div className="flex flex-col">
-                          <span>{formatDate(row.date)}</span>
-                          {row.transferDate ? (
-                            <span className="text-[10px] text-blue-600 font-normal">
-                              Transfer: {formatDate(row.transferDate)}
+                    return (
+                      <React.Fragment key={sz.size}>
+                        <tr
+                          onClick={() =>
+                            setExpandedSizeLedgerKey(prev => (prev === sz.size ? null : sz.size))
+                          }
+                          className={`transition cursor-pointer group ${
+                            isSizeExpanded ? 'bg-blue-50/70' : 'hover:bg-blue-50/50'
+                          }`}
+                        >
+                          <td className="px-4 py-3 font-mono font-black text-slate-900 group-hover:text-blue-700">
+                            <span className="inline-flex items-center gap-1.5">
+                              {isSizeExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5 text-blue-600" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                              )}
+                              <span>Size {sz.size}</span>
                             </span>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-3.5 whitespace-nowrap">
-                        <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold border ${
-                          row.type === 'IN'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : row.type === 'OUT'
-                              ? 'bg-rose-50 text-rose-700 border-rose-200'
-                              : row.type === 'EXTRA_TRANSFER'
-                                ? 'bg-teal-50 text-teal-800 border-teal-300'
-                                : 'bg-amber-50 text-amber-800 border-amber-200'
-                        }`}>
-                          {row.typeLabel}
-                        </span>
-                      </td>
-                      <td className="px-3.5 py-3.5 font-semibold whitespace-nowrap">
-                        {row.deletedCutterDisplay ? (
-                          <span className="font-black text-amber-600">{row.deletedCutterDisplay}</span>
-                        ) : (
-                          <span className="text-slate-800">{row.cutter}</span>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
+                            +{sz.totalIn.toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-bold text-purple-700">
+                            -{sz.totalOut.toLocaleString()}
+                          </td>
+                          <td className={`px-4 py-3 text-right font-mono font-black ${
+                            sz.balance < 0 ? 'text-rose-600' : sz.balance === 0 ? 'text-slate-600' : 'text-slate-900'
+                          }`}>
+                            {sz.balance.toLocaleString()} Pairs
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            {sz.balance < 0 ? (
+                              <span className="inline-block rounded bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                                MINUS
+                              </span>
+                            ) : sz.balance === 0 ? (
+                              <span className="inline-block rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                                Out of Stock - 0
+                              </span>
+                            ) : (
+                              <span className="inline-block rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                In Stock
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right" onClick={e => e.stopPropagation()}>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedSizeLedgerKey(prev => (prev === sz.size ? null : sz.size))
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-600 hover:text-white transition cursor-pointer"
+                              >
+                                <span>{isSizeExpanded ? 'Hide History' : 'Detail History'}</span>
+                                {isSizeExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectSize(sz.size)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                                title="Open Full Size Page"
+                              >
+                                <span>Full Page</span>
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+
+                        {isSizeExpanded && (
+                          <tr className="bg-slate-50/90">
+                            <td colSpan={6} className="p-4 border-b border-blue-200">
+                              <div className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden">
+                                <div className="border-b border-slate-200 bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                                    <span className="text-xs font-black tracking-wide">
+                                      {selectedArticleSummary.articleName} - Size {sz.size} - Detail History
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                    <span className="rounded bg-white/10 px-2 py-0.5 font-mono">
+                                      {visibleSizeRows.length} Record(s) ({historyFilter})
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setInFormSize(sz.size);
+                                        setIsInModalOpen(true);
+                                      }}
+                                      className="rounded-md bg-emerald-500 hover:bg-emerald-600 px-2.5 py-1 font-bold text-white cursor-pointer"
+                                    >
+                                      + IN ({sz.size})
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="overflow-x-auto">
+                                  <table className="w-full min-w-[920px] text-left text-xs">
+                                    <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                                      <tr>
+                                        <th className="px-3.5 py-2.5">Date</th>
+                                        <th className="px-3.5 py-2.5">Type</th>
+                                        <th className="px-3.5 py-2.5">Cutter / Customer</th>
+                                        <th className="px-3.5 py-2.5">Order No</th>
+                                        <th className="px-3.5 py-2.5 text-right">+/- Pairs</th>
+                                        <th className="px-3.5 py-2.5 text-right">Balance</th>
+                                        <th className="px-3.5 py-2.5 text-center">Actions</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {visibleSizeRows.length === 0 ? (
+                                        <tr>
+                                          <td colSpan={7} className="py-8 text-center text-slate-400">
+                                            No {historyFilter !== 'ALL' ? historyFilter : ''} movement records for Size {sz.size}.
+                                          </td>
+                                        </tr>
+                                      ) : (
+                                        visibleSizeRows.map(row => (
+                                          <tr key={row.id} className="hover:bg-slate-50 transition">
+                                            <td className="px-3.5 py-2.5 font-mono text-slate-800 whitespace-nowrap">
+                                              <div>{formatDate(row.date)}</div>
+                                              {row.transferDate && (
+                                                <div className="text-[10px] text-blue-600">Transfer: {formatDate(row.transferDate)}</div>
+                                              )}
+                                            </td>
+                                            <td className="px-3.5 py-2.5 whitespace-nowrap">
+                                              <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-bold border ${
+                                                row.type === 'IN'
+                                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                  : row.type === 'OUT'
+                                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                    : row.type === 'EXTRA_TRANSFER'
+                                                      ? 'bg-teal-50 text-teal-800 border-teal-300'
+                                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                              }`}>
+                                                {row.typeLabel}
+                                              </span>
+                                            </td>
+                                            <td className="px-3.5 py-2.5">
+                                              <div className="font-semibold text-slate-900">
+                                                {row.deletedCutterDisplay ? (
+                                                  <span className="font-black text-amber-600">{row.deletedCutterDisplay}</span>
+                                                ) : row.type === 'OUT' ? (
+                                                  row.customer
+                                                ) : (
+                                                  row.cutter
+                                                )}
+                                              </div>
+                                              {row.type !== 'OUT' && (
+                                                <div className="text-[11px] text-slate-500">
+                                                  {row.isCompanyStockFromCutterDelete ? (
+                                                    <span className="text-rose-700 font-bold">Company Stock - Kisi Order ke Against Update Nahi Hua</span>
+                                                  ) : row.isDirectNoOrder ? (
+                                                    <span>Direct Stock IN - No Order</span>
+                                                  ) : (
+                                                    row.customer
+                                                  )}
+                                                </div>
+                                              )}
+                                            </td>
+                                            <td className="px-3.5 py-2.5 font-mono">
+                                              {row.type === 'EXTRA_TRANSFER' ? (
+                                                <span className="rounded bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 text-[11px] font-bold">
+                                                  {row.orderNo}
+                                                </span>
+                                              ) : row.orderNo !== '-' && row.orderNo !== 'Direct Stock IN - No Order' ? (
+                                                <span className="rounded bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 text-[11px] font-bold">
+                                                  {row.orderNo}
+                                                </span>
+                                              ) : (
+                                                <span className="text-slate-400 font-sans text-[11px]">
+                                                  {row.type === 'IN' ? 'Direct Stock IN' : 'Direct Dispatch'}
+                                                </span>
+                                              )}
+                                            </td>
+                                            <td className="px-3.5 py-2.5 text-right font-mono font-bold whitespace-nowrap">
+                                              {row.qtyIn !== undefined ? (
+                                                <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                                  +{row.qtyIn.toLocaleString()}
+                                                </span>
+                                              ) : row.qtyOut !== undefined ? (
+                                                <span className="text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
+                                                  -{row.qtyOut.toLocaleString()}
+                                                </span>
+                                              ) : row.transferQty !== undefined ? (
+                                                <span className="text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
+                                                  {row.transferQty.toLocaleString()}
+                                                </span>
+                                              ) : '—'}
+                                            </td>
+                                            <td className={`px-3.5 py-2.5 text-right font-mono font-black whitespace-nowrap ${
+                                              row.sizeBalance < 0 ? 'text-rose-600' : 'text-slate-900'
+                                            }`}>
+                                              {row.sizeBalance.toLocaleString()}
+                                            </td>
+                                            <td className="px-3.5 py-2.5 text-center">
+                                              {row.type === 'EXTRA_TRANSFER' ? (
+                                                <span className="text-[10px] font-bold text-teal-700">Audit Log</span>
+                                              ) : (
+                                                <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                                  {row.canTransfer && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleOpenTransferModal(row)}
+                                                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2 py-1 text-[10px] font-bold cursor-pointer"
+                                                    >
+                                                      <Plus className="h-3 w-3" />
+                                                      <span>Add to Order</span>
+                                                    </button>
+                                                  )}
+                                                  {row.type === 'RETURN' ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        setEditingReturnItem({
+                                                          id: row.id,
+                                                          date: row.date,
+                                                          qty: row.qtyOut || row.qtyIn || 0,
+                                                          remarks: row.raw?.remarks || row.source || '',
+                                                          rate: row.raw?.rate || 0
+                                                        });
+                                                        setEditReturnDate(row.date);
+                                                        setEditReturnQty(String(row.qtyOut || row.qtyIn || ''));
+                                                        setEditReturnRemarks(row.raw?.remarks || row.source || '');
+                                                      }}
+                                                      className="p-1 rounded text-slate-400 hover:text-amber-600 hover:bg-amber-50 cursor-pointer"
+                                                      title="Edit Return Entry"
+                                                    >
+                                                      <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+                                                  ) : row.type === 'IN' ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        setEditingInItem(row.raw);
+                                                        setEditInQty(String(row.qtyIn || ''));
+                                                        setEditInDate(row.date);
+                                                      }}
+                                                      className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                                      title="Edit Stock In"
+                                                    >
+                                                      <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+                                                  ) : (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        setEditingOutItem(row.raw);
+                                                        setEditOutQty(String(row.qtyOut || ''));
+                                                        setEditOutDate(row.date);
+                                                        setEditOutCustomer(row.raw?.customerName || '');
+                                                      }}
+                                                      className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                                      title="Edit Stock Out"
+                                                    >
+                                                      <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+                                                  )}
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setDeletingItem({
+                                                        type: row.type === 'RETURN' ? 'RETURN' : row.type === 'IN' ? 'IN' : 'OUT',
+                                                        id: row.id,
+                                                        quantity: Number(row.qtyIn || row.qtyOut || 0),
+                                                        label: `${row.type} (${row.qtyIn || row.qtyOut} pairs)`,
+                                                        date: row.date,
+                                                        billNo: row.billNo,
+                                                        gatePassNo: row.raw?.rawEntry?.gatePassNo || row.raw?.gatePassNo || '',
+                                                        customerName: row.customer,
+                                                        article: row.article,
+                                                        size: row.size
+                                                      });
+                                                    }}
+                                                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                                    title="Delete record"
+                                                  >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                  </button>
+                                                </div>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        ))
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                      </td>
-                      <td className="px-3.5 py-3.5 whitespace-nowrap">
-                        {row.isCompanyStockFromCutterDelete ? (
-                          <span className="inline-flex rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                            Company Stock - Kisi Order ke Against Update Nahi Hua
-                          </span>
-                        ) : row.isDirectNoOrder ? (
-                          <span className="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                            Direct Stock IN - No Order
-                          </span>
-                        ) : (
-                          <span className="text-xs font-semibold text-slate-900">
-                            {row.customer}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3.5 py-3.5 font-mono">
-                        {row.type === 'EXTRA_TRANSFER' ? (
-                          <div className="space-y-0.5">
-                            <span className="rounded-md bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 text-[11px] font-bold inline-block">
-                              {row.orderNo}
-                            </span>
-                            <span className="block text-[10px] font-sans font-semibold text-teal-700">
-                              {row.source}
-                            </span>
-                          </div>
-                        ) : row.isCompanyStockFromCutterDelete ? (
-                          <span className="inline-flex items-center rounded-md bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 text-[11px] font-bold">
-                            Company Stock
-                          </span>
-                        ) : row.orderNo !== '-' && row.orderNo !== 'Direct Stock IN - No Order' ? (
-                          <span className="rounded-md bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 text-[11px] font-bold">
-                            {row.orderNo}
-                          </span>
-                        ) : row.type === 'IN' ? (
-                          <span className="inline-flex items-center rounded-md bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 text-[11px] font-semibold">
-                            Direct Stock IN - No Order
-                          </span>
-                        ) : (
-                          <span className="text-slate-500 font-medium">Direct Dispatch</span>
-                        )}
-                      </td>
-                      <td className="px-3.5 py-3.5 text-slate-900 font-bold whitespace-nowrap">
-                        {row.article}
-                      </td>
-                      <td className="px-3.5 py-3.5 text-slate-700 font-mono whitespace-nowrap">
-                        {row.size}
-                      </td>
-                      <td className="px-3.5 py-3.5 text-right font-mono font-bold whitespace-nowrap">
-                        {row.qtyIn !== undefined ? (
-                          <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 text-xs font-mono font-bold">
-                            +{row.qtyIn.toLocaleString()}
-                          </span>
-                        ) : row.qtyOut !== undefined ? (
-                          <span className="text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200 text-xs font-mono font-bold">
-                            -{row.qtyOut.toLocaleString()}
-                          </span>
-                        ) : row.transferQty !== undefined ? (
-                          <span className="text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200 text-xs font-mono font-bold">
-                            {row.transferQty.toLocaleString()} (Transfer)
-                          </span>
-                        ) : (
-                          <span className="text-slate-300">—</span>
-                        )}
-                      </td>
-                      <td className={`px-3.5 py-3.5 text-right font-mono font-black whitespace-nowrap ${
-                        row.balance < 0 ? 'text-rose-600' : 'text-slate-900'
-                      }`}>
-                        {row.balance.toLocaleString()}
-                      </td>
-                      <td className="px-3.5 py-3.5 text-center">
-                        {row.type === 'EXTRA_TRANSFER' ? (
-                          <span className="text-[10px] font-bold text-teal-700">Audit Log</span>
-                        ) : (
-                        <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                          {row.canTransfer && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenTransferModal(row)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 text-[11px] font-bold shadow-2xs transition active:scale-95 cursor-pointer whitespace-nowrap"
-                              title="Transfer this stock entry to a customer order"
-                            >
-                              <Plus className="h-3 w-3" />
-                              <span>Add to Order</span>
-                            </button>
-                          )}
-                          {row.type === 'RETURN' ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingReturnItem({
-                                  id: row.id,
-                                  date: row.date,
-                                  qty: row.qtyOut || row.qtyIn || 0,
-                                  remarks: row.raw?.remarks || row.source || '',
-                                  rate: row.raw?.rate || 0
-                                });
-                                setEditReturnDate(row.date);
-                                setEditReturnQty(String(row.qtyOut || row.qtyIn || ''));
-                                setEditReturnRemarks(row.raw?.remarks || row.source || '');
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition"
-                              title="Edit Return Entry"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                          ) : row.type === 'IN' ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingInItem(row.raw);
-                                setEditInQty(String(row.qtyIn || ''));
-                                setEditInDate(row.date);
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition"
-                              title="Edit Stock In"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingOutItem(row.raw);
-                                setEditOutQty(String(row.qtyOut || ''));
-                                setEditOutDate(row.date);
-                                setEditOutCustomer(row.raw?.customerName || '');
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition"
-                              title="Edit Stock Out"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (row.type === 'EXTRA_TRANSFER') return;
-                              setDeletingItem({
-                                type: row.type,
-                                id: row.id,
-                                quantity: Number(row.qtyIn || row.qtyOut || 0),
-                                label: `${row.type} (${row.qtyIn || row.qtyOut} pairs)`,
-                                date: row.date,
-                                billNo: row.billNo,
-                                gatePassNo: row.raw?.rawEntry?.gatePassNo || row.raw?.gatePassNo || '',
-                                customerName: row.customer,
-                                article: row.article,
-                                size: row.size
-                              });
-                            }}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
-                            title="Delete record"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                      </React.Fragment>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -3720,20 +3877,20 @@ export const StockManagement: React.FC = () => {
               type="button"
               onClick={() => setIsSyncCheckModalOpen(true)}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2.5 text-xs font-black text-slate-700 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
-              title="Run manual sync diagnostic check"
+              title="Check if Stock IN/OUT matches Cutting and Delivery history"
             >
               <RefreshCw className="h-4 w-4 text-blue-600" />
-              <span>Check Sync</span>
+              <span>Check Sync - Hisab Check Karein</span>
             </button>
             <button
               type="button"
-              onClick={handleRebuildAllStock}
+              onClick={() => setIsRebuildConfirmOpen(true)}
               disabled={isRebuildingStock}
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 px-4 py-2.5 text-xs font-black text-amber-800 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap disabled:opacity-50"
-              title="Rebuild & Re-Sync Stock from Cutting & Delivery History"
+              title="Rebuilds stock balances cleanly from raw Cutting & Delivery history"
             >
               <RefreshCw className={`h-4 w-4 ${isRebuildingStock ? 'animate-spin' : ''}`} />
-              <span>{isRebuildingStock ? 'Rebuilding Stock...' : 'Rebuild Stock'}</span>
+              <span>{isRebuildingStock ? 'Rebuilding Stock...' : 'Rebuild Stock - Dobara Hisab Banayein'}</span>
             </button>
             <button
               type="button"
@@ -4038,7 +4195,7 @@ export const StockManagement: React.FC = () => {
       ) : activeTab === 'OUT' ? (
         /* ================= STOCK OUT DELIVERIES REPORT ================= */
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-          <div className="border-b border-slate-200 bg-purple-50/70 p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="border-b border-slate-200 bg-purple-50/70 p-4 sm:px-6 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="h-2.5 w-2.5 rounded-full bg-purple-600" />
               <div>
@@ -4046,26 +4203,313 @@ export const StockManagement: React.FC = () => {
                   Stock OUT Deliveries &amp; Dispatches
                 </h2>
                 <p className="text-[11px] text-slate-500">
-                  Each delivery shown per customer shipment with expandable articles breakdown
+                  View Stock OUT by Articles &rarr; Size breakdown or by Customer Shipments
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 rounded-xl bg-white border border-purple-200 p-1">
+                <button
+                  type="button"
+                  onClick={() => setStockOutSubView('articles')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    stockOutSubView === 'articles'
+                      ? 'bg-purple-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  By Articles
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStockOutSubView('shipments')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    stockOutSubView === 'shipments'
+                      ? 'bg-purple-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  By Shipments
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenBulkDelivery}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>+ Add Stock OUT</span>
+              </button>
               <span className="rounded-full bg-white border border-purple-200 px-3 py-1 font-mono text-xs font-bold text-purple-700">
                 {filteredGroupedDeliveries.length} Shipments &bull; {groupedDeliveries.reduce((s, g) => s + g.totalPairs, 0).toLocaleString()} Pairs Out
               </span>
-              <button
-                type="button"
-                onClick={() => setIsClearAllStockOutOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-600 hover:text-white px-3 py-1.5 text-xs font-bold text-rose-700 transition cursor-pointer"
-                title="Remove all old/stale Stock Out records permanently"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear All Stock Out Data</span>
-              </button>
+              {stockOutSubView === 'shipments' && (
+                <button
+                  type="button"
+                  onClick={() => setIsClearAllStockOutOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-600 hover:text-white px-3 py-1.5 text-xs font-bold text-rose-700 transition cursor-pointer"
+                  title="Remove all old/stale Stock Out records permanently"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear All Stock Out Data</span>
+                </button>
+              )}
             </div>
           </div>
 
+          {stockOutSubView === 'articles' ? (
+            selectedOutArticle ? (
+              (() => {
+                const outSizes = getArticleSizeBreakdown(selectedOutArticle).filter(s => s.totalOut > 0);
+                const outEntries = getStockOutHistory(selectedOutArticle);
+                const totalOutForArt = outEntries.reduce((s, e) => s + (Number(e.quantity) || 0), 0);
+                const normSz = (s?: string) =>
+                  String(s || 'Standard').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+
+                return (
+                  <div className="p-4 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedOutArticle(null);
+                            setExpandedOutSizeKey(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                          <span>All OUT Articles</span>
+                        </button>
+                        <h3 className="text-base font-black text-slate-900">
+                          {selectedOutArticle} &mdash; Size-Wise Stock OUT
+                        </h3>
+                      </div>
+                      <span className="rounded-full bg-purple-100 border border-purple-200 px-3 py-1 font-mono text-xs font-black text-purple-900">
+                        Total OUT: {totalOutForArt.toLocaleString()} Pairs
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-xl border border-slate-200">
+                      <table className="w-full min-w-[680px] text-left text-xs">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                          <tr>
+                            <th className="px-4 py-3">Size</th>
+                            <th className="px-4 py-3 text-right">Total OUT</th>
+                            <th className="px-4 py-3 text-center">Deliveries Count</th>
+                            <th className="px-4 py-3">Last Dispatch</th>
+                            <th className="px-4 py-3 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {outSizes.length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="py-8 text-center text-slate-400">
+                                No Size-Wise OUT dispatches found for {selectedOutArticle}.
+                              </td>
+                            </tr>
+                          ) : (
+                            outSizes.map(sz => {
+                              const szEntries = outEntries.filter(e => normSz(e.size) === normSz(sz.size));
+                              const lastDate = szEntries[0]?.date || '';
+                              const isExpanded = expandedOutSizeKey === sz.size;
+                              return (
+                                <React.Fragment key={sz.size}>
+                                  <tr
+                                    onClick={() => setExpandedOutSizeKey(prev => (prev === sz.size ? null : sz.size))}
+                                    className={`cursor-pointer transition ${isExpanded ? 'bg-purple-50/70' : 'hover:bg-purple-50/40'}`}
+                                  >
+                                    <td className="px-4 py-3 font-mono font-black text-slate-900">
+                                      <span className="inline-flex items-center gap-1.5">
+                                        {isExpanded ? <ChevronUp className="h-3.5 w-3.5 text-purple-700" /> : <ChevronDown className="h-3.5 w-3.5 text-slate-400" />}
+                                        <span>Size {sz.size}</span>
+                                      </span>
+                                    </td>
+                                    <td className="px-4 py-3 text-right font-mono font-black text-purple-800">
+                                      -{sz.totalOut.toLocaleString()} Pairs
+                                    </td>
+                                    <td className="px-4 py-3 text-center font-mono font-bold text-slate-700">
+                                      {szEntries.length}
+                                    </td>
+                                    <td className="px-4 py-3 font-mono text-slate-600">
+                                      {lastDate ? formatDate(lastDate) : '—'}
+                                    </td>
+                                    <td className="px-4 py-3 text-right">
+                                      <span className="inline-flex items-center gap-1 rounded-lg bg-purple-50 border border-purple-200 px-2.5 py-1 text-[11px] font-bold text-purple-700">
+                                        {isExpanded ? 'Hide Dispatch History' : 'Dispatch History'}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                  {isExpanded && (
+                                    <tr className="bg-slate-50/90">
+                                      <td colSpan={5} className="p-4 border-b border-purple-200">
+                                        <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto">
+                                          <table className="w-full min-w-[680px] text-left text-xs">
+                                            <thead className="border-b border-slate-200 bg-purple-50/70 text-[10px] font-bold uppercase tracking-wider text-purple-900">
+                                              <tr>
+                                                <th className="px-3.5 py-2.5">Date</th>
+                                                <th className="px-3.5 py-2.5">Customer</th>
+                                                <th className="px-3.5 py-2.5">Order No</th>
+                                                <th className="px-3.5 py-2.5">Ref / Gate Pass</th>
+                                                <th className="px-3.5 py-2.5 text-right">Qty</th>
+                                                <th className="px-3.5 py-2.5 text-center">Actions</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                              {szEntries.length === 0 ? (
+                                                <tr>
+                                                  <td colSpan={6} className="py-6 text-center text-slate-400">No dispatches for Size {sz.size}.</td>
+                                                </tr>
+                                              ) : (
+                                                szEntries.map(entry => {
+                                                  const raw = deliveryHistory.find(d => d.id === entry.id);
+                                                  return (
+                                                    <tr key={entry.id} className="hover:bg-slate-50">
+                                                      <td className="px-3.5 py-2.5 font-mono text-slate-800">{formatDate(entry.date)}</td>
+                                                      <td className="px-3.5 py-2.5 font-bold text-slate-900">{entry.customerName || 'Direct Dispatch'}</td>
+                                                      <td className="px-3.5 py-2.5 font-mono text-blue-700 font-bold">
+                                                        {entry.orderNo && entry.orderNo !== '-' ? `#${entry.orderNo}` : 'Direct'}
+                                                      </td>
+                                                      <td className="px-3.5 py-2.5 font-mono text-slate-500">
+                                                        {raw?.gatePassNo || raw?.billNo || (raw as any)?.referenceNo || '—'}
+                                                      </td>
+                                                      <td className="px-3.5 py-2.5 text-right font-mono font-black text-rose-700">
+                                                        -{entry.quantity.toLocaleString()} Pairs
+                                                      </td>
+                                                      <td className="px-3.5 py-2.5 text-center">
+                                                        <div className="inline-flex items-center gap-1.5">
+                                                          <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                              const resolvedOrderId = (entry.rawEntry as any)?.orderId || raw?.orderId || '';
+                                                              setEditingDelivery({
+                                                                id: entry.id,
+                                                                customerName: entry.customerName || 'Customer',
+                                                                orderId: resolvedOrderId,
+                                                                orderNo: entry.orderNo || raw?.orderNo || '',
+                                                                referenceNo: (raw as any)?.referenceNo || '',
+                                                                date: entry.date,
+                                                                article: selectedOutArticle,
+                                                                size: entry.size || sz.size,
+                                                                quantity: entry.quantity,
+                                                                rawDelivery: raw
+                                                              });
+                                                              setEditDeliveryForm({
+                                                                customerName: entry.customerName || 'Customer',
+                                                                orderId: resolvedOrderId,
+                                                                date: entry.date,
+                                                                article: selectedOutArticle,
+                                                                size: entry.size || sz.size,
+                                                                quantity: String(entry.quantity)
+                                                              });
+                                                            }}
+                                                            className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 cursor-pointer"
+                                                            title="Edit Stock OUT"
+                                                          >
+                                                            <Pencil className="w-3.5 h-3.5" />
+                                                          </button>
+                                                          <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                              setDeletingItem({
+                                                                type: 'OUT',
+                                                                id: entry.id,
+                                                                quantity: entry.quantity,
+                                                                label: `OUT (${entry.quantity} pairs · Size ${entry.size || sz.size})`,
+                                                                date: entry.date,
+                                                                customerName: entry.customerName,
+                                                                article: selectedOutArticle,
+                                                                size: entry.size || sz.size
+                                                              });
+                                                            }}
+                                                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                                            title="Delete Stock OUT"
+                                                          >
+                                                            <Trash2 className="w-3.5 h-3.5" />
+                                                          </button>
+                                                        </div>
+                                                      </td>
+                                                    </tr>
+                                                  );
+                                                })
+                                              )}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  )}
+                                </React.Fragment>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {stockOutArticlesSummary.length === 0 ? (
+                  <div className="p-12 text-center text-slate-400">
+                    <Truck className="mx-auto mb-2 h-10 w-10 opacity-30 text-purple-600" />
+                    <p className="text-sm font-semibold text-slate-600">No Stock OUT articles found</p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Click [+ Add Stock OUT] to record a customer dispatch.
+                    </p>
+                  </div>
+                ) : (
+                  stockOutArticlesSummary.map((art, idx) => (
+                    <div
+                      key={art.articleName}
+                      onClick={() => {
+                        setSelectedOutArticle(art.articleName);
+                        setExpandedOutSizeKey(null);
+                      }}
+                      className="flex items-center justify-between p-4 sm:px-6 hover:bg-purple-50/40 transition cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-purple-200 bg-purple-50 font-mono text-xs font-black text-purple-700 group-hover:bg-purple-600 group-hover:text-white transition-colors">
+                          {idx + 1}
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-slate-900 text-sm sm:text-base group-hover:text-purple-700 truncate">
+                            {art.articleName}
+                          </h3>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-700">
+                              Sizes: {Array.from(art.sizes).join(', ') || 'Standard'}
+                            </span>
+                            <span>&bull;</span>
+                            <span>{art.deliveriesCount} Delivery Entry{art.deliveriesCount === 1 ? '' : 's'}</span>
+                            {art.lastDispatchDate && (
+                              <>
+                                <span>&bull;</span>
+                                <span className="font-mono">Last: {formatDate(art.lastDispatchDate)}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-right">
+                          <span className="text-[10px] font-bold uppercase text-purple-700 block">Total OUT</span>
+                          <span className="font-mono text-base font-black text-purple-900">
+                            -{art.totalOut.toLocaleString()} Pairs
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-purple-50 border border-purple-200 px-2.5 py-1 text-xs font-bold text-purple-700 group-hover:bg-purple-600 group-hover:text-white transition">
+                          <span>Sizes</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )
+          ) : (
           <div className="divide-y divide-slate-100">
             {filteredGroupedDeliveries.length === 0 ? (
               <div className="p-12 text-center text-slate-400">
@@ -4239,6 +4683,7 @@ export const StockManagement: React.FC = () => {
               })
             )}
           </div>
+          )}
         </div>
       ) : (
         /* ================= EXTRA CUTTING REPORT (TRANSFERS) ================= */

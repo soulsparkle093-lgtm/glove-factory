@@ -147,6 +147,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     archiveToRecycleBin,
     saveCuttingTransaction, 
     cuttingEntries = [],
+    extraCuttingTransfers = [],
     articlesMaster,
     createArticleMaster,
     createCustomerOrder,
@@ -225,9 +226,22 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [allowExtraCuttingForCompleted, setAllowExtraCuttingForCompleted] = useState(false);
   const [wrongArticleConfirm, setWrongArticleConfirm] = useState<{
     article: string;
+    orderId: string;
     orderNo: string;
     requiredArticles: string[];
+    qtyPreview: number;
+    mode: 'select' | 'submit' | 'edit' | 'editSelect';
     forceExtraCutting?: boolean;
+  } | null>(null);
+  const [confirmedWrongArticle, setConfirmedWrongArticle] = useState<{
+    article: string;
+    orderId: string;
+    orderArticles: string[];
+  } | null>(null);
+  const [editConfirmedWrongArticle, setEditConfirmedWrongArticle] = useState<{
+    article: string;
+    orderId: string;
+    orderArticles: string[];
   } | null>(null);
   const [liveOrderStatusOverride, setLiveOrderStatusOverride] = useState<{ orderId: string; status: string } | null>(null);
   const [isCheckingOrderStatus, setIsCheckingOrderStatus] = useState(false);
@@ -737,6 +751,51 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     return normalized === 'completed' || normalized === 'complete' || normalized === 'closed';
   };
 
+  const getOrderArticleBreakdown = (ord?: CustomerOrder): Array<{ article: string; size: string; orderQty: number }> => {
+    if (!ord) return [];
+    const rows: Array<{ article: string; size: string; orderQty: number }> = [];
+    (ord.items || []).forEach(item => {
+      const title = (item.title || item.gloveType || item.article || '').trim();
+      const origQty = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
+      if ((title.includes('Size Matrix') || title.includes('/ Matrix')) && origQty <= 0) return;
+      if (!title) return;
+      if (item.customSizes && item.customSizes.length > 0) {
+        item.customSizes.forEach(cs => {
+          rows.push({
+            article: title,
+            size: cs.size || 'Standard',
+            orderQty: Number(cs.quantity) || 0
+          });
+        });
+      } else if (origQty > 0) {
+        rows.push({
+          article: title,
+          size: 'Standard',
+          orderQty: origQty
+        });
+      }
+    });
+    if (rows.length === 0 && (ord.cuttingArticleSizes || []).length > 0) {
+      (ord.cuttingArticleSizes || []).forEach(cs => {
+        if ((cs.article || '').trim()) {
+          rows.push({
+            article: cs.article.trim(),
+            size: cs.size || 'Standard',
+            orderQty: Number((cs as any).orderedQty) || 0
+          });
+        }
+      });
+    }
+    if (rows.length === 0 && (ord.article || '').trim()) {
+      rows.push({
+        article: ord.article!.trim(),
+        size: 'Standard',
+        orderQty: Number(ord.originalTotalPairs || ord.totalPairs || ord.totalQty || 0)
+      });
+    }
+    return rows;
+  };
+
   const getOrderRequiredArticles = (ord?: CustomerOrder): string[] => {
     if (!ord) return [];
     const seen = new Map<string, string>();
@@ -809,11 +868,16 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       receivedById.set(tx.id, qty);
     });
 
-    let totalReceived = 0;
+    let rawReceived = 0;
     receivedById.forEach(v => {
-      totalReceived += v;
+      rawReceived += v;
     });
 
+    const transferredOut = extraCuttingTransfers
+      .filter(t => t.sourceOrderId === ord.id || (!t.sourceOrderId && ord.orderNo && t.sourceOrderNo === ord.orderNo))
+      .reduce((sum, t) => sum + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+
+    const totalReceived = Math.max(0, rawReceived - transferredOut);
     const balance = Math.max(0, totalOrderQty - totalReceived);
     return { totalOrderQty, totalReceived, balance };
   };
@@ -927,6 +991,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setCompletedOrderAlert(null);
     setAllowExtraCuttingForCompleted(false);
     setWrongArticleConfirm(null);
+    setConfirmedWrongArticle(null);
     setLiveOrderStatusOverride(null);
     setCuttingSizeRows([
       { id: '1', size: '', qty: '', average: '', rate: activeCutter?.perPairRate ? String(activeCutter.perPairRate) : '' }
@@ -937,15 +1002,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setIsArticlePickerOpen(false);
   };
 
-  const handleArticleSelection = (articleName: string) => {
-    if (articleName === '__other__') {
-      setFormArticle('');
-      setArticleSearch('');
-      setIsArticlePickerOpen(false);
-      setShowNewArticleForm(true);
-      setNewArticleForm({ articleName: '', sizeName: '', pairs: '' });
-      return;
-    }
+  const applyArticleSelectionToForm = (articleName: string) => {
     setFormArticle(articleName);
     setArticleSearch('');
     setIsArticlePickerOpen(false);
@@ -956,6 +1013,49 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       setFormSize(size.sizeName);
       if (size.pairs > 0) setFormQty(String(size.pairs));
     }
+  };
+
+  const handleArticleSelection = (articleName: string) => {
+    if (articleName === '__other__') {
+      setFormArticle('');
+      setArticleSearch('');
+      setIsArticlePickerOpen(false);
+      setShowNewArticleForm(true);
+      setNewArticleForm({ articleName: '', sizeName: '', pairs: '' });
+      setConfirmedWrongArticle(null);
+      return;
+    }
+
+    if (txModalType === 'RECEIVE' && deliveryToExistingOrder && selectedExistingOrder) {
+      const requiredArticles = getOrderRequiredArticles(selectedExistingOrder);
+      const isMatch =
+        requiredArticles.length === 0 ||
+        requiredArticles.some(art => art.trim().toLowerCase() === articleName.trim().toLowerCase());
+      const alreadyConfirmed =
+        confirmedWrongArticle &&
+        confirmedWrongArticle.orderId === selectedExistingOrder.id &&
+        confirmedWrongArticle.article.trim().toLowerCase() === articleName.trim().toLowerCase();
+
+      if (!isMatch && !alreadyConfirmed) {
+        const currentQty =
+          cuttingSizeRows.reduce((s, r) => s + safeParse(r.qty), 0) ||
+          safeParse(formQty) ||
+          0;
+        setIsArticlePickerOpen(false);
+        setWrongArticleConfirm({
+          article: articleName,
+          orderId: selectedExistingOrder.id,
+          orderNo: selectedExistingOrder.orderNo,
+          requiredArticles,
+          qtyPreview: currentQty,
+          mode: 'select',
+          forceExtraCutting: allowExtraCuttingForCompleted
+        });
+        return;
+      }
+    }
+
+    applyArticleSelectionToForm(articleName);
   };
 
   const handleSaveNewArticle = async () => {
@@ -985,6 +1085,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setCompletedOrderAlert(null);
     setAllowExtraCuttingForCompleted(false);
     setWrongArticleConfirm(null);
+    setConfirmedWrongArticle(null);
     setLiveOrderStatusOverride(null);
     setTxModalType(null);
   };
@@ -1086,16 +1187,28 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     }
 
     // Wrong Article Validation (Article Not Required in Selected Customer Order)
-    if (txModalType === 'RECEIVE' && deliveryToExistingOrder && existingOrder && !options?.bypassWrongArticleCheck) {
-      const requiredArticles = getOrderRequiredArticles(existingOrder);
+    let isMismatchArticle = false;
+    let orderRequiredArticlesList: string[] = [];
+    if (txModalType === 'RECEIVE' && deliveryToExistingOrder && existingOrder) {
+      orderRequiredArticlesList = getOrderRequiredArticles(existingOrder);
       const isArticleMatch =
-        requiredArticles.length === 0 ||
-        requiredArticles.some(art => art.trim().toLowerCase() === finalArticle.trim().toLowerCase());
-      if (!isArticleMatch) {
+        orderRequiredArticlesList.length === 0 ||
+        orderRequiredArticlesList.some(art => art.trim().toLowerCase() === finalArticle.trim().toLowerCase());
+      isMismatchArticle = !isArticleMatch;
+      const alreadyConfirmed =
+        Boolean(options?.bypassWrongArticleCheck) ||
+        (confirmedWrongArticle &&
+          confirmedWrongArticle.orderId === existingOrder.id &&
+          confirmedWrongArticle.article.trim().toLowerCase() === finalArticle.trim().toLowerCase());
+      if (isMismatchArticle && !alreadyConfirmed) {
+        const qtySum = rowsToProcess.reduce((s, r) => s + r.qty, 0);
         setWrongArticleConfirm({
           article: finalArticle,
+          orderId: existingOrder.id,
           orderNo: existingOrder.orderNo,
-          requiredArticles,
+          requiredArticles: orderRequiredArticlesList,
+          qtyPreview: qtySum,
+          mode: 'submit',
           forceExtraCutting: Boolean(options?.bypassCompletedCheck || allowExtraCuttingForCompleted)
         });
         return;
@@ -1206,6 +1319,12 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           isExtraCutting,
           extraCuttingQty,
           isDirectStock: isDirectStockEntry && !effectiveOrderId,
+          isMismatch: isMismatchArticle,
+          mismatchConfirmed: isMismatchArticle ? true : false,
+          orderArticlesAtTime: isMismatchArticle ? orderRequiredArticlesList : [],
+          mismatchNote: isMismatchArticle
+            ? `User ne Order ${targetOrder?.orderNo || ''} me ${finalArticle} ${r.qty} Pairs Mismatch Cutting Add ki - OK kiya`
+            : '',
           notes: formFactoryNotes.trim() || ''
         });
       }
@@ -1225,6 +1344,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       setCompletedOrderAlert(null);
       setAllowExtraCuttingForCompleted(false);
       setWrongArticleConfirm(null);
+      setConfirmedWrongArticle(null);
       setDirectStockConfirmPending(false);
       setCuttingSizeRows([{ id: '1', size: '', qty: '', average: '', rate: '' }]);
       handleCloseTxModal();
@@ -1295,6 +1415,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setIsEditOrderDropdownOpen(false);
     setEditShowNewOrderInput(false);
     setEditNewCustomerInput('');
+    setEditConfirmedWrongArticle(null);
   };
 
   useEffect(() => {
@@ -1337,8 +1458,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     });
   }, [editingEntry?.id]);
 
-  const handleUpdateEntry = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeUpdateEntry = async (bypassWrongArticleCheck = false) => {
     if (!editingEntry) return;
 
     const finalArticle = (editShowNewArticleInput ? editNewArticleInput.trim() : editForm.article.trim());
@@ -1358,9 +1478,34 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       return;
     }
 
+    const selectedOrder = editForm.orderId ? orders.find(o => o.id === editForm.orderId) : undefined;
+    let isMismatchArticle = false;
+    let requiredArticlesList: string[] = [];
+    if (selectedOrder && editingEntry.type !== 'RETURN') {
+      requiredArticlesList = getOrderRequiredArticles(selectedOrder);
+      isMismatchArticle =
+        requiredArticlesList.length > 0 &&
+        !requiredArticlesList.some(a => a.trim().toLowerCase() === finalArticle.trim().toLowerCase());
+      const alreadyConfirmed =
+        bypassWrongArticleCheck ||
+        (editConfirmedWrongArticle &&
+          editConfirmedWrongArticle.orderId === selectedOrder.id &&
+          editConfirmedWrongArticle.article.trim().toLowerCase() === finalArticle.trim().toLowerCase());
+      if (isMismatchArticle && !alreadyConfirmed) {
+        setWrongArticleConfirm({
+          article: finalArticle,
+          orderId: selectedOrder.id,
+          orderNo: selectedOrder.orderNo,
+          requiredArticles: requiredArticlesList,
+          qtyPreview: pairs,
+          mode: 'edit'
+        });
+        return;
+      }
+    }
+
     setIsSavingEdit(true);
     try {
-      const selectedOrder = editForm.orderId ? orders.find(o => o.id === editForm.orderId) : undefined;
       const targetOrderId = selectedOrder?.id || editForm.orderId || '';
       const targetOrderNo = selectedOrder?.orderNo || (targetOrderId ? (editForm.orderNo || '') : '');
       const targetCustomerName = selectedOrder?.customerName || (targetOrderId ? (editForm.customerName || '') : 'Direct Stock (No Order)');
@@ -1405,7 +1550,13 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         rate,
         billNo: editForm.billNo.trim(),
         cutterId: finalCutterId,
-        cutterName: finalCutterName
+        cutterName: finalCutterName,
+        isMismatch: isMismatchArticle,
+        mismatchConfirmed: isMismatchArticle ? true : false,
+        orderArticlesAtTime: isMismatchArticle ? requiredArticlesList : [],
+        mismatchNote: isMismatchArticle
+          ? `User ne Order ${targetOrderNo} me ${finalArticle} ${pairs} Pairs Mismatch Cutting Add ki - OK kiya`
+          : ''
       };
 
       if (editingEntry.type === 'RETURN') {
@@ -1423,6 +1574,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         }
       }
 
+      setEditConfirmedWrongArticle(null);
       setEditingEntry(null);
     } catch (err) {
       console.error('Error updating cutting entry:', err);
@@ -1430,6 +1582,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     } finally {
       setIsSavingEdit(false);
     }
+  };
+
+  const handleUpdateEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeUpdateEntry(false);
   };
 
   const handleLinkOrphanSubmit = async (e: React.FormEvent) => {
@@ -3262,6 +3419,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                           const val = event.target.value;
                           setArticleSearch(val);
                           setFormArticle(val);
+                          setConfirmedWrongArticle(null);
                           setIsArticlePickerOpen(true);
                         }}
                         className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500/20 sm:text-sm font-semibold"
@@ -3272,6 +3430,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                           onClick={() => {
                             setFormArticle('');
                             setArticleSearch('');
+                            setConfirmedWrongArticle(null);
                             setIsArticlePickerOpen(true);
                           }}
                           className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-100"
@@ -3291,30 +3450,70 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                       </div>
                     )}
 
-                    {isArticlePickerOpen && (
-                      <div id="receive-article-options" role="listbox" className="absolute z-20 mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl">
-                        {filteredArticleOptions.map(article => (
-                          <button
-                            key={`${article.id}-${article.articleName}`}
-                            type="button"
-                            role="option"
-                            aria-selected={formArticle === article.articleName}
-                            onClick={() => handleArticleSelection(article.articleName)}
-                            className="block w-full rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-amber-50 hover:text-amber-900"
-                          >
-                            {article.articleName}{article.articleCode ? ` (${article.articleCode})` : ''}
+                    {isArticlePickerOpen && (() => {
+                      const reqArts = deliveryToExistingOrder && selectedExistingOrder ? getOrderRequiredArticles(selectedExistingOrder) : [];
+                      const reqSet = new Set(reqArts.map(a => a.trim().toLowerCase()));
+                      const query = articleSearch.trim().toLowerCase();
+                      const orderScoped = reqArts
+                        .filter(name => !query || name.toLowerCase().includes(query))
+                        .map(name => allArticleOptions.find(a => a.articleName.trim().toLowerCase() === name.trim().toLowerCase()) || { id: `req-${name}`, articleName: name });
+                      const otherScoped = filteredArticleOptions.filter(a => !reqSet.has(a.articleName.trim().toLowerCase()));
+
+                      return (
+                        <div id="receive-article-options" role="listbox" className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl">
+                          {selectedExistingOrder && deliveryToExistingOrder && orderScoped.length > 0 && (
+                            <>
+                              <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-50 rounded-md mb-0.5">
+                                Order wale Articles
+                              </div>
+                              {orderScoped.map(article => (
+                                <button
+                                  key={`ord-art-${article.articleName}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={formArticle === article.articleName}
+                                  onClick={() => handleArticleSelection(article.articleName)}
+                                  className="block w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                                >
+                                  ✓ {article.articleName}{article.articleCode ? ` (${article.articleCode})` : ''}
+                                </button>
+                              ))}
+                            </>
+                          )}
+
+                          {otherScoped.length > 0 && (
+                            <>
+                              {selectedExistingOrder && deliveryToExistingOrder && (
+                                <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-amber-800 bg-amber-50 rounded-md mt-1 mb-0.5">
+                                  Doosre Articles - Order ka hissa nahi
+                                </div>
+                              )}
+                              {otherScoped.map(article => (
+                                <button
+                                  key={`${article.id}-${article.articleName}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={formArticle === article.articleName}
+                                  onClick={() => handleArticleSelection(article.articleName)}
+                                  className="block w-full rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-amber-50 hover:text-amber-900"
+                                >
+                                  {article.articleName}{article.articleCode ? ` (${article.articleCode})` : ''}
+                                </button>
+                              ))}
+                            </>
+                          )}
+
+                          {orderScoped.length === 0 && otherScoped.length === 0 && (
+                            <p className="px-3 py-2 text-xs text-slate-500">
+                              Type to enter custom article (auto-saves on receive).
+                            </p>
+                          )}
+                          <button type="button" role="option" onClick={() => handleArticleSelection('__other__')} className="block w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-blue-700 hover:bg-blue-50 border-t border-slate-100">
+                            + Other — configure article with size matrix
                           </button>
-                        ))}
-                        {filteredArticleOptions.length === 0 && (
-                          <p className="px-3 py-2 text-xs text-slate-500">
-                            Type to enter custom article (auto-saves on receive).
-                          </p>
-                        )}
-                        <button type="button" role="option" onClick={() => handleArticleSelection('__other__')} className="block w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-blue-700 hover:bg-blue-50 border-t border-slate-100">
-                          + Other — configure article with size matrix
-                        </button>
-                      </div>
-                    )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <input
@@ -3478,6 +3677,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     onChange={e => {
                       const orderId = e.target.value;
                       setFormOrderId(orderId);
+                      setFormArticle('');
+                      setArticleSearch('');
+                      setConfirmedWrongArticle(null);
+                      setWrongArticleConfirm(null);
                       setAllowExtraCuttingForCompleted(false);
                       setLiveOrderStatusOverride(null);
                       void checkOrderStatusAndAlert(orderId);
@@ -3497,6 +3700,26 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                       </option>
                     ))}
                   </select>
+
+                  {selectedExistingOrder && (() => {
+                    const breakdown = getOrderArticleBreakdown(selectedExistingOrder);
+                    if (breakdown.length === 0) return null;
+                    return (
+                      <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 space-y-1">
+                        <p className="font-black text-emerald-900">Is Order me ye Articles hain:</p>
+                        <ul className="space-y-0.5 font-bold text-emerald-800">
+                          {breakdown.map((b, idx) => (
+                            <li key={`${b.article}-${b.size}-${idx}`}>
+                              • {b.article} - Size {b.size} - Order {b.orderQty.toLocaleString()}
+                            </li>
+                          ))}
+                        </ul>
+                        <p className="text-[11px] font-semibold text-emerald-700 pt-0.5">
+                          Aur koi Article is Order me nahi hai.
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   {isBlockedCompletedOrder && selectedExistingOrder && (
                     <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 space-y-2">
@@ -3902,64 +4125,103 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         </div>
       )}
 
-      {/* Wrong Article Confirmation Popup for Cutting Receive */}
+      {/* Wrong Article Confirmation Popup for Cutting Receive & Edit */}
       {wrongArticleConfirm && (
         <div
           className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-xs"
           onClick={e => {
-            if (e.target === e.currentTarget) setWrongArticleConfirm(null);
+            if (e.target === e.currentTarget) {
+              setWrongArticleConfirm(null);
+            }
           }}
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-amber-200 bg-white p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-md rounded-2xl border border-orange-200 bg-white p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div className="space-y-1">
                 <h3 className="text-base font-black text-slate-900">
-                  Article Not Required
+                  Ye Article is Order ka hissa nahi hai!
                 </h3>
                 <p className="text-xs font-semibold text-slate-500">
-                  Order #{wrongArticleConfirm.orderNo} &middot; Entered Article: {wrongArticleConfirm.article}
+                  Order #{wrongArticleConfirm.orderNo}
                 </p>
               </div>
             </div>
 
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm font-bold text-amber-900 leading-relaxed">
-              This article is not required in this order. Do you still want to add it?
+            <div className="rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-sm font-bold text-orange-950 leading-relaxed">
+              Is Order me sirf {wrongArticleConfirm.requiredArticles.join(', ')} hai. Aap {wrongArticleConfirm.article} add kar rahi hain, {wrongArticleConfirm.article} is Order ka hissa nahi hai. Kya phir bhi aap Add karna chahti hain?
             </div>
 
-            {wrongArticleConfirm.requiredArticles.length > 0 && (
-              <p className="text-xs text-slate-600">
-                Required Articles in Order #{wrongArticleConfirm.orderNo}:{' '}
-                <span className="font-bold text-slate-800">{wrongArticleConfirm.requiredArticles.join(', ')}</span>
-              </p>
-            )}
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700">
+              Order Articles:{' '}
+              <span className="text-emerald-700">{wrongArticleConfirm.requiredArticles.join(', ')}</span>
+              {' | '}Aap Add kar rahi hain:{' '}
+              <span className="text-orange-700">
+                {wrongArticleConfirm.article}
+                {wrongArticleConfirm.qtyPreview > 0 ? ` - ${wrongArticleConfirm.qtyPreview.toLocaleString()} Pairs` : ''}
+              </span>
+            </div>
 
             <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setWrongArticleConfirm(null)}
-                className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 transition cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  const mode = wrongArticleConfirm.mode;
+                  setWrongArticleConfirm(null);
+                  if (mode === 'edit' || mode === 'editSelect') {
+                    setEditForm(prev => ({ ...prev, article: '' }));
+                    setEditNewArticleInput('');
+                    setEditConfirmedWrongArticle(null);
+                  } else {
+                    setFormArticle('');
+                    setArticleSearch('');
+                    setConfirmedWrongArticle(null);
+                  }
+                }}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 bg-slate-100 text-xs font-bold text-slate-700 hover:bg-slate-200 transition cursor-pointer whitespace-nowrap"
               >
-                Cancel
+                NO - Add Nahi Karna
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  const forceExtra = Boolean(wrongArticleConfirm.forceExtraCutting);
+                  const pending = wrongArticleConfirm;
                   setWrongArticleConfirm(null);
-                  void executeSaveTransaction({
-                    bypassCompletedCheck: forceExtra,
-                    bypassWrongArticleCheck: true
-                  });
+                  if (pending.mode === 'edit' || pending.mode === 'editSelect') {
+                    setEditConfirmedWrongArticle({
+                      article: pending.article,
+                      orderId: pending.orderId,
+                      orderArticles: pending.requiredArticles
+                    });
+                    if (!editShowNewArticleInput) {
+                      setEditForm(prev => ({ ...prev, article: pending.article }));
+                    }
+                    if (pending.mode === 'edit') {
+                      void executeUpdateEntry(true);
+                    }
+                  } else {
+                    setConfirmedWrongArticle({
+                      article: pending.article,
+                      orderId: pending.orderId,
+                      orderArticles: pending.requiredArticles
+                    });
+                    applyArticleSelectionToForm(pending.article);
+                    if (pending.mode === 'submit') {
+                      void executeSaveTransaction({
+                        bypassCompletedCheck: Boolean(pending.forceExtraCutting),
+                        bypassWrongArticleCheck: true
+                      });
+                    }
+                  }
                 }}
-                className="px-4 py-2.5 rounded-xl bg-amber-600 text-xs font-black text-white hover:bg-amber-700 shadow-sm transition cursor-pointer whitespace-nowrap"
+                className="px-4 py-2.5 rounded-xl bg-orange-600 text-xs font-black text-white hover:bg-orange-700 shadow-sm transition cursor-pointer whitespace-nowrap"
               >
-                Add Anyway
+                YES / OK - Phir bhi Add Karein
               </button>
             </div>
           </div>
@@ -4653,19 +4915,23 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   value={editForm.orderId}
                   onChange={e => {
                     const ord = orders.find(o => o.id === e.target.value);
+                    setEditConfirmedWrongArticle(null);
+                    setEditNewArticleInput('');
                     if (ord) {
                       setEditForm(prev => ({
                         ...prev,
                         orderId: ord.id,
                         orderNo: ord.orderNo,
-                        customerName: ord.customerName
+                        customerName: ord.customerName,
+                        article: ''
                       }));
                     } else {
                       setEditForm(prev => ({
                         ...prev,
                         orderId: '',
                         orderNo: '',
-                        customerName: 'Direct Stock (No Order)'
+                        customerName: 'Direct Stock (No Order)',
+                        article: ''
                       }));
                     }
                   }}
@@ -4680,6 +4946,26 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     </option>
                   ))}
                 </select>
+                {editForm.orderId && (() => {
+                  const editOrd = orders.find(o => o.id === editForm.orderId);
+                  const breakdown = getOrderArticleBreakdown(editOrd);
+                  if (!editOrd || breakdown.length === 0) return null;
+                  return (
+                    <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 space-y-1">
+                      <p className="font-black text-emerald-900">Is Order me ye Articles hain:</p>
+                      <ul className="space-y-0.5 font-bold text-emerald-800">
+                        {breakdown.map((b, idx) => (
+                          <li key={`edit-${b.article}-${b.size}-${idx}`}>
+                            • {b.article} - Size {b.size} - Order {b.orderQty.toLocaleString()}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-[11px] font-semibold text-emerald-700 pt-0.5">
+                        Aur koi Article is Order me nahi hai.
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Article & Size: Searchable Dropdown */}
@@ -4727,32 +5013,81 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                         autoFocus
                       />
                     </div>
-                  ) : (
-                    <select
-                      value={editForm.article}
-                      onChange={e => {
-                        const val = e.target.value;
-                        if (val === '__add_new__') {
-                          setEditShowNewArticleInput(true);
-                          setEditForm(prev => ({ ...prev, article: '' }));
-                        } else {
+                  ) : (() => {
+                    const editOrd = editForm.orderId ? orders.find(o => o.id === editForm.orderId) : undefined;
+                    const editReqArts = getOrderRequiredArticles(editOrd);
+                    const editReqSet = new Set(editReqArts.map(a => a.trim().toLowerCase()));
+                    const editOrderOptions = editReqArts.map(name =>
+                      allArticleOptions.find(opt => opt.articleName.trim().toLowerCase() === name.trim().toLowerCase()) ||
+                      { id: `edit-req-${name}`, articleName: name, articleCode: undefined }
+                    );
+                    const editOtherOptions = allArticleOptions.filter(opt => !editReqSet.has(opt.articleName.trim().toLowerCase()));
+                    return (
+                      <select
+                        value={editForm.article}
+                        onChange={e => {
+                          const val = e.target.value;
+                          if (val === '__add_new__') {
+                            setEditShowNewArticleInput(true);
+                            setEditForm(prev => ({ ...prev, article: '' }));
+                            return;
+                          }
+                          if (val && editOrd && editingEntry?.type !== 'RETURN' && editReqArts.length > 0) {
+                            const isMatch = editReqArts.some(a => a.trim().toLowerCase() === val.trim().toLowerCase());
+                            const alreadyConfirmed =
+                              editConfirmedWrongArticle &&
+                              editConfirmedWrongArticle.orderId === editOrd.id &&
+                              editConfirmedWrongArticle.article.trim().toLowerCase() === val.trim().toLowerCase();
+                            if (!isMatch && !alreadyConfirmed) {
+                              setWrongArticleConfirm({
+                                article: val,
+                                orderId: editOrd.id,
+                                orderNo: editOrd.orderNo,
+                                requiredArticles: editReqArts,
+                                qtyPreview: Number(editForm.pairs) || 0,
+                                mode: 'editSelect'
+                              });
+                              return;
+                            }
+                          }
                           setEditForm(prev => ({ ...prev, article: val }));
-                        }
-                      }}
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                    >
-                      <option value="">-- Select Article --</option>
-                      {editForm.article && !allArticleOptions.some(opt => opt.articleName === editForm.article) && (
-                        <option value={editForm.article}>{editForm.article}</option>
-                      )}
-                      {allArticleOptions.map(opt => (
-                        <option key={opt.id} value={opt.articleName}>
-                          {opt.articleName} {opt.articleCode ? `(${opt.articleCode})` : ''}
-                        </option>
-                      ))}
-                      <option value="__add_new__">+ Add New Article...</option>
-                    </select>
-                  )}
+                        }}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                      >
+                        <option value="">-- Select Article --</option>
+                        {editForm.article &&
+                          !editOrderOptions.some(opt => opt.articleName === editForm.article) &&
+                          !editOtherOptions.some(opt => opt.articleName === editForm.article) && (
+                            <option value={editForm.article}>{editForm.article}</option>
+                        )}
+                        {editOrd && editOrderOptions.length > 0 ? (
+                          <>
+                            <optgroup label="Order wale Articles">
+                              {editOrderOptions.map(opt => (
+                                <option key={`edit-ord-${opt.articleName}`} value={opt.articleName}>
+                                  ✓ {opt.articleName} {opt.articleCode ? `(${opt.articleCode})` : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                            <optgroup label="Doosre Articles - Order ka hissa nahi">
+                              {editOtherOptions.map(opt => (
+                                <option key={opt.id} value={opt.articleName}>
+                                  {opt.articleName} {opt.articleCode ? `(${opt.articleCode})` : ''}
+                                </option>
+                              ))}
+                            </optgroup>
+                          </>
+                        ) : (
+                          allArticleOptions.map(opt => (
+                            <option key={opt.id} value={opt.articleName}>
+                              {opt.articleName} {opt.articleCode ? `(${opt.articleCode})` : ''}
+                            </option>
+                          ))
+                        )}
+                        <option value="__add_new__">+ Add New Article...</option>
+                      </select>
+                    );
+                  })()}
                 </div>
 
                 {/* Size Dropdown */}

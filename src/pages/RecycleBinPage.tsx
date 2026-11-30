@@ -146,78 +146,124 @@ export const RecycleBinPage: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600">
-                <tr>
-                  <th className="px-4 py-3 whitespace-nowrap">Deleted Date</th>
-                  <th className="px-4 py-3">What Was Deleted</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Deleted By</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Module</th>
-                  <th className="px-4 py-3">Reason</th>
-                  <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredItems.map(item => (
-                  <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="px-4 py-3 whitespace-nowrap text-slate-600 font-mono">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Clock className="h-3.5 w-3.5 text-slate-400" />
+          <>
+            {/* Mobile Card List (<= 768px) */}
+            <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+              {filteredItems.map(item => (
+                <div key={`${item.id}-mob`} className="p-3.5 bg-white space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">{item.whatWasDeleted}</div>
+                      <div className="text-[11px] font-mono text-slate-500 mt-0.5">
                         {formatDeletedDate(item.deletedAt)}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <p className="font-bold text-slate-900">{item.whatWasDeleted}</p>
-                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                        Type: {item.itemType.replace(/_/g, ' ')}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                        <ShieldAlert className="h-3 w-3 text-rose-500" />
-                        {item.deletedBy || 'Admin'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
-                        {item.module}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 max-w-xs">
-                      {item.reason ? (
-                        <span className="text-slate-700 font-medium">{item.reason}</span>
-                      ) : (
-                        <span className="text-slate-400 italic">No reason provided</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={restoringId === item.id}
-                          onClick={() => void handleRestore(item)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-black text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          <span>{restoringId === item.id ? 'Restoring...' : 'Restore'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={restoringId === item.id}
-                          onClick={() => setItemToDeleteForever(item)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
-                        >
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                          <span>Delete Forever</span>
-                        </button>
                       </div>
-                    </td>
+                    </div>
+                    <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-800 shrink-0">
+                      {item.module}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 erp-wrap-text">
+                    By: <strong>{item.deletedBy || 'Admin'}</strong>
+                    {item.reason ? ` • ${item.reason}` : ''}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={restoringId === item.id}
+                      onClick={() => void handleRestore(item)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-black text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>{restoringId === item.id ? 'Restoring...' : 'Restore'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={restoringId === item.id}
+                      onClick={() => setItemToDeleteForever(item)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>Delete Forever</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table (>= 769px) */}
+            <div className="erp-desktop-only overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3 whitespace-nowrap">Deleted Date</th>
+                    <th className="px-4 py-3">What Was Deleted</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Deleted By</th>
+                    <th className="px-4 py-3 whitespace-nowrap">Module</th>
+                    <th className="px-4 py-3">Reason</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredItems.map(item => (
+                    <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="px-4 py-3 whitespace-nowrap text-slate-600 font-mono">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Clock className="h-3.5 w-3.5 text-slate-400" />
+                          {formatDeletedDate(item.deletedAt)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-bold text-slate-900">{item.whatWasDeleted}</p>
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          Type: {item.itemType.replace(/_/g, ' ')}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                          <ShieldAlert className="h-3 w-3 text-rose-500" />
+                          {item.deletedBy || 'Admin'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                          {item.module}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 max-w-xs">
+                        {item.reason ? (
+                          <span className="text-slate-700 font-medium">{item.reason}</span>
+                        ) : (
+                          <span className="text-slate-400 italic">No reason provided</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={restoringId === item.id}
+                            onClick={() => void handleRestore(item)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-black text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>{restoringId === item.id ? 'Restoring...' : 'Restore'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={restoringId === item.id}
+                            onClick={() => setItemToDeleteForever(item)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            <span>Delete Forever</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 

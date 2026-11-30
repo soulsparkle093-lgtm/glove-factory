@@ -33,14 +33,12 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     setSelectedOrderId,
     setSelectedCompanyName,
     orders,
-    cuttings,
     products,
     recycleBin,
     settings
   } = useFactory();
 
   const activeOrdersCount = (orders || []).filter(o => o.status !== 'Completed').length;
-  const pendingCuttingsCount = (cuttings || []).filter(c => c.status === 'Given').length;
   const lowStockCount = (products || []).filter(p => p.currentStock <= p.lowStockLimit).length;
 
   const navItems: {
@@ -53,7 +51,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
   }[] = [
     { id: 'dashboard', labelEn: 'Dashboard', description: 'Overview & Analytics', icon: LayoutDashboard },
     { id: 'orders', labelEn: 'Customer Orders', description: 'Companies, Orders & Production', icon: FileText, badge: activeOrdersCount > 0 ? activeOrdersCount : undefined, badgeColor: 'bg-blue-600' },
-    { id: 'cuttings', labelEn: 'Cutting Management', description: 'Worker & Contractor Cutting', icon: Scissors, badge: pendingCuttingsCount > 0 ? pendingCuttingsCount : undefined, badgeColor: 'bg-amber-500' },
+    { id: 'cuttings', labelEn: 'Cutting Management', description: 'Worker & Contractor Cutting', icon: Scissors },
     { id: 'stitching', labelEn: 'Stitching Management', description: 'Stitching Orders & Stitcher Ledger', icon: Shirt, badge: undefined },
     { id: 'stock', labelEn: 'Finished Goods Stock', description: 'Auto Stock Calculation', icon: Boxes, badge: lowStockCount > 0 ? lowStockCount : undefined, badgeColor: 'bg-rose-500' },
     { id: 'stock_management', labelEn: 'Stock Management', description: 'Cutting Stock & Deliveries', icon: PackageCheck },
@@ -193,11 +191,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
               Real-time Active
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-2 text-center">
-            <div className="p-2 rounded-lg bg-amber-50 border border-amber-200">
-              <span className="text-[10px] text-amber-800 font-semibold block">Pending Cutting</span>
-              <span className="text-xs font-black text-amber-900">{pendingCuttingsCount} Batches</span>
-            </div>
+          <div className="grid grid-cols-1 gap-2 text-center">
             <div className="p-2 rounded-lg bg-blue-50 border border-blue-200">
               <span className="text-[10px] text-blue-800 font-semibold block">Active Orders</span>
               <span className="text-xs font-black text-blue-900">{activeOrdersCount} Orders</span>
