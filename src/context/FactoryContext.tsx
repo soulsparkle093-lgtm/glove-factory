@@ -538,9 +538,13 @@ interface FactoryContextType {
     ledgerScope: 'export' | 'local';
     orderId?: string;
     orderNo?: string;
+    entryMode?: 'automatic' | 'manual';
+    items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+    totalPairs?: number;
     qty?: number;
     rate?: number;
     amount: number;
+    markPaid?: boolean;
     itemCategory?: string;
     description?: string;
     paymentMethod: string;
@@ -3921,16 +3925,43 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ledgerScope: 'export' | 'local';
     orderId?: string;
     orderNo?: string;
+    entryMode?: 'automatic' | 'manual';
+    items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+    totalPairs?: number;
     qty?: number;
     rate?: number;
     amount: number;
+    markPaid?: boolean;
     itemCategory?: string;
     description?: string;
     paymentMethod: string;
     bankName?: string;
     receiptNo?: string;
   }): Promise<ReceiveBill> => {
-    const amount = Number(params.amount) || 0;
+    const cleanItems = Array.isArray(params.items) && params.items.length > 0
+      ? params.items
+          .filter(it => it && it.article.trim() && Number(it.qty) > 0)
+          .map(it => {
+            const q = Number(it.qty) || 0;
+            const r = Number(it.rate) || 0;
+            return {
+              id: it.id || `rbi-${Math.random().toString(36).slice(2, 7)}`,
+              article: it.article.trim(),
+              size: (it.size || 'Standard').trim() || 'Standard',
+              qty: q,
+              rate: r,
+              amount: Number(it.amount) || q * r
+            };
+          })
+      : undefined;
+    const totalPairsNum = cleanItems && cleanItems.length > 0
+      ? cleanItems.reduce((s, it) => s + it.qty, 0)
+      : (params.totalPairs && Number(params.totalPairs) > 0
+          ? Number(params.totalPairs)
+          : (params.qty && Number(params.qty) > 0 ? Number(params.qty) : undefined));
+    const amount = cleanItems && cleanItems.length > 0
+      ? cleanItems.reduce((s, it) => s + it.amount, 0)
+      : (Number(params.amount) || 0);
     const cleanBillNo = (params.billNo || '').trim();
     if (!params.partyId || !cleanBillNo || amount <= 0) {
       throw new Error('Party, Bill No, aur positive Amount likhna zaroori hai.');
@@ -3939,7 +3970,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const rbId = uniqueId('rcvb');
     const effDate = params.date || now.slice(0, 10);
     const effReceiveDate = params.receiveDate || effDate;
-    const qtyNum = params.qty && Number(params.qty) > 0 ? Number(params.qty) : undefined;
+    const qtyNum = totalPairsNum;
     const rateNum = params.rate && Number(params.rate) > 0 ? Number(params.rate) : undefined;
 
     const record: ReceiveBill = {
@@ -3952,9 +3983,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ledgerScope: params.ledgerScope,
       orderId: params.orderId || undefined,
       orderNo: params.orderNo || undefined,
+      entryMode: params.entryMode || (cleanItems ? 'automatic' : 'manual'),
+      items: cleanItems,
+      totalPairs: totalPairsNum,
       qty: qtyNum,
       rate: rateNum,
       amount,
+      status: params.markPaid ? 'paid' : 'unpaid',
       itemCategory: params.itemCategory?.trim() || undefined,
       description: params.description?.trim() || undefined,
       paymentMethod: params.paymentMethod || 'Cash',

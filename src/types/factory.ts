@@ -597,9 +597,13 @@ export interface ReceiveBill {
   ledgerScope: 'export' | 'local';
   orderId?: string;
   orderNo?: string;
+  entryMode?: 'automatic' | 'manual';
+  items?: ExportBillItem[];
+  totalPairs?: number;
   qty?: number;
   rate?: number;
   amount: number;
+  status?: 'paid' | 'unpaid';
   itemCategory?: string;
   description?: string;
   paymentMethod: string;

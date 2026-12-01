@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate } from '../utils/factoryFormatters';
-import { ExportBill, ExportPartyCategory, Party, PartyTransaction, PartyType } from '../types/factory';
+import { ExportBill, ExportPartyCategory, Party, PartyTransaction, PartyType, ReceiveBill } from '../types/factory';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
@@ -240,24 +240,52 @@ export const KhataPage: React.FC = () => {
   const [payDescInput, setPayDescInput] = useState('');
   const { isLocked: isSavingExportPayment, runWithLock: runWithExportPaymentLock } = useSubmitLock(2000);
 
-  // Add Receive Bill Modal State
+  // Add Receive Bill Modal State (Matches Export Bill Structure with Orange Theme)
   const [isAddReceiveBillOpen, setIsAddReceiveBillOpen] = useState(false);
   const [rcvScope, setRcvScope] = useState<'export' | 'local'>('export');
+  const [rcvEntryMode, setRcvEntryMode] = useState<'automatic' | 'manual'>('automatic');
   const [rcvPartyId, setRcvPartyId] = useState('');
   const [rcvBillNo, setRcvBillNo] = useState('');
   const [rcvBillDate, setRcvBillDate] = useState(new Date().toISOString().slice(0, 10));
   const [rcvReceiveDate, setRcvReceiveDate] = useState(new Date().toISOString().slice(0, 10));
-  const [rcvQty, setRcvQty] = useState('');
-  const [rcvRate, setRcvRate] = useState('');
-  const [rcvAmount, setRcvAmount] = useState('');
   const [rcvOrderId, setRcvOrderId] = useState('');
-  const [rcvItemCategory, setRcvItemCategory] = useState('Cutting');
+  const [rcvOrderNo, setRcvOrderNo] = useState('');
+  const [rcvItems, setRcvItems] = useState<
+    Array<{ id: string; article: string; size: string; qty: string; rate: string }>
+  >([{ id: 'rcv-row-1', article: '', size: '', qty: '', rate: '' }]);
+  const [rcvMarkPaid, setRcvMarkPaid] = useState(false);
+  const [rcvRateError, setRcvRateError] = useState('');
+  const [rcvItemCategory, setRcvItemCategory] = useState('Gloves');
   const [rcvCustomCategory, setRcvCustomCategory] = useState('');
   const [rcvDesc, setRcvDesc] = useState('');
   const [rcvMethod, setRcvMethod] = useState('Cash');
   const [rcvBankName, setRcvBankName] = useState('');
   const [rcvReceiptNo, setRcvReceiptNo] = useState('');
+  const [selectedReceiveBillDetail, setSelectedReceiveBillDetail] = useState<ReceiveBill | null>(null);
   const { isLocked: isSavingReceiveBill, runWithLock: runWithReceiveBillLock } = useSubmitLock(2000);
+  const lastAutoRcvSnapshotRef = useRef<{
+    partyId: string;
+    orderId: string;
+    orderNo: string;
+    billNo: string;
+    billDate: string;
+    receiveDate: string;
+    desc: string;
+    receiptNo: string;
+    itemCategory: string;
+    customCategory: string;
+  }>({
+    partyId: '',
+    orderId: '',
+    orderNo: '',
+    billNo: '',
+    billDate: '',
+    receiveDate: '',
+    desc: '',
+    receiptNo: '',
+    itemCategory: 'Gloves',
+    customCategory: ''
+  });
 
   // Duplicate Confirm Modal & ALL PDF Centre Modal
   const [duplicateConfirm, setDuplicateConfirm] = useState<{
@@ -686,6 +714,34 @@ export const KhataPage: React.FC = () => {
       );
   }, [scopedExportBills, billFilterCompanyId, billFilterStatus, billFilterDateFrom, billFilterDateTo, exportSearch]);
 
+  const filteredExportReceiveBills = useMemo(() => {
+    const q = exportSearch.trim().toLowerCase();
+    return scopedExportReceiveBills
+      .filter(r => {
+        if (billFilterCompanyId !== 'all' && r.partyId !== billFilterCompanyId) return false;
+        const status = r.status || 'unpaid';
+        if (billFilterStatus !== 'all' && status !== billFilterStatus) return false;
+        if (billFilterDateFrom && r.date < billFilterDateFrom) return false;
+        if (billFilterDateTo && r.date > billFilterDateTo) return false;
+        if (q) {
+          return (
+            r.billNo.toLowerCase().includes(q) ||
+            r.partyName.toLowerCase().includes(q) ||
+            (r.orderNo || '').toLowerCase().includes(q) ||
+            (r.itemCategory || '').toLowerCase().includes(q) ||
+            (r.description || '').toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .slice()
+      .sort((a, b) =>
+        toSortableDateTime(b.receiveDate || b.date, b.createdAt).localeCompare(
+          toSortableDateTime(a.receiveDate || a.date, a.createdAt)
+        )
+      );
+  }, [scopedExportReceiveBills, billFilterCompanyId, billFilterStatus, billFilterDateFrom, billFilterDateTo, exportSearch]);
+
   const filteredLocalBills = useMemo(() => {
     const q = localBillSearch.trim().toLowerCase();
     return scopedLocalBills
@@ -853,6 +909,18 @@ export const KhataPage: React.FC = () => {
       }
     });
     return `LOC-${String(maxNum + 1).padStart(3, '0')}`;
+  };
+
+  const getNextReceiveBillNo = () => {
+    let maxNum = 0;
+    receiveBills.forEach(r => {
+      const m = (r.billNo || '').match(/(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxNum) maxNum = n;
+      }
+    });
+    return `REC-${String(maxNum + 1).padStart(3, '0')}`;
   };
 
   const handleOpenAddExportCompany = () => {
@@ -1065,18 +1133,242 @@ export const KhataPage: React.FC = () => {
     return map;
   }, [orders, deliveryHistory]);
 
-  const buildBillItemsFromOrder = (orderId: string) => {
-    const summary = getOrderDeliveredSummary(orderId);
-    if (summary.items.length === 0 || summary.totalDelivered <= 0) {
+  const normBillArt = (s?: string) => (s || '').trim().toLowerCase();
+  const normBillSz = (s?: string) => (s || '').trim().replace(/^size\s*/i, '').trim().toLowerCase() || 'standard';
+
+  const getOrderBillRemainingAnalysis = (
+    orderId: string,
+    excludeBillId?: string | null,
+    allowOrderedFallback = false
+  ) => {
+    const ord = orders.find(o => o.id === orderId);
+    if (!ord) return null;
+
+    const deliveredSummary = getOrderDeliveredSummary(ord.id);
+    const orderedItems: Array<{ article: string; size: string; qty: number; rate: number }> = [];
+    (ord.items || []).forEach(itm => {
+      const art = (itm.title || itm.gloveType || itm.article || 'Glove Article').trim();
+      const rate = Number(itm.manualUnitRate ?? itm.rate ?? 0) || 0;
+      if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
+        itm.customSizes.forEach(cs => {
+          const q = Math.max(0, Number(cs.quantity) || 0);
+          if (q > 0) {
+            orderedItems.push({ article: art, size: (cs.size || 'Standard').trim() || 'Standard', qty: q, rate });
+          }
+        });
+      } else if (itm.sizes) {
+        const matrix: Array<[string, number]> = [
+          ['S', Number(itm.sizes.small) || 0],
+          ['M', Number(itm.sizes.medium) || 0],
+          ['L', Number(itm.sizes.large) || 0],
+          ['XL', Number(itm.sizes.xl) || 0],
+          ['XXL', Number(itm.sizes.xxl) || 0]
+        ];
+        const sumMatrix = matrix.reduce((s, [, q]) => s + q, 0);
+        if (sumMatrix > 0) {
+          matrix.forEach(([sz, q]) => {
+            if (q > 0) orderedItems.push({ article: art, size: sz, qty: q, rate });
+          });
+        } else {
+          const q = Math.max(0, Number(itm.originalQty || itm.totalPairs || itm.qty) || 0);
+          if (q > 0) orderedItems.push({ article: art, size: (itm.size || 'Standard').trim() || 'Standard', qty: q, rate });
+        }
+      } else {
+        const q = Math.max(0, Number(itm.originalQty || itm.totalPairs || itm.qty) || 0);
+        if (q > 0) orderedItems.push({ article: art, size: (itm.size || 'Standard').trim() || 'Standard', qty: q, rate });
+      }
+    });
+
+    const totalOrderedQty =
+      orderedItems.length > 0
+        ? orderedItems.reduce((s, r) => s + r.qty, 0)
+        : Math.max(0, Number(ord.originalTotalPairs || ord.totalPairs || ord.totalQty) || 0);
+
+    const hasDelivered = deliveredSummary.items.length > 0 && deliveredSummary.totalDelivered > 0;
+    const baseItems = hasDelivered
+      ? deliveredSummary.items
+      : allowOrderedFallback
+        ? orderedItems
+        : [];
+
+    const matchingBills = exportBills.filter(b => {
+      if (excludeBillId && b.id === excludeBillId) return false;
+      if (b.orderId) return b.orderId === ord.id;
+      return Boolean(ord.orderNo && b.orderNo && b.orderNo.trim().toLowerCase() === ord.orderNo.trim().toLowerCase());
+    });
+
+    const distinctBaseArticles = Array.from(new Set(baseItems.map(r => normBillArt(r.article)).filter(Boolean)));
+    const singleArticleKey = distinctBaseArticles.length === 1 ? distinctBaseArticles[0] : '';
+    const baseKeySet = new Set(baseItems.map(r => `${normBillArt(r.article)}___${normBillSz(r.size)}`));
+
+    const billedByKey = new Map<string, number>();
+    let unitemizedBilledQty = 0;
+
+    matchingBills.forEach(bill => {
+      if (bill.items && bill.items.length > 0) {
+        bill.items.forEach(bi => {
+          const q = Math.max(0, Number(bi.qty) || 0);
+          if (q <= 0) return;
+          const rawArt = normBillArt(bi.article);
+          const resolvedArt =
+            rawArt && baseItems.some(r => normBillArt(r.article) === rawArt)
+              ? rawArt
+              : singleArticleKey || rawArt;
+          const key = `${resolvedArt}___${normBillSz(bi.size)}`;
+          if (baseKeySet.has(key)) {
+            billedByKey.set(key, (billedByKey.get(key) || 0) + q);
+          } else {
+            unitemizedBilledQty += q;
+          }
+        });
+      } else {
+        unitemizedBilledQty += Math.max(0, Number(bill.totalPairs) || 0);
+      }
+    });
+
+    const rows = baseItems.map(it => {
+      const key = `${normBillArt(it.article)}___${normBillSz(it.size)}`;
+      const prevBilled = billedByKey.get(key) || 0;
+      return {
+        key,
+        article: it.article,
+        size: it.size,
+        baseQty: it.qty,
+        rate: it.rate,
+        previouslyBilled: prevBilled,
+        remainingQty: Math.max(0, it.qty - prevBilled)
+      };
+    });
+
+    if (unitemizedBilledQty > 0 && rows.length > 0) {
+      let remAlloc = unitemizedBilledQty;
+      rows.forEach(r => {
+        if (remAlloc <= 0) return;
+        const take = Math.min(remAlloc, r.remainingQty);
+        r.previouslyBilled += take;
+        r.remainingQty -= take;
+        remAlloc -= take;
+      });
+    }
+
+    const rowByKey = new Map<string, (typeof rows)[number]>();
+    rows.forEach(r => rowByKey.set(r.key, r));
+
+    const totalBaseQty = rows.reduce((s, r) => s + r.baseQty, 0);
+    const totalPreviouslyBilled = matchingBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
+    const totalRemainingQty =
+      rows.length > 0
+        ? rows.reduce((s, r) => s + r.remainingQty, 0)
+        : Math.max(0, (hasDelivered ? deliveredSummary.totalDelivered : totalOrderedQty) - totalPreviouslyBilled);
+
+    return {
+      orderId: ord.id,
+      orderNo: ord.orderNo,
+      customerName: ord.customerName,
+      hasDelivered,
+      totalOrderedQty,
+      totalDeliveredQty: deliveredSummary.totalDelivered,
+      totalBaseQty,
+      totalPreviouslyBilled,
+      totalRemainingQty,
+      isFullyBilled: (totalBaseQty > 0 || matchingBills.length > 0) && totalRemainingQty === 0,
+      rows,
+      rowByKey
+    };
+  };
+
+  const buildBillItemsFromOrder = (orderId: string, allowOrderedFallback = false) => {
+    const analysis = getOrderBillRemainingAnalysis(orderId, editingExportBillId, allowOrderedFallback);
+    if (!analysis || analysis.rows.length === 0) {
       return [];
     }
-    return summary.items.map((it, idx) => ({
+    return analysis.rows.map((it, idx) => ({
       id: `row-${Date.now()}-${idx}`,
       article: it.article,
       size: it.size,
-      qty: String(it.qty),
+      qty: String(it.remainingQty),
       rate: it.rate > 0 ? String(it.rate) : ''
     }));
+  };
+
+  const buildReceiveBillItemsFromOrder = (orderId: string) => {
+    const ord = orders.find(o => o.id === orderId);
+    if (!ord) return [];
+    const deliveredSummary = getOrderDeliveredSummary(ord.id);
+    if (deliveredSummary.items.length > 0 && deliveredSummary.totalDelivered > 0) {
+      return deliveredSummary.items.map((it, idx) => ({
+        id: `rcv-row-${Date.now()}-${idx}`,
+        article: it.article,
+        size: it.size,
+        qty: String(it.qty),
+        rate: it.rate > 0 ? String(it.rate) : ''
+      }));
+    }
+    const orderedItems: Array<{ id: string; article: string; size: string; qty: string; rate: string }> = [];
+    (ord.items || []).forEach((itm, itIdx) => {
+      const art = (itm.title || itm.gloveType || itm.article || 'Glove Article').trim();
+      const rateNum = Number(itm.manualUnitRate ?? itm.rate ?? 0) || 0;
+      const rateStr = rateNum > 0 ? String(rateNum) : '';
+      if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
+        itm.customSizes.forEach((cs, csIdx) => {
+          const q = Math.max(0, Number(cs.quantity) || 0);
+          if (q > 0) {
+            orderedItems.push({
+              id: `rcv-row-${Date.now()}-${itIdx}-${csIdx}`,
+              article: art,
+              size: (cs.size || 'Standard').trim() || 'Standard',
+              qty: String(q),
+              rate: rateStr
+            });
+          }
+        });
+      } else if (itm.sizes) {
+        const matrix: Array<[string, number]> = [
+          ['S', Number(itm.sizes.small) || 0],
+          ['M', Number(itm.sizes.medium) || 0],
+          ['L', Number(itm.sizes.large) || 0],
+          ['XL', Number(itm.sizes.xl) || 0],
+          ['XXL', Number(itm.sizes.xxl) || 0]
+        ];
+        const sumMatrix = matrix.reduce((s, [, q]) => s + q, 0);
+        if (sumMatrix > 0) {
+          matrix.forEach(([sz, q], mIdx) => {
+            if (q > 0) {
+              orderedItems.push({
+                id: `rcv-row-${Date.now()}-${itIdx}-${mIdx}`,
+                article: art,
+                size: sz,
+                qty: String(q),
+                rate: rateStr
+              });
+            }
+          });
+        } else {
+          const q = Math.max(0, Number(itm.originalQty || itm.totalPairs || itm.qty) || 0);
+          if (q > 0) {
+            orderedItems.push({
+              id: `rcv-row-${Date.now()}-${itIdx}`,
+              article: art,
+              size: (itm.size || 'Standard').trim() || 'Standard',
+              qty: String(q),
+              rate: rateStr
+            });
+          }
+        }
+      } else {
+        const q = Math.max(0, Number(itm.originalQty || itm.totalPairs || itm.qty) || 0);
+        if (q > 0) {
+          orderedItems.push({
+            id: `rcv-row-${Date.now()}-${itIdx}`,
+            article: art,
+            size: (itm.size || 'Standard').trim() || 'Standard',
+            qty: String(q),
+            rate: rateStr
+          });
+        }
+      }
+    });
+    return orderedItems;
   };
 
   const handleOpenAddExportBill = (
@@ -1201,6 +1493,61 @@ export const KhataPage: React.FC = () => {
     };
   }, [billItems]);
 
+  const orderBillAnalysis = useMemo(() => {
+    if (!billOrderIdInput) return null;
+    return getOrderBillRemainingAnalysis(
+      billOrderIdInput,
+      editingExportBillId,
+      billEntryMode === 'manual'
+    );
+  }, [billOrderIdInput, editingExportBillId, billEntryMode, orders, deliveryHistory, exportBills]);
+
+  const overBaqayaCheck = useMemo(() => {
+    const empty = { hasError: false, message: '', offendingRowIds: new Set<string>() };
+    if (!orderBillAnalysis || orderBillAnalysis.rows.length === 0) return empty;
+
+    const offendingRowIds = new Set<string>();
+    let firstMessage = '';
+
+    const enteredByKey = new Map<string, { qty: number; rowIds: string[] }>();
+    computedBillTotals.rows.forEach(r => {
+      if (r.qtyNum <= 0) return;
+      const key = `${normBillArt(r.article)}___${normBillSz(r.size)}`;
+      const cur = enteredByKey.get(key) || { qty: 0, rowIds: [] };
+      cur.qty += r.qtyNum;
+      cur.rowIds.push(r.id);
+      enteredByKey.set(key, cur);
+    });
+
+    enteredByKey.forEach((entry, key) => {
+      const limitRow = orderBillAnalysis.rowByKey.get(key);
+      if (limitRow && entry.qty > limitRow.remainingQty) {
+        entry.rowIds.forEach(id => offendingRowIds.add(id));
+        if (!firstMessage) {
+          firstMessage = `Baqaya se zyada Bill NAHI bana sakte - Baqaya sirf ${limitRow.remainingQty.toLocaleString()} Pairs hai`;
+        }
+      }
+    });
+
+    if (computedBillTotals.totalPairs > orderBillAnalysis.totalRemainingQty) {
+      computedBillTotals.rows.forEach(r => {
+        if (r.qtyNum > 0) offendingRowIds.add(r.id);
+      });
+      if (!firstMessage) {
+        firstMessage =
+          orderBillAnalysis.totalRemainingQty <= 0
+            ? 'Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs'
+            : `Baqaya se zyada Bill NAHI bana sakte - Baqaya sirf ${orderBillAnalysis.totalRemainingQty.toLocaleString()} Pairs hai`;
+      }
+    }
+
+    return {
+      hasError: Boolean(firstMessage),
+      message: firstMessage,
+      offendingRowIds
+    };
+  }, [orderBillAnalysis, computedBillTotals]);
+
   const executeSaveDirectDebit = async (party: Party, amt: number, dateStr: string) => {
     await runWithExportBillLock(async () => {
       try {
@@ -1265,14 +1612,31 @@ export const KhataPage: React.FC = () => {
       showToast('Enter Bill No.', 'error');
       return;
     }
-    const activeRows = computedBillTotals.rows.filter(
-      r => r.article.trim() !== '' || r.qtyNum > 0 || r.rate.trim() !== ''
-    );
-    if (activeRows.length === 0 || computedBillTotals.totalPairs <= 0) {
-      showToast('Add at least one item row with quantity greater than 0.', 'error');
+    if (orderBillAnalysis && orderBillAnalysis.rows.length > 0) {
+      if (orderBillAnalysis.totalRemainingQty <= 0 && computedBillTotals.totalPairs > 0) {
+        setBillRateError('Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs');
+        return;
+      }
+      if (overBaqayaCheck.hasError) {
+        setBillRateError(overBaqayaCheck.message);
+        return;
+      }
+    }
+    const billableRows = computedBillTotals.rows.filter(r => r.qtyNum > 0);
+    if (billableRows.length === 0 || computedBillTotals.totalPairs <= 0) {
+      showToast(
+        orderBillAnalysis?.isFullyBilled
+          ? 'Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs'
+          : 'Add at least one item row with quantity greater than 0.',
+        'error'
+      );
       return;
     }
-    const missingRate = activeRows.some(r => !r.rate.trim() || r.rateNum <= 0);
+    if (billableRows.some(r => !r.article.trim())) {
+      setBillRateError('Article name likhna zaroori hai');
+      return;
+    }
+    const missingRate = billableRows.some(r => !r.rate.trim() || r.rateNum <= 0);
     if (missingRate) {
       setBillRateError('Rate likhna zaroori hai');
       return;
@@ -1514,6 +1878,43 @@ export const KhataPage: React.FC = () => {
     await executeSaveExportPayment(party, amount, dateStr, matchedBill);
   };
 
+  const rcvSelectedParty = useMemo(() => {
+    const scopeParties = rcvScope === 'local' ? localParties : exportParties;
+    return scopeParties.find(p => p.id === rcvPartyId) || null;
+  }, [rcvScope, localParties, exportParties, rcvPartyId]);
+
+  const rcvFilteredOrders = useMemo(() => {
+    if (!rcvSelectedParty) return orders;
+    const targetName = rcvSelectedParty.name.trim().toLowerCase();
+    return orders.filter(o => (o.customerName || '').trim().toLowerCase() === targetName);
+  }, [orders, rcvSelectedParty]);
+
+  const computedRcvTotals = useMemo(() => {
+    let totalPairs = 0;
+    let totalAmount = 0;
+    const rows = rcvItems.map(it => {
+      const qtyNum = Math.max(0, Number(it.qty) || 0);
+      const rateNum = Math.max(0, Number(it.rate) || 0);
+      const amount = Number((qtyNum * rateNum).toFixed(2));
+      totalPairs += qtyNum;
+      totalAmount += amount;
+      return { ...it, qtyNum, rateNum, amount };
+    });
+    return {
+      rows,
+      totalPairs,
+      totalAmount: Number(totalAmount.toFixed(2))
+    };
+  }, [rcvItems]);
+
+  const findPreferredOrderForParty = (partyObj?: Party | null) => {
+    if (!partyObj) return undefined;
+    const normName = (s?: string) => (s || '').trim().toLowerCase();
+    const partyOrders = orders.filter(o => normName(o.customerName) === normName(partyObj.name));
+    if (partyOrders.length === 0) return undefined;
+    return partyOrders.find(o => (orderDeliveredById.get(o.id) || 0) > 0) || partyOrders[0];
+  };
+
   const handleOpenAddReceiveBill = (
     scope: 'export' | 'local' = 'export',
     presetPartyId?: string
@@ -1521,33 +1922,73 @@ export const KhataPage: React.FC = () => {
     const scopeParties = scope === 'local' ? localParties : exportParties;
     const defaultPartyId =
       presetPartyId ||
-      (scope === 'export' ? selectedExportPartyId : '') ||
+      (scope === 'export' ? selectedExportPartyId : localBillFilterPartyId !== 'all' ? localBillFilterPartyId : '') ||
       scopeParties[0]?.id ||
       '';
+    const defaultParty = scopeParties.find(p => p.id === defaultPartyId) || null;
+    const preferredOrder = findPreferredOrderForParty(defaultParty);
+    const populatedItems = preferredOrder ? buildReceiveBillItemsFromOrder(preferredOrder.id) : [];
     const today = new Date().toISOString().slice(0, 10);
+    const autoNo = getNextReceiveBillNo();
+
     setRcvScope(scope);
+    setRcvEntryMode('automatic');
     setRcvPartyId(defaultPartyId);
-    setRcvBillNo('');
+    setRcvBillNo(autoNo);
     setRcvBillDate(today);
     setRcvReceiveDate(today);
-    setRcvQty('');
-    setRcvRate('');
-    setRcvAmount('');
-    setRcvOrderId('');
-    setRcvItemCategory('Cutting');
+    setRcvOrderId(preferredOrder?.id || '');
+    setRcvOrderNo(preferredOrder?.orderNo || '');
+    setRcvItems(
+      populatedItems.length > 0
+        ? populatedItems
+        : [{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]
+    );
+    setRcvMarkPaid(false);
+    setRcvRateError('');
+    setRcvItemCategory('Gloves');
     setRcvCustomCategory('');
     setRcvDesc('');
     setRcvMethod('Cash');
     setRcvBankName('');
     setRcvReceiptNo('');
+    lastAutoRcvSnapshotRef.current = {
+      partyId: defaultPartyId,
+      orderId: preferredOrder?.id || '',
+      orderNo: preferredOrder?.orderNo || '',
+      billNo: autoNo,
+      billDate: today,
+      receiveDate: today,
+      desc: '',
+      receiptNo: '',
+      itemCategory: 'Gloves',
+      customCategory: ''
+    };
     setIsAddReceiveBillOpen(true);
   };
 
-  const executeSaveReceiveBill = async (party: Party, amountNum: number) => {
+  const executeSaveReceiveBill = async (party: Party) => {
     const matchedOrder = rcvOrderId ? orders.find(o => o.id === rcvOrderId) : undefined;
-    const effectiveCategory = rcvItemCategory === 'Other'
-      ? (rcvCustomCategory.trim() || 'Other')
-      : rcvItemCategory;
+    const effectiveCategory =
+      rcvItemCategory === 'Other'
+        ? rcvCustomCategory.trim() || 'Other'
+        : rcvItemCategory;
+    const validItems = computedRcvTotals.rows
+      .filter(r => r.qtyNum > 0 && r.rateNum > 0)
+      .map(r => ({
+        id: r.id,
+        article: formatGloveItemName(r.article.trim() || 'Gloves'),
+        size: r.size.trim() || 'Standard',
+        qty: r.qtyNum,
+        rate: r.rateNum,
+        amount: r.amount
+      }));
+
+    if (validItems.length === 0 || computedRcvTotals.totalAmount <= 0) {
+      setRcvRateError('Kam az kam ek Item Row me Qty aur Rate likhna zaroori hai.');
+      return;
+    }
+
     await runWithReceiveBillLock(async () => {
       try {
         await addReceiveBill({
@@ -1558,10 +1999,12 @@ export const KhataPage: React.FC = () => {
           receiveDate: rcvReceiveDate || rcvBillDate || new Date().toISOString().slice(0, 10),
           ledgerScope: rcvScope,
           orderId: matchedOrder?.id,
-          orderNo: matchedOrder?.orderNo,
-          qty: Number(rcvQty) > 0 ? Number(rcvQty) : undefined,
-          rate: Number(rcvRate) > 0 ? Number(rcvRate) : undefined,
-          amount: amountNum,
+          orderNo: matchedOrder?.orderNo || (rcvOrderNo.trim() || undefined),
+          entryMode: rcvEntryMode,
+          items: validItems,
+          totalPairs: computedRcvTotals.totalPairs,
+          amount: computedRcvTotals.totalAmount,
+          markPaid: rcvMarkPaid,
           itemCategory: effectiveCategory,
           description: rcvDesc.trim() || undefined,
           paymentMethod: rcvMethod || 'Cash',
@@ -1581,27 +2024,35 @@ export const KhataPage: React.FC = () => {
     const scopeParties = rcvScope === 'local' ? localParties : exportParties;
     const party = scopeParties.find(p => p.id === rcvPartyId);
     if (!party) {
-      showToast('Company / Party select karein.', 'error');
+      showToast('Receive Company / Party select karein.', 'error');
       return;
     }
     if (!rcvBillNo.trim()) {
-      showToast('Bill No / Reference No likhna zaroori hai.', 'error');
+      showToast('Bill No likhna zaroori hai.', 'error');
       return;
     }
-    const qtyNum = Number(rcvQty) || 0;
-    const rateNum = Number(rcvRate) || 0;
-    const amountNum = Number(rcvAmount) || (qtyNum > 0 && rateNum > 0 ? Number((qtyNum * rateNum).toFixed(2)) : 0);
-    if (amountNum <= 0) {
-      showToast('Receive Bill ki Amount likhna zaroori hai.', 'error');
+
+    const activeRows = computedRcvTotals.rows.filter(r => r.qtyNum > 0);
+    if (activeRows.length === 0 || computedRcvTotals.totalPairs <= 0) {
+      setRcvRateError('Kam az kam ek Item Row me Qty likhein.');
       return;
     }
+    if (activeRows.some(r => !r.article.trim())) {
+      setRcvRateError('Har active row me Article likhna zaroori hai.');
+      return;
+    }
+    if (activeRows.some(r => !r.rate.trim() || r.rateNum <= 0)) {
+      setRcvRateError('Har active row me Rate likhna zaroori hai.');
+      return;
+    }
+    setRcvRateError('');
 
     const recentDup = findRecentDuplicateEntry(
       receiveBills,
       rb =>
         rb.partyId === party.id &&
         rb.billNo.trim().toLowerCase() === rcvBillNo.trim().toLowerCase() &&
-        Math.abs(Number(rb.amount) - amountNum) < 0.01,
+        Math.abs(Number(rb.amount) - computedRcvTotals.totalAmount) < 0.01,
       60000
     );
     if (recentDup) {
@@ -1610,13 +2061,13 @@ export const KhataPage: React.FC = () => {
         message: `Receive Bill ${rcvBillNo.trim()} abhi enter hua hai, kya dobara save karna hai?`,
         onConfirm: async () => {
           setDuplicateConfirm(null);
-          await executeSaveReceiveBill(party, amountNum);
+          await executeSaveReceiveBill(party);
         }
       });
       return;
     }
 
-    await executeSaveReceiveBill(party, amountNum);
+    await executeSaveReceiveBill(party);
   };
 
   const handleSendBillWhatsApp = (bill: ExportBill) => {
@@ -2296,35 +2747,64 @@ export const KhataPage: React.FC = () => {
                                 <th className="py-2.5 px-3">Party</th>
                                 <th className="py-2.5 px-3">Against Order</th>
                                 <th className="py-2.5 px-3">Kis Cheez Ka</th>
-                                <th className="py-2.5 px-3">Method</th>
+                                <th className="py-2.5 px-3 text-right">Pairs</th>
                                 <th className="py-2.5 px-3 text-right">Amount</th>
-                                <th className="py-2.5 px-3 text-center">Del</th>
+                                <th className="py-2.5 px-3 text-center">Status</th>
+                                <th className="py-2.5 px-3 text-center">Actions</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-orange-100">
-                              {filteredRcv.map(rb => (
-                                <tr key={rb.id} className="hover:bg-orange-50/50">
-                                  <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
-                                  <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.receiveDate || rb.date)}</td>
-                                  <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName}</td>
-                                  <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo ? `Order ${rb.orderNo}` : '-'}</td>
-                                  <td className="py-2.5 px-3 text-slate-700">{rb.itemCategory || '-'}</td>
-                                  <td className="py-2.5 px-3 text-slate-600">{rb.paymentMethod}{rb.bankName ? ` (${rb.bankName})` : ''}</td>
-                                  <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
-                                    {formatCurrency(rb.amount, settings.currency)}
-                                  </td>
-                                  <td className="py-2.5 px-3 text-center">
-                                    <button
-                                      type="button"
-                                      onClick={() => deleteReceiveBill(rb.id)}
-                                      className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
-                                      title="Delete Receive Bill"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))}
+                              {filteredRcv.map(rb => {
+                                const pairs = rb.totalPairs ?? rb.qty ?? 0;
+                                const isPaid = rb.status === 'paid';
+                                return (
+                                  <tr
+                                    key={rb.id}
+                                    onClick={() => setSelectedReceiveBillDetail(rb)}
+                                    className="hover:bg-orange-50/50 cursor-pointer"
+                                  >
+                                    <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
+                                    <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.receiveDate || rb.date)}</td>
+                                    <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName}</td>
+                                    <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo ? `Order ${rb.orderNo}` : '-'}</td>
+                                    <td className="py-2.5 px-3 text-slate-700">{rb.itemCategory || '-'}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                                      {pairs > 0 ? pairs.toLocaleString() : '-'}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
+                                      {formatCurrency(rb.amount, settings.currency)}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center">
+                                      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                        isPaid
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                          : 'bg-orange-100 text-orange-800 border-orange-300'
+                                      }`}>
+                                        {isPaid ? 'Paid' : 'Unpaid'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                      <div className="flex items-center justify-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedReceiveBillDetail(rb)}
+                                          className="px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
+                                        >
+                                          View
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => deleteReceiveBill(rb.id)}
+                                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                                          title="Delete Receive Bill"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </DragScrollDiv>
@@ -2712,99 +3192,182 @@ export const KhataPage: React.FC = () => {
 
                 {/* ALL BILLS TABLE */}
                 {exportTab === 'bill' && (
-                  <DragScrollDiv className="overflow-x-auto">
-                    {filteredExportBills.length === 0 ? (
-                      <div className="py-16 text-center text-slate-400 text-sm">
-                        <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                        <p>No export bills found matching filters.</p>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAddExportBill()}
-                          className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
-                        >
-                          + Add Export Bill
-                        </button>
-                      </div>
-                    ) : (
-                      <table className="w-full text-left text-xs sm:text-sm">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                          <tr>
-                            <th className="py-3 px-4">Bill No.</th>
-                            <th className="py-3 px-4">Date</th>
-                            <th className="py-3 px-4">Company</th>
-                            <th className="py-3 px-4">Order No.</th>
-                            <th className="py-3 px-4 text-right">Total Pairs</th>
-                            <th className="py-3 px-4 text-right">Bill Amount</th>
-                            <th className="py-3 px-4 text-center">Status</th>
-                            <th className="py-3 px-4 text-center">Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {filteredExportBills.map(bill => {
-                            const isPaid = bill.status === 'paid';
-                            return (
-                              <tr
-                                key={bill.id}
-                                onClick={() => {
-                                  setSelectedBillDetail(bill);
-                                  setSelectedExportPartyId(bill.partyId);
-                                  setBillBackTarget('all_bills');
-                                  setIsAddingBillAddress(false);
-                                  setExportView('bill_detail');
-                                }}
-                                className="hover:bg-blue-50/40 transition cursor-pointer"
-                              >
-                                <td className="py-3.5 px-4 font-mono font-black text-blue-700">{bill.billNo}</td>
-                                <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
-                                <td className="py-3.5 px-4 font-bold text-slate-900">{bill.companyName}</td>
-                                <td className="py-3.5 px-4 font-mono text-slate-600">{bill.orderNo || '-'}</td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-700">
-                                  {(Number(bill.totalPairs) || 0).toLocaleString()}
-                                </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
-                                  {formatCurrency(bill.billAmount, settings.currency)}
-                                </td>
-                                <td className="py-3.5 px-4 text-center">
-                                  <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${
-                                    isPaid
-                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                      : 'bg-rose-100 text-rose-800 border-rose-300'
-                                  }`}>
-                                    {isPaid ? 'Paid' : 'Unpaid'}
-                                  </span>
-                                </td>
-                                <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
-                                  <div className="flex items-center justify-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setSelectedBillDetail(bill);
-                                        setSelectedExportPartyId(bill.partyId);
-                                        setBillBackTarget('all_bills');
-                                        setIsAddingBillAddress(false);
-                                        setExportView('bill_detail');
-                                      }}
-                                      className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
-                                    >
-                                      View
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => triggerPrintBill(bill)}
-                                      className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
-                                      title="Print Bill"
-                                    >
-                                      <Printer className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </td>
+                  <div className="space-y-4">
+                    <DragScrollDiv className="overflow-x-auto">
+                      {filteredExportBills.length === 0 ? (
+                        <div className="py-16 text-center text-slate-400 text-sm">
+                          <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                          <p>No export bills found matching filters.</p>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAddExportBill()}
+                            className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                          >
+                            + Add Export Bill
+                          </button>
+                        </div>
+                      ) : (
+                        <table className="w-full text-left text-xs sm:text-sm">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                            <tr>
+                              <th className="py-3 px-4">Bill No.</th>
+                              <th className="py-3 px-4">Date</th>
+                              <th className="py-3 px-4">Company</th>
+                              <th className="py-3 px-4">Order No.</th>
+                              <th className="py-3 px-4 text-right">Total Pairs</th>
+                              <th className="py-3 px-4 text-right">Bill Amount</th>
+                              <th className="py-3 px-4 text-center">Status</th>
+                              <th className="py-3 px-4 text-center">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredExportBills.map(bill => {
+                              const isPaid = bill.status === 'paid';
+                              return (
+                                <tr
+                                  key={bill.id}
+                                  onClick={() => {
+                                    setSelectedBillDetail(bill);
+                                    setSelectedExportPartyId(bill.partyId);
+                                    setBillBackTarget('all_bills');
+                                    setIsAddingBillAddress(false);
+                                    setExportView('bill_detail');
+                                  }}
+                                  className="hover:bg-blue-50/40 transition cursor-pointer"
+                                >
+                                  <td className="py-3.5 px-4 font-mono font-black text-blue-700">{bill.billNo}</td>
+                                  <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
+                                  <td className="py-3.5 px-4 font-bold text-slate-900">{bill.companyName}</td>
+                                  <td className="py-3.5 px-4 font-mono text-slate-600">{bill.orderNo || '-'}</td>
+                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-700">
+                                    {(Number(bill.totalPairs) || 0).toLocaleString()}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
+                                    {formatCurrency(bill.billAmount, settings.currency)}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-center">
+                                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                                      isPaid
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        : 'bg-rose-100 text-rose-800 border-rose-300'
+                                    }`}>
+                                      {isPaid ? 'Paid' : 'Unpaid'}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
+                                    <div className="flex items-center justify-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedBillDetail(bill);
+                                          setSelectedExportPartyId(bill.partyId);
+                                          setBillBackTarget('all_bills');
+                                          setIsAddingBillAddress(false);
+                                          setExportView('bill_detail');
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                      >
+                                        View
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => triggerPrintBill(bill)}
+                                        className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                        title="Print Bill"
+                                      >
+                                        <Printer className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </DragScrollDiv>
+
+                    {/* Export Receive Bills Strip (Saved in Receive Khata / All Bills — separate from Export Bills) */}
+                    {filteredExportReceiveBills.length > 0 && (
+                      <div className="border-t border-orange-200 bg-orange-50/40 p-4 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h5 className="text-xs font-black uppercase tracking-wide text-orange-800">
+                            Receive Bills ({filteredExportReceiveBills.length}) — Bill Receive Kiye Hain
+                          </h5>
+                        </div>
+                        <DragScrollDiv className="overflow-x-auto">
+                          <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
+                            <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
+                              <tr>
+                                <th className="py-2.5 px-3">Bill No.</th>
+                                <th className="py-2.5 px-3">Date</th>
+                                <th className="py-2.5 px-3">Company</th>
+                                <th className="py-2.5 px-3">Order No.</th>
+                                <th className="py-2.5 px-3">Category</th>
+                                <th className="py-2.5 px-3 text-right">Total Pairs</th>
+                                <th className="py-2.5 px-3 text-right">Bill Amount</th>
+                                <th className="py-2.5 px-3 text-center">Status</th>
+                                <th className="py-2.5 px-3 text-center">Actions</th>
                               </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                            </thead>
+                            <tbody className="divide-y divide-orange-100">
+                              {filteredExportReceiveBills.map(rb => {
+                                const pairs = rb.totalPairs ?? rb.qty ?? 0;
+                                const isPaid = rb.status === 'paid';
+                                return (
+                                  <tr
+                                    key={rb.id}
+                                    onClick={() => setSelectedReceiveBillDetail(rb)}
+                                    className="hover:bg-orange-50/50 cursor-pointer"
+                                  >
+                                    <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
+                                    <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.receiveDate || rb.date)}</td>
+                                    <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName}</td>
+                                    <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo ? `Order ${rb.orderNo}` : '-'}</td>
+                                    <td className="py-2.5 px-3 text-slate-700">{rb.itemCategory || '-'}</td>
+                                    <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                                      {pairs > 0 ? pairs.toLocaleString() : '-'}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
+                                      {formatCurrency(rb.amount, settings.currency)}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center">
+                                      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                        isPaid
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                          : 'bg-orange-100 text-orange-800 border-orange-300'
+                                      }`}>
+                                        {isPaid ? 'Paid' : 'Unpaid'}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                      <div className="flex items-center justify-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedReceiveBillDetail(rb)}
+                                          className="px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
+                                        >
+                                          View
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => deleteReceiveBill(rb.id)}
+                                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                                          title="Delete Receive Bill"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </DragScrollDiv>
+                      </div>
                     )}
-                  </DragScrollDiv>
+                  </div>
                 )}
               </div>
             )}
@@ -4290,22 +4853,65 @@ export const KhataPage: React.FC = () => {
                           type="button"
                           onClick={() => {
                             setBillEntryMode('automatic');
+                            setBillRateError('');
                             const snap = lastAutoBillSnapshotRef.current;
-                            const targetCompanyId = billCompanyId || snap.companyId;
-                            const targetOrderId = billOrderIdInput || snap.orderId;
-                            if (!billCompanyId && snap.companyId) setBillCompanyId(snap.companyId);
-                            if (!billOrderIdInput && snap.orderId) setBillOrderIdInput(snap.orderId);
-                            if (!billOrderNoInput && snap.orderNo) setBillOrderNoInput(snap.orderNo);
+                            const scopeParties = billModalScope === 'local' ? localParties : exportParties;
+                            let targetCompanyId =
+                              billCompanyId ||
+                              snap.companyId ||
+                              (billModalScope === 'export' ? selectedExportPartyId || '' : '') ||
+                              scopeParties[0]?.id ||
+                              '';
+                            let targetOrderId = billOrderIdInput || snap.orderId || '';
+                            let targetOrderNo = billOrderNoInput || snap.orderNo || '';
+
+                            if (!targetOrderId) {
+                              const normName = (s?: string) => (s || '').trim().toLowerCase();
+                              const partyObj = scopeParties.find(p => p.id === targetCompanyId);
+                              const partyDeliveredOrders = partyObj
+                                ? orders.filter(
+                                    o =>
+                                      normName(o.customerName) === normName(partyObj.name) &&
+                                      (orderDeliveredById.get(o.id) || 0) > 0
+                                  )
+                                : [];
+                              const preferredOrder =
+                                partyDeliveredOrders.find(o => {
+                                  const an = getOrderBillRemainingAnalysis(o.id, editingExportBillId, false);
+                                  return (an?.totalRemainingQty || 0) > 0;
+                                }) || partyDeliveredOrders[0];
+
+                              if (preferredOrder) {
+                                targetOrderId = preferredOrder.id;
+                                targetOrderNo = preferredOrder.orderNo;
+                              } else if (!partyObj) {
+                                const anyDelivered = orders.find(o => (orderDeliveredById.get(o.id) || 0) > 0);
+                                if (anyDelivered) {
+                                  targetOrderId = anyDelivered.id;
+                                  targetOrderNo = anyDelivered.orderNo;
+                                  const matchedParty = scopeParties.find(
+                                    p => normName(p.name) === normName(anyDelivered.customerName)
+                                  );
+                                  if (matchedParty) targetCompanyId = matchedParty.id;
+                                }
+                              }
+                            }
+
+                            if (!billCompanyId && targetCompanyId) setBillCompanyId(targetCompanyId);
+                            if (!billOrderIdInput && targetOrderId) {
+                              setBillOrderIdInput(targetOrderId);
+                              setBillOrderNoInput(targetOrderNo);
+                            }
                             if (!billNoInput.trim()) {
                               setBillNoInput(
                                 snap.billNo || (billModalScope === 'local' ? getNextLocalBillNo() : getNextExportBillNo())
                               );
                             }
-                            if (!billDateInput && snap.date) setBillDateInput(snap.date);
+                            if (!billDateInput) setBillDateInput(snap.date || new Date().toISOString().slice(0, 10));
                             if (!billDescInput && snap.desc) setBillDescInput(snap.desc);
 
                             if (targetOrderId) {
-                              const populated = buildBillItemsFromOrder(targetOrderId);
+                              const populated = buildBillItemsFromOrder(targetOrderId, false);
                               if (populated.length > 0) {
                                 setBillItems(populated);
                               } else {
@@ -4321,7 +4927,7 @@ export const KhataPage: React.FC = () => {
                                 ]);
                                 showToast('Is Order ki abhi koi Delivery nahi hui — sirf Delivered Qty bill hoti hai', 'error');
                               }
-                            } else if (targetCompanyId && billItems.length === 0) {
+                            } else if (billItems.length === 0) {
                               setBillItems([{ id: `row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
                             }
                           }}
@@ -4400,7 +5006,13 @@ export const KhataPage: React.FC = () => {
                           }}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold disabled:bg-slate-100"
                         >
-                          <option value="">{billModalScope === 'local' ? 'Select Local Party...' : 'Select Export Company...'}</option>
+                          <option value="">
+                            {billEntryMode === 'manual'
+                              ? 'Select Party...'
+                              : billModalScope === 'local'
+                                ? 'Select Local Party...'
+                                : 'Select Export Company...'}
+                          </option>
                           {(billModalScope === 'local' ? localParties : exportParties).map(p => (
                             <option key={p.id} value={p.id}>{p.name}</option>
                           ))}
@@ -4415,17 +5027,26 @@ export const KhataPage: React.FC = () => {
                           onChange={e => {
                             const oId = e.target.value;
                             setBillOrderIdInput(oId);
+                            setBillRateError('');
                             const match = orders.find(o => o.id === oId);
                             setBillOrderNoInput(match?.orderNo || '');
                             if (billEntryMode === 'automatic') {
                               lastAutoBillSnapshotRef.current.orderId = oId;
                               lastAutoBillSnapshotRef.current.orderNo = match?.orderNo || '';
                             }
-                            if (match && billEntryMode === 'automatic') {
-                              const populated = buildBillItemsFromOrder(match.id);
+                            if (match) {
+                              if (billEntryMode === 'manual' && !billCompanyId && !editingExportBillId) {
+                                const scopeParties = billModalScope === 'local' ? localParties : exportParties;
+                                const matchedParty = scopeParties.find(
+                                  p => p.name.trim().toLowerCase() === (match.customerName || '').trim().toLowerCase()
+                                );
+                                if (matchedParty) setBillCompanyId(matchedParty.id);
+                              }
+                              const allowFallback = billEntryMode === 'manual';
+                              const populated = buildBillItemsFromOrder(match.id, allowFallback);
                               if (populated.length > 0) {
                                 setBillItems(populated);
-                              } else {
+                              } else if (billEntryMode === 'automatic') {
                                 setBillItems([
                                   {
                                     id: `row-${Date.now()}`,
@@ -4437,17 +5058,25 @@ export const KhataPage: React.FC = () => {
                                 ]);
                                 showToast('Is Order ki abhi koi Delivery nahi hui — sirf Delivered Qty bill hoti hai', 'error');
                               }
+                            } else if (billEntryMode === 'automatic') {
+                              setBillItems([{ id: `row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
                             }
                           }}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
                         >
-                          <option value="">-- No Order / Direct {billModalScope === 'local' ? 'Local' : 'Export'} Bill --</option>
+                          <option value="">
+                            {billEntryMode === 'manual'
+                              ? 'Select Order...'
+                              : `-- No Order / Direct ${billModalScope === 'local' ? 'Local' : 'Export'} Bill --`}
+                          </option>
                           {orders.map(o => {
                             const delQty = orderDeliveredById.get(o.id) || 0;
                             const ordQty = Number(o.totalPairs) || 0;
+                            const ordAn = getOrderBillRemainingAnalysis(o.id, editingExportBillId, true);
+                            const baqayaQty = ordAn ? ordAn.totalRemainingQty : delQty;
                             return (
                               <option key={o.id} value={o.id}>
-                                #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} Pairs | Order: {ordQty.toLocaleString()} Pairs)
+                                #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} | Order: {ordQty.toLocaleString()} | Baqaya: {baqayaQty.toLocaleString()} Pairs)
                               </option>
                             );
                           })}
@@ -4483,11 +5112,68 @@ export const KhataPage: React.FC = () => {
                           type="text"
                           value={billDescInput}
                           onChange={e => setBillDescInput(e.target.value)}
-                          placeholder="e.g. Container #42"
+                          placeholder={billEntryMode === 'manual' ? 'Optional notes...' : 'e.g. Container #42'}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
                     </div>
+
+                    {/* Order Bill Summary Patti (Total Order / Previously Billed / Baqaya Remaining) */}
+                    {orderBillAnalysis && (
+                      <div
+                        className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                          orderBillAnalysis.isFullyBilled
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                            : 'bg-blue-50 border-blue-200 text-blue-900'
+                        }`}
+                      >
+                        <div className="font-bold">
+                          {orderBillAnalysis.isFullyBilled ? (
+                            <span className="text-emerald-800 font-black">
+                              Is Order ka Bill Poora Ho Gaya Hai — Baqaya: 0 Pairs
+                            </span>
+                          ) : (
+                            <span>
+                              #{orderBillAnalysis.orderNo} — {orderBillAnalysis.customerName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] font-bold">
+                          <span>
+                            Total Order:{' '}
+                            <strong className="text-slate-900">
+                              {(orderBillAnalysis.totalBaseQty > 0
+                                ? orderBillAnalysis.totalBaseQty
+                                : orderBillAnalysis.totalOrderedQty
+                              ).toLocaleString()}{' '}
+                              Pairs
+                            </strong>
+                            {orderBillAnalysis.hasDelivered &&
+                              orderBillAnalysis.totalOrderedQty > 0 &&
+                              orderBillAnalysis.totalBaseQty !== orderBillAnalysis.totalOrderedQty && (
+                                <span className="text-slate-500 font-normal">
+                                  {' '}
+                                  (Ordered: {orderBillAnalysis.totalOrderedQty.toLocaleString()})
+                                </span>
+                              )}
+                          </span>
+                          <span className="text-slate-400">•</span>
+                          <span>
+                            Pehle Bill Ban Gaya:{' '}
+                            <strong className="text-amber-700">
+                              {orderBillAnalysis.totalPreviouslyBilled.toLocaleString()} Pairs
+                            </strong>
+                          </span>
+                          <span className="text-slate-400">•</span>
+                          <span>
+                            Baqaya Reh Gaya:{' '}
+                            <strong className={orderBillAnalysis.totalRemainingQty > 0 ? 'text-blue-700' : 'text-emerald-700'}>
+                              {orderBillAnalysis.totalRemainingQty.toLocaleString()} Pairs
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Itemized Rows Table */}
                     <div className="rounded-xl border border-slate-200 overflow-hidden">
@@ -4515,98 +5201,145 @@ export const KhataPage: React.FC = () => {
                             <tr>
                               <th className="py-2 px-3">Article *</th>
                               <th className="py-2 px-3">Size</th>
-                              <th className="py-2 px-3 w-24">Qty *</th>
+                              <th className="py-2 px-3 w-28">Qty *</th>
                               <th className="py-2 px-3 w-28">Rate ({settings.currency}) *</th>
                               <th className="py-2 px-3 text-right">Amount</th>
                               <th className="py-2 px-2 text-center w-10">Del</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {computedBillTotals.rows.map((row, idx) => (
-                              <tr key={row.id}>
-                                <td className="py-2 px-3">
-                                  <input
-                                    type="text"
-                                    required
-                                    value={row.article}
-                                    onChange={e => {
-                                      const v = e.target.value;
-                                      setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, article: v } : it)));
-                                    }}
-                                    placeholder="e.g. AB 1202"
-                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-semibold"
-                                  />
-                                </td>
-                                <td className="py-2 px-3">
-                                  <input
-                                    type="text"
-                                    value={row.size}
-                                    onChange={e => {
-                                      const v = e.target.value;
-                                      setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, size: v } : it)));
-                                    }}
-                                    placeholder="Standard"
-                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
-                                  />
-                                </td>
-                                <td className="py-2 px-3">
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    required
-                                    value={row.qty}
-                                    onChange={e => {
-                                      const v = e.target.value;
-                                      setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, qty: v } : it)));
-                                    }}
-                                    onFocus={e => e.target.select()}
-                                    placeholder="Qty"
-                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold text-right"
-                                  />
-                                </td>
-                                <td className="py-2 px-3">
-                                  <input
-                                    type="number"
-                                    min={0.01}
-                                    step="any"
-                                    value={row.rate}
-                                    onChange={e => {
-                                      const v = e.target.value;
-                                      setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, rate: v } : it)));
-                                      if (billRateError) setBillRateError('');
-                                    }}
-                                    onFocus={e => e.target.select()}
-                                    placeholder="Rate"
-                                    className={`w-full px-2.5 py-1.5 rounded-lg border font-mono font-bold text-right ${
-                                      billRateError && (!row.rate.trim() || row.rateNum <= 0)
-                                        ? 'border-rose-500 bg-rose-50 text-rose-700'
-                                        : 'border-slate-300'
-                                    }`}
-                                  />
-                                </td>
-                                <td className="py-2 px-3 text-right font-mono tabular-nums font-black text-slate-900 whitespace-nowrap">
-                                  {formatCurrency(row.amount, settings.currency)}
-                                </td>
-                                <td className="py-2 px-2 text-center">
-                                  {billItems.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setBillItems(prev => prev.filter((_, i) => i !== idx))}
-                                      className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                                      title="Remove row"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
+                            {computedBillTotals.rows.map((row, idx) => {
+                              const matchedRow = orderBillAnalysis
+                                ? orderBillAnalysis.rowByKey.get(`${normBillArt(row.article)}___${normBillSz(row.size)}`)
+                                : undefined;
+                              const isRowComplete = Boolean(matchedRow && matchedRow.baseQty > 0 && matchedRow.remainingQty === 0);
+                              const isRowOverBaqaya = overBaqayaCheck.offendingRowIds.has(row.id);
+
+                              return (
+                                <tr key={row.id} className={isRowComplete ? 'bg-slate-100/90 text-slate-400' : ''}>
+                                  <td className="py-2 px-3 align-top">
+                                    <input
+                                      type="text"
+                                      required={!isRowComplete}
+                                      value={row.article}
+                                      onChange={e => {
+                                        const v = e.target.value;
+                                        setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, article: v } : it)));
+                                      }}
+                                      placeholder="e.g. AB 1202"
+                                      className={`w-full px-2.5 py-1.5 rounded-lg border font-semibold ${
+                                        isRowComplete ? 'border-slate-200 bg-slate-100 text-slate-500' : 'border-slate-300'
+                                      }`}
+                                    />
+                                    {matchedRow && (
+                                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                        {isRowComplete ? (
+                                          <>
+                                            <span className="font-semibold text-slate-500">
+                                              Pehle: {matchedRow.previouslyBilled.toLocaleString()} • Baqaya: 0
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-black">
+                                              Bill Complete
+                                            </span>
+                                          </>
+                                        ) : (
+                                          <span className="font-semibold text-blue-700">
+                                            Pehle: {matchedRow.previouslyBilled.toLocaleString()} • Baqaya: {matchedRow.remainingQty.toLocaleString()}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-3 align-top">
+                                    <input
+                                      type="text"
+                                      value={row.size}
+                                      onChange={e => {
+                                        const v = e.target.value;
+                                        setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, size: v } : it)));
+                                      }}
+                                      placeholder="Standard"
+                                      className={`w-full px-2.5 py-1.5 rounded-lg border font-mono ${
+                                        isRowComplete ? 'border-slate-200 bg-slate-100 text-slate-500' : 'border-slate-300'
+                                      }`}
+                                    />
+                                  </td>
+                                  <td className="py-2 px-3 align-top">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      required={!isRowComplete}
+                                      value={row.qty}
+                                      onChange={e => {
+                                        const v = e.target.value;
+                                        setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, qty: v } : it)));
+                                        if (billRateError) setBillRateError('');
+                                      }}
+                                      onFocus={e => e.target.select()}
+                                      placeholder="Qty"
+                                      className={`w-full px-2.5 py-1.5 rounded-lg border font-mono font-bold text-right ${
+                                        isRowOverBaqaya
+                                          ? 'border-rose-500 bg-rose-50 text-rose-700'
+                                          : isRowComplete
+                                            ? 'border-slate-200 bg-slate-100 text-slate-400'
+                                            : 'border-slate-300'
+                                      }`}
+                                    />
+                                  </td>
+                                  <td className="py-2 px-3 align-top">
+                                    <input
+                                      type="number"
+                                      min={0.01}
+                                      step="any"
+                                      value={row.rate}
+                                      onChange={e => {
+                                        const v = e.target.value;
+                                        setBillItems(prev => prev.map((it, i) => (i === idx ? { ...it, rate: v } : it)));
+                                        if (billRateError) setBillRateError('');
+                                      }}
+                                      onFocus={e => e.target.select()}
+                                      placeholder="Rate"
+                                      className={`w-full px-2.5 py-1.5 rounded-lg border font-mono font-bold text-right ${
+                                        billRateError && row.qtyNum > 0 && (!row.rate.trim() || row.rateNum <= 0)
+                                          ? 'border-rose-500 bg-rose-50 text-rose-700'
+                                          : isRowComplete && row.qtyNum === 0
+                                            ? 'border-slate-200 bg-slate-100 text-slate-400'
+                                            : 'border-slate-300'
+                                      }`}
+                                    />
+                                  </td>
+                                  <td className={`py-2 px-3 align-top text-right font-mono tabular-nums font-black whitespace-nowrap ${isRowComplete && row.qtyNum === 0 ? 'text-slate-400' : 'text-slate-900'}`}>
+                                    {formatCurrency(row.amount, settings.currency)}
+                                  </td>
+                                  <td className="py-2 px-2 align-top text-center">
+                                    {billItems.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setBillItems(prev => prev.filter((_, i) => i !== idx))}
+                                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                        title="Remove row"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </DragScrollDiv>
                       <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 font-mono">
                         <span className="font-bold text-slate-700">
-                          Total Pairs: <span className="text-slate-900 font-black tabular-nums">{computedBillTotals.totalPairs.toLocaleString()}</span>
+                          Total Pairs:{' '}
+                          <span className="text-slate-900 font-black tabular-nums">
+                            {computedBillTotals.totalPairs.toLocaleString()}
+                          </span>
+                          {orderBillAnalysis && (
+                            <span className="ml-2 text-[11px] font-bold text-blue-700">
+                              — Baqaya Bill
+                            </span>
+                          )}
                         </span>
                         <span className="font-bold text-slate-700">
                           Total Bill Amount: <span className="text-blue-700 font-black tabular-nums text-sm">{formatCurrency(computedBillTotals.totalAmount, settings.currency)}</span>
@@ -4614,10 +5347,10 @@ export const KhataPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {billRateError && (
+                    {(overBaqayaCheck.hasError || billRateError) && (
                       <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs font-black text-rose-700 flex items-center gap-2">
                         <AlertCircle className="w-4 h-4 shrink-0" />
-                        <span>{billRateError}</span>
+                        <span>{overBaqayaCheck.hasError ? overBaqayaCheck.message : billRateError}</span>
                       </div>
                     )}
 
@@ -4836,7 +5569,7 @@ export const KhataPage: React.FC = () => {
         )}
 
         {/* =====================================================================
-            ADD RECEIVE BILL MODAL (ORANGE HEADER — BILL RECEIVE KIYA HAI)
+            ADD RECEIVE BILL MODAL (ORANGE THEME — MATCHES ADD EXPORT BILL 1-BY-1)
             ===================================================================== */}
         {isAddReceiveBillOpen && (
           <div
@@ -4848,13 +5581,13 @@ export const KhataPage: React.FC = () => {
             <form
               onSubmit={handleSubmitReceiveBill}
               onClick={e => e.stopPropagation()}
-              className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col border border-orange-200"
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden my-auto max-h-[92vh] flex flex-col border border-orange-200"
             >
               <div className="px-6 py-4 bg-orange-500 text-white flex items-center justify-between shrink-0">
                 <div>
                   <h3 className="font-black text-base">Add Receive Bill - Bill Receive Kiya Hai</h3>
                   <p className="text-[11px] text-orange-100">
-                    {rcvScope === 'local' ? 'Local Ledger' : 'Export Ledger'} &bull; Party Khata me Receive Bill entry hogi
+                    {rcvScope === 'local' ? 'Local Ledger' : 'Export Ledger'} &bull; Saves to Receive Khata &amp; All Bills
                   </p>
                 </div>
                 <button type="button" disabled={isSavingReceiveBill} onClick={() => setIsAddReceiveBillOpen(false)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
@@ -4863,234 +5596,485 @@ export const KhataPage: React.FC = () => {
               </div>
 
               <div className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1">
-                {/* 1. Kis Se Receive Kiya Hai */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
-                    1. Kis Se Receive Kiya Hai
+                {/* Bill Entry Mode: [ Automatic (From Delivered Qty) ] [ Manual Entry ] */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-100 p-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-black uppercase text-slate-600 px-2">Bill Entry Mode:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRcvEntryMode('automatic');
+                        setRcvRateError('');
+                        const snap = lastAutoRcvSnapshotRef.current;
+                        const scopeParties = rcvScope === 'local' ? localParties : exportParties;
+                        let targetPartyId =
+                          rcvPartyId ||
+                          snap.partyId ||
+                          (rcvScope === 'export' ? selectedExportPartyId || '' : '') ||
+                          scopeParties[0]?.id ||
+                          '';
+                        let targetOrderId = rcvOrderId || snap.orderId || '';
+                        let targetOrderNo = rcvOrderNo || snap.orderNo || '';
+
+                        const partyObj = scopeParties.find(p => p.id === targetPartyId) || null;
+                        if (partyObj && targetOrderId) {
+                          const ordObj = orders.find(o => o.id === targetOrderId);
+                          if (!ordObj || (ordObj.customerName || '').trim().toLowerCase() !== partyObj.name.trim().toLowerCase()) {
+                            targetOrderId = '';
+                            targetOrderNo = '';
+                          }
+                        }
+
+                        if (!targetOrderId && partyObj) {
+                          const pref = findPreferredOrderForParty(partyObj);
+                          if (pref) {
+                            targetOrderId = pref.id;
+                            targetOrderNo = pref.orderNo;
+                          }
+                        } else if (!targetOrderId && !partyObj) {
+                          const anyDelivered = orders.find(o => (orderDeliveredById.get(o.id) || 0) > 0) || orders[0];
+                          if (anyDelivered) {
+                            targetOrderId = anyDelivered.id;
+                            targetOrderNo = anyDelivered.orderNo;
+                            const matchedParty = scopeParties.find(
+                              p => p.name.trim().toLowerCase() === (anyDelivered.customerName || '').trim().toLowerCase()
+                            );
+                            if (matchedParty) targetPartyId = matchedParty.id;
+                          }
+                        }
+
+                        const today = new Date().toISOString().slice(0, 10);
+                        if (!rcvPartyId && targetPartyId) setRcvPartyId(targetPartyId);
+                        if (!rcvOrderId && targetOrderId) {
+                          setRcvOrderId(targetOrderId);
+                          setRcvOrderNo(targetOrderNo);
+                        }
+                        if (!rcvBillNo.trim()) setRcvBillNo(snap.billNo || getNextReceiveBillNo());
+                        if (!rcvBillDate) setRcvBillDate(snap.billDate || today);
+                        if (!rcvReceiveDate) setRcvReceiveDate(snap.receiveDate || today);
+                        if (!rcvDesc && snap.desc) setRcvDesc(snap.desc);
+                        if (!rcvReceiptNo && snap.receiptNo) setRcvReceiptNo(snap.receiptNo);
+
+                        if (targetOrderId) {
+                          const populated = buildReceiveBillItemsFromOrder(targetOrderId);
+                          if (populated.length > 0) {
+                            setRcvItems(populated);
+                          } else {
+                            setRcvItems([{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
+                          }
+                        } else if (rcvItems.length === 0) {
+                          setRcvItems([{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
+                        }
+                      }}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                        rcvEntryMode === 'automatic'
+                          ? 'bg-orange-500 text-white shadow-2xs'
+                          : 'bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Automatic (From Delivered Qty)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (rcvEntryMode === 'automatic') {
+                          lastAutoRcvSnapshotRef.current = {
+                            partyId: rcvPartyId,
+                            orderId: rcvOrderId,
+                            orderNo: rcvOrderNo,
+                            billNo: rcvBillNo,
+                            billDate: rcvBillDate,
+                            receiveDate: rcvReceiveDate,
+                            desc: rcvDesc,
+                            receiptNo: rcvReceiptNo,
+                            itemCategory: rcvItemCategory,
+                            customCategory: rcvCustomCategory
+                          };
+                        }
+                        const today = new Date().toISOString().slice(0, 10);
+                        setRcvEntryMode('manual');
+                        setRcvPartyId('');
+                        setRcvOrderId('');
+                        setRcvOrderNo('');
+                        setRcvBillNo('');
+                        setRcvBillDate(today);
+                        setRcvReceiveDate(today);
+                        setRcvDesc('');
+                        setRcvReceiptNo('');
+                        setRcvMarkPaid(false);
+                        setRcvRateError('');
+                        setRcvItems([
+                          { id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }
+                        ]);
+                      }}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                        rcvEntryMode === 'manual'
+                          ? 'bg-orange-500 text-white shadow-2xs'
+                          : 'bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Manual Entry
+                    </button>
                   </div>
+                </div>
+
+                {/* Row 1: Receive Company / Party + Select Order (Filtered to Selected Company ONLY) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Company / Party Name *</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Receive Company / Party *
+                    </label>
                     <select
                       required
                       value={rcvPartyId}
-                      onChange={e => setRcvPartyId(e.target.value)}
+                      onChange={e => {
+                        const nextId = e.target.value;
+                        setRcvPartyId(nextId);
+                        setRcvRateError('');
+                        const scopeParties = rcvScope === 'local' ? localParties : exportParties;
+                        const nextParty = scopeParties.find(p => p.id === nextId) || null;
+                        const currentOrder = rcvOrderId ? orders.find(o => o.id === rcvOrderId) : undefined;
+                        const belongsToNextParty =
+                          nextParty &&
+                          currentOrder &&
+                          (currentOrder.customerName || '').trim().toLowerCase() === nextParty.name.trim().toLowerCase();
+
+                        if (!belongsToNextParty) {
+                          if (rcvEntryMode === 'automatic' && nextParty) {
+                            const prefOrder = findPreferredOrderForParty(nextParty);
+                            setRcvOrderId(prefOrder?.id || '');
+                            setRcvOrderNo(prefOrder?.orderNo || '');
+                            if (prefOrder) {
+                              const populated = buildReceiveBillItemsFromOrder(prefOrder.id);
+                              setRcvItems(
+                                populated.length > 0
+                                  ? populated
+                                  : [{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]
+                              );
+                            } else {
+                              setRcvItems([{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
+                            }
+                            lastAutoRcvSnapshotRef.current.partyId = nextId;
+                            lastAutoRcvSnapshotRef.current.orderId = prefOrder?.id || '';
+                            lastAutoRcvSnapshotRef.current.orderNo = prefOrder?.orderNo || '';
+                          } else {
+                            setRcvOrderId('');
+                            setRcvOrderNo('');
+                            if (rcvEntryMode === 'automatic') {
+                              setRcvItems([{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
+                            }
+                          }
+                        }
+                      }}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
                     >
-                      <option value="">Select Company / Party...</option>
+                      <option value="">
+                        {rcvEntryMode === 'manual' ? 'Select Party...' : 'Select Receive Company...'}
+                      </option>
                       {(rcvScope === 'local' ? localParties : exportParties).map(p => (
                         <option key={p.id} value={p.id}>{p.name}</option>
                       ))}
                     </select>
                   </div>
-                </div>
-
-                {/* 2. Kis Bill Ka Receive Kiya Hai */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
-                    2. Kis Bill Ka Receive Kiya Hai
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Bill No / Reference No *</label>
-                      <input
-                        type="text"
-                        required
-                        value={rcvBillNo}
-                        onChange={e => setRcvBillNo(e.target.value)}
-                        placeholder="e.g. RCV-001"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono font-bold text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Bill Date</label>
-                      <input
-                        type="date"
-                        value={rcvBillDate}
-                        onChange={e => setRcvBillDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Receive Date</label>
-                      <input
-                        type="date"
-                        value={rcvReceiveDate}
-                        onChange={e => setRcvReceiveDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Kitni Amount Ka Receive Kiya Hai */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
-                    3. Kitni Amount Ka Receive Kiya Hai
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Qty (Pairs - Optional)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={rcvQty}
-                        onChange={e => {
-                          const v = e.target.value;
-                          setRcvQty(v);
-                          const qn = Number(v) || 0;
-                          const rn = Number(rcvRate) || 0;
-                          if (qn > 0 && rn > 0) {
-                            setRcvAmount(String(Number((qn * rn).toFixed(2))));
-                          }
-                        }}
-                        onFocus={e => e.target.select()}
-                        placeholder="Optional Qty"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Rate ({settings.currency} - Optional)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={rcvRate}
-                        onChange={e => {
-                          const v = e.target.value;
-                          setRcvRate(v);
-                          const qn = Number(rcvQty) || 0;
-                          const rn = Number(v) || 0;
-                          if (qn > 0 && rn > 0) {
-                            setRcvAmount(String(Number((qn * rn).toFixed(2))));
-                          }
-                        }}
-                        onFocus={e => e.target.select()}
-                        placeholder="Optional Rate"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Bill Amount ({settings.currency}) *</label>
-                      <input
-                        type="number"
-                        required
-                        min={1}
-                        step="any"
-                        value={rcvAmount}
-                        onChange={e => setRcvAmount(e.target.value)}
-                        onFocus={e => e.target.select()}
-                        placeholder="e.g. 71500"
-                        className="w-full px-3 py-2 rounded-xl border border-orange-300 bg-white font-mono font-black text-sm text-orange-800"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 4. Kis Order Ke Against Receive Kiya Hai */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
-                    4. Kis Order Ke Against Receive Kiya Hai
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Against Order (Optional)</label>
-                      <select
-                        value={rcvOrderId}
-                        onChange={e => setRcvOrderId(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                      >
-                        <option value="">-- General / No Specific Order --</option>
-                        {orders.map(o => (
-                          <option key={o.id} value={o.id}>
-                            Order {o.orderNo} — {o.customerName}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Kis Cheez Ka Hai *</label>
-                      <select
-                        value={rcvItemCategory}
-                        onChange={e => setRcvItemCategory(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                      >
-                        <option value="Cutting">Cutting</option>
-                        <option value="Leather">Leather</option>
-                        <option value="Stitching">Stitching</option>
-                        <option value="Gloves">Gloves</option>
-                        <option value="Packing">Packing</option>
-                        <option value="Other">Other (Manual Likhein)</option>
-                      </select>
-                    </div>
-                  </div>
-                  {rcvItemCategory === 'Other' && (
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Manual Category Likhein *</label>
-                      <input
-                        type="text"
-                        required
-                        value={rcvCustomCategory}
-                        onChange={e => setRcvCustomCategory(e.target.value)}
-                        placeholder="e.g. Thread / Transport / Machinery"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
-                      />
-                    </div>
-                  )}
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Detail / Kis Kaam Ka Hai</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Select Order {rcvEntryMode === 'automatic' ? '(Auto-Fills Delivered Qty & Sizes)' : '(Optional)'}
+                    </label>
+                    <select
+                      value={rcvOrderId}
+                      onChange={e => {
+                        const oId = e.target.value;
+                        setRcvOrderId(oId);
+                        setRcvRateError('');
+                        const match = orders.find(o => o.id === oId);
+                        setRcvOrderNo(match?.orderNo || '');
+                        if (rcvEntryMode === 'automatic') {
+                          lastAutoRcvSnapshotRef.current.orderId = oId;
+                          lastAutoRcvSnapshotRef.current.orderNo = match?.orderNo || '';
+                        }
+                        if (match) {
+                          if (!rcvPartyId) {
+                            const scopeParties = rcvScope === 'local' ? localParties : exportParties;
+                            const matchedParty = scopeParties.find(
+                              p => p.name.trim().toLowerCase() === (match.customerName || '').trim().toLowerCase()
+                            );
+                            if (matchedParty) setRcvPartyId(matchedParty.id);
+                          }
+                          const populated = buildReceiveBillItemsFromOrder(match.id);
+                          if (populated.length > 0) {
+                            setRcvItems(populated);
+                          } else {
+                            setRcvItems([
+                              {
+                                id: `rcv-row-${Date.now()}`,
+                                article: match.items?.[0]?.title || match.items?.[0]?.gloveType || '',
+                                size: '',
+                                qty: '',
+                                rate: match.items?.[0]?.rate ? String(match.items[0].rate) : ''
+                              }
+                            ]);
+                          }
+                        } else if (rcvEntryMode === 'automatic') {
+                          setRcvItems([{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                    >
+                      <option value="">
+                        {rcvEntryMode === 'manual'
+                          ? 'Select Order...'
+                          : '-- No Order / Direct Receive Bill --'}
+                      </option>
+                      {rcvFilteredOrders.map(o => {
+                        const delQty = orderDeliveredById.get(o.id) || 0;
+                        const ordQty = Number(o.totalPairs) || 0;
+                        return (
+                          <option key={o.id} value={o.id}>
+                            #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} | Order: {ordQty.toLocaleString()} Pairs)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Row 2: Bill No (Auto REC-001), Bill Date, Receive Date */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Bill No. *</label>
                     <input
                       type="text"
-                      value={rcvDesc}
-                      onChange={e => setRcvDesc(e.target.value)}
-                      placeholder="e.g. Size 10 & 12 cutting / Leather lot #4"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                      required
+                      value={rcvBillNo}
+                      onChange={e => setRcvBillNo(e.target.value)}
+                      placeholder={rcvEntryMode === 'manual' ? 'Enter Bill No...' : 'e.g. REC-001'}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Bill Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={rcvBillDate}
+                      onChange={e => setRcvBillDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Receive Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={rcvReceiveDate}
+                      onChange={e => setRcvReceiveDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                     />
                   </div>
                 </div>
 
-                {/* 5. Kis Method Se Receive Kiya Hai */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
-                    5. Kis Method Se Receive Kiya Hai
+                {/* Row 3: Details / Notes, Reference / Receipt No, Kis Cheez Ka Hai */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Details / Notes</label>
+                    <input
+                      type="text"
+                      value={rcvDesc}
+                      onChange={e => setRcvDesc(e.target.value)}
+                      placeholder="e.g. Container #42"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Method *</label>
-                      <select
-                        value={rcvMethod}
-                        onChange={e => setRcvMethod(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                      >
-                        <option value="Cash">Cash</option>
-                        <option value="Bank Transfer">Bank Transfer</option>
-                        <option value="Cheque">Cheque</option>
-                        <option value="JazzCash">JazzCash</option>
-                        <option value="EasyPaisa">EasyPaisa</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Bank / Account</label>
-                      <input
-                        type="text"
-                        value={rcvBankName}
-                        onChange={e => setRcvBankName(e.target.value)}
-                        placeholder="e.g. Meezan Bank / Cash Drawer"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Reference / Receipt No</label>
-                      <input
-                        type="text"
-                        value={rcvReceiptNo}
-                        onChange={e => setRcvReceiptNo(e.target.value)}
-                        placeholder="Slip / Cheque / Ref No"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-mono"
-                      />
-                    </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Reference / Receipt No</label>
+                    <input
+                      type="text"
+                      value={rcvReceiptNo}
+                      onChange={e => setRcvReceiptNo(e.target.value)}
+                      placeholder="Slip / Ref No (Optional)"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Kis Cheez Ka Hai *</label>
+                    <select
+                      value={rcvItemCategory}
+                      onChange={e => setRcvItemCategory(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                    >
+                      <option value="Gloves">Gloves</option>
+                      <option value="Cutting">Cutting</option>
+                      <option value="Stitching">Stitching</option>
+                      <option value="Leather">Leather</option>
+                      <option value="Packing">Packing</option>
+                      <option value="Other">Other (Manual Likhein)</option>
+                    </select>
                   </div>
                 </div>
+
+                {rcvItemCategory === 'Other' && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Manual Category Likhein *</label>
+                    <input
+                      type="text"
+                      required
+                      value={rcvCustomCategory}
+                      onChange={e => setRcvCustomCategory(e.target.value)}
+                      placeholder="e.g. Thread / Transport / Machinery"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                    />
+                  </div>
+                )}
+
+                {/* Itemized Rows Table — Exact Copy of Add Export Bill Table with Orange Styling */}
+                <div className="rounded-xl border border-orange-200 overflow-hidden">
+                  <div className="px-4 py-2.5 bg-orange-50/70 border-b border-orange-200 flex items-center justify-between">
+                    <span className="font-black uppercase text-[11px] text-orange-900">
+                      Bill Items (Article / Size / Qty / Rate / Amount)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRcvItems(prev => [
+                          ...prev,
+                          { id: `rcv-row-${Date.now()}-${prev.length}`, article: '', size: '', qty: '', rate: '' }
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>+ Add Item Row</span>
+                    </button>
+                  </div>
+                  <DragScrollDiv className="overflow-x-auto">
+                    <table className="w-full min-w-[600px] text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold text-[10px] uppercase">
+                        <tr>
+                          <th className="py-2 px-3">Article *</th>
+                          <th className="py-2 px-3">Size</th>
+                          <th className="py-2 px-3 w-28">Qty *</th>
+                          <th className="py-2 px-3 w-28">Rate ({settings.currency}) *</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                          <th className="py-2 px-2 text-center w-10">Del</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {computedRcvTotals.rows.map((row, idx) => (
+                          <tr key={row.id}>
+                            <td className="py-2 px-3 align-top">
+                              <input
+                                type="text"
+                                required
+                                value={row.article}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setRcvItems(prev => prev.map((it, i) => (i === idx ? { ...it, article: v } : it)));
+                                  if (rcvRateError) setRcvRateError('');
+                                }}
+                                placeholder="e.g. AB 1202"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-semibold"
+                              />
+                            </td>
+                            <td className="py-2 px-3 align-top">
+                              <input
+                                type="text"
+                                value={row.size}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setRcvItems(prev => prev.map((it, i) => (i === idx ? { ...it, size: v } : it)));
+                                }}
+                                placeholder="Standard"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
+                              />
+                            </td>
+                            <td className="py-2 px-3 align-top">
+                              <input
+                                type="number"
+                                min={0}
+                                required
+                                value={row.qty}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setRcvItems(prev => prev.map((it, i) => (i === idx ? { ...it, qty: v } : it)));
+                                  if (rcvRateError) setRcvRateError('');
+                                }}
+                                onFocus={e => e.target.select()}
+                                placeholder="Qty"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold text-right"
+                              />
+                            </td>
+                            <td className="py-2 px-3 align-top">
+                              <input
+                                type="number"
+                                min={0.01}
+                                step="any"
+                                value={row.rate}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setRcvItems(prev => prev.map((it, i) => (i === idx ? { ...it, rate: v } : it)));
+                                  if (rcvRateError) setRcvRateError('');
+                                }}
+                                onFocus={e => e.target.select()}
+                                placeholder="Rate"
+                                className={`w-full px-2.5 py-1.5 rounded-lg border font-mono font-bold text-right ${
+                                  rcvRateError && row.qtyNum > 0 && (!row.rate.trim() || row.rateNum <= 0)
+                                    ? 'border-rose-500 bg-rose-50 text-rose-700'
+                                    : 'border-slate-300'
+                                }`}
+                              />
+                            </td>
+                            <td className="py-2 px-3 align-top text-right font-mono tabular-nums font-black whitespace-nowrap text-slate-900">
+                              {formatCurrency(row.amount, settings.currency)}
+                            </td>
+                            <td className="py-2 px-2 align-top text-center">
+                              {rcvItems.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRcvItems(prev => prev.filter((_, i) => i !== idx))}
+                                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Remove row"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </DragScrollDiv>
+                  <div className="px-4 py-2.5 bg-orange-50/50 border-t border-orange-200 flex flex-wrap items-center justify-between gap-2 font-mono">
+                    <span className="font-bold text-slate-700">
+                      Total Pairs:{' '}
+                      <span className="text-slate-900 font-black tabular-nums">
+                        {computedRcvTotals.totalPairs.toLocaleString()}
+                      </span>
+                    </span>
+                    <span className="font-bold text-slate-700">
+                      Total Bill Amount:{' '}
+                      <span className="text-orange-700 font-black tabular-nums text-sm">
+                        {formatCurrency(computedRcvTotals.totalAmount, settings.currency)}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+
+                {rcvRateError && (
+                  <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs font-black text-rose-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{rcvRateError}</span>
+                  </div>
+                )}
+
+                <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rcvMarkPaid}
+                    onChange={e => setRcvMarkPaid(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span className="font-bold text-slate-700">Mark this bill as Paid immediately</span>
+                </label>
               </div>
 
               <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
@@ -5114,6 +6098,111 @@ export const KhataPage: React.FC = () => {
             </form>
           </div>
         )}
+
+        {/* RECEIVE BILL DETAIL MODAL */}
+        {selectedReceiveBillDetail && (() => {
+          const rb = selectedReceiveBillDetail;
+          const totalPairs = rb.totalPairs ?? rb.qty ?? 0;
+          const isPaid = rb.status === 'paid';
+          return (
+            <div
+              onClick={e => {
+                if (e.target === e.currentTarget) setSelectedReceiveBillDetail(null);
+              }}
+              className="fixed inset-0 z-[82] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto"
+            >
+              <div
+                onClick={e => e.stopPropagation()}
+                className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden my-auto border border-orange-200"
+              >
+                <div className="px-6 py-4 bg-orange-500 text-white flex items-center justify-between">
+                  <div>
+                    <h3 className="font-black text-base">Receive Bill — {rb.billNo}</h3>
+                    <p className="text-xs text-orange-100">
+                      {rb.partyName} &bull; {formatDDMMYYYY(rb.receiveDate || rb.date)}
+                      {rb.orderNo ? ` • Order ${rb.orderNo}` : ''}
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => setSelectedReceiveBillDetail(null)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                <div className="p-6 space-y-4 text-xs">
+                  <div className="grid grid-cols-3 gap-3 bg-orange-50/50 p-3.5 rounded-xl border border-orange-200">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Pairs</span>
+                      <span className="text-base font-black font-mono text-slate-900">
+                        {totalPairs > 0 ? totalPairs.toLocaleString() : '-'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
+                      <span className="text-base font-black font-mono text-orange-700">
+                        {formatCurrency(rb.amount, settings.currency)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Status / Category</span>
+                      <span className="text-sm font-black text-slate-800">
+                        {isPaid ? 'Paid' : 'Unpaid'}{rb.itemCategory ? ` • ${rb.itemCategory}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                  {rb.items && rb.items.length > 0 && (
+                    <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden">
+                      <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
+                        <tr>
+                          <th className="py-2 px-3">Article</th>
+                          <th className="py-2 px-3">Size</th>
+                          <th className="py-2 px-3 text-right">Qty</th>
+                          <th className="py-2 px-3 text-right">Rate</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {rb.items.map((it, i) => (
+                          <tr key={it.id || i}>
+                            <td className="py-2 px-3 font-bold text-slate-900">{formatGloveItemName(it.article)}</td>
+                            <td className="py-2 px-3 font-mono text-slate-600">{it.size || 'Standard'}</td>
+                            <td className="py-2 px-3 text-right font-mono">{Number(it.qty).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-right font-mono">{formatCurrency(Number(it.rate) || 0, settings.currency)}</td>
+                            <td className="py-2 px-3 text-right font-mono font-bold">{formatCurrency(Number(it.amount) || 0, settings.currency)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                  {(rb.description || rb.receiptNo) && (
+                    <div className="space-y-1 text-slate-600">
+                      {rb.description && <p><strong>Details:</strong> {formatGloveItemName(rb.description)}</p>}
+                      {rb.receiptNo && <p><strong>Receipt / Ref No:</strong> <span className="font-mono">{rb.receiptNo}</span></p>}
+                    </div>
+                  )}
+                </div>
+                <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteReceiveBill(rb.id);
+                      setSelectedReceiveBillDetail(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedReceiveBillDetail(null)}
+                    className="px-4 py-1.5 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* LOCAL BILL DETAIL MODAL */}
         {selectedLocalBillDetail && (() => {

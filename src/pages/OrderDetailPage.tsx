@@ -37,7 +37,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/factoryFormatters';
 import { db, collection, doc, onSnapshot, updateDoc } from '../firebase';
-import { CustomerOrder, OrderItem, SizeMatrix } from '../types/factory';
+import { CustomerOrder, ExportBill, OrderItem, SizeMatrix } from '../types/factory';
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
 import { useDragToScroll, DragScrollDiv } from '../hooks/useDragToScroll';
 import {
@@ -210,6 +210,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [openArticles, setOpenArticles] = useState<Record<string, boolean>>({});
   const [isOrderBillsModalOpen, setIsOrderBillsModalOpen] = useState(false);
   const [billModalArticleFilter, setBillModalArticleFilter] = useState<string | null>(null);
+  const [selectedOrderBillDetail, setSelectedOrderBillDetail] = useState<ExportBill | null>(null);
+  const openOrderBillById = (billId: string) => {
+    const found = exportBills.find(b => b.id === billId);
+    if (found) {
+      setSelectedOrderBillDetail(found);
+    } else {
+      setIsOrderBillsModalOpen(true);
+    }
+  };
   const [pendingDuplicateDelivery, setPendingDuplicateDelivery] = useState<{
     mode: 'quick' | 'bulk';
     message: string;
@@ -3472,22 +3481,39 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <span>{extraCuttingPairs.toLocaleString()}</span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setBillModalArticleFilter(null);
-                  setIsOrderBillsModalOpen(true);
-                }}
-                className={`${itemBase} border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition cursor-pointer`}
-                title="Click to open Bills for this Order"
-              >
-                <Receipt className="w-3.5 h-3.5 text-emerald-700" />
-                <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Bill Ban Gaya:</span>
-                <span>{orderBillSummary.billedPairs.toLocaleString()} Pairs</span>
-                {orderBillSummary.billedAmount > 0 && (
-                  <span className="text-[11px]">• Rs. {orderBillSummary.billedAmount.toLocaleString()}</span>
+              <div className={`${itemBase} border-emerald-300 bg-emerald-50 text-emerald-800`}>
+                <Receipt className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBillModalArticleFilter(null);
+                    setIsOrderBillsModalOpen(true);
+                  }}
+                  className="hover:underline cursor-pointer inline-flex items-center gap-1"
+                  title="Click to open Bills for this Order"
+                >
+                  <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Bill Ban Gaya:</span>
+                  <span className="text-slate-900">{orderBillSummary.billedPairs.toLocaleString()} Pairs</span>
+                </button>
+                {orderBillSummary.billSummaries.length > 0 && (
+                  <span className="text-[11px] text-blue-700">
+                    (Bill No:{' '}
+                    {orderBillSummary.billSummaries.map((bs, idx) => (
+                      <React.Fragment key={bs.billId}>
+                        {idx > 0 && ', '}
+                        <button
+                          type="button"
+                          onClick={() => openOrderBillById(bs.billId)}
+                          className="hover:underline cursor-pointer font-bold text-blue-700"
+                        >
+                          {bs.billNo}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                    )
+                  </span>
                 )}
-              </button>
+              </div>
 
               <button
                 type="button"
@@ -3495,22 +3521,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   setBillModalArticleFilter(null);
                   setIsOrderBillsModalOpen(true);
                 }}
-                className={`${itemBase} transition cursor-pointer ${
-                  billRehGayaQty !== 0
-                    ? 'border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700'
-                    : 'border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50 text-emerald-700'
-                }`}
+                className={`${itemBase} transition cursor-pointer border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700`}
                 title="Click to open Bills for this Order"
               >
-                <span className="text-[11px] font-sans uppercase tracking-wide">Bill Reh Gaya:</span>
-                <span>
+                <span className="text-[11px] font-sans uppercase tracking-wide text-rose-600">Bill Reh Gaya:</span>
+                <span className="text-slate-900">
                   {billRehGayaQty < 0
                     ? `${billRehGayaQty.toLocaleString()} Pairs (Extra)`
                     : `${billRehGayaQty.toLocaleString()} Pairs`}
                 </span>
-                {billRehGayaAmt !== 0 && (
-                  <span className="text-[11px]">
-                    • {billRehGayaAmt < 0 ? `-Rs. ${Math.abs(billRehGayaAmt).toLocaleString()}` : `Rs. ${billRehGayaAmt.toLocaleString()}`}
+                {billRehGayaQty === 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">
+                    Bill Complete
                   </span>
                 )}
               </button>
@@ -4035,27 +4057,34 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               </div>
                               <div className="text-right">
                                 <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">BILL</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setBillModalArticleFilter(itemArticle);
-                                    setIsOrderBillsModalOpen(true);
-                                  }}
-                                  className="text-right cursor-pointer hover:underline inline-block"
-                                >
-                                  <div className="text-[11px] font-bold text-emerald-700">
-                                    Ban Gaya: {billedQty.toLocaleString()}
-                                  </div>
-                                  {billedAmt > 0 && (
-                                    <div className="text-[10px] text-emerald-700">Rs. {billedAmt.toLocaleString()}</div>
+                                <div className="text-right space-y-0.5">
+                                  {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
+                                    billRow.billEntries.map((be, biIdx) => (
+                                      <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
+                                        Ban Gaya: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
+                                        <button
+                                          type="button"
+                                          onClick={() => openOrderBillById(be.billId)}
+                                          className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
+                                        >
+                                          (Bill No: {be.billNo})
+                                        </button>
+                                      </div>
+                                    ))
+                                  ) : (
+                                    <div className="text-[11px] font-bold text-emerald-700 leading-snug">
+                                      Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                                    </div>
                                   )}
-                                  <div className={`text-[11px] font-bold ${pendingBillQty > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
-                                    Reh Gaya: {pendingBillQty.toLocaleString()}
+                                  <div className="text-[11px] font-bold text-rose-600 leading-snug">
+                                    Reh Gaya: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                                    {pendingBillQty === 0 && (
+                                      <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                        Bill Complete
+                                      </span>
+                                    )}
                                   </div>
-                                  {pendingBillAmt > 0 && (
-                                    <div className="text-[10px] text-rose-600">Rs. {pendingBillAmt.toLocaleString()}</div>
-                                  )}
-                                </button>
+                                </div>
                               </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -4231,25 +4260,38 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   )}
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setBillModalArticleFilter(itemArticle);
-                                      setIsOrderBillsModalOpen(true);
-                                    }}
-                                    className="text-right cursor-pointer hover:underline inline-block"
-                                    title="Click to open Bills for this Article"
-                                  >
-                                    <div className="font-bold text-emerald-700">
-                                      Ban Gaya: {billedQty.toLocaleString()} Pairs
-                                      {billedAmt > 0 && <span className="text-[10px] ml-1">(Rs. {billedAmt.toLocaleString()})</span>}
+                                  <div className="text-right space-y-0.5">
+                                    {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
+                                      billRow.billEntries.map((be, biIdx) => (
+                                        <div key={`${be.billId}-${biIdx}`} className="font-bold text-emerald-700 leading-snug">
+                                          Ban Gaya: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              openOrderBillById(be.billId);
+                                            }}
+                                            className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
+                                            title={`Open Bill ${be.billNo}`}
+                                          >
+                                            (Bill No: {be.billNo})
+                                          </button>
+                                        </div>
+                                      ))
+                                    ) : (
+                                      <div className="font-bold text-emerald-700 leading-snug">
+                                        Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                                      </div>
+                                    )}
+                                    <div className="font-bold text-rose-600 mt-0.5 leading-snug">
+                                      Reh Gaya: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                                      {pendingBillQty === 0 && (
+                                        <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                          Bill Complete
+                                        </span>
+                                      )}
                                     </div>
-                                    <div className={`font-bold mt-0.5 ${pendingBillQty > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
-                                      Reh Gaya: {pendingBillQty.toLocaleString()} Pairs
-                                      {pendingBillAmt > 0 && <span className="text-[10px] ml-1">(Rs. {pendingBillAmt.toLocaleString()})</span>}
-                                    </div>
-                                  </button>
+                                  </div>
                                   <div className="mt-1 flex items-center justify-end gap-1">
                                     {remainingForSize > 0 && (
                                       <button
@@ -4386,30 +4428,53 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   )}
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono font-bold border-t border-b border-[#D0D0D0]">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setBillModalArticleFilter(itemArticle);
-                                      setIsOrderBillsModalOpen(true);
-                                    }}
-                                    className="text-right cursor-pointer hover:underline inline-block"
-                                  >
-                                    <div className="text-xs text-emerald-700">
-                                      Ban Gaya: {artBilledQty.toLocaleString()} Pairs
-                                      {artBilledAmt > 0 && <span className="text-[10px] ml-1">(Rs. {artBilledAmt.toLocaleString()})</span>}
-                                    </div>
-                                    <div className={`text-xs mt-0.5 ${artPendingBillQty !== 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
-                                      Reh Gaya:{' '}
-                                      {artPendingBillQty < 0
-                                        ? `${artPendingBillQty.toLocaleString()} Pairs (Extra)`
-                                        : `${artPendingBillQty.toLocaleString()} Pairs`}
-                                      {artPendingBillAmt !== 0 && (
-                                        <span className="text-[10px] ml-1">
-                                          ({artPendingBillAmt < 0 ? `-Rs. ${Math.abs(artPendingBillAmt).toLocaleString()}` : `Rs. ${artPendingBillAmt.toLocaleString()}`})
-                                        </span>
-                                      )}
-                                    </div>
-                                  </button>
+                                  {(() => {
+                                    const artBillRefsMap = new Map<string, string>();
+                                    artBillRows.forEach(r => {
+                                      (r.billEntries || []).forEach(be => {
+                                        if (!artBillRefsMap.has(be.billId)) artBillRefsMap.set(be.billId, be.billNo);
+                                      });
+                                    });
+                                    const artBillRefs = Array.from(artBillRefsMap.entries());
+                                    return (
+                                      <div className="text-right space-y-0.5">
+                                        <div className="text-xs text-emerald-700">
+                                          Ban Gaya: <span className="text-slate-900">{artBilledQty.toLocaleString()} Pairs</span>
+                                          {artBillRefs.length > 0 && (
+                                            <span className="text-blue-700 ml-1">
+                                              (Bill No:{' '}
+                                              {artBillRefs.map(([bId, bNo], idx) => (
+                                                <React.Fragment key={bId}>
+                                                  {idx > 0 && ', '}
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => openOrderBillById(bId)}
+                                                    className="hover:underline cursor-pointer font-bold text-blue-700"
+                                                  >
+                                                    {bNo}
+                                                  </button>
+                                                </React.Fragment>
+                                              ))}
+                                              )
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-xs text-rose-600 mt-0.5">
+                                          Reh Gaya:{' '}
+                                          <span className="text-slate-900">
+                                            {artPendingBillQty < 0
+                                              ? `${artPendingBillQty.toLocaleString()} Pairs (Extra)`
+                                              : `${artPendingBillQty.toLocaleString()} Pairs`}
+                                          </span>
+                                          {artPendingBillQty === 0 && (
+                                            <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                              Bill Complete
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-2.5 px-4 text-center border-t border-b border-[#D0D0D0]">
                                   <span className="text-[11px] text-slate-600 font-semibold">
@@ -4487,6 +4552,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           setBillModalArticleFilter(art || null);
           setIsOrderBillsModalOpen(true);
         }}
+        onOpenBillDetail={openOrderBillById}
         onTransferBalanceRow={(row) => {
           setBalanceTransferModal({
             article: row.article,
@@ -5883,16 +5949,28 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               Extra Cutting: <span className="text-black font-bold">{extraCuttingPairs.toLocaleString()}</span>
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>
-            <button
-              type="button"
-              onClick={() => {
-                setBillModalArticleFilter(null);
-                setIsOrderBillsModalOpen(true);
-              }}
-              className="text-emerald-700 font-bold hover:underline cursor-pointer text-left"
-            >
-              Bill Ban Gaya: {orderBillSummary.billedPairs.toLocaleString()} Pairs
-            </button>
+            <span className="text-emerald-700 font-bold">
+              Bill Ban Gaya:{' '}
+              <span className="text-slate-900">{orderBillSummary.billedPairs.toLocaleString()} Pairs</span>
+              {orderBillSummary.billSummaries.length > 0 && (
+                <span className="text-blue-700 ml-1">
+                  (Bill No:{' '}
+                  {orderBillSummary.billSummaries.map((bs, idx) => (
+                    <React.Fragment key={bs.billId}>
+                      {idx > 0 && ', '}
+                      <button
+                        type="button"
+                        onClick={() => openOrderBillById(bs.billId)}
+                        className="hover:underline cursor-pointer font-bold text-blue-700"
+                      >
+                        {bs.billNo}
+                      </button>
+                    </React.Fragment>
+                  ))}
+                  )
+                </span>
+              )}
+            </span>
             <span className="hidden sm:inline text-slate-300">|</span>
             <button
               type="button"
@@ -5900,14 +5978,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 setBillModalArticleFilter(null);
                 setIsOrderBillsModalOpen(true);
               }}
-              className={`font-bold hover:underline cursor-pointer text-left ${
-                orderBillSummary.netBalanceBillPairs !== 0 ? 'text-rose-600' : 'text-emerald-700'
-              }`}
+              className="font-bold hover:underline cursor-pointer text-left text-rose-600"
             >
               Bill Reh Gaya:{' '}
-              {orderBillSummary.netBalanceBillPairs < 0
-                ? `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
-                : `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
+              <span className="text-slate-900">
+                {orderBillSummary.netBalanceBillPairs < 0
+                  ? `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
+                  : `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
+              </span>
+              {orderBillSummary.netBalanceBillPairs === 0 && (
+                <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">
+                  Bill Complete
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -8890,17 +8973,26 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               <strong className="text-emerald-700">Rs. {paid.toLocaleString()}</strong>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsOrderBillsModalOpen(false);
-                              setSelectedExportBillId(bill.id);
-                              setActiveModule('khata');
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-                          >
-                            Open in Ledger
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedOrderBillDetail(bill)}
+                              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                            >
+                              View Detail
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsOrderBillsModalOpen(false);
+                                setSelectedExportBillId(bill.id);
+                                setActiveModule('khata');
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                            >
+                              Open in Ledger
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -8911,6 +9003,122 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsOrderBillsModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* SINGLE BILL DETAIL POPUP (Opened when clicking Bill No: EXP-003 etc. in BILL column) */}
+      {selectedOrderBillDetail && (() => {
+        const b = selectedOrderBillDetail;
+        const paid = b.status === 'paid' ? b.billAmount : Number(b.paidAmount) || 0;
+        const due = Math.max(0, (Number(b.billAmount) || 0) - paid);
+        const isPaid = paid >= b.billAmount && b.billAmount > 0;
+        return (
+          <div
+            onClick={e => {
+              if (e.target === e.currentTarget) setSelectedOrderBillDetail(null);
+            }}
+            className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-blue-200 overflow-hidden my-auto"
+            >
+              <div className="px-5 py-4 bg-blue-700 text-white flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-black text-base flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-blue-200" />
+                    <span>Bill {b.billNo} — {b.companyName}</span>
+                  </h3>
+                  <p className="text-[11px] text-blue-100 mt-0.5">
+                    Date: {formatDate(b.date)} {b.orderNo ? `• Order #${b.orderNo}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrderBillDetail(null)}
+                  className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 space-y-4 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Pairs</span>
+                    <span className="text-sm font-black font-mono text-slate-900">{Number(b.totalPairs || 0).toLocaleString()} Pairs</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
+                    <span className="text-sm font-black font-mono text-blue-700">Rs. {Number(b.billAmount || 0).toLocaleString()}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Paid</span>
+                    <span className="text-sm font-black font-mono text-emerald-700">Rs. {paid.toLocaleString()}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Status</span>
+                    <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                      {isPaid ? 'Paid' : `Due: Rs. ${due.toLocaleString()}`}
+                    </span>
+                  </div>
+                </div>
+
+                {b.items && b.items.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600 uppercase text-[10px]">
+                        <tr>
+                          <th className="py-2 px-3">Article</th>
+                          <th className="py-2 px-3">Size</th>
+                          <th className="py-2 px-3 text-right">Qty</th>
+                          <th className="py-2 px-3 text-right">Rate</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {b.items.map((it, idx) => (
+                          <tr key={it.id || idx}>
+                            <td className="py-2 px-3 font-bold text-slate-900">{it.article}</td>
+                            <td className="py-2 px-3 font-mono text-slate-600">{it.size || 'Standard'}</td>
+                            <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">{Number(it.qty || 0).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-700">Rs. {Number(it.rate || 0).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-right font-mono font-black text-slate-900">Rs. {Number(it.amount || 0).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {b.description && (
+                  <div className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3.5 py-2 border border-slate-200">
+                    <strong>Details:</strong> {b.description}
+                  </div>
+                )}
+              </div>
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedOrderBillDetail(null);
+                    setIsOrderBillsModalOpen(false);
+                    setSelectedExportBillId(b.id);
+                    setActiveModule('khata');
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                >
+                  Open in Ledger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrderBillDetail(null)}
                   className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
                 >
                   Close

@@ -20,6 +20,7 @@ interface OrderHistoryDetailReportProps {
   articleName: string;
   totalOrder: number;
   onOpenBillsModal?: (article?: string) => void;
+  onOpenBillDetail?: (billId: string) => void;
   onTransferBalanceRow?: (row: {
     article: string;
     size: string;
@@ -47,6 +48,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
   articleName,
   totalOrder,
   onOpenBillsModal,
+  onOpenBillDetail,
   onTransferBalanceRow,
   onTransferExtraRow
 }) => {
@@ -572,32 +574,34 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
 
                       <div className="text-right">
                         <span className="text-[11px] text-slate-500 block">BILL</span>
-                        <button
-                          type="button"
-                          onClick={() => onOpenBillsModal?.(row.article)}
-                          className="text-right font-mono cursor-pointer hover:underline block ml-auto"
-                        >
-                          <div className="text-[11px] font-bold text-emerald-700">
-                            Ban Gaya: {billedQty.toLocaleString()}
-                          </div>
-                          {billedAmt > 0 && (
-                            <div className="text-[10px] text-emerald-700">
-                              Rs. {billedAmt.toLocaleString()}
+                        <div className="text-right font-mono space-y-0.5">
+                          {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
+                            billRow.billEntries.map((be, biIdx) => (
+                              <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
+                                Ban Gaya: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenBillDetail ? onOpenBillDetail(be.billId) : onOpenBillsModal?.(row.article)}
+                                  className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
+                                >
+                                  (Bill No: {be.billNo})
+                                </button>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="text-[11px] font-bold text-emerald-700 leading-snug">
+                              Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
                             </div>
                           )}
-                          <div
-                            className={`text-[11px] font-bold ${
-                              pendingBillQty > 0 ? 'text-rose-600' : 'text-emerald-700'
-                            }`}
-                          >
-                            Reh Gaya: {pendingBillQty.toLocaleString()}
+                          <div className="text-[11px] font-bold text-rose-600 leading-snug">
+                            Reh Gaya: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                            {pendingBillQty === 0 && (
+                              <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                Bill Complete
+                              </span>
+                            )}
                           </div>
-                          {pendingBillAmt > 0 && (
-                            <div className="text-[10px] text-rose-600">
-                              Rs. {pendingBillAmt.toLocaleString()}
-                            </div>
-                          )}
-                        </button>
+                        </div>
                         {orderBalance > 0 && onTransferBalanceRow && (
                           <button
                             type="button"
@@ -667,25 +671,42 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 </div>
                 <div className="text-right">
                   <span className="text-[11px] text-slate-500 block">BILL</span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenBillsModal?.()}
-                    className="text-right font-mono cursor-pointer hover:underline ml-auto block"
-                  >
-                    <span className="block text-[12px] font-bold text-emerald-700">
-                      Ban Gaya: {billSummary.billedPairs.toLocaleString()} Pairs
-                    </span>
-                    <span
-                      className={`block text-[12px] font-bold ${
-                        billSummary.netBalanceBillPairs !== 0 ? 'text-rose-600' : 'text-emerald-700'
-                      }`}
-                    >
+                  <div className="text-right font-mono space-y-0.5">
+                    <div className="text-[12px] font-bold text-emerald-700">
+                      Ban Gaya: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
+                      {billSummary.billSummaries.length > 0 && (
+                        <span className="text-blue-700 ml-1">
+                          (Bill No:{' '}
+                          {billSummary.billSummaries.map((bs, idx) => (
+                            <React.Fragment key={bs.billId}>
+                              {idx > 0 && ', '}
+                              <button
+                                type="button"
+                                onClick={() => onOpenBillDetail ? onOpenBillDetail(bs.billId) : onOpenBillsModal?.()}
+                                className="hover:underline cursor-pointer font-bold text-blue-700"
+                              >
+                                {bs.billNo}
+                              </button>
+                            </React.Fragment>
+                          ))}
+                          )
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[12px] font-bold text-rose-600">
                       Reh Gaya:{' '}
-                      {billSummary.netBalanceBillPairs < 0
-                        ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
-                        : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
-                    </span>
-                  </button>
+                      <span className="text-slate-900">
+                        {billSummary.netBalanceBillPairs < 0
+                          ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
+                          : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
+                      </span>
+                      {billSummary.netBalanceBillPairs === 0 && (
+                        <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                          Bill Complete
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -805,33 +826,39 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                         )}
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-right font-mono tabular-nums text-xs bg-white">
-                        <button
-                          type="button"
-                          onClick={() => onOpenBillsModal?.(row.article)}
-                          className="text-right cursor-pointer hover:underline inline-block"
-                          title="Click to open Bills for this Order / Article"
-                        >
-                          <div className="font-bold text-emerald-700">
-                            Ban Gaya: {billedQty.toLocaleString()} Pairs
-                            {billedAmt > 0 && (
-                              <span className="text-[10px] font-semibold ml-1">
-                                (Rs. {billedAmt.toLocaleString()})
+                        <div className="text-right space-y-0.5">
+                          {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
+                            billRow.billEntries.map((be, biIdx) => (
+                              <div key={`${be.billId}-${biIdx}`} className="font-bold text-emerald-700 leading-snug">
+                                Ban Gaya: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (onOpenBillDetail) onOpenBillDetail(be.billId);
+                                    else onOpenBillsModal?.(row.article);
+                                  }}
+                                  className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
+                                  title={`Open Bill ${be.billNo}`}
+                                >
+                                  (Bill No: {be.billNo})
+                                </button>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="font-bold text-emerald-700 leading-snug">
+                              Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                            </div>
+                          )}
+                          <div className="font-bold text-rose-600 mt-0.5 leading-snug">
+                            Reh Gaya: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                            {pendingBillQty === 0 && (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                Bill Complete
                               </span>
                             )}
                           </div>
-                          <div
-                            className={`font-bold mt-0.5 ${
-                              pendingBillQty > 0 ? 'text-rose-600' : 'text-emerald-700'
-                            }`}
-                          >
-                            Reh Gaya: {pendingBillQty.toLocaleString()} Pairs
-                            {pendingBillAmt > 0 && (
-                              <span className="text-[10px] font-semibold ml-1">
-                                (Rs. {pendingBillAmt.toLocaleString()})
-                              </span>
-                            )}
-                          </div>
-                        </button>
+                        </div>
                         {orderBalance > 0 && onTransferBalanceRow && (
                           <div className="mt-1">
                             <button
@@ -902,36 +929,42 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   )}
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[12px] font-bold text-black">
-                  <button
-                    type="button"
-                    onClick={() => onOpenBillsModal?.()}
-                    className="text-right cursor-pointer hover:underline inline-block"
-                    title="Click to open Bills for this Order"
-                  >
+                  <div className="text-right space-y-0.5">
                     <div className="text-emerald-700 font-bold">
-                      Ban Gaya: {billSummary.billedPairs.toLocaleString()} Pairs
-                      {billSummary.billedAmount > 0 && (
-                        <span className="text-[11px] ml-1">
-                          (Rs. {billSummary.billedAmount.toLocaleString()})
+                      Ban Gaya: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
+                      {billSummary.billSummaries.length > 0 && (
+                        <span className="text-blue-700 ml-1">
+                          (Bill No:{' '}
+                          {billSummary.billSummaries.map((bs, idx) => (
+                            <React.Fragment key={bs.billId}>
+                              {idx > 0 && ', '}
+                              <button
+                                type="button"
+                                onClick={() => onOpenBillDetail ? onOpenBillDetail(bs.billId) : onOpenBillsModal?.()}
+                                className="hover:underline cursor-pointer font-bold text-blue-700"
+                              >
+                                {bs.billNo}
+                              </button>
+                            </React.Fragment>
+                          ))}
+                          )
                         </span>
                       )}
                     </div>
-                    <div
-                      className={`font-bold mt-0.5 ${
-                        billSummary.netBalanceBillPairs !== 0 ? 'text-rose-600' : 'text-emerald-700'
-                      }`}
-                    >
+                    <div className="font-bold text-rose-600 mt-0.5">
                       Reh Gaya:{' '}
-                      {billSummary.netBalanceBillPairs < 0
-                        ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
-                        : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
-                      {billSummary.netBalanceBillAmount !== 0 && (
-                        <span className="text-[11px] ml-1">
-                          ({formatBalanceBillAmount(billSummary.netBalanceBillAmount).replace(' • ', '')})
+                      <span className="text-slate-900">
+                        {billSummary.netBalanceBillPairs < 0
+                          ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
+                          : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
+                      </span>
+                      {billSummary.netBalanceBillPairs === 0 && (
+                        <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                          Bill Complete
                         </span>
                       )}
                     </div>
-                  </button>
+                  </div>
                 </td>
               </tr>
             </tfoot>

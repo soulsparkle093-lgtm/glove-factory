@@ -7,6 +7,13 @@ export interface OrderBillCatalogRow {
   delivered: number;
 }
 
+export interface OrderBillEntryRef {
+  billId: string;
+  billNo: string;
+  date: string;
+  qty: number;
+}
+
 export interface EnrichedOrderBillSizeRow {
   key: string;
   article: string;
@@ -18,6 +25,7 @@ export interface EnrichedOrderBillSizeRow {
   billedAmount: number;
   pendingBillQty: number;
   pendingAmount: number;
+  billEntries: OrderBillEntryRef[];
 }
 
 export interface OrderBillSummaryResult {
@@ -31,6 +39,7 @@ export interface OrderBillSummaryResult {
   netBalanceBillAmount: number;
   avgRate: number;
   pendingBreakdownText: string;
+  billSummaries: Array<{ billId: string; billNo: string; date: string; totalPairs: number }>;
   sizeRows: EnrichedOrderBillSizeRow[];
 }
 
@@ -46,9 +55,17 @@ export function computeOrderBillSummary(params: {
 }): OrderBillSummaryResult {
   const { orderExportBills, sizeCatalog, validOrderItems, totalOriginalPairs, totalDeliveredPairs } = params;
 
-  const billedPairs = orderExportBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
-  const billedAmount = orderExportBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
-  const paidAmount = orderExportBills.reduce(
+  const chronologicalBills = orderExportBills
+    .slice()
+    .sort((a, b) => {
+      const da = `${a.date || ''} ${a.createdAt || ''}`;
+      const db = `${b.date || ''} ${b.createdAt || ''}`;
+      return da.localeCompare(db) || (a.billNo || '').localeCompare(b.billNo || '');
+    });
+
+  const billedPairs = chronologicalBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
+  const billedAmount = chronologicalBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
+  const paidAmount = chronologicalBills.reduce(
     (s, b) => s + (b.status === 'paid' ? Number(b.billAmount) || 0 : Number(b.paidAmount) || 0),
     0
   );
@@ -58,10 +75,13 @@ export function computeOrderBillSummary(params: {
 
   const itemizedBilledQtyMap = new Map<string, number>();
   const itemizedBilledAmtMap = new Map<string, number>();
-  let unitemizedPairs = 0;
+  const itemizedBillEntriesMap = new Map<string, OrderBillEntryRef[]>();
+  const unitemizedBills: Array<{ billId: string; billNo: string; date: string; qty: number }> = [];
 
-  orderExportBills.forEach(bill => {
+  chronologicalBills.forEach(bill => {
     if (bill.items && bill.items.length > 0) {
+      const perBillSizeQty = new Map<string, number>();
+      let billUnmatchedQty = 0;
       bill.items.forEach(itm => {
         const rawArtKey = normArt(itm.article || '');
         const resolvedArtKey =
@@ -74,12 +94,41 @@ export function computeOrderBillSummary(params: {
         if (sizeCatalog.some(r => `${normArt(r.article)}___${normSz(r.size)}` === k)) {
           itemizedBilledQtyMap.set(k, (itemizedBilledQtyMap.get(k) || 0) + qtyVal);
           itemizedBilledAmtMap.set(k, (itemizedBilledAmtMap.get(k) || 0) + amtVal);
+          if (qtyVal > 0) {
+            perBillSizeQty.set(k, (perBillSizeQty.get(k) || 0) + qtyVal);
+          }
         } else {
-          unitemizedPairs += qtyVal;
+          billUnmatchedQty += qtyVal;
         }
       });
+      perBillSizeQty.forEach((qtyVal, k) => {
+        const arr = itemizedBillEntriesMap.get(k) || [];
+        arr.push({
+          billId: bill.id,
+          billNo: bill.billNo || '-',
+          date: bill.date || '',
+          qty: qtyVal
+        });
+        itemizedBillEntriesMap.set(k, arr);
+      });
+      if (billUnmatchedQty > 0) {
+        unitemizedBills.push({
+          billId: bill.id,
+          billNo: bill.billNo || '-',
+          date: bill.date || '',
+          qty: billUnmatchedQty
+        });
+      }
     } else {
-      unitemizedPairs += Number(bill.totalPairs) || 0;
+      const tp = Number(bill.totalPairs) || 0;
+      if (tp > 0) {
+        unitemizedBills.push({
+          billId: bill.id,
+          billNo: bill.billNo || '-',
+          date: bill.date || '',
+          qty: tp
+        });
+      }
     }
   });
 
@@ -93,33 +142,43 @@ export function computeOrderBillSummary(params: {
       delivered: row.delivered,
       effectiveTarget: Math.max(row.ordered, row.delivered),
       billedQty: itemizedBilledQtyMap.get(key) || 0,
-      explicitAmount: itemizedBilledAmtMap.get(key) || 0
+      explicitAmount: itemizedBilledAmtMap.get(key) || 0,
+      billEntries: [...(itemizedBillEntriesMap.get(key) || [])]
     };
   });
 
-  if (unitemizedPairs > 0 && sizeRows.length > 0) {
-    let remainingAlloc = unitemizedPairs;
-    // First allocate up to delivered (or ordered when not yet delivered)
-    sizeRows.forEach(row => {
-      if (remainingAlloc <= 0) return;
-      const cap = Math.max(0, (row.delivered > 0 ? row.delivered : row.ordered) - row.billedQty);
-      const take = Math.min(remainingAlloc, cap);
-      row.billedQty += take;
-      remainingAlloc -= take;
-    });
-    // Second pass up to effectiveTarget
-    if (remainingAlloc > 0) {
+  if (unitemizedBills.length > 0 && sizeRows.length > 0) {
+    unitemizedBills.forEach(ub => {
+      let remainingAlloc = ub.qty;
+      // First allocate up to delivered (or ordered when not yet delivered)
       sizeRows.forEach(row => {
         if (remainingAlloc <= 0) return;
-        const cap = Math.max(0, row.effectiveTarget - row.billedQty);
+        const cap = Math.max(0, (row.delivered > 0 ? row.delivered : row.ordered) - row.billedQty);
         const take = Math.min(remainingAlloc, cap);
-        row.billedQty += take;
-        remainingAlloc -= take;
+        if (take > 0) {
+          row.billedQty += take;
+          row.billEntries.push({ billId: ub.billId, billNo: ub.billNo, date: ub.date, qty: take });
+          remainingAlloc -= take;
+        }
       });
-    }
-    if (remainingAlloc > 0) {
-      sizeRows[0].billedQty += remainingAlloc;
-    }
+      // Second pass up to effectiveTarget
+      if (remainingAlloc > 0) {
+        sizeRows.forEach(row => {
+          if (remainingAlloc <= 0) return;
+          const cap = Math.max(0, row.effectiveTarget - row.billedQty);
+          const take = Math.min(remainingAlloc, cap);
+          if (take > 0) {
+            row.billedQty += take;
+            row.billEntries.push({ billId: ub.billId, billNo: ub.billNo, date: ub.date, qty: take });
+            remainingAlloc -= take;
+          }
+        });
+      }
+      if (remainingAlloc > 0) {
+        sizeRows[0].billedQty += remainingAlloc;
+        sizeRows[0].billEntries.push({ billId: ub.billId, billNo: ub.billNo, date: ub.date, qty: remainingAlloc });
+      }
+    });
   }
 
   const rateCandidates = validOrderItems
@@ -142,7 +201,8 @@ export function computeOrderBillSummary(params: {
       billedQty: r.billedQty,
       billedAmount: rowBilledAmt,
       pendingBillQty,
-      pendingAmount: rowPendingAmt
+      pendingAmount: rowPendingAmt,
+      billEntries: r.billEntries
     };
   });
 
@@ -164,6 +224,13 @@ export function computeOrderBillSummary(params: {
     .map(r => `Size ${r.size}${distinctArticles.length > 1 ? ` (${r.article})` : ''} - ${r.pendingBillQty.toLocaleString()} Pairs`)
     .join(', ');
 
+  const billSummaries = chronologicalBills.map(b => ({
+    billId: b.id,
+    billNo: b.billNo || '-',
+    date: b.date || '',
+    totalPairs: Number(b.totalPairs) || 0
+  }));
+
   return {
     billedPairs,
     billedAmount,
@@ -175,6 +242,7 @@ export function computeOrderBillSummary(params: {
     netBalanceBillAmount,
     avgRate,
     pendingBreakdownText,
+    billSummaries,
     sizeRows: enrichedSizeRows
   };
 }
