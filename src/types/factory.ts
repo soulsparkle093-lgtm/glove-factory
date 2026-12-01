@@ -485,13 +485,39 @@ export interface PartyTransaction {
   amount: number;
   date: string;
   description: string;
-  referenceType: 'order' | 'cutting' | 'sale_invoice' | 'purchase' | 'cash_payment' | 'export_bill';
+  referenceType: 'order' | 'cutting' | 'sale_invoice' | 'purchase' | 'cash_payment' | 'export_bill' | 'receive_bill';
   referenceId?: string;
   ledgerScope?: 'local' | 'export';
   billNo?: string;
   orderNo?: string;
   totalPairs?: number;
   exportBillId?: string;
+  receiveBillId?: string;
+  entryType?: 'give' | 'take';
+  paymentMethod?: string;
+  bankName?: string;
+  receiptNo?: string;
+  itemCategory?: string;
+  receiveDate?: string;
+  createdAt: string;
+}
+
+export interface BalanceTransfer {
+  id: string;
+  sourceOrderId: string;
+  sourceOrderNo: string;
+  sourceCustomerName: string;
+  sourceArticle: string;
+  sourceSize: string;
+  targetOrderId: string;
+  targetOrderNo: string;
+  targetCustomerName: string;
+  targetArticle?: string;
+  targetSize: string;
+  targetIsNewOrder?: boolean;
+  qty: number;
+  date: string;
+  notes?: string;
   createdAt: string;
 }
 
@@ -547,6 +573,8 @@ export interface ExportBill {
   orderId?: string;
   orderNo?: string;
   entryMode?: 'automatic' | 'manual';
+  entryType?: 'give' | 'take'; // 'give' = You Will Give (Payable), 'take' = You Will Take / You Got (Receivable)
+  ledgerScope?: 'export' | 'local';
   items?: ExportBillItem[];
   totalPairs: number;
   billAmount: number;
@@ -555,6 +583,28 @@ export interface ExportBill {
   isDispatched?: boolean;
   dispatchedOn?: string;
   description?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ReceiveBill {
+  id: string;
+  billNo: string;
+  date: string;
+  receiveDate: string;
+  partyId: string;
+  partyName: string;
+  ledgerScope: 'export' | 'local';
+  orderId?: string;
+  orderNo?: string;
+  qty?: number;
+  rate?: number;
+  amount: number;
+  itemCategory?: string;
+  description?: string;
+  paymentMethod: string;
+  bankName?: string;
+  receiptNo?: string;
   createdAt: string;
   updatedAt?: string;
 }

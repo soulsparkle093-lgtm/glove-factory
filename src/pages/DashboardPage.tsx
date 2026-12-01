@@ -69,7 +69,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     .reduce((sum, e) => sum + e.amount, 0);
 
   const todayCuttingWages = staffLedger
-    .filter(s => s.date === todayStr)
+    .filter(s => s.date === todayStr && s.type === 'credit')
     .reduce((sum, s) => sum + s.amount, 0);
 
   const todayProfit = todaySales - todayPurchases - todayExpenses - todayCuttingWages;

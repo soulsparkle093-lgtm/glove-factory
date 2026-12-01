@@ -18,10 +18,12 @@ export const ReportsPage: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'pnl' | 'production' | 'stock' | 'labor'>('pnl');
 
-  // P&L Calculations
+  // P&L Calculations (Single Source of Truth: earned credit wages only, never debit payments)
   const totalSalesRevenue = invoices.reduce((s, i) => s + i.grandTotal, 0);
   const totalRawLeatherPurchases = purchases.reduce((s, p) => s + p.total, 0);
-  const totalCuttingWages = staffLedger.reduce((s, sl) => s + sl.amount, 0);
+  const totalCuttingWages = staffLedger
+    .filter(sl => sl.type === 'credit')
+    .reduce((s, sl) => s + sl.amount, 0);
   const grossProfit = totalSalesRevenue - (totalRawLeatherPurchases + totalCuttingWages);
   const totalOperatingExpenses = expenses.reduce((s, e) => s + e.amount, 0);
   const netProfit = grossProfit - totalOperatingExpenses;
@@ -291,7 +293,8 @@ export const ReportsPage: React.FC = () => {
                   <th className="py-3 px-4">Worker</th>
                   <th className="py-3 px-4">Description</th>
                   <th className="py-3 px-4 text-center">Pairs</th>
-                  <th className="py-3 px-4 text-right">Earned Wage</th>
+                  <th className="py-3 px-4 text-center">Type</th>
+                  <th className="py-3 px-4 text-right">Amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -301,7 +304,18 @@ export const ReportsPage: React.FC = () => {
                     <td className="py-3 px-4 font-bold text-slate-900">{sl.staffName}</td>
                     <td className="py-3 px-4 text-slate-700">{sl.description}</td>
                     <td className="py-3 px-4 text-center font-bold text-blue-700">{sl.qty ? `${sl.qty} pairs` : '-'}</td>
-                    <td className="py-3 px-4 text-right font-black text-amber-700">{formatCurrency(sl.amount, settings.currency)}</td>
+                    <td className="py-3 px-4 text-center">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        sl.type === 'credit' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
+                      }`}>
+                        {sl.type === 'credit' ? 'Earned' : 'Paid'}
+                      </span>
+                    </td>
+                    <td className={`py-3 px-4 text-right font-black tabular-nums ${
+                      sl.type === 'credit' ? 'text-amber-700' : 'text-emerald-700'
+                    }`}>
+                      {formatCurrency(sl.amount, settings.currency)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

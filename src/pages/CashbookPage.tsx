@@ -37,6 +37,7 @@ export const CashbookPage: React.FC = () => {
   const [duplicatePrompt, setDuplicatePrompt] = useState<{
     message: string;
     onConfirm: () => void;
+    onUpdateExisting?: () => void;
   } | null>(null);
 
   // Close on Escape key
@@ -171,13 +172,48 @@ export const CashbookPage: React.FC = () => {
     if (!description.trim() || isNaN(numAmount) || numAmount <= 0) return;
 
     if (!editingEntry) {
+      const targetDate = (date || '').slice(0, 10);
+      const targetDesc = description.trim().toLowerCase();
+      const exactKeyDup = cashbook.find(
+        c =>
+          c.type === entryType &&
+          (c.date || '').slice(0, 10) === targetDate &&
+          Math.abs((c.amount || 0) - numAmount) < 0.01 &&
+          c.description.trim().toLowerCase() === targetDesc
+      );
+      if (exactKeyDup) {
+        setDuplicatePrompt({
+          message: `Ye Entry pehle se hai (${entryType === 'in' ? 'Cash In' : 'Cash Out'} · ${formatCurrency(numAmount, settings.currency)} · ${date}), kya aap is ko Update karna chahti hain?`,
+          onUpdateExisting: () => {
+            setDuplicatePrompt(null);
+            void runSaveWithLock(() => {
+              updateCashbookEntry(exactKeyDup.id, {
+                type: entryType,
+                amount: numAmount,
+                date,
+                category: category.trim() || 'General',
+                paymentMode,
+                description: description.trim()
+              });
+              setEditingEntry(null);
+              setIsAddOpen(false);
+            });
+          },
+          onConfirm: () => {
+            setDuplicatePrompt(null);
+            executeSaveCashbook(numAmount);
+          }
+        });
+        return;
+      }
+
       const recentDup = findRecentDuplicateEntry(
         cashbook,
         (c) =>
           c.type === entryType &&
           c.date === date &&
           Math.abs((c.amount || 0) - numAmount) < 0.01 &&
-          c.description.trim().toLowerCase() === description.trim().toLowerCase()
+          c.description.trim().toLowerCase() === targetDesc
       );
       if (recentDup) {
         setDuplicatePrompt({
@@ -515,9 +551,12 @@ export const CashbookPage: React.FC = () => {
         isOpen={Boolean(duplicatePrompt)}
         title="Duplicate Cashbook Entry"
         message={duplicatePrompt?.message || ''}
+        confirmLabel={duplicatePrompt?.onUpdateExisting ? 'Haan - Update Karein' : 'Yes - Save'}
+        secondaryLabel={duplicatePrompt?.onUpdateExisting ? 'Nayi Entry Banayein' : undefined}
+        onConfirmSecondary={duplicatePrompt?.onUpdateExisting ? duplicatePrompt.onConfirm : undefined}
         isBusy={isSaveLocked}
         onCancelNo={() => setDuplicatePrompt(null)}
-        onConfirmYes={() => duplicatePrompt?.onConfirm()}
+        onConfirmYes={() => (duplicatePrompt?.onUpdateExisting ? duplicatePrompt.onUpdateExisting() : duplicatePrompt?.onConfirm())}
       />
     </div>
   );

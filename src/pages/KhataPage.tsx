@@ -81,7 +81,9 @@ export const KhataPage: React.FC = () => {
     parties,
     partyTransactions,
     exportBills = [],
+    receiveBills = [],
     orders = [],
+    deliveryHistory = [],
     articleStock = [],
     products = [],
     getDistinctArticles,
@@ -91,6 +93,8 @@ export const KhataPage: React.FC = () => {
     addExportBill,
     updateExportBill,
     deleteExportBill,
+    addReceiveBill,
+    deleteReceiveBill,
     toggleDispatchExportBill,
     addExportPayment,
     addExportDirectDebit,
@@ -114,8 +118,14 @@ export const KhataPage: React.FC = () => {
   const lastActivityRef = useRef<number>(Date.now());
 
   // Local Ledger State
+  const [localMainTab, setLocalMainTab] = useState<'party' | 'bill'>('party');
   const [activeTab, setActiveTab] = useState<'all' | 'customer' | 'supplier' | 'cutter_maker'>('all');
   const [search, setSearch] = useState('');
+  const [localBillSearch, setLocalBillSearch] = useState('');
+  const [localBillFilterPartyId, setLocalBillFilterPartyId] = useState('all');
+  const [localBillDateFrom, setLocalBillDateFrom] = useState('');
+  const [localBillDateTo, setLocalBillDateTo] = useState('');
+  const [selectedLocalBillDetail, setSelectedLocalBillDetail] = useState<ExportBill | null>(null);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingParty, setEditingParty] = useState<Party | null>(null);
   const [selectedPartyForLedger, setSelectedPartyForLedger] = useState<Party | null>(null);
@@ -185,11 +195,14 @@ export const KhataPage: React.FC = () => {
   const { isLocked: isSavingExportCompany, runWithLock: runWithExportCompanyLock } = useSubmitLock(2000);
   const { isLocked: isSavingLocalParty, runWithLock: runWithLocalPartyLock } = useSubmitLock(2000);
 
-  // Export Add / Edit Bill Modal (also supports Direct Cash Debit when toggled)
+  // Add / Edit Bill Modal (supports Export & Local scopes cleanly)
   const [isAddExportBillOpen, setIsAddExportBillOpen] = useState(false);
+  const [billModalScope, setBillModalScope] = useState<'export' | 'local'>('export');
   const [editingExportBillId, setEditingExportBillId] = useState<string | null>(null);
   const [billSaveKind, setBillSaveKind] = useState<'bill' | 'direct_debit'>('bill');
+  const [billAllowQuickDebitChoice, setBillAllowQuickDebitChoice] = useState(false);
   const [billEntryMode, setBillEntryMode] = useState<'automatic' | 'manual'>('automatic');
+  const [billEntryType, setBillEntryType] = useState<'take' | 'give'>('take');
   const [billCompanyId, setBillCompanyId] = useState('');
   const [billNoInput, setBillNoInput] = useState('');
   const [billDateInput, setBillDateInput] = useState(new Date().toISOString().slice(0, 10));
@@ -208,15 +221,43 @@ export const KhataPage: React.FC = () => {
   const [billRateError, setBillRateError] = useState('');
   const [isConfirmSaveExportBillOpen, setIsConfirmSaveExportBillOpen] = useState(false);
   const { isLocked: isSavingExportBill, runWithLock: runWithExportBillLock } = useSubmitLock(2000);
+  const lastAutoBillSnapshotRef = useRef<{
+    companyId: string;
+    orderId: string;
+    orderNo: string;
+    billNo: string;
+    date: string;
+    desc: string;
+  }>({ companyId: '', orderId: '', orderNo: '', billNo: '', date: '', desc: '' });
 
-  // Export Add Payment Modal
+  // Add Payment Modal (supports Export & Local scopes)
   const [isAddExportPaymentOpen, setIsAddExportPaymentOpen] = useState(false);
+  const [payModalScope, setPayModalScope] = useState<'export' | 'local'>('export');
   const [payCompanyId, setPayCompanyId] = useState('');
   const [payBillId, setPayBillId] = useState('');
   const [payAmountInput, setPayAmountInput] = useState('');
   const [payDateInput, setPayDateInput] = useState(new Date().toISOString().slice(0, 10));
   const [payDescInput, setPayDescInput] = useState('');
   const { isLocked: isSavingExportPayment, runWithLock: runWithExportPaymentLock } = useSubmitLock(2000);
+
+  // Add Receive Bill Modal State
+  const [isAddReceiveBillOpen, setIsAddReceiveBillOpen] = useState(false);
+  const [rcvScope, setRcvScope] = useState<'export' | 'local'>('export');
+  const [rcvPartyId, setRcvPartyId] = useState('');
+  const [rcvBillNo, setRcvBillNo] = useState('');
+  const [rcvBillDate, setRcvBillDate] = useState(new Date().toISOString().slice(0, 10));
+  const [rcvReceiveDate, setRcvReceiveDate] = useState(new Date().toISOString().slice(0, 10));
+  const [rcvQty, setRcvQty] = useState('');
+  const [rcvRate, setRcvRate] = useState('');
+  const [rcvAmount, setRcvAmount] = useState('');
+  const [rcvOrderId, setRcvOrderId] = useState('');
+  const [rcvItemCategory, setRcvItemCategory] = useState('Cutting');
+  const [rcvCustomCategory, setRcvCustomCategory] = useState('');
+  const [rcvDesc, setRcvDesc] = useState('');
+  const [rcvMethod, setRcvMethod] = useState('Cash');
+  const [rcvBankName, setRcvBankName] = useState('');
+  const [rcvReceiptNo, setRcvReceiptNo] = useState('');
+  const { isLocked: isSavingReceiveBill, runWithLock: runWithReceiveBillLock } = useSubmitLock(2000);
 
   // Duplicate Confirm Modal & ALL PDF Centre Modal
   const [duplicateConfirm, setDuplicateConfirm] = useState<{
@@ -250,6 +291,27 @@ export const KhataPage: React.FC = () => {
         p.ledgerScope ? p.ledgerScope === 'export' : p.type === 'buyer'
       ),
     [parties]
+  );
+
+  // Strict scope separation for Bills & Receive Bills (Local vs Export never mix)
+  const scopedExportBills = useMemo(
+    () => exportBills.filter(b => b.ledgerScope !== 'local'),
+    [exportBills]
+  );
+
+  const scopedLocalBills = useMemo(
+    () => exportBills.filter(b => b.ledgerScope === 'local'),
+    [exportBills]
+  );
+
+  const scopedExportReceiveBills = useMemo(
+    () => receiveBills.filter(r => r.ledgerScope !== 'local'),
+    [receiveBills]
+  );
+
+  const scopedLocalReceiveBills = useMemo(
+    () => receiveBills.filter(r => r.ledgerScope === 'local'),
+    [receiveBills]
   );
 
   // Auto-lock Export Ledger after 10 minutes of inactivity
@@ -322,11 +384,13 @@ export const KhataPage: React.FC = () => {
       isAddExportCompanyOpen ||
       isAddExportBillOpen ||
       isAddExportPaymentOpen ||
+      isAddReceiveBillOpen ||
       isConfirmSaveExportBillOpen ||
       isPartySettingsOpen ||
       isReminderModalOpen ||
       isSmsModalOpen ||
-      selectedKhataTx;
+      selectedKhataTx ||
+      selectedLocalBillDetail;
     if (!hasModal) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -339,10 +403,12 @@ export const KhataPage: React.FC = () => {
           setIsAddExportCompanyOpen(false);
           setIsAddExportBillOpen(false);
           setIsAddExportPaymentOpen(false);
+          setIsAddReceiveBillOpen(false);
           setIsPartySettingsOpen(false);
           setIsReminderModalOpen(false);
           setIsSmsModalOpen(false);
           setSelectedKhataTx(null);
+          setSelectedLocalBillDetail(null);
         }
       }
     };
@@ -355,11 +421,13 @@ export const KhataPage: React.FC = () => {
     isAddExportCompanyOpen,
     isAddExportBillOpen,
     isAddExportPaymentOpen,
+    isAddReceiveBillOpen,
     isConfirmSaveExportBillOpen,
     isPartySettingsOpen,
     isReminderModalOpen,
     isSmsModalOpen,
-    selectedKhataTx
+    selectedKhataTx,
+    selectedLocalBillDetail
   ]);
 
   // Local Totals (Strictly Local Only)
@@ -375,10 +443,12 @@ export const KhataPage: React.FC = () => {
   const exportMetrics = useMemo(() => {
     const exportPartyIds = new Set(exportParties.map(p => p.id));
     const exportTxs = partyTransactions.filter(
-      t => t.ledgerScope === 'export' || exportPartyIds.has(t.partyId)
+      t => t.ledgerScope === 'export' || (!t.ledgerScope && exportPartyIds.has(t.partyId))
     );
     const totalBilled =
-      exportBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0) +
+      scopedExportBills
+        .filter(b => b.entryType !== 'give')
+        .reduce((s, b) => s + (Number(b.billAmount) || 0), 0) +
       exportTxs
         .filter(t => t.type === 'debit' && t.referenceType !== 'export_bill')
         .reduce((s, t) => s + (Number(t.amount) || 0), 0) +
@@ -388,7 +458,7 @@ export const KhataPage: React.FC = () => {
       .reduce((s, t) => s + (Number(t.amount) || 0), 0);
     const balanceDue = exportParties.reduce((s, p) => s + (Number(p.currentBalance) || 0), 0);
     return { totalBilled, totalReceived, balanceDue };
-  }, [exportParties, exportBills, partyTransactions]);
+  }, [exportParties, scopedExportBills, partyTransactions]);
 
   const filteredLocalParties = localParties.filter(p => {
     if (activeTab === 'customer' && p.type !== 'customer') return false;
@@ -407,10 +477,12 @@ export const KhataPage: React.FC = () => {
     return exportParties
       .map(p => {
         const category = getPartyExportCategory(p);
-        const compBills = exportBills.filter(b => b.partyId === p.id);
-        const compTxs = partyTransactions.filter(t => t.partyId === p.id);
+        const compBills = scopedExportBills.filter(b => b.partyId === p.id);
+        const compTxs = partyTransactions.filter(t => t.partyId === p.id && t.ledgerScope !== 'local');
         const totalBill =
-          compBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0) +
+          compBills
+            .filter(b => b.entryType !== 'give')
+            .reduce((s, b) => s + (Number(b.billAmount) || 0), 0) +
           compTxs
             .filter(t => t.type === 'debit' && t.referenceType !== 'export_bill')
             .reduce((s, t) => s + (Number(t.amount) || 0), 0) +
@@ -459,7 +531,7 @@ export const KhataPage: React.FC = () => {
         };
       })
       .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
-  }, [exportParties, exportBills, partyTransactions]);
+  }, [exportParties, scopedExportBills, partyTransactions]);
 
   // Filtered by Page 1 Category Tabs ([Customers] [Suppliers] [Banks] [All]) + Search (Party Name / Phone / Bill No)
   const exportCompanyRows = useMemo(() => {
@@ -518,6 +590,7 @@ export const KhataPage: React.FC = () => {
       paymentReceived: number;
       balance: number;
       isOpening?: boolean;
+      isReceiveBill?: boolean;
       rawTx?: PartyTransaction;
       linkedBill?: ExportBill;
     }> = [];
@@ -540,11 +613,12 @@ export const KhataPage: React.FC = () => {
       const amt = Number(t.amount) || 0;
       const isDebit = t.type === 'debit';
       running += isDebit ? amt : -amt;
+      const isReceiveBill = t.referenceType === 'receive_bill';
       const linkedBill =
-        (t.exportBillId || t.referenceId)
-          ? exportBills.find(b => b.id === (t.exportBillId || t.referenceId))
-          : (t.billNo && t.billNo !== '-'
-            ? exportBills.find(b => b.billNo === t.billNo && b.partyId === party.id)
+        !isReceiveBill && (t.exportBillId || t.referenceId)
+          ? scopedExportBills.find(b => b.id === (t.exportBillId || t.referenceId))
+          : (!isReceiveBill && t.billNo && t.billNo !== '-'
+            ? scopedExportBills.find(b => b.billNo === t.billNo && b.partyId === party.id)
             : undefined);
 
       let displayTitle = t.description;
@@ -554,6 +628,13 @@ export const KhataPage: React.FC = () => {
         if (linkedBill.description && !linkedBill.description.startsWith('Export Bill ')) {
           displayTitle = `${displayTitle} (${linkedBill.description})`;
         }
+      } else if (isReceiveBill) {
+        displayTitle = [
+          `Receive Bill - ${t.billNo || '-'}`,
+          t.orderNo ? `Order ${t.orderNo}` : '',
+          t.itemCategory || '',
+          t.paymentMethod ? `${t.paymentMethod}${t.bankName ? ` (${t.bankName})` : ''}` : ''
+        ].filter(Boolean).join(' - ');
       }
 
       rows.push({
@@ -565,6 +646,7 @@ export const KhataPage: React.FC = () => {
         billAmount: isDebit ? amt : 0,
         paymentReceived: isDebit ? 0 : amt,
         balance: running,
+        isReceiveBill,
         rawTx: t,
         linkedBill: isDebit ? linkedBill : undefined
       });
@@ -577,12 +659,12 @@ export const KhataPage: React.FC = () => {
   // Chronological running balance oldest->newest, then REVERSED so newest is on TOP
   const selectedExportLedgerRows = useMemo(
     () => buildPartyKhataRows(selectedExportParty),
-    [selectedExportParty, partyTransactions, exportBills]
+    [selectedExportParty, partyTransactions, scopedExportBills]
   );
 
   const filteredExportBills = useMemo(() => {
     const q = exportSearch.trim().toLowerCase();
-    return exportBills
+    return scopedExportBills
       .filter(b => {
         if (billFilterCompanyId !== 'all' && b.partyId !== billFilterCompanyId) return false;
         if (billFilterStatus !== 'all' && b.status !== billFilterStatus) return false;
@@ -602,7 +684,30 @@ export const KhataPage: React.FC = () => {
       .sort((a, b) =>
         toSortableDateTime(b.date, b.createdAt).localeCompare(toSortableDateTime(a.date, a.createdAt))
       );
-  }, [exportBills, billFilterCompanyId, billFilterStatus, billFilterDateFrom, billFilterDateTo, exportSearch]);
+  }, [scopedExportBills, billFilterCompanyId, billFilterStatus, billFilterDateFrom, billFilterDateTo, exportSearch]);
+
+  const filteredLocalBills = useMemo(() => {
+    const q = localBillSearch.trim().toLowerCase();
+    return scopedLocalBills
+      .filter(b => {
+        if (localBillFilterPartyId !== 'all' && b.partyId !== localBillFilterPartyId) return false;
+        if (localBillDateFrom && b.date < localBillDateFrom) return false;
+        if (localBillDateTo && b.date > localBillDateTo) return false;
+        if (q) {
+          return (
+            b.billNo.toLowerCase().includes(q) ||
+            b.companyName.toLowerCase().includes(q) ||
+            (b.orderNo || '').toLowerCase().includes(q) ||
+            (b.description || '').toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .slice()
+      .sort((a, b) =>
+        toSortableDateTime(b.date, b.createdAt).localeCompare(toSortableDateTime(a.date, a.createdAt))
+      );
+  }, [scopedLocalBills, localBillFilterPartyId, localBillDateFrom, localBillDateTo, localBillSearch]);
 
   // Export Card Click Handler (Enforces Admin Key Privacy Lock)
   const handleOpenExportLedger = () => {
@@ -725,10 +830,10 @@ export const KhataPage: React.FC = () => {
     window.open(url, '_blank');
   };
 
-  // Export Handlers
+  // Bill Number Generators (Export vs Local strictly separate)
   const getNextExportBillNo = () => {
     let maxNum = 0;
-    exportBills.forEach(b => {
+    scopedExportBills.forEach(b => {
       const m = (b.billNo || '').match(/(\d+)$/);
       if (m) {
         const n = parseInt(m[1], 10);
@@ -736,6 +841,18 @@ export const KhataPage: React.FC = () => {
       }
     });
     return `EXP-${String(maxNum + 1).padStart(3, '0')}`;
+  };
+
+  const getNextLocalBillNo = () => {
+    let maxNum = 0;
+    scopedLocalBills.forEach(b => {
+      const m = (b.billNo || '').match(/(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxNum) maxNum = n;
+      }
+    });
+    return `LOC-${String(maxNum + 1).padStart(3, '0')}`;
   };
 
   const handleOpenAddExportCompany = () => {
@@ -862,54 +979,149 @@ export const KhataPage: React.FC = () => {
     setInlineAddressInput('');
   };
 
-  const buildBillItemsFromOrder = (orderId: string) => {
+  // Compute deduplicated DELIVERED quantities per order (Single Source of Truth from deliveryHistory)
+  const getOrderDeliveredSummary = (orderId: string) => {
     const ord = orders.find(o => o.id === orderId);
-    if (!ord) return [];
-    const rows: Array<{ id: string; article: string; size: string; qty: string; rate: string }> = [];
-    (ord.items || []).forEach((itm, idx) => {
-      const article = (itm.title || itm.gloveType || itm.article || 'Article').trim();
-      const baseRate = Number(itm.rate) > 0 ? String(itm.rate) : '';
-      if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
-        itm.customSizes.forEach((cs, sIdx) => {
-          const qtyVal = Number(cs.quantity) || 0;
-          if (qtyVal > 0) {
-            rows.push({
-              id: `row-${Date.now()}-${idx}-${sIdx}`,
-              article,
-              size: cs.size || 'Standard',
-              qty: String(qtyVal),
-              rate: baseRate
-            });
-          }
-        });
+    if (!ord) {
+      return {
+        totalDelivered: 0,
+        items: [] as Array<{ article: string; size: string; qty: number; rate: number }>
+      };
+    }
+
+    const norm = (s?: string) => (s || '').trim().toLowerCase();
+    const normSz = (s?: string) => (s || '').trim().replace(/^size\s+/i, '').trim() || 'Standard';
+
+    const matchingDeliveries = (deliveryHistory || []).filter(d => {
+      if (d.article && d.article.includes(',')) return false;
+      const hasExplicitId = Boolean(d.orderId || d.customerOrderId);
+      const matchesId = d.orderId === ord.id || d.customerOrderId === ord.id;
+      const matchesNo = !hasExplicitId && Boolean(ord.orderNo && d.orderNo && d.orderNo === ord.orderNo);
+      if (!matchesId && !matchesNo) return false;
+      if (ord.customerName && d.customerName) {
+        if (norm(ord.customerName) !== norm(d.customerName)) return false;
+      }
+      return true;
+    });
+
+    const seenIds = new Set<string>();
+    const grouped = new Map<string, { article: string; size: string; qty: number; rate: number }>();
+
+    matchingDeliveries.forEach(d => {
+      const qty = Math.abs(Number(d.quantity) || 0);
+      if (qty <= 0) return;
+      const rawSize = d.size || '10';
+      const cleanSize =
+        rawSize === '10000' || rawSize === '10,000' || (Number(rawSize) > 50 && Number(rawSize) === qty)
+          ? '10'
+          : normSz(rawSize);
+      const signature = `${(d.gatePassNo || d.billNo || d.id)}_${d.article || ''}_${cleanSize}_${qty}_${d.date || d.deliveryDate || ''}`;
+      if (seenIds.has(d.id) || seenIds.has(signature)) return;
+      seenIds.add(d.id);
+      seenIds.add(signature);
+
+      const artDisplay = (d.article || ord.items?.[0]?.title || ord.items?.[0]?.gloveType || 'Glove Article').trim();
+      const matchingItem =
+        (ord.items || []).find(i => norm(i.title || i.gloveType || i.article) === norm(artDisplay)) ||
+        ((ord.items || []).length === 1 ? ord.items[0] : undefined);
+      const rate =
+        d.rate !== undefined && d.rate !== null && Number(d.rate) > 0
+          ? Number(d.rate)
+          : (Number(matchingItem?.rate) || 0);
+
+      const key = `${norm(artDisplay)}___${norm(cleanSize)}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.qty += qty;
+        if (existing.rate <= 0 && rate > 0) existing.rate = rate;
       } else {
-        const qtyVal = Number(itm.originalQty ?? itm.totalPairs ?? itm.qty ?? 0) || 0;
-        rows.push({
-          id: `row-${Date.now()}-${idx}`,
-          article,
-          size: itm.size || 'Standard',
-          qty: qtyVal > 0 ? String(qtyVal) : '',
-          rate: baseRate
+        grouped.set(key, {
+          article: artDisplay,
+          size: cleanSize,
+          qty,
+          rate
         });
       }
     });
-    return rows;
+
+    const items = Array.from(grouped.values()).sort((a, b) => {
+      const artCmp = a.article.localeCompare(b.article);
+      if (artCmp !== 0) return artCmp;
+      const na = parseFloat(a.size);
+      const nb = parseFloat(b.size);
+      if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+      return a.size.localeCompare(b.size);
+    });
+
+    const totalDelivered = items.reduce((s, it) => s + it.qty, 0);
+    return { totalDelivered, items };
   };
 
-  const handleOpenAddExportBill = (presetPartyId?: string, allowQuickDebit = false) => {
-    const defaultPartyId = presetPartyId || selectedExportPartyId || exportParties[0]?.id || '';
-    const targetParty = exportParties.find(p => p.id === defaultPartyId);
-    const targetCat = targetParty ? getPartyExportCategory(targetParty) : 'customer';
+  const orderDeliveredById = useMemo(() => {
+    const map = new Map<string, number>();
+    orders.forEach(o => {
+      map.set(o.id, getOrderDeliveredSummary(o.id).totalDelivered);
+    });
+    return map;
+  }, [orders, deliveryHistory]);
+
+  const buildBillItemsFromOrder = (orderId: string) => {
+    const summary = getOrderDeliveredSummary(orderId);
+    if (summary.items.length === 0 || summary.totalDelivered <= 0) {
+      return [];
+    }
+    return summary.items.map((it, idx) => ({
+      id: `row-${Date.now()}-${idx}`,
+      article: it.article,
+      size: it.size,
+      qty: String(it.qty),
+      rate: it.rate > 0 ? String(it.rate) : ''
+    }));
+  };
+
+  const handleOpenAddExportBill = (
+    presetPartyId?: string,
+    allowQuickDebit = false,
+    scope: 'export' | 'local' = 'export'
+  ) => {
+    const scopeParties = scope === 'local' ? localParties : exportParties;
+    const defaultPartyId =
+      presetPartyId ||
+      (scope === 'export' ? selectedExportPartyId : localBillFilterPartyId !== 'all' ? localBillFilterPartyId : '') ||
+      scopeParties[0]?.id ||
+      '';
+    const targetParty = scopeParties.find(p => p.id === defaultPartyId);
+    const isGiveParty =
+      scope === 'local'
+        ? targetParty?.type === 'supplier' || targetParty?.type === 'cutter_maker'
+        : (() => {
+            const cat = targetParty ? getPartyExportCategory(targetParty) : 'customer';
+            return cat === 'supplier' || cat === 'bank';
+          })();
+    const autoNo = scope === 'local' ? getNextLocalBillNo() : getNextExportBillNo();
+    const today = new Date().toISOString().slice(0, 10);
+
+    setBillModalScope(scope);
     setEditingExportBillId(null);
-    setBillSaveKind(allowQuickDebit && (targetCat === 'supplier' || targetCat === 'bank') ? 'direct_debit' : 'bill');
+    setBillAllowQuickDebitChoice(allowQuickDebit);
+    setBillSaveKind(allowQuickDebit ? 'direct_debit' : 'bill');
     setBillEntryMode('automatic');
+    setBillEntryType(isGiveParty ? 'give' : 'take');
     setBillCompanyId(defaultPartyId);
-    setBillNoInput(getNextExportBillNo());
-    setBillDateInput(new Date().toISOString().slice(0, 10));
+    setBillNoInput(autoNo);
+    setBillDateInput(today);
     setBillOrderNoInput('');
     setBillOrderIdInput('');
+    lastAutoBillSnapshotRef.current = {
+      companyId: defaultPartyId,
+      orderId: '',
+      orderNo: '',
+      billNo: autoNo,
+      date: today,
+      desc: ''
+    };
     setBillItems([
-      { id: `row-${Date.now()}`, article: '', size: 'Standard', qty: '', rate: '' }
+      { id: `row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }
     ]);
     setDirectDebitAmount('');
     setBillDescInput('');
@@ -920,20 +1132,32 @@ export const KhataPage: React.FC = () => {
   };
 
   const handleOpenEditExportBill = (bill: ExportBill) => {
+    const scope: 'export' | 'local' = bill.ledgerScope === 'local' ? 'local' : 'export';
+    setBillModalScope(scope);
+    setBillAllowQuickDebitChoice(false);
     setEditingExportBillId(bill.id);
     setBillSaveKind('bill');
     setBillEntryMode(bill.entryMode || (bill.items && bill.items.length > 0 ? 'automatic' : 'manual'));
+    setBillEntryType(bill.entryType === 'give' ? 'give' : 'take');
     setBillCompanyId(bill.partyId);
     setBillNoInput(bill.billNo);
     setBillDateInput(bill.date || new Date().toISOString().slice(0, 10));
     setBillOrderIdInput(bill.orderId || '');
     setBillOrderNoInput(bill.orderNo || '');
+    lastAutoBillSnapshotRef.current = {
+      companyId: bill.partyId,
+      orderId: bill.orderId || '',
+      orderNo: bill.orderNo || '',
+      billNo: bill.billNo,
+      date: bill.date || new Date().toISOString().slice(0, 10),
+      desc: bill.description || ''
+    };
     if (bill.items && bill.items.length > 0) {
       setBillItems(
         bill.items.map((it, idx) => ({
           id: it.id || `edit-${idx}-${Date.now()}`,
           article: it.article || '',
-          size: it.size || 'Standard',
+          size: it.size || '',
           qty: String(it.qty || ''),
           rate: String(it.rate || '')
         }))
@@ -945,7 +1169,7 @@ export const KhataPage: React.FC = () => {
         {
           id: `edit-0-${Date.now()}`,
           article: bill.description || 'Export Gloves',
-          size: 'Standard',
+          size: '',
           qty: pairs > 0 ? String(pairs) : '1',
           rate: derivedRate > 0 ? String(derivedRate) : ''
         }
@@ -985,6 +1209,7 @@ export const KhataPage: React.FC = () => {
           companyName: party.name,
           amount: amt,
           date: dateStr,
+          ledgerScope: billModalScope,
           description: billDescInput.trim() || 'You Gave (Cash / Transfer)'
         });
         setIsAddExportBillOpen(false);
@@ -997,9 +1222,11 @@ export const KhataPage: React.FC = () => {
   const handleRequestSaveExportBill = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingExportBill) return;
-    const party = exportParties.find(p => p.id === billCompanyId);
+    const scopeParties = billModalScope === 'local' ? localParties : exportParties;
+    const scopeBills = billModalScope === 'local' ? scopedLocalBills : scopedExportBills;
+    const party = scopeParties.find(p => p.id === billCompanyId);
     if (!party) {
-      showToast('Select an export party.', 'error');
+      showToast(billModalScope === 'local' ? 'Select a local party.' : 'Select an export party.', 'error');
       return;
     }
 
@@ -1052,7 +1279,7 @@ export const KhataPage: React.FC = () => {
     }
     setBillRateError('');
 
-    const dupBill = findDuplicateBillNo(billNoInput, exportBills, editingExportBillId || undefined);
+    const dupBill = findDuplicateBillNo(billNoInput, scopeBills, editingExportBillId || undefined);
     if (dupBill) {
       setDuplicateConfirm({
         title: 'Duplicate Bill No.',
@@ -1070,14 +1297,15 @@ export const KhataPage: React.FC = () => {
 
   const handleConfirmSaveExportBill = async () => {
     if (isSavingExportBill) return;
-    const party = exportParties.find(p => p.id === billCompanyId);
+    const scopeParties = billModalScope === 'local' ? localParties : exportParties;
+    const party = scopeParties.find(p => p.id === billCompanyId);
     if (!party || !billNoInput.trim()) return;
 
     const validItems = computedBillTotals.rows
       .filter(r => r.qtyNum > 0 && r.rateNum > 0)
       .map(r => ({
         id: r.id,
-        article: formatGloveItemName(r.article.trim() || 'Export Gloves'),
+        article: formatGloveItemName(r.article.trim() || (billModalScope === 'local' ? 'Local Gloves' : 'Export Gloves')),
         size: r.size.trim() || 'Standard',
         qty: r.qtyNum,
         rate: r.rateNum,
@@ -1099,6 +1327,8 @@ export const KhataPage: React.FC = () => {
             orderId: billOrderIdInput || undefined,
             orderNo: billOrderNoInput.trim() || undefined,
             entryMode: billEntryMode,
+            entryType: billEntryType,
+            ledgerScope: billModalScope,
             items: validItems,
             totalPairs: computedBillTotals.totalPairs,
             billAmount: computedBillTotals.totalAmount,
@@ -1106,6 +1336,9 @@ export const KhataPage: React.FC = () => {
           });
           if (selectedBillDetail && selectedBillDetail.id === editingExportBillId) {
             setSelectedBillDetail(updated);
+          }
+          if (selectedLocalBillDetail && selectedLocalBillDetail.id === editingExportBillId) {
+            setSelectedLocalBillDetail(updated);
           }
           if (previewBill && previewBill.id === editingExportBillId) {
             setPreviewBill(updated);
@@ -1119,6 +1352,8 @@ export const KhataPage: React.FC = () => {
             orderId: billOrderIdInput || undefined,
             orderNo: billOrderNoInput.trim() || undefined,
             entryMode: billEntryMode,
+            entryType: billEntryType,
+            ledgerScope: billModalScope,
             items: validItems,
             totalPairs: computedBillTotals.totalPairs,
             billAmount: computedBillTotals.totalAmount,
@@ -1130,7 +1365,7 @@ export const KhataPage: React.FC = () => {
         setIsAddExportBillOpen(false);
         setEditingExportBillId(null);
       } catch (err: any) {
-        showToast(err?.message || 'Could not save Export Bill.', 'error');
+        showToast(err?.message || 'Could not save Bill.', 'error');
       }
     });
   };
@@ -1141,13 +1376,16 @@ export const KhataPage: React.FC = () => {
     if (selectedBillDetail?.id === billToDelete.id) {
       setSelectedBillDetail(null);
     }
+    if (selectedLocalBillDetail?.id === billToDelete.id) {
+      setSelectedLocalBillDetail(null);
+    }
     if (previewBill?.id === billToDelete.id) {
       setPreviewBill(null);
     }
     if (exportView === 'bill_detail' || exportView === 'bill_preview') {
       setExportView(selectedExportPartyId ? 'party_khata' : 'list');
     }
-    showToast(`Export Bill ${billToDelete.billNo} deleted.${reason ? ` (${reason})` : ''}`);
+    showToast(`Bill ${billToDelete.billNo} deleted.${reason ? ` (${reason})` : ''}`);
     setBillToDelete(null);
   };
 
@@ -1171,8 +1409,19 @@ export const KhataPage: React.FC = () => {
     }
   };
 
-  const handleOpenAddExportPayment = (presetPartyId?: string, presetBill?: ExportBill) => {
-    const defaultPartyId = presetBill?.partyId || presetPartyId || selectedExportPartyId || exportParties[0]?.id || '';
+  const handleOpenAddExportPayment = (
+    presetPartyId?: string,
+    presetBill?: ExportBill,
+    scope: 'export' | 'local' = 'export'
+  ) => {
+    const scopeParties = scope === 'local' ? localParties : exportParties;
+    const defaultPartyId =
+      presetBill?.partyId ||
+      presetPartyId ||
+      (scope === 'export' ? selectedExportPartyId : '') ||
+      scopeParties[0]?.id ||
+      '';
+    setPayModalScope(scope);
     setPayCompanyId(defaultPartyId);
     setPayBillId(presetBill?.id || '');
     const remainingForBill = presetBill
@@ -1199,11 +1448,20 @@ export const KhataPage: React.FC = () => {
           date: dateStr,
           billId: matchedBill?.id,
           billNo: matchedBill?.billNo,
+          ledgerScope: payModalScope,
           description: payDescInput.trim() || 'cash wasool'
         });
         if (selectedBillDetail && matchedBill && selectedBillDetail.id === matchedBill.id) {
           const nextPaid = (Number(matchedBill.paidAmount) || 0) + amount;
           setSelectedBillDetail({
+            ...matchedBill,
+            paidAmount: nextPaid,
+            status: nextPaid >= matchedBill.billAmount ? 'paid' : 'unpaid'
+          });
+        }
+        if (selectedLocalBillDetail && matchedBill && selectedLocalBillDetail.id === matchedBill.id) {
+          const nextPaid = (Number(matchedBill.paidAmount) || 0) + amount;
+          setSelectedLocalBillDetail({
             ...matchedBill,
             paidAmount: nextPaid,
             status: nextPaid >= matchedBill.billAmount ? 'paid' : 'unpaid'
@@ -1219,14 +1477,16 @@ export const KhataPage: React.FC = () => {
   const handleSubmitExportPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingExportPayment) return;
-    const party = exportParties.find(p => p.id === payCompanyId);
+    const scopeParties = payModalScope === 'local' ? localParties : exportParties;
+    const scopeBills = payModalScope === 'local' ? scopedLocalBills : scopedExportBills;
+    const party = scopeParties.find(p => p.id === payCompanyId);
     const amount = parseFloat(payAmountInput) || 0;
     if (!party || amount <= 0) {
-      showToast('Select an export party and enter a positive payment amount.', 'error');
+      showToast('Select a party and enter a positive payment amount.', 'error');
       return;
     }
 
-    const matchedBill = payBillId ? exportBills.find(b => b.id === payBillId) : undefined;
+    const matchedBill = payBillId ? scopeBills.find(b => b.id === payBillId) : undefined;
     const dateStr = payDateInput || new Date().toISOString().slice(0, 10);
 
     const recentDup = findRecentDuplicateEntry(
@@ -1252,6 +1512,111 @@ export const KhataPage: React.FC = () => {
     }
 
     await executeSaveExportPayment(party, amount, dateStr, matchedBill);
+  };
+
+  const handleOpenAddReceiveBill = (
+    scope: 'export' | 'local' = 'export',
+    presetPartyId?: string
+  ) => {
+    const scopeParties = scope === 'local' ? localParties : exportParties;
+    const defaultPartyId =
+      presetPartyId ||
+      (scope === 'export' ? selectedExportPartyId : '') ||
+      scopeParties[0]?.id ||
+      '';
+    const today = new Date().toISOString().slice(0, 10);
+    setRcvScope(scope);
+    setRcvPartyId(defaultPartyId);
+    setRcvBillNo('');
+    setRcvBillDate(today);
+    setRcvReceiveDate(today);
+    setRcvQty('');
+    setRcvRate('');
+    setRcvAmount('');
+    setRcvOrderId('');
+    setRcvItemCategory('Cutting');
+    setRcvCustomCategory('');
+    setRcvDesc('');
+    setRcvMethod('Cash');
+    setRcvBankName('');
+    setRcvReceiptNo('');
+    setIsAddReceiveBillOpen(true);
+  };
+
+  const executeSaveReceiveBill = async (party: Party, amountNum: number) => {
+    const matchedOrder = rcvOrderId ? orders.find(o => o.id === rcvOrderId) : undefined;
+    const effectiveCategory = rcvItemCategory === 'Other'
+      ? (rcvCustomCategory.trim() || 'Other')
+      : rcvItemCategory;
+    await runWithReceiveBillLock(async () => {
+      try {
+        await addReceiveBill({
+          partyId: party.id,
+          partyName: party.name,
+          billNo: rcvBillNo.trim(),
+          date: rcvBillDate || new Date().toISOString().slice(0, 10),
+          receiveDate: rcvReceiveDate || rcvBillDate || new Date().toISOString().slice(0, 10),
+          ledgerScope: rcvScope,
+          orderId: matchedOrder?.id,
+          orderNo: matchedOrder?.orderNo,
+          qty: Number(rcvQty) > 0 ? Number(rcvQty) : undefined,
+          rate: Number(rcvRate) > 0 ? Number(rcvRate) : undefined,
+          amount: amountNum,
+          itemCategory: effectiveCategory,
+          description: rcvDesc.trim() || undefined,
+          paymentMethod: rcvMethod || 'Cash',
+          bankName: rcvBankName.trim() || undefined,
+          receiptNo: rcvReceiptNo.trim() || undefined
+        });
+        setIsAddReceiveBillOpen(false);
+      } catch (err: any) {
+        showToast(err?.message || 'Receive Bill save nahi ho saka.', 'error');
+      }
+    });
+  };
+
+  const handleSubmitReceiveBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingReceiveBill) return;
+    const scopeParties = rcvScope === 'local' ? localParties : exportParties;
+    const party = scopeParties.find(p => p.id === rcvPartyId);
+    if (!party) {
+      showToast('Company / Party select karein.', 'error');
+      return;
+    }
+    if (!rcvBillNo.trim()) {
+      showToast('Bill No / Reference No likhna zaroori hai.', 'error');
+      return;
+    }
+    const qtyNum = Number(rcvQty) || 0;
+    const rateNum = Number(rcvRate) || 0;
+    const amountNum = Number(rcvAmount) || (qtyNum > 0 && rateNum > 0 ? Number((qtyNum * rateNum).toFixed(2)) : 0);
+    if (amountNum <= 0) {
+      showToast('Receive Bill ki Amount likhna zaroori hai.', 'error');
+      return;
+    }
+
+    const recentDup = findRecentDuplicateEntry(
+      receiveBills,
+      rb =>
+        rb.partyId === party.id &&
+        rb.billNo.trim().toLowerCase() === rcvBillNo.trim().toLowerCase() &&
+        Math.abs(Number(rb.amount) - amountNum) < 0.01,
+      60000
+    );
+    if (recentDup) {
+      setDuplicateConfirm({
+        title: 'Duplicate Receive Bill Check',
+        message: `Receive Bill ${rcvBillNo.trim()} abhi enter hua hai, kya dobara save karna hai?`,
+        onConfirm: async () => {
+          setDuplicateConfirm(null);
+          await executeSaveReceiveBill(party, amountNum);
+        }
+      });
+      return;
+    }
+
+    await executeSaveReceiveBill(party, amountNum);
   };
 
   const handleSendBillWhatsApp = (bill: ExportBill) => {
@@ -1448,7 +1813,7 @@ export const KhataPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Main Local Parties List Card */}
+            {/* Main Local Ledger Workspace Card */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
               <div className="p-4 sm:p-5 border-b border-slate-200 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1457,161 +1822,517 @@ export const KhataPage: React.FC = () => {
                     <p className="text-xs text-slate-500">Auto tracks local customer billings, leather shipments, and cutter maker wages</p>
                   </div>
 
-                  <button
-                    onClick={handleOpenAddLocal}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition active:scale-95 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>+ Add Local Party</span>
-                  </button>
-                </div>
-
-                {/* Tabs & Search */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl overflow-x-auto w-fit">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      onClick={() => setActiveTab('all')}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                        activeTab === 'all' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
-                      }`}
+                      type="button"
+                      onClick={handleOpenAddLocal}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer whitespace-nowrap"
                     >
-                      All Local ({localParties.length})
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Local Party</span>
                     </button>
                     <button
-                      onClick={() => setActiveTab('customer')}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                        activeTab === 'customer' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
-                      }`}
+                      type="button"
+                      onClick={() => handleOpenAddExportBill(undefined, false, 'local')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition cursor-pointer whitespace-nowrap"
                     >
-                      Customers ({localParties.filter(p => p.type === 'customer').length})
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Add Local Bill</span>
                     </button>
                     <button
-                      onClick={() => setActiveTab('supplier')}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                        activeTab === 'supplier' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
-                      }`}
+                      type="button"
+                      onClick={() => handleOpenAddExportPayment(undefined, undefined, 'local')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition cursor-pointer whitespace-nowrap"
                     >
-                      Leather Suppliers ({localParties.filter(p => p.type === 'supplier').length})
+                      <ArrowDownLeft className="w-3.5 h-3.5" />
+                      <span>Add Payment</span>
                     </button>
                     <button
-                      onClick={() => setActiveTab('cutter_maker')}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                        activeTab === 'cutter_maker' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
-                      }`}
+                      type="button"
+                      onClick={() => handleOpenAddReceiveBill('local')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-xs transition cursor-pointer whitespace-nowrap"
                     >
-                      Outside Cutter Makers ({localParties.filter(p => p.type === 'cutter_maker').length})
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Add Receive Bill</span>
                     </button>
                   </div>
+                </div>
 
-                  <div className="relative w-full sm:w-72">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      placeholder="Search local party..."
-                      value={search}
-                      onChange={e => setSearch(e.target.value)}
-                      className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-300"
-                    />
+                {/* Top 2 Main Tabs: [ Party ] | [ Bill ] */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-fit">
+                    <button
+                      type="button"
+                      onClick={() => setLocalMainTab('party')}
+                      className={`px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide transition cursor-pointer whitespace-nowrap ${
+                        localMainTab === 'party'
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Party ({localParties.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLocalMainTab('bill')}
+                      className={`px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide transition cursor-pointer whitespace-nowrap ${
+                        localMainTab === 'bill'
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Bill ({scopedLocalBills.length})
+                    </button>
                   </div>
                 </div>
+
+                {/* PARTY TAB FILTERS */}
+                {localMainTab === 'party' && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl overflow-x-auto w-fit">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('all')}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                          activeTab === 'all' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        All Local ({localParties.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('customer')}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                          activeTab === 'customer' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Customers ({localParties.filter(p => p.type === 'customer').length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('supplier')}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                          activeTab === 'supplier' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Leather Suppliers ({localParties.filter(p => p.type === 'supplier').length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('cutter_maker')}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                          activeTab === 'cutter_maker' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Outside Cutter Makers ({localParties.filter(p => p.type === 'cutter_maker').length})
+                      </button>
+                    </div>
+
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        placeholder="Search local party..."
+                        value={search}
+                        onChange={e => setSearch(e.target.value)}
+                        className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-300"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* BILL TAB HEADER & FILTERS */}
+                {localMainTab === 'bill' && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h4 className="font-black text-slate-900 text-base">Local Bills - Tamam Bill</h4>
+                        <p className="text-[11px] text-slate-500">Tamam Local Bills ki mukammal list aur Receive Bills</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleOpenAddExportBill(
+                              localBillFilterPartyId !== 'all' ? localBillFilterPartyId : undefined,
+                              false,
+                              'local'
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>+ Add Local Bill</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleOpenAddReceiveBill(
+                              'local',
+                              localBillFilterPartyId !== 'all' ? localBillFilterPartyId : undefined
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-xs transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>+ Receive Bill</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100">
+                      <div className="relative">
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Search</label>
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                          <input
+                            type="text"
+                            placeholder="Bill No, Party, Order..."
+                            value={localBillSearch}
+                            onChange={e => setLocalBillSearch(e.target.value)}
+                            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Party / Company</label>
+                        <select
+                          value={localBillFilterPartyId}
+                          onChange={e => setLocalBillFilterPartyId(e.target.value)}
+                          className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 bg-white font-semibold"
+                        >
+                          <option value="all">All Local Parties</option>
+                          {localParties.map(p => (
+                            <option key={p.id} value={p.id}>{p.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">From Date</label>
+                        <input
+                          type="date"
+                          value={localBillDateFrom}
+                          onChange={e => setLocalBillDateFrom(e.target.value)}
+                          className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">To Date</label>
+                        <input
+                          type="date"
+                          value={localBillDateTo}
+                          onChange={e => setLocalBillDateTo(e.target.value)}
+                          className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300"
+                        />
+                      </div>
+                      <div className="flex items-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLocalBillSearch('');
+                            setLocalBillFilterPartyId('all');
+                            setLocalBillDateFrom('');
+                            setLocalBillDateTo('');
+                          }}
+                          className="w-full px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Reset Filters
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <DragScrollDiv className="overflow-x-auto">
-                {filteredLocalParties.length === 0 ? (
-                  <div className="py-16 text-center text-slate-400 text-sm">
-                    <BookOpen className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                    <p>No local parties found.</p>
-                    <button
-                      onClick={handleOpenAddLocal}
-                      className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      + Add your first local party
-                    </button>
-                  </div>
-                ) : (
-                  <table className="w-full text-left text-xs sm:text-sm">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                      <tr>
-                        <th className="py-3 px-4">Party Name</th>
-                        <th className="py-3 px-4">Contact Phone</th>
-                        <th className="py-3 px-4">Type</th>
-                        <th className="py-3 px-4">Address</th>
-                        <th className="py-3 px-4 text-right">Current Balance</th>
-                        <th className="py-3 px-4 text-center">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredLocalParties.map(p => {
-                        const isRec = p.currentBalance > 0;
-                        const isPay = p.currentBalance < 0;
+              {/* PARTY TAB TABLE */}
+              {localMainTab === 'party' && (
+                <DragScrollDiv className="overflow-x-auto">
+                  {filteredLocalParties.length === 0 ? (
+                    <div className="py-16 text-center text-slate-400 text-sm">
+                      <BookOpen className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                      <p>No local parties found.</p>
+                      <button
+                        onClick={handleOpenAddLocal}
+                        className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                      >
+                        + Add your first local party
+                      </button>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-xs sm:text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <tr>
+                          <th className="py-3 px-4">Party Name</th>
+                          <th className="py-3 px-4">Contact Phone</th>
+                          <th className="py-3 px-4">Type</th>
+                          <th className="py-3 px-4">Address</th>
+                          <th className="py-3 px-4 text-right">Current Balance</th>
+                          <th className="py-3 px-4 text-center">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredLocalParties.map(p => {
+                          const isRec = p.currentBalance > 0;
+                          const isPay = p.currentBalance < 0;
 
-                        return (
-                          <tr key={p.id} className="hover:bg-slate-50/70 transition">
-                            <td className="py-3.5 px-4">
-                              <button
-                                onClick={() => setSelectedPartyForLedger(p)}
-                                className="font-bold text-slate-900 hover:text-blue-700 text-left cursor-pointer"
-                              >
-                                {p.name}
-                              </button>
-                            </td>
-                            <td className="py-3.5 px-4 font-mono text-slate-600">{p.phone || '-'}</td>
-                            <td className="py-3.5 px-4">
-                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">
-                                {p.type.replace('_', ' ')}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-4 text-slate-500 max-w-xs truncate">{p.address || '-'}</td>
-                            <td className="py-3.5 px-4 text-right">
-                              <span className={`text-base font-black ${
-                                isRec ? 'text-emerald-600' : isPay ? 'text-rose-600' : 'text-slate-500'
-                              }`}>
-                                {formatCurrency(p.currentBalance, settings.currency)}
-                              </span>
-                              <span className="text-[10px] text-slate-400 block">
-                                {isRec ? "You'll Receive" : isPay ? "You'll Pay" : 'Cleared'}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-4 text-center">
-                              <div className="flex items-center justify-center gap-1.5">
-                                <button
-                                  onClick={() => {
-                                    const msg = `Dear ${p.name},\nReminder from ${settings.factoryName}: Your current balance is ${settings.currency} ${Math.abs(p.currentBalance)}. Thank you!`;
-                                    openWhatsApp(p.phone, msg);
-                                  }}
-                                  className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 transition cursor-pointer"
-                                  title="WhatsApp Balance Reminder"
-                                >
-                                  <MessageCircle className="w-4 h-4" />
-                                </button>
+                          return (
+                            <tr key={p.id} className="hover:bg-slate-50/70 transition">
+                              <td className="py-3.5 px-4">
                                 <button
                                   onClick={() => setSelectedPartyForLedger(p)}
-                                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 transition cursor-pointer"
+                                  className="font-bold text-slate-900 hover:text-blue-700 text-left cursor-pointer"
                                 >
-                                  Ledger
+                                  {p.name}
                                 </button>
-                                <button
-                                  onClick={() => handleOpenEditLocal(p)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
-                                >
-                                  <Edit className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => setPartyToDelete(p)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
-                                  title="Delete Party Permanently"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
+                              </td>
+                              <td className="py-3.5 px-4 font-mono text-slate-600">{p.phone || '-'}</td>
+                              <td className="py-3.5 px-4">
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">
+                                  {p.type.replace('_', ' ')}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4 text-slate-500 max-w-xs truncate">{p.address || '-'}</td>
+                              <td className="py-3.5 px-4 text-right">
+                                <span className={`text-base font-black ${
+                                  isRec ? 'text-emerald-600' : isPay ? 'text-rose-600' : 'text-slate-500'
+                                }`}>
+                                  {formatCurrency(p.currentBalance, settings.currency)}
+                                </span>
+                                <span className="text-[10px] text-slate-400 block">
+                                  {isRec ? "You'll Receive" : isPay ? "You'll Pay" : 'Cleared'}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4 text-center">
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <button
+                                    onClick={() => {
+                                      const msg = `Dear ${p.name},\nReminder from ${settings.factoryName}: Your current balance is ${settings.currency} ${Math.abs(p.currentBalance)}. Thank you!`;
+                                      openWhatsApp(p.phone, msg);
+                                    }}
+                                    className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 transition cursor-pointer"
+                                    title="WhatsApp Balance Reminder"
+                                  >
+                                    <MessageCircle className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLocalBillFilterPartyId(p.id);
+                                      setLocalMainTab('bill');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition cursor-pointer whitespace-nowrap"
+                                  >
+                                    View Bills
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedPartyForLedger(p)}
+                                    className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 transition cursor-pointer"
+                                  >
+                                    Ledger
+                                  </button>
+                                  <button
+                                    onClick={() => handleOpenEditLocal(p)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  >
+                                    <Edit className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    onClick={() => setPartyToDelete(p)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                                    title="Delete Party Permanently"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </DragScrollDiv>
+              )}
+
+              {/* BILL TAB TABLE */}
+              {localMainTab === 'bill' && (
+                <div className="space-y-4">
+                  <DragScrollDiv className="overflow-x-auto">
+                    {filteredLocalBills.length === 0 ? (
+                      <div className="py-14 text-center text-slate-400 text-sm">
+                        <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                        <p>No local bills found matching filters.</p>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAddExportBill(localBillFilterPartyId !== 'all' ? localBillFilterPartyId : undefined, false, 'local')}
+                          className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                        >
+                          + Add Local Bill
+                        </button>
+                      </div>
+                    ) : (
+                      <table className="w-full text-left text-xs sm:text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <tr>
+                            <th className="py-3 px-4">Bill No</th>
+                            <th className="py-3 px-4">Date</th>
+                            <th className="py-3 px-4">Party / Company</th>
+                            <th className="py-3 px-4 text-right">Qty</th>
+                            <th className="py-3 px-4 text-right">Amount</th>
+                            <th className="py-3 px-4 text-right">Paid</th>
+                            <th className="py-3 px-4 text-right">Balance</th>
+                            <th className="py-3 px-4">Method</th>
+                            <th className="py-3 px-4 text-center">Type (Diya / Liya)</th>
+                            <th className="py-3 px-4 text-center">Actions</th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </DragScrollDiv>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredLocalBills.map(bill => {
+                            const paid = Number(bill.paidAmount) || 0;
+                            const bal = Math.max(0, (Number(bill.billAmount) || 0) - paid);
+                            const isGive = bill.entryType === 'give';
+                            return (
+                              <tr
+                                key={bill.id}
+                                onClick={() => setSelectedLocalBillDetail(bill)}
+                                className="hover:bg-blue-50/40 transition cursor-pointer"
+                              >
+                                <td className="py-3.5 px-4 font-mono font-black text-blue-700">{bill.billNo}</td>
+                                <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
+                                <td className="py-3.5 px-4 font-bold text-slate-900">{bill.companyName}</td>
+                                <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                                  {(Number(bill.totalPairs) || 0).toLocaleString()}
+                                </td>
+                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
+                                  {formatCurrency(bill.billAmount, settings.currency)}
+                                </td>
+                                <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-bold">
+                                  {formatCurrency(paid, settings.currency)}
+                                </td>
+                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-rose-600">
+                                  {formatCurrency(bal, settings.currency)}
+                                </td>
+                                <td className="py-3.5 px-4 text-xs text-slate-600">
+                                  {bill.status === 'paid' ? 'Paid / Cash' : 'Credit / Ledger'}
+                                </td>
+                                <td className="py-3.5 px-4 text-center">
+                                  <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                                    isGive
+                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  }`}>
+                                    {isGive ? 'Diya (Purchase)' : 'Liya (Sale)'}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
+                                  <div className="flex items-center justify-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedLocalBillDetail(bill)}
+                                      className="px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                    >
+                                      View
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => triggerPrintBill(bill)}
+                                      className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                      title="Print Bill"
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setBillToDelete(bill)}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                                      title="Delete Bill"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </DragScrollDiv>
+
+                  {/* Local Receive Bills Strip */}
+                  {(() => {
+                    const q = localBillSearch.trim().toLowerCase();
+                    const filteredRcv = scopedLocalReceiveBills
+                      .filter(r => {
+                        if (localBillFilterPartyId !== 'all' && r.partyId !== localBillFilterPartyId) return false;
+                        if (localBillDateFrom && r.date < localBillDateFrom) return false;
+                        if (localBillDateTo && r.date > localBillDateTo) return false;
+                        if (q) {
+                          return (
+                            r.billNo.toLowerCase().includes(q) ||
+                            r.partyName.toLowerCase().includes(q) ||
+                            (r.orderNo || '').toLowerCase().includes(q) ||
+                            (r.itemCategory || '').toLowerCase().includes(q)
+                          );
+                        }
+                        return true;
+                      })
+                      .slice()
+                      .sort((a, b) => toSortableDateTime(b.date, b.createdAt).localeCompare(toSortableDateTime(a.date, a.createdAt)));
+                    if (filteredRcv.length === 0) return null;
+                    return (
+                      <div className="border-t border-orange-200 bg-orange-50/40 p-4 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h5 className="text-xs font-black uppercase tracking-wide text-orange-800">
+                            Receive Bills ({filteredRcv.length}) — Bill Receive Kiye Hain
+                          </h5>
+                        </div>
+                        <DragScrollDiv className="overflow-x-auto">
+                          <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
+                            <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
+                              <tr>
+                                <th className="py-2.5 px-3">Receive Bill No</th>
+                                <th className="py-2.5 px-3">Date</th>
+                                <th className="py-2.5 px-3">Party</th>
+                                <th className="py-2.5 px-3">Against Order</th>
+                                <th className="py-2.5 px-3">Kis Cheez Ka</th>
+                                <th className="py-2.5 px-3">Method</th>
+                                <th className="py-2.5 px-3 text-right">Amount</th>
+                                <th className="py-2.5 px-3 text-center">Del</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-orange-100">
+                              {filteredRcv.map(rb => (
+                                <tr key={rb.id} className="hover:bg-orange-50/50">
+                                  <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
+                                  <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.receiveDate || rb.date)}</td>
+                                  <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName}</td>
+                                  <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo ? `Order ${rb.orderNo}` : '-'}</td>
+                                  <td className="py-2.5 px-3 text-slate-700">{rb.itemCategory || '-'}</td>
+                                  <td className="py-2.5 px-3 text-slate-600">{rb.paymentMethod}{rb.bankName ? ` (${rb.bankName})` : ''}</td>
+                                  <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
+                                    {formatCurrency(rb.amount, settings.currency)}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => deleteReceiveBill(rb.id)}
+                                      className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                                      title="Delete Receive Bill"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </DragScrollDiv>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
           </>
         )}
@@ -1685,10 +2406,18 @@ export const KhataPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => handleOpenAddReceiveBill('export', selectedExportParty?.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-xs transition cursor-pointer whitespace-nowrap"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Add Receive Bill</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setPdfCenterPartyId(selectedExportParty?.id || exportParties[0]?.id || '');
                     setPdfCenterBillId(
-                      previewBill?.id || selectedBillDetail?.id || exportBills[0]?.id || ''
+                      previewBill?.id || selectedBillDetail?.id || scopedExportBills[0]?.id || ''
                     );
                     setIsAllPdfCentreOpen(true);
                   }}
@@ -1738,7 +2467,7 @@ export const KhataPage: React.FC = () => {
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        ALL BILLS ({exportBills.length})
+                        ALL BILLS ({scopedExportBills.length})
                       </button>
                     </div>
                   </div>
@@ -2307,12 +3036,18 @@ export const KhataPage: React.FC = () => {
                                     setBillBackTarget('party_khata');
                                     setIsAddingBillAddress(false);
                                     setExportView('bill_detail');
-                                  } else if (row.rawTx) {
+                                  } else if (row.rawTx && !row.isReceiveBill) {
                                     handleOpenEditKhataTx(row.rawTx);
                                   }
                                 }}
-                                className={`${row.isOpening ? 'bg-slate-50/70' : ''} ${
-                                  isClickable ? 'hover:bg-blue-50/50 cursor-pointer' : ''
+                                className={`${
+                                  row.isReceiveBill
+                                    ? 'bg-orange-50/75 border-l-4 border-l-orange-500'
+                                    : row.isOpening
+                                      ? 'bg-slate-50/70'
+                                      : ''
+                                } ${
+                                  isClickable && !row.isReceiveBill ? 'hover:bg-blue-50/50 cursor-pointer' : ''
                                 } transition`}
                               >
                                 <td className="py-3.5 px-4 sm:px-6">
@@ -2335,6 +3070,11 @@ export const KhataPage: React.FC = () => {
                                     {row.linkedBill && (
                                       <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
                                         Bill
+                                      </span>
+                                    )}
+                                    {row.isReceiveBill && (
+                                      <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
+                                        Receive Bill
                                       </span>
                                     )}
                                   </div>
@@ -3444,10 +4184,12 @@ export const KhataPage: React.FC = () => {
               <div className="px-6 py-4 bg-blue-600 text-white flex items-center justify-between shrink-0">
                 <h3 className="font-bold text-base">
                   {editingExportBillId
-                    ? `Edit Export Bill (${billNoInput})`
+                    ? `Edit ${billModalScope === 'local' ? 'Local' : 'Export'} Bill (${billNoInput})`
                     : billSaveKind === 'direct_debit'
                       ? 'You Gave — Direct Cash / Bank Entry'
-                      : 'Add Export Bill (Saves to Party Khata & All Bills)'}
+                      : billModalScope === 'local'
+                        ? 'Add Local Bill (Saves to Party Khata & Local Bills)'
+                        : 'Add Export Bill (Saves to Party Khata & All Bills)'}
                 </h3>
                 <button type="button" onClick={() => !isSavingExportBill && setIsAddExportBillOpen(false)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
                   <X className="w-5 h-5" />
@@ -3455,7 +4197,7 @@ export const KhataPage: React.FC = () => {
               </div>
 
               <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
-                {!editingExportBillId && (
+                {!editingExportBillId && billAllowQuickDebitChoice && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-blue-50/70 border border-blue-200 p-2">
                     <span className="text-[11px] font-black uppercase text-blue-800 px-2">Entry Type:</span>
                     <div className="flex items-center gap-1.5">
@@ -3468,7 +4210,7 @@ export const KhataPage: React.FC = () => {
                             : 'bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        Export Bill (Party Khata + All Bills)
+                        {billModalScope === 'local' ? 'Local Bill' : 'Export Bill (Party Khata + All Bills)'}
                       </button>
                       <button
                         type="button"
@@ -3496,7 +4238,7 @@ export const KhataPage: React.FC = () => {
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
                       >
                         <option value="">Select Party...</option>
-                        {exportParties.map(p => (
+                        {(billModalScope === 'local' ? localParties : exportParties).map(p => (
                           <option key={p.id} value={p.id}>{p.name}</option>
                         ))}
                       </select>
@@ -3540,17 +4282,47 @@ export const KhataPage: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    {/* Mode Selector */}
+                    {/* Mode Selector: Automatic (From Delivered Qty) | Manual Entry (NO Give/Take Toggle) */}
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-100 p-2">
-                      <span className="text-[11px] font-black uppercase text-slate-600 px-2">Bill Entry Mode:</span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-black uppercase text-slate-600 px-2">Bill Entry Mode:</span>
                         <button
                           type="button"
                           onClick={() => {
                             setBillEntryMode('automatic');
-                            if (billOrderIdInput) {
-                              const populated = buildBillItemsFromOrder(billOrderIdInput);
-                              if (populated.length > 0) setBillItems(populated);
+                            const snap = lastAutoBillSnapshotRef.current;
+                            const targetCompanyId = billCompanyId || snap.companyId;
+                            const targetOrderId = billOrderIdInput || snap.orderId;
+                            if (!billCompanyId && snap.companyId) setBillCompanyId(snap.companyId);
+                            if (!billOrderIdInput && snap.orderId) setBillOrderIdInput(snap.orderId);
+                            if (!billOrderNoInput && snap.orderNo) setBillOrderNoInput(snap.orderNo);
+                            if (!billNoInput.trim()) {
+                              setBillNoInput(
+                                snap.billNo || (billModalScope === 'local' ? getNextLocalBillNo() : getNextExportBillNo())
+                              );
+                            }
+                            if (!billDateInput && snap.date) setBillDateInput(snap.date);
+                            if (!billDescInput && snap.desc) setBillDescInput(snap.desc);
+
+                            if (targetOrderId) {
+                              const populated = buildBillItemsFromOrder(targetOrderId);
+                              if (populated.length > 0) {
+                                setBillItems(populated);
+                              } else {
+                                const ord = orders.find(o => o.id === targetOrderId);
+                                setBillItems([
+                                  {
+                                    id: `row-${Date.now()}`,
+                                    article: ord?.items?.[0]?.title || ord?.items?.[0]?.gloveType || '',
+                                    size: '',
+                                    qty: '',
+                                    rate: ord?.items?.[0]?.rate ? String(ord.items[0].rate) : ''
+                                  }
+                                ]);
+                                showToast('Is Order ki abhi koi Delivery nahi hui — sirf Delivered Qty bill hoti hai', 'error');
+                              }
+                            } else if (targetCompanyId && billItems.length === 0) {
+                              setBillItems([{ id: `row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
                             }
                           }}
                           className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
@@ -3559,11 +4331,34 @@ export const KhataPage: React.FC = () => {
                               : 'bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          Automatic (From Order)
+                          Automatic (From Delivered Qty)
                         </button>
                         <button
                           type="button"
-                          onClick={() => setBillEntryMode('manual')}
+                          onClick={() => {
+                            if (billEntryMode === 'automatic') {
+                              lastAutoBillSnapshotRef.current = {
+                                companyId: billCompanyId,
+                                orderId: billOrderIdInput,
+                                orderNo: billOrderNoInput,
+                                billNo: billNoInput,
+                                date: billDateInput,
+                                desc: billDescInput
+                              };
+                            }
+                            setBillEntryMode('manual');
+                            setBillCompanyId('');
+                            setBillOrderIdInput('');
+                            setBillOrderNoInput('');
+                            setBillNoInput('');
+                            setBillDateInput(new Date().toISOString().slice(0, 10));
+                            setBillDescInput('');
+                            setBillMarkPaid(false);
+                            setBillRateError('');
+                            setBillItems([
+                              { id: `row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }
+                            ]);
+                          }}
                           className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                             billEntryMode === 'manual'
                               ? 'bg-blue-600 text-white shadow-2xs'
@@ -3577,23 +4372,43 @@ export const KhataPage: React.FC = () => {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">Export Company / Party *</label>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          {billModalScope === 'local' ? 'Local Party / Company *' : 'Export Company / Party *'}
+                        </label>
                         <select
                           required
                           disabled={Boolean(editingExportBillId)}
                           value={billCompanyId}
-                          onChange={e => setBillCompanyId(e.target.value)}
+                          onChange={e => {
+                            const nextId = e.target.value;
+                            setBillCompanyId(nextId);
+                            if (billEntryMode === 'automatic') {
+                              lastAutoBillSnapshotRef.current.companyId = nextId;
+                            }
+                            if (!editingExportBillId) {
+                              const scopeParties = billModalScope === 'local' ? localParties : exportParties;
+                              const nextParty = scopeParties.find(p => p.id === nextId);
+                              if (billModalScope === 'local') {
+                                setBillEntryType(
+                                  nextParty?.type === 'supplier' || nextParty?.type === 'cutter_maker' ? 'give' : 'take'
+                                );
+                              } else {
+                                const nextCat = nextParty ? getPartyExportCategory(nextParty) : 'customer';
+                                setBillEntryType(nextCat === 'supplier' || nextCat === 'bank' ? 'give' : 'take');
+                              }
+                            }
+                          }}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold disabled:bg-slate-100"
                         >
-                          <option value="">Select Export Company...</option>
-                          {exportParties.map(p => (
+                          <option value="">{billModalScope === 'local' ? 'Select Local Party...' : 'Select Export Company...'}</option>
+                          {(billModalScope === 'local' ? localParties : exportParties).map(p => (
                             <option key={p.id} value={p.id}>{p.name}</option>
                           ))}
                         </select>
                       </div>
                       <div>
                         <label className="block font-bold text-slate-700 mb-1">
-                          Select Order {billEntryMode === 'automatic' ? '(Auto-Fills Articles & Sizes)' : '(Optional)'}
+                          Select Order {billEntryMode === 'automatic' ? '(Auto-Fills Delivered Qty & Sizes)' : '(Optional)'}
                         </label>
                         <select
                           value={billOrderIdInput}
@@ -3602,19 +4417,40 @@ export const KhataPage: React.FC = () => {
                             setBillOrderIdInput(oId);
                             const match = orders.find(o => o.id === oId);
                             setBillOrderNoInput(match?.orderNo || '');
+                            if (billEntryMode === 'automatic') {
+                              lastAutoBillSnapshotRef.current.orderId = oId;
+                              lastAutoBillSnapshotRef.current.orderNo = match?.orderNo || '';
+                            }
                             if (match && billEntryMode === 'automatic') {
                               const populated = buildBillItemsFromOrder(match.id);
-                              if (populated.length > 0) setBillItems(populated);
+                              if (populated.length > 0) {
+                                setBillItems(populated);
+                              } else {
+                                setBillItems([
+                                  {
+                                    id: `row-${Date.now()}`,
+                                    article: match.items?.[0]?.title || match.items?.[0]?.gloveType || '',
+                                    size: '',
+                                    qty: '',
+                                    rate: match.items?.[0]?.rate ? String(match.items[0].rate) : ''
+                                  }
+                                ]);
+                                showToast('Is Order ki abhi koi Delivery nahi hui — sirf Delivered Qty bill hoti hai', 'error');
+                              }
                             }
                           }}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
                         >
-                          <option value="">-- No Order / Direct Export Bill --</option>
-                          {orders.map(o => (
-                            <option key={o.id} value={o.id}>
-                              #{o.orderNo} — {o.customerName} ({(Number(o.totalPairs) || 0).toLocaleString()} Pairs)
-                            </option>
-                          ))}
+                          <option value="">-- No Order / Direct {billModalScope === 'local' ? 'Local' : 'Export'} Bill --</option>
+                          {orders.map(o => {
+                            const delQty = orderDeliveredById.get(o.id) || 0;
+                            const ordQty = Number(o.totalPairs) || 0;
+                            return (
+                              <option key={o.id} value={o.id}>
+                                #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} Pairs | Order: {ordQty.toLocaleString()} Pairs)
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
                     </div>
@@ -3627,6 +4463,7 @@ export const KhataPage: React.FC = () => {
                           required
                           value={billNoInput}
                           onChange={e => setBillNoInput(e.target.value)}
+                          placeholder={billEntryMode === 'manual' ? 'Enter Bill No...' : ''}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-sm"
                         />
                       </div>
@@ -3663,7 +4500,7 @@ export const KhataPage: React.FC = () => {
                           onClick={() =>
                             setBillItems(prev => [
                               ...prev,
-                              { id: `row-${Date.now()}-${prev.length}`, article: '', size: 'Standard', qty: '', rate: '' }
+                              { id: `row-${Date.now()}-${prev.length}`, article: '', size: '', qty: '', rate: '' }
                             ])
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] cursor-pointer"
@@ -3817,10 +4654,12 @@ export const KhataPage: React.FC = () => {
                     {isSavingExportBill
                       ? 'Saving...'
                       : editingExportBillId
-                        ? 'Update Export Bill'
+                        ? `Update ${billModalScope === 'local' ? 'Local' : 'Export'} Bill`
                         : billSaveKind === 'direct_debit'
                           ? 'Save You Gave Entry'
-                          : 'Save Export Bill'}
+                          : billModalScope === 'local'
+                            ? 'Save Local Bill'
+                            : 'Save Export Bill'}
                   </span>
                 </button>
               </div>
@@ -3897,7 +4736,9 @@ export const KhataPage: React.FC = () => {
               </div>
               <div className="p-6 space-y-4 text-xs">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Export Party *</label>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    {payModalScope === 'local' ? 'Local Party *' : 'Export Party *'}
+                  </label>
                   <select
                     required
                     value={payCompanyId}
@@ -3907,8 +4748,8 @@ export const KhataPage: React.FC = () => {
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
                   >
-                    <option value="">Select Export Party...</option>
-                    {exportParties.map(p => (
+                    <option value="">{payModalScope === 'local' ? 'Select Local Party...' : 'Select Export Party...'}</option>
+                    {(payModalScope === 'local' ? localParties : exportParties).map(p => (
                       <option key={p.id} value={p.id}>
                         {p.name} (Bal: {formatCurrency(p.currentBalance, settings.currency)})
                       </option>
@@ -3923,7 +4764,8 @@ export const KhataPage: React.FC = () => {
                     onChange={e => {
                       const bId = e.target.value;
                       setPayBillId(bId);
-                      const bill = exportBills.find(b => b.id === bId);
+                      const scopeBills = payModalScope === 'local' ? scopedLocalBills : scopedExportBills;
+                      const bill = scopeBills.find(b => b.id === bId);
                       if (bill) {
                         const rem = Math.max(0, bill.billAmount - (bill.paidAmount || 0));
                         setPayAmountInput(String(rem || bill.billAmount));
@@ -3932,7 +4774,7 @@ export const KhataPage: React.FC = () => {
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
                   >
                     <option value="">General Account Payment (cash wasool)</option>
-                    {exportBills
+                    {(payModalScope === 'local' ? scopedLocalBills : scopedExportBills)
                       .filter(b => b.partyId === payCompanyId && b.status !== 'paid')
                       .map(b => (
                         <option key={b.id} value={b.id}>
@@ -3992,6 +4834,409 @@ export const KhataPage: React.FC = () => {
             </form>
           </div>
         )}
+
+        {/* =====================================================================
+            ADD RECEIVE BILL MODAL (ORANGE HEADER — BILL RECEIVE KIYA HAI)
+            ===================================================================== */}
+        {isAddReceiveBillOpen && (
+          <div
+            onClick={e => {
+              if (e.target === e.currentTarget && !isSavingReceiveBill) setIsAddReceiveBillOpen(false);
+            }}
+            className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto"
+          >
+            <form
+              onSubmit={handleSubmitReceiveBill}
+              onClick={e => e.stopPropagation()}
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col border border-orange-200"
+            >
+              <div className="px-6 py-4 bg-orange-500 text-white flex items-center justify-between shrink-0">
+                <div>
+                  <h3 className="font-black text-base">Add Receive Bill - Bill Receive Kiya Hai</h3>
+                  <p className="text-[11px] text-orange-100">
+                    {rcvScope === 'local' ? 'Local Ledger' : 'Export Ledger'} &bull; Party Khata me Receive Bill entry hogi
+                  </p>
+                </div>
+                <button type="button" disabled={isSavingReceiveBill} onClick={() => setIsAddReceiveBillOpen(false)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto flex-1">
+                {/* 1. Kis Se Receive Kiya Hai */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
+                    1. Kis Se Receive Kiya Hai
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Company / Party Name *</label>
+                    <select
+                      required
+                      value={rcvPartyId}
+                      onChange={e => setRcvPartyId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                    >
+                      <option value="">Select Company / Party...</option>
+                      {(rcvScope === 'local' ? localParties : exportParties).map(p => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* 2. Kis Bill Ka Receive Kiya Hai */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
+                    2. Kis Bill Ka Receive Kiya Hai
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Bill No / Reference No *</label>
+                      <input
+                        type="text"
+                        required
+                        value={rcvBillNo}
+                        onChange={e => setRcvBillNo(e.target.value)}
+                        placeholder="e.g. RCV-001"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono font-bold text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Bill Date</label>
+                      <input
+                        type="date"
+                        value={rcvBillDate}
+                        onChange={e => setRcvBillDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Receive Date</label>
+                      <input
+                        type="date"
+                        value={rcvReceiveDate}
+                        onChange={e => setRcvReceiveDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Kitni Amount Ka Receive Kiya Hai */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
+                    3. Kitni Amount Ka Receive Kiya Hai
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Qty (Pairs - Optional)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={rcvQty}
+                        onChange={e => {
+                          const v = e.target.value;
+                          setRcvQty(v);
+                          const qn = Number(v) || 0;
+                          const rn = Number(rcvRate) || 0;
+                          if (qn > 0 && rn > 0) {
+                            setRcvAmount(String(Number((qn * rn).toFixed(2))));
+                          }
+                        }}
+                        onFocus={e => e.target.select()}
+                        placeholder="Optional Qty"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Rate ({settings.currency} - Optional)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={rcvRate}
+                        onChange={e => {
+                          const v = e.target.value;
+                          setRcvRate(v);
+                          const qn = Number(rcvQty) || 0;
+                          const rn = Number(v) || 0;
+                          if (qn > 0 && rn > 0) {
+                            setRcvAmount(String(Number((qn * rn).toFixed(2))));
+                          }
+                        }}
+                        onFocus={e => e.target.select()}
+                        placeholder="Optional Rate"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Bill Amount ({settings.currency}) *</label>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        step="any"
+                        value={rcvAmount}
+                        onChange={e => setRcvAmount(e.target.value)}
+                        onFocus={e => e.target.select()}
+                        placeholder="e.g. 71500"
+                        className="w-full px-3 py-2 rounded-xl border border-orange-300 bg-white font-mono font-black text-sm text-orange-800"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Kis Order Ke Against Receive Kiya Hai */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
+                    4. Kis Order Ke Against Receive Kiya Hai
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Against Order (Optional)</label>
+                      <select
+                        value={rcvOrderId}
+                        onChange={e => setRcvOrderId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                      >
+                        <option value="">-- General / No Specific Order --</option>
+                        {orders.map(o => (
+                          <option key={o.id} value={o.id}>
+                            Order {o.orderNo} — {o.customerName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Kis Cheez Ka Hai *</label>
+                      <select
+                        value={rcvItemCategory}
+                        onChange={e => setRcvItemCategory(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                      >
+                        <option value="Cutting">Cutting</option>
+                        <option value="Leather">Leather</option>
+                        <option value="Stitching">Stitching</option>
+                        <option value="Gloves">Gloves</option>
+                        <option value="Packing">Packing</option>
+                        <option value="Other">Other (Manual Likhein)</option>
+                      </select>
+                    </div>
+                  </div>
+                  {rcvItemCategory === 'Other' && (
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Manual Category Likhein *</label>
+                      <input
+                        type="text"
+                        required
+                        value={rcvCustomCategory}
+                        onChange={e => setRcvCustomCategory(e.target.value)}
+                        placeholder="e.g. Thread / Transport / Machinery"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Detail / Kis Kaam Ka Hai</label>
+                    <input
+                      type="text"
+                      value={rcvDesc}
+                      onChange={e => setRcvDesc(e.target.value)}
+                      placeholder="e.g. Size 10 & 12 cutting / Leather lot #4"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* 5. Kis Method Se Receive Kiya Hai */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                  <div className="text-[11px] font-black uppercase tracking-wide text-orange-700">
+                    5. Kis Method Se Receive Kiya Hai
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Method *</label>
+                      <select
+                        value={rcvMethod}
+                        onChange={e => setRcvMethod(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+                      >
+                        <option value="Cash">Cash</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                        <option value="Cheque">Cheque</option>
+                        <option value="JazzCash">JazzCash</option>
+                        <option value="EasyPaisa">EasyPaisa</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Bank / Account</label>
+                      <input
+                        type="text"
+                        value={rcvBankName}
+                        onChange={e => setRcvBankName(e.target.value)}
+                        placeholder="e.g. Meezan Bank / Cash Drawer"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Reference / Receipt No</label>
+                      <input
+                        type="text"
+                        value={rcvReceiptNo}
+                        onChange={e => setRcvReceiptNo(e.target.value)}
+                        placeholder="Slip / Cheque / Ref No"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isSavingReceiveBill}
+                  onClick={() => setIsAddReceiveBillOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingReceiveBill}
+                  className="px-5 py-2 rounded-xl text-xs font-black bg-orange-500 hover:bg-orange-600 text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isSavingReceiveBill ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  <span>{isSavingReceiveBill ? 'Saving...' : 'Save Receive Bill'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* LOCAL BILL DETAIL MODAL */}
+        {selectedLocalBillDetail && (() => {
+          const lb = selectedLocalBillDetail;
+          const paid = Number(lb.paidAmount) || 0;
+          const due = Math.max(0, (Number(lb.billAmount) || 0) - paid);
+          return (
+            <div
+              onClick={e => {
+                if (e.target === e.currentTarget) setSelectedLocalBillDetail(null);
+              }}
+              className="fixed inset-0 z-[78] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto"
+            >
+              <div
+                onClick={e => e.stopPropagation()}
+                className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden my-auto border border-slate-200"
+              >
+                <div className="px-6 py-4 bg-blue-600 text-white flex items-center justify-between">
+                  <div>
+                    <h3 className="font-black text-base">Local Bill — {lb.billNo}</h3>
+                    <p className="text-xs text-blue-100">{lb.companyName} &bull; {formatDDMMYYYY(lb.date)}</p>
+                  </div>
+                  <button type="button" onClick={() => setSelectedLocalBillDetail(null)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                <div className="p-6 space-y-4 text-xs">
+                  <div className="grid grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
+                      <span className="text-base font-black font-mono text-slate-900">{formatCurrency(lb.billAmount, settings.currency)}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Paid</span>
+                      <span className="text-base font-black font-mono text-emerald-700">{formatCurrency(paid, settings.currency)}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Balance</span>
+                      <span className="text-base font-black font-mono text-rose-600">{formatCurrency(due, settings.currency)}</span>
+                    </div>
+                  </div>
+                  {lb.items && lb.items.length > 0 && (
+                    <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden">
+                      <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
+                        <tr>
+                          <th className="py-2 px-3">Article</th>
+                          <th className="py-2 px-3">Size</th>
+                          <th className="py-2 px-3 text-right">Qty</th>
+                          <th className="py-2 px-3 text-right">Rate</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {lb.items.map((it, i) => (
+                          <tr key={it.id || i}>
+                            <td className="py-2 px-3 font-bold text-slate-900">{formatGloveItemName(it.article)}</td>
+                            <td className="py-2 px-3 font-mono text-slate-600">{it.size || 'Standard'}</td>
+                            <td className="py-2 px-3 text-right font-mono">{Number(it.qty).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-right font-mono">{formatCurrency(Number(it.rate) || 0, settings.currency)}</td>
+                            <td className="py-2 px-3 text-right font-mono font-bold">{formatCurrency(Number(it.amount) || 0, settings.currency)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                  {lb.description && (
+                    <p className="text-slate-600"><strong>Details:</strong> {formatGloveItemName(lb.description)}</p>
+                  )}
+                </div>
+                <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => triggerPrintBill(lb)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedLocalBillDetail(null);
+                        handleOpenEditExportBill(lb);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBillToDelete(lb)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {lb.status !== 'paid' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddExportPayment(lb.partyId, lb, 'local')}
+                        className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <ArrowDownLeft className="w-3.5 h-3.5" />
+                        <span>Add Payment</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedLocalBillDetail(null)}
+                      className="px-4 py-1.5 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* =====================================================================
             ADD / EDIT LOCAL PARTY MODAL
@@ -4159,18 +5404,30 @@ export const KhataPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {localPartyTxs.map(t => (
-                        <tr key={t.id}>
-                          <td className="py-2.5 px-3 text-slate-600">{formatDate(t.date)}</td>
-                          <td className="py-2.5 px-3 font-medium text-slate-900">{t.description}</td>
-                          <td className="py-2.5 px-3 text-right font-bold text-rose-600">
-                            {t.type === 'credit' ? formatCurrency(t.amount, settings.currency) : '-'}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-emerald-600">
-                            {t.type === 'debit' ? formatCurrency(t.amount, settings.currency) : '-'}
-                          </td>
-                        </tr>
-                      ))}
+                      {localPartyTxs.map(t => {
+                        const isRcv = t.referenceType === 'receive_bill';
+                        return (
+                          <tr key={t.id} className={isRcv ? 'bg-orange-50/75 border-l-4 border-l-orange-500' : ''}>
+                            <td className="py-2.5 px-3 text-slate-600">{formatDate(t.date)}</td>
+                            <td className="py-2.5 px-3 font-medium text-slate-900">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {isRcv && (
+                                  <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
+                                    Receive Bill
+                                  </span>
+                                )}
+                                <span>{t.description}</span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-rose-600">
+                              {t.type === 'credit' ? formatCurrency(t.amount, settings.currency) : '-'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-emerald-600">
+                              {t.type === 'debit' ? formatCurrency(t.amount, settings.currency) : '-'}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -4282,7 +5539,7 @@ export const KhataPage: React.FC = () => {
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
                     >
                       <option value="">Select Export Bill...</option>
-                      {exportBills.map(b => (
+                      {scopedExportBills.map(b => (
                         <option key={b.id} value={b.id}>
                           {b.billNo} — {b.companyName} ({formatCurrency(b.billAmount, settings.currency)})
                         </option>
@@ -4318,7 +5575,7 @@ export const KhataPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       const targetBill =
-                        exportBills.find(b => b.id === pdfCenterBillId) || previewBill || selectedBillDetail;
+                        scopedExportBills.find(b => b.id === pdfCenterBillId) || previewBill || selectedBillDetail;
                       if (!targetBill) {
                         showToast('Please select a Bill first.', 'error');
                         return;
@@ -4336,7 +5593,7 @@ export const KhataPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      downloadAllExportBillsPdf({ bills: exportBills, settings });
+                      downloadAllExportBillsPdf({ bills: scopedExportBills, settings });
                       showToast('Total Bills Ki List PDF downloaded');
                     }}
                     className="flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-black font-bold border-2 border-slate-300 hover:border-blue-500 shadow-2xs transition cursor-pointer text-left"
@@ -4522,7 +5779,7 @@ export const KhataPage: React.FC = () => {
               );
             })()
           ) : (() => {
-            const billParty = exportParties.find(p => p.id === printDoc.bill.partyId);
+            const billParty = parties.find(p => p.id === printDoc.bill.partyId);
             return (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-2 border border-slate-300 p-3">

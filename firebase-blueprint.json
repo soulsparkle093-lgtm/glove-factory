@@ -194,6 +194,8 @@
         "orderId": { "type": "string" },
         "orderNo": { "type": "string" },
         "entryMode": { "type": "string" },
+        "entryType": { "type": "string" },
+        "ledgerScope": { "type": "string" },
         "items": { "type": "array" },
         "totalPairs": { "type": "number" },
         "billAmount": { "type": "number" },
@@ -203,6 +205,51 @@
         "dispatchedOn": { "type": "string" }
       },
       "required": ["billNo", "date", "partyId", "companyName", "billAmount", "status"]
+    },
+    "ReceiveBill": {
+      "title": "Receive Bill",
+      "description": "Bills received from suppliers, cutters, or parties recorded separately from export bills",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "billNo": { "type": "string" },
+        "date": { "type": "string" },
+        "receiveDate": { "type": "string" },
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "ledgerScope": { "type": "string" },
+        "orderId": { "type": "string" },
+        "orderNo": { "type": "string" },
+        "qty": { "type": "number" },
+        "rate": { "type": "number" },
+        "amount": { "type": "number" },
+        "itemCategory": { "type": "string" },
+        "description": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "bankName": { "type": "string" },
+        "receiptNo": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["billNo", "date", "receiveDate", "partyId", "partyName", "ledgerScope", "amount", "paymentMethod"]
+    },
+    "BalanceTransfer": {
+      "title": "Size Balance Transfer",
+      "description": "Transfer of remaining balance pairs from one customer order size to another or new order",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sourceOrderId": { "type": "string" },
+        "sourceOrderNo": { "type": "string" },
+        "targetOrderId": { "type": "string" },
+        "targetOrderNo": { "type": "string" },
+        "sourceArticle": { "type": "string" },
+        "sourceSize": { "type": "string" },
+        "targetSize": { "type": "string" },
+        "qty": { "type": "number" },
+        "date": { "type": "string" }
+      },
+      "required": ["sourceOrderId", "targetOrderId", "sourceArticle", "sourceSize", "targetSize", "qty", "date"]
     },
     "ExtraCuttingSale": {
       "title": "Extra Cutting Direct Sale",
@@ -290,9 +337,17 @@
       "schema": "ExtraCuttingTransfer",
       "description": "Transfers of extra cutting pairs between customer orders"
     },
+    "/balance_transfers/{transferId}": {
+      "schema": "BalanceTransfer",
+      "description": "Transfers of remaining order size balances between customer orders"
+    },
     "/export_bills/{billId}": {
       "schema": "ExportBill",
-      "description": "Export Ledger bills and payment statuses"
+      "description": "Export and Local Ledger bills and payment statuses"
+    },
+    "/receive_bills/{billId}": {
+      "schema": "ReceiveBill",
+      "description": "Received bills recorded from parties against orders"
     },
     "/extra_cutting_sales/{saleId}": {
       "schema": "ExtraCuttingSale",

@@ -36,6 +36,7 @@ import { DistinctArticleStock, StockInHistoryItem, StockOutHistoryItem } from '.
 import { formatCurrency, formatDate, safeStringCompare } from '../../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../common/PrivateKeyDeleteModal';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
+import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../common/ExtraDeliveryConfirmModal';
 import { useSubmitLock } from '../../utils/formHelpers';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
@@ -138,6 +139,13 @@ export const StockManagement: React.FC = () => {
   const [resyncingArticleName, setResyncingArticleName] = useState<string | null>(null);
   const [isClearAllStockOutOpen, setIsClearAllStockOutOpen] = useState(false);
   const [isSyncCheckModalOpen, setIsSyncCheckModalOpen] = useState(false);
+  const [pendingDuplicateDeliveryConfirm, setPendingDuplicateDeliveryConfirm] = useState<{
+    title: string;
+    message: string;
+    onUpdateExisting: () => Promise<void>;
+    onSaveNew: () => Promise<void>;
+  } | null>(null);
+  const [isSubmittingDuplicateDelivery, setIsSubmittingDuplicateDelivery] = useState(false);
 
   // Active Tab in Directory: Stock IN Report vs Stock OUT Report vs Extra Cutting Report
   const [activeTab, setActiveTab] = useState<'IN' | 'OUT' | 'EXTRA'>('IN');
@@ -935,24 +943,46 @@ export const StockManagement: React.FC = () => {
     });
   };
 
-  // Submit Handler: Stock OUT / Delivery
-  const handleSaveStockOut = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const findDuplicateDeliveryMatch = (params: {
+    date: string;
+    customerName: string;
+    orderId?: string;
+    article: string;
+    size: string;
+    quantity: number;
+    billNo?: string;
+  }) => {
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+    const normSz = (v?: string) => (v || '').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+    const targetDate = (params.date || '').slice(0, 10);
+    const targetArt = norm(params.article);
+    const targetSz = normSz(params.size);
+    const targetCust = norm(params.customerName);
+    const targetBill = norm(params.billNo);
+
+    return (deliveryHistory || []).find(d => {
+      const dDate = (d.date || d.deliveryDate || '').slice(0, 10);
+      if (dDate !== targetDate) return false;
+      if (norm(d.article) !== targetArt) return false;
+      if (normSz(d.size) !== targetSz) return false;
+      const sameParty =
+        (params.orderId && (d.orderId === params.orderId || d.customerOrderId === params.orderId)) ||
+        (targetCust && norm(d.customerName || d.partyName) === targetCust);
+      if (!sameParty) return false;
+      const sameDoc =
+        Boolean(targetBill) &&
+        (norm(d.billNo) === targetBill || norm(d.gatePassNo) === targetBill);
+      const sameQty = Math.abs((Number(d.quantity) || 0) - params.quantity) < 0.01;
+      return sameDoc || sameQty;
+    });
+  };
+
+  const executeSaveStockOut = async (resolvedSize: string, qty: number) => {
     if (!selectedArticleName || isSavingOut || isSaveLocked) return;
-    const qty = Number(outFormQty);
-    const resolvedSize = (outFormSize === '__CUSTOM__' ? outFormCustomSize : outFormSize).trim();
-    if (!resolvedSize) {
-      showToast('Please select or enter a valid size.', 'error');
-      return;
-    }
-    if (!Number.isFinite(qty) || qty <= 0 || !outFormDate || !outFormCustomer.trim()) {
-      showToast('Enter customer name, valid date, and quantity.', 'error');
-      return;
-    }
     await runSaveWithLock(async () => {
       setIsSavingOut(true);
       try {
-        const matched = stockManagement.find(s => 
+        const matched = stockManagement.find(s =>
           (s.article || s.articleName || '').trim().toLowerCase() === selectedArticleName.trim().toLowerCase()
         );
         const chosenOrder = orders.find(o => o.id === outFormOrderId) || orders[0];
@@ -988,6 +1018,60 @@ export const StockManagement: React.FC = () => {
         setIsSavingOut(false);
       }
     });
+  };
+
+  // Submit Handler: Stock OUT / Delivery
+  const handleSaveStockOut = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedArticleName || isSavingOut || isSaveLocked) return;
+    const qty = Number(outFormQty);
+    const resolvedSize = (outFormSize === '__CUSTOM__' ? outFormCustomSize : outFormSize).trim();
+    if (!resolvedSize) {
+      showToast('Please select or enter a valid size.', 'error');
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0 || !outFormDate || !outFormCustomer.trim()) {
+      showToast('Enter customer name, valid date, and quantity.', 'error');
+      return;
+    }
+    const chosenOrder = outFormOrderId ? orders.find(o => o.id === outFormOrderId) : undefined;
+    const dupMatch = findDuplicateDeliveryMatch({
+      date: outFormDate,
+      customerName: outFormCustomer.trim(),
+      orderId: chosenOrder?.id,
+      article: selectedArticleName,
+      size: resolvedSize,
+      quantity: qty
+    });
+    if (dupMatch) {
+      setPendingDuplicateDeliveryConfirm({
+        title: 'Duplicate Stock Delivery Check',
+        message: `Ye Entry pehle se hai (${dupMatch.article || selectedArticleName} · Size ${dupMatch.size || resolvedSize} · ${(Number(dupMatch.quantity) || 0).toLocaleString()} Pairs on ${formatDate(dupMatch.date || outFormDate)}), kya aap is ko Update karna chahti hain?`,
+        onUpdateExisting: async () => {
+          if (updateStockDelivery) {
+            await updateStockDelivery(dupMatch.id, {
+              date: outFormDate,
+              customerName: outFormCustomer.trim(),
+              orderId: chosenOrder?.id || dupMatch.orderId,
+              orderNo: chosenOrder?.orderNo || dupMatch.orderNo,
+              article: selectedArticleName,
+              size: resolvedSize,
+              quantity: qty
+            });
+            showToast(`Existing Stock OUT entry updated to ${qty.toLocaleString()} pairs.`);
+          }
+          setIsOutModalOpen(false);
+          setOutFormQty('');
+          setOutFormCustomer('');
+          setOutFormCustomSize('');
+        },
+        onSaveNew: async () => {
+          await executeSaveStockOut(resolvedSize, qty);
+        }
+      });
+      return;
+    }
+    await executeSaveStockOut(resolvedSize, qty);
   };
 
   // Submit Handler: Allocate to Order
@@ -1251,6 +1335,30 @@ export const StockManagement: React.FC = () => {
     });
   };
 
+  const proceedSingleDeliveryWithExtraCheck = async (order: (typeof orders)[number], qty: number, sizeLabel: string) => {
+    if (!deliverTarget) return;
+    const stats = getOrderArticleRemaining(order.id, deliverTarget.articleName, sizeLabel);
+    if (qty > stats.remaining) {
+      const extraQty = qty - stats.remaining;
+      setPendingExtraDeliveryConfirm({
+        mode: 'single',
+        orderedQty: stats.ordered,
+        deliveringQty: stats.delivered + qty,
+        extraQty,
+        breakdown: [{
+          article: deliverTarget.articleName,
+          size: sizeLabel,
+          orderedQty: stats.ordered,
+          deliveringTotalQty: stats.delivered + qty,
+          thisDeliveryQty: qty,
+          extraQty
+        }]
+      });
+      return;
+    }
+    await executeSingleOrderDelivery();
+  };
+
   const handleConfirmDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deliverTarget || isSavingDeliver || isSaveLocked) return;
@@ -1269,26 +1377,45 @@ export const StockManagement: React.FC = () => {
       return;
     }
     const orderItem = order.items?.find(i => (i.title || i.gloveType || '').toLowerCase() === deliverTarget.articleName.toLowerCase());
-    const stats = getOrderArticleRemaining(order.id, deliverTarget.articleName, orderItem?.size);
-    if (qty > stats.remaining) {
-      const extraQty = qty - stats.remaining;
-      setPendingExtraDeliveryConfirm({
-        mode: 'single',
-        orderedQty: stats.ordered,
-        deliveringQty: stats.delivered + qty,
-        extraQty,
-        breakdown: [{
-          article: deliverTarget.articleName,
-          size: orderItem?.size || 'Standard',
-          orderedQty: stats.ordered,
-          deliveringTotalQty: stats.delivered + qty,
-          thisDeliveryQty: qty,
-          extraQty
-        }]
+    const sizeLabel = orderItem?.size || 'Standard';
+
+    const dupMatch = findDuplicateDeliveryMatch({
+      date: deliverDate,
+      customerName: order.customerName || 'Customer',
+      orderId: order.id,
+      article: deliverTarget.articleName,
+      size: sizeLabel,
+      quantity: qty
+    });
+
+    if (dupMatch) {
+      setPendingDuplicateDeliveryConfirm({
+        title: 'Duplicate Delivery Check',
+        message: `Ye Entry pehle se hai (${deliverTarget.articleName} · Size ${sizeLabel} · ${(Number(dupMatch.quantity) || 0).toLocaleString()} Pairs for #${order.orderNo}), kya aap is ko Update karna chahti hain?`,
+        onUpdateExisting: async () => {
+          if (updateStockDelivery) {
+            await updateStockDelivery(dupMatch.id, {
+              date: deliverDate,
+              orderId: order.id,
+              orderNo: order.orderNo,
+              customerName: order.customerName || 'Customer',
+              article: deliverTarget.articleName,
+              size: sizeLabel,
+              quantity: qty
+            });
+            showToast(`Existing delivery updated to ${qty.toLocaleString()} pairs for Order #${order.orderNo}.`);
+          }
+          setDeliverTarget(null);
+          setDeliverQty('');
+        },
+        onSaveNew: async () => {
+          await proceedSingleDeliveryWithExtraCheck(order, qty, sizeLabel);
+        }
       });
       return;
     }
-    await executeSingleOrderDelivery();
+
+    await proceedSingleDeliveryWithExtraCheck(order, qty, sizeLabel);
   };
 
   // Article Edit & Delete Handlers
@@ -1786,18 +1913,7 @@ export const StockManagement: React.FC = () => {
     });
   };
 
-  const handleSaveBulkDelivery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSavingBulkDelivery || isSaveLocked) return;
-    if (deliveredItems.length === 0) {
-      showToast('Please add at least one article to deliver using [+ Add Item].', 'error');
-      return;
-    }
-    if (!bulkDeliveryDate) {
-      showToast('Please select a delivery date.', 'error');
-      return;
-    }
-
+  const proceedBulkDeliveryWithExtraCheck = async () => {
     const targetOrder = bulkCustomerType === 'existing' ? orders.find(o => o.id === bulkSelectedOrderId) : undefined;
     if (targetOrder) {
       const breakdown: ExtraDeliveryLineBreakdown[] = [];
@@ -1841,6 +1957,97 @@ export const StockManagement: React.FC = () => {
     }
 
     await executeBulkOrderDelivery();
+  };
+
+  const handleSaveBulkDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingBulkDelivery || isSaveLocked) return;
+    if (deliveredItems.length === 0) {
+      showToast('Please add at least one article to deliver using [+ Add Item].', 'error');
+      return;
+    }
+    if (!bulkDeliveryDate) {
+      showToast('Please select a delivery date.', 'error');
+      return;
+    }
+
+    const targetOrder = bulkCustomerType === 'existing' ? orders.find(o => o.id === bulkSelectedOrderId) : undefined;
+    const customer = bulkCustomerName.trim() || (targetOrder?.customerName || 'Direct Customer');
+    const matchedPairs = deliveredItems
+      .map(item => ({
+        item,
+        existing: findDuplicateDeliveryMatch({
+          date: bulkDeliveryDate,
+          customerName: customer,
+          orderId: targetOrder?.id,
+          article: item.articleName,
+          size: item.size || 'Standard',
+          quantity: item.qty,
+          billNo: bulkBillNo
+        })
+      }))
+      .filter((x): x is { item: typeof deliveredItems[number]; existing: NonNullable<typeof x.existing> } => Boolean(x.existing));
+
+    if (matchedPairs.length > 0) {
+      const summaryLabel = matchedPairs
+        .slice(0, 3)
+        .map(m => `${m.item.articleName} (${m.item.qty.toLocaleString()} Pairs)`)
+        .join(', ');
+      setPendingDuplicateDeliveryConfirm({
+        title: 'Duplicate Delivery Entry Check',
+        message: `Ye Entry pehle se hai (${summaryLabel}${matchedPairs.length > 3 ? ` +${matchedPairs.length - 3} more` : ''}), kya aap is ko Update karna chahti hain?`,
+        onUpdateExisting: async () => {
+          const matchedItemIds = new Set(matchedPairs.map(m => m.item.id));
+          if (updateStockDelivery) {
+            for (const m of matchedPairs) {
+              await updateStockDelivery(m.existing.id, {
+                date: bulkDeliveryDate,
+                customerName: customer,
+                orderId: targetOrder?.id || m.existing.orderId,
+                orderNo: targetOrder?.orderNo || m.existing.orderNo,
+                article: m.item.articleName,
+                size: m.item.size || 'Standard',
+                quantity: m.item.qty,
+                rate: m.item.rate || 0,
+                amount: m.item.amount || (m.item.qty * (m.item.rate || 0)),
+                billNo: bulkBillNo,
+                biltyNo: bulkReferenceNo.trim()
+              });
+            }
+          }
+          const remainingNew = deliveredItems.filter(it => !matchedItemIds.has(it.id));
+          if (remainingNew.length > 0 && deliverFromStock) {
+            for (const item of remainingNew) {
+              const matched = stockManagement.find(s =>
+                (s.article || s.articleName || '').trim().toLowerCase() === item.articleName.trim().toLowerCase()
+              );
+              await deliverFromStock({
+                stockId: matched?.id,
+                orderId: targetOrder?.id,
+                customerName: customer,
+                quantity: item.qty,
+                date: bulkDeliveryDate,
+                billNo: bulkBillNo,
+                biltyNo: bulkReferenceNo.trim(),
+                rate: item.rate || 0,
+                amount: item.amount || (item.qty * (item.rate || 0)),
+                article: item.articleName,
+                size: item.size || 'Standard'
+              });
+            }
+          }
+          showToast(`Updated ${matchedPairs.length} existing delivery row(s)${remainingNew.length > 0 ? ` & added ${remainingNew.length} new` : ''}.`);
+          setIsBulkDeliveryOpen(false);
+          setDeliveredItems([]);
+        },
+        onSaveNew: async () => {
+          await proceedBulkDeliveryWithExtraCheck();
+        }
+      });
+      return;
+    }
+
+    await proceedBulkDeliveryWithExtraCheck();
   };
 
   const handleConfirmExtraDeliveryYes = async () => {
@@ -2242,6 +2449,33 @@ export const StockManagement: React.FC = () => {
         isSubmitting={isSubmittingExtraConfirm || isSaveLocked}
         onConfirmYes={handleConfirmExtraDeliveryYes}
         onCancelNo={handleCancelExtraDeliveryNo}
+      />
+
+      <DuplicateConfirmModal
+        isOpen={Boolean(pendingDuplicateDeliveryConfirm)}
+        title={pendingDuplicateDeliveryConfirm?.title}
+        message={pendingDuplicateDeliveryConfirm?.message || ''}
+        confirmLabel="Update Existing"
+        secondaryLabel="Save New"
+        cancelLabel="Cancel"
+        isBusy={isSubmittingDuplicateDelivery || isSaveLocked}
+        onConfirmYes={async () => {
+          if (!pendingDuplicateDeliveryConfirm) return;
+          setIsSubmittingDuplicateDelivery(true);
+          try {
+            await pendingDuplicateDeliveryConfirm.onUpdateExisting();
+            setPendingDuplicateDeliveryConfirm(null);
+          } finally {
+            setIsSubmittingDuplicateDelivery(false);
+          }
+        }}
+        onConfirmSecondary={async () => {
+          if (!pendingDuplicateDeliveryConfirm) return;
+          const fn = pendingDuplicateDeliveryConfirm.onSaveNew;
+          setPendingDuplicateDeliveryConfirm(null);
+          await fn();
+        }}
+        onCancelNo={() => setPendingDuplicateDeliveryConfirm(null)}
       />
 
       {isSyncCheckModalOpen && (

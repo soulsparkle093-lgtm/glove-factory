@@ -50,6 +50,7 @@ export const PurchasePage: React.FC = () => {
   const [duplicatePrompt, setDuplicatePrompt] = useState<{
     message: string;
     onConfirm: () => void;
+    onUpdateExisting?: () => void;
   } | null>(null);
 
   // Form
@@ -200,10 +201,51 @@ export const PurchasePage: React.FC = () => {
     if (isSaveLocked || !effectiveMaterial || numQty <= 0) return;
 
     if (!editingPurchase) {
+      const targetSup = (supplierId || supplierName || '').trim().toLowerCase();
+      const targetMat = effectiveMaterial.trim().toLowerCase();
+      const targetDate = (date || '').slice(0, 10);
+
+      const exactKeyDup = purchases.find(
+        p =>
+          (p.date || '').slice(0, 10) === targetDate &&
+          (p.supplierId || p.supplierName || '').trim().toLowerCase() === targetSup &&
+          (p.material || '').trim().toLowerCase() === targetMat &&
+          Math.abs((p.qty || 0) - numQty) < 0.01
+      );
+      if (exactKeyDup) {
+        setDuplicatePrompt({
+          message: `Ye Entry pehle se hai (${effectiveMaterial} · ${numQty} ${unit} · ${date}), kya aap is ko Update karna chahti hain?`,
+          onUpdateExisting: () => {
+            setDuplicatePrompt(null);
+            void runSaveWithLock(() => {
+              updatePurchase(exactKeyDup.id, {
+                supplierId: supplierId || 'generic-supplier',
+                supplierName: supplierName || 'Leather Supplier',
+                date,
+                material: effectiveMaterial,
+                qty: numQty,
+                unit,
+                rate: numRate,
+                paid: numPaid,
+                paymentMode,
+                notes
+              });
+              setIsModalOpen(false);
+              setEditingPurchase(null);
+            });
+          },
+          onConfirm: () => {
+            setDuplicatePrompt(null);
+            executeSavePurchase();
+          }
+        });
+        return;
+      }
+
       const recentDup = findRecentDuplicateEntry(
         purchases,
         (p) =>
-          p.material === effectiveMaterial &&
+          p.material.trim().toLowerCase() === targetMat &&
           Math.abs((p.qty || 0) - numQty) < 0.01 &&
           Math.abs((p.rate || 0) - numRate) < 0.01 &&
           p.date === date
@@ -655,9 +697,12 @@ export const PurchasePage: React.FC = () => {
         isOpen={Boolean(duplicatePrompt)}
         title="Duplicate Purchase Warning"
         message={duplicatePrompt?.message || ''}
+        confirmLabel={duplicatePrompt?.onUpdateExisting ? 'Haan - Update Karein' : 'Yes - Save'}
+        secondaryLabel={duplicatePrompt?.onUpdateExisting ? 'Nayi Entry Banayein' : undefined}
+        onConfirmSecondary={duplicatePrompt?.onUpdateExisting ? duplicatePrompt.onConfirm : undefined}
         isBusy={isSaveLocked}
         onCancelNo={() => setDuplicatePrompt(null)}
-        onConfirmYes={() => duplicatePrompt?.onConfirm()}
+        onConfirmYes={() => (duplicatePrompt?.onUpdateExisting ? duplicatePrompt.onUpdateExisting() : duplicatePrompt?.onConfirm())}
       />
     </div>
   );

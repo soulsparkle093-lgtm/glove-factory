@@ -52,7 +52,9 @@ import {
 
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../components/common/ExtraDeliveryConfirmModal';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { useSubmitLock } from '../utils/formHelpers';
+import { computeOrderBillSummary } from '../utils/orderBillCalculations';
 
 interface OrderDetailPageProps {
   orderId: string;
@@ -186,10 +188,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     reopenCustomerOrder,
     extraCuttingTransfers = [],
     extraCuttingSales = [],
+    balanceTransfers = [],
     transferExtraCutting,
     deleteExtraCuttingTransfer,
+    transferOrderBalance,
+    deleteBalanceTransfer,
     sellFromExtraCutting,
     exportBills = [],
+    parties = [],
     setSelectedExportBillId,
     setActiveModule,
     setSelectedOrderId,
@@ -200,9 +206,36 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   // Tab options: 'all' (Full Journey), 'items' (Order Created), 'cutting' (Cutting History), 'delivery' (Delivery History)
   const [activeTab, setActiveTab] = useState<'all' | 'items' | 'cutting' | 'delivery'>('all');
   const [subHistory, setSubHistory] = useState<any[]>([]);
-  const [expandedCuttingGroup, setExpandedCuttingGroup] = useState<string | null>(null);
+  const [expandedCuttingGroups, setExpandedCuttingGroups] = useState<Record<string, boolean>>({});
+  const [openArticles, setOpenArticles] = useState<Record<string, boolean>>({});
+  const [isOrderBillsModalOpen, setIsOrderBillsModalOpen] = useState(false);
+  const [billModalArticleFilter, setBillModalArticleFilter] = useState<string | null>(null);
+  const [pendingDuplicateDelivery, setPendingDuplicateDelivery] = useState<{
+    mode: 'quick' | 'bulk';
+    message: string;
+    matches: Array<{ existingId: string; article: string; size: string; quantity: number }>;
+    payload: any;
+  } | null>(null);
+  const [isUpdatingDuplicateDelivery, setIsUpdatingDuplicateDelivery] = useState(false);
+  const [balanceTransferModal, setBalanceTransferModal] = useState<{
+    article: string;
+    targetArticle: string;
+    size: string;
+    ordered: number;
+    delivered: number;
+    availableBalance: number;
+    targetMode: 'existing' | 'new';
+    targetOrderId: string;
+    targetSize: string;
+    newCustomerName: string;
+    newOrderNo: string;
+    qty: string;
+    date: string;
+    notes: string;
+  } | null>(null);
+  const [isTransferringBalance, setIsTransferringBalance] = useState(false);
   const [cuttingArticleSearch, setCuttingArticleSearch] = useState('');
-  const [cuttingTypeFilter, setCuttingTypeFilter] = useState<'all' | 'normal_extra' | 'mismatch'>('all');
+  const [cuttingTypeFilter, setCuttingTypeFilter] = useState<'all' | 'receive_only' | 'transfer_only' | 'normal_extra' | 'mismatch'>('all');
   const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false);
   const [isClosingOrder, setIsClosingOrder] = useState(false);
   const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
@@ -311,8 +344,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [sellExtraError, setSellExtraError] = useState('');
   const [isSellingExtra, setIsSellingExtra] = useState(false);
 
-  // Transfer Extra Cutting Modal state
+  // Unified Transfer Choice Modal state (Extra Cutting OR Balance Stock)
   const [isTransferExtraOpen, setIsTransferExtraOpen] = useState(false);
+  const [unifiedTransferChoice, setUnifiedTransferChoice] = useState<'extra' | 'balance' | null>(null);
   const [transferExtraArticle, setTransferExtraArticle] = useState('');
   const [transferExtraSize, setTransferExtraSize] = useState('');
   const [transferExtraQty, setTransferExtraQty] = useState('');
@@ -323,6 +357,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [transferDate, setTransferDate] = useState(new Date().toISOString().slice(0, 10));
   const [transferExtraError, setTransferExtraError] = useState('');
   const [isTransferringExtra, setIsTransferringExtra] = useState(false);
+
+  // Unified Balance Transfer sub-form state
+  const [uniBalanceArticle, setUniBalanceArticle] = useState('');
+  const [uniBalanceSize, setUniBalanceSize] = useState('');
+  const [uniBalanceQty, setUniBalanceQty] = useState('');
+  const [uniBalanceTargetMode, setUniBalanceTargetMode] = useState<'existing' | 'new'>('existing');
+  const [uniBalanceTargetOrderId, setUniBalanceTargetOrderId] = useState('');
+  const [uniBalanceNewCustomerName, setUniBalanceNewCustomerName] = useState('');
+  const [uniBalanceNewOrderNo, setUniBalanceNewOrderNo] = useState('');
+  const [uniBalanceTargetArticle, setUniBalanceTargetArticle] = useState('');
+  const [uniBalanceTargetSize, setUniBalanceTargetSize] = useState('');
+  const [uniBalanceDate, setUniBalanceDate] = useState(new Date().toISOString().slice(0, 10));
+  const [uniBalanceNotes, setUniBalanceNotes] = useState('');
+  const [uniBalanceError, setUniBalanceError] = useState('');
 
   // Unified Gate Pass Modal state (Supports Single or Multiple Articles & Sizes on ONE Gate Pass)
   const [isDeliverModalOpen, setIsDeliverModalOpen] = useState(false);
@@ -760,7 +808,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         const rawSize = d.size || '10';
         // Size must remain immutable label e.g. "10", never overwritten by quantity e.g. "10000"
         const cleanSize = (rawSize === '10000' || rawSize === '10,000' || (Number(rawSize) > 50 && Number(rawSize) === qty)) ? '10' : rawSize;
-        const signature = `${d.billNo || idx}_${d.article || ''}_${cleanSize}_${qty}_${d.date || d.deliveryDate || ''}`;
+        const signature = `${(d.gatePassNo || d.billNo || d.id)}_${d.article || ''}_${cleanSize}_${qty}_${d.date || d.deliveryDate || ''}`;
         if (seenIds.has(d.id) || seenIds.has(signature)) return;
         seenIds.add(d.id);
         seenIds.add(signature);
@@ -1183,6 +1231,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     return Array.from(map.values())
       .map(row => {
         const rawExtra = Math.max(0, row.cuttingReceived - row.ordered);
+        const delivered = orderDeliveryRecords
+          .filter(
+            d =>
+              normArt(d.article) === normArt(row.article) &&
+              normSz(d.size) === normSz(row.size)
+          )
+          .reduce((s, d) => s + d.qty, 0);
+        const extraDelivered = Math.max(0, delivered - row.ordered);
         const transferredOut = extraCuttingTransfers
           .filter(
             t =>
@@ -1200,11 +1256,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           )
           .reduce((s, rec) => s + (Number(rec.qty) || 0), 0);
         const usedOut = transferredOut + soldOut;
-        const available = Math.max(0, rawExtra - usedOut);
+        const available = Math.max(0, rawExtra - extraDelivered - usedOut);
         const status: 'Available' | 'Partially Transferred' | 'Transferred' | 'Sold Out' | 'Transferred / Sold Out' =
-          available > 0 && usedOut === 0
+          available > 0 && usedOut === 0 && extraDelivered === 0
             ? 'Available'
-            : available > 0 && usedOut > 0
+            : available > 0
               ? 'Partially Transferred'
               : soldOut > 0 && transferredOut === 0
                 ? 'Sold Out'
@@ -1213,6 +1269,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   : 'Transferred';
         return {
           ...row,
+          delivered,
+          extraDelivered,
           rawExtra,
           transferredOut,
           soldOut,
@@ -1223,7 +1281,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         };
       })
       .filter(r => r.rawExtra > 0 || r.usedOut > 0);
-  }, [validOrderItems, liveOrderCuttingEntries, extraCuttingTransfers, extraCuttingSales, orderId, order?.orderDate]);
+  }, [validOrderItems, liveOrderCuttingEntries, orderDeliveryRecords, extraCuttingTransfers, extraCuttingSales, orderId, order?.orderDate]);
 
   const orderExtraTransferLogs = useMemo(() => {
     return extraCuttingTransfers
@@ -1231,20 +1289,68 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       .sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
   }, [extraCuttingTransfers, orderId]);
 
+  const orderBalanceTransferLogs = useMemo(() => {
+    return balanceTransfers
+      .filter(t => t.sourceOrderId === orderId || t.targetOrderId === orderId)
+      .sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
+  }, [balanceTransfers, orderId]);
+
   const orderExtraSaleLogs = useMemo(() => {
     return extraCuttingSales
       .filter(s => s.sourceOrderId === orderId)
       .sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
   }, [extraCuttingSales, orderId]);
 
-  const matchedExportBill = useMemo(() => {
-    if (!order) return null;
-    return (
-      exportBills.find(
-        b => b.orderId === order.id || (Boolean(order.orderNo) && b.orderNo === order.orderNo)
-      ) || null
+  const orderRemainingBalanceSizes = useMemo(() => {
+    return orderArticleCatalog.flatMap(art =>
+      art.sizes
+        .filter(sz => sz.balance > 0)
+        .map(sz => ({
+          article: art.article,
+          size: sz.size,
+          ordered: sz.ordered,
+          delivered: sz.delivered,
+          availableBalance: sz.balance
+        }))
     );
+  }, [orderArticleCatalog]);
+
+  const totalAvailableBalancePairs = useMemo(
+    () => orderRemainingBalanceSizes.reduce((s, r) => s + r.availableBalance, 0),
+    [orderRemainingBalanceSizes]
+  );
+
+  const totalAvailableExtraPairs = useMemo(
+    () => orderExtraCuttingStockRows.reduce((s, r) => s + r.available, 0),
+    [orderExtraCuttingStockRows]
+  );
+
+  const orderExportBills = useMemo(() => {
+    if (!order) return [];
+    return exportBills
+      .filter(b => b.orderId === order.id || (Boolean(order.orderNo) && b.orderNo === order.orderNo))
+      .sort((a, b) => (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || ''));
   }, [exportBills, order]);
+
+  const matchedExportBill = orderExportBills[0] || null;
+
+  const orderBillSummary = useMemo(() => {
+    const sizeCatalog = orderArticleCatalog.flatMap(art =>
+      art.sizes.map(sz => ({
+        article: art.article,
+        size: sz.size,
+        ordered: sz.ordered,
+        delivered: sz.delivered
+      }))
+    );
+    return computeOrderBillSummary({
+      orderExportBills,
+      sizeCatalog,
+      validOrderItems,
+      totalOriginalPairs,
+      totalDeliveredPairs
+    });
+  }, [orderExportBills, orderArticleCatalog, totalOriginalPairs, totalDeliveredPairs, validOrderItems]);
 
   if (!order) {
     return (
@@ -1303,12 +1409,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const cuttingReceivedPairs = Math.max(0, rawCuttingReceivedPairs - transferredOutPairs);
 
-  // Counted Cutting caps at Total Order Quantity; Balance never goes negative; Extra Cutting = net available extra per (article, size)
+  // Formula 2: Extra Cutting = max(0, Cutting Received - Ordered Qty)
   const cuttingBalancePairs = Math.max(0, totalOriginalPairs - cuttingReceivedPairs);
-  const netExtraFromRows = orderExtraCuttingStockRows.reduce((s, r) => s + r.available, 0);
-  const extraCuttingPairs = orderExtraCuttingStockRows.length > 0
-    ? netExtraFromRows
-    : Math.max(0, rawCuttingReceivedPairs - totalOriginalPairs - transferredOutPairs);
+  const extraCuttingPairs = Math.max(0, cuttingReceivedPairs - totalOriginalPairs);
   const isFulfilledByCutting = totalOriginalPairs > 0 && cuttingReceivedPairs >= totalOriginalPairs && cuttingBalancePairs === 0;
   const isOrderClosed = order.status === 'Closed';
   const isOrderCompleted = !isOrderClosed && (order.status === 'Completed' || isFulfilledByCutting);
@@ -1366,7 +1469,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     .filter(h => h.actionType === 'dispatched_to_customer')
     .reduce((sum, h) => sum + (Number(h.quantity) || 0), 0);
 
-  const dispatchedPairs = Math.max(invoiceDispatchedPairs, historyDispatchedPairs, totalDeliveredPairs);
+  const dispatchedPairs = totalDeliveredPairs;
 
   const extraTransferReceivedPairs = liveReceive
     .filter(e => Boolean(e.isExtraTransferCredit))
@@ -1420,22 +1523,90 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
   };
 
-  const handleOpenTransferExtraModal = () => {
-    const availableRows = orderExtraCuttingStockRows.filter(r => r.available > 0);
-    if (availableRows.length === 0) {
-      showToast('No available extra cutting to transfer for this order.', 'error');
+  const handleRequestCloseOrder = () => {
+    if (!order) return;
+    const isCuttingDone = isFulfilledByCutting;
+    const isDeliveredDone = totalOriginalPairs > 0 && dispatchedPairs >= totalOriginalPairs;
+    const isBillDone = orderExportBills.length > 0;
+    const isStockTransferDone =
+      extraCuttingTransfers.some(t => t.sourceOrderId === order.id) ||
+      balanceTransfers.some(t => t.sourceOrderId === order.id);
+
+    if (!isCuttingDone || !isDeliveredDone || !isBillDone || !isStockTransferDone) {
+      showToast('Pehle 4 kaam poore karein - Cutting / Delivery / Bill / Stock Transfer', 'error');
       return;
     }
-    const first = availableRows[0];
-    setTransferExtraArticle(first.article);
-    setTransferExtraSize(first.size);
-    setTransferExtraQty(String(first.available));
+    setIsCloseConfirmOpen(true);
+  };
+
+  const handleOpenTransferExtraModal = () => {
+    const availableRows = orderExtraCuttingStockRows.filter(r => r.available > 0);
+    if (availableRows.length === 0 && orderRemainingBalanceSizes.length === 0) {
+      showToast('Koi Extra Cutting ya Balance Stock Transfer ke liye available nahi hai.', 'error');
+      return;
+    }
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const otherOrders = orders.filter(o => o.id !== order.id && o.status !== 'Closed');
+
+    setUnifiedTransferChoice(null);
+
+    if (availableRows.length > 0) {
+      const first = availableRows[0];
+      setTransferExtraArticle(first.article);
+      setTransferExtraSize(first.size);
+      setTransferExtraQty(String(first.available));
+    } else {
+      setTransferExtraArticle('');
+      setTransferExtraSize('');
+      setTransferExtraQty('');
+    }
     setTransferTargetMode('new');
-    const otherOrders = orders.filter(o => o.id !== order.id);
     setTransferTargetOrderId(otherOrders[0]?.id || '');
     setTransferNewCustomerName('');
     setTransferNewOrderNo('');
-    setTransferDate(new Date().toISOString().slice(0, 10));
+    setTransferDate(todayStr);
+    setTransferExtraError('');
+    setTransferCustomerError('');
+    setTransferOrderNoError('');
+    setPendingNewOrderTransferConfirm(null);
+
+    if (orderRemainingBalanceSizes.length > 0) {
+      const firstBal = orderRemainingBalanceSizes[0];
+      setUniBalanceArticle(firstBal.article);
+      setUniBalanceTargetArticle(firstBal.article);
+      setUniBalanceSize(firstBal.size);
+      setUniBalanceQty(String(firstBal.availableBalance));
+      setUniBalanceTargetSize(firstBal.size);
+    } else {
+      setUniBalanceArticle('');
+      setUniBalanceTargetArticle('');
+      setUniBalanceSize('');
+      setUniBalanceQty('');
+      setUniBalanceTargetSize('');
+    }
+    setUniBalanceTargetMode('existing');
+    setUniBalanceTargetOrderId(otherOrders[0]?.id || '');
+    setUniBalanceNewCustomerName(order.customerName || '');
+    setUniBalanceNewOrderNo('');
+    setUniBalanceDate(todayStr);
+    setUniBalanceNotes('');
+    setUniBalanceError('');
+
+    setIsTransferExtraOpen(true);
+  };
+
+  const handleOpenDirectExtraTransfer = (article: string, size: string, availableQty: number) => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const otherOrders = orders.filter(o => o.id !== order.id && o.status !== 'Closed');
+    setUnifiedTransferChoice('extra');
+    setTransferExtraArticle(article);
+    setTransferExtraSize(size);
+    setTransferExtraQty(String(availableQty));
+    setTransferTargetMode('new');
+    setTransferTargetOrderId(otherOrders[0]?.id || '');
+    setTransferNewCustomerName('');
+    setTransferNewOrderNo('');
+    setTransferDate(todayStr);
     setTransferExtraError('');
     setTransferCustomerError('');
     setTransferOrderNoError('');
@@ -1618,6 +1789,67 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         setTransferExtraError(err?.message || 'Could not create new order and transfer extra cutting.');
       } finally {
         setIsTransferringExtra(false);
+      }
+    });
+  };
+
+  const handleConfirmUnifiedBalanceTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferOrderBalance || isTransferringBalance || isSaveLocked) return;
+    setUniBalanceError('');
+
+    const matchedBal = orderRemainingBalanceSizes.find(
+      r =>
+        r.article.trim().toLowerCase() === uniBalanceArticle.trim().toLowerCase() &&
+        r.size.trim().toLowerCase() === uniBalanceSize.trim().toLowerCase()
+    );
+    if (!matchedBal || matchedBal.availableBalance <= 0) {
+      setUniBalanceError('Balance 0 hai, Transfer NAHI ho sakta');
+      return;
+    }
+
+    const qtyNum = Math.round(Number(uniBalanceQty) || 0);
+    if (qtyNum <= 0) {
+      setUniBalanceError('Transfer Qty 0 se zyada honi chahiye.');
+      return;
+    }
+    if (qtyNum > matchedBal.availableBalance) {
+      setUniBalanceError('Balance se zyada NAHI bhej sakte');
+      return;
+    }
+    if (uniBalanceTargetMode === 'existing' && !uniBalanceTargetOrderId) {
+      setUniBalanceError('Select an existing Target Order.');
+      return;
+    }
+    if (uniBalanceTargetMode === 'new' && !uniBalanceNewCustomerName.trim()) {
+      setUniBalanceError('New Order ke liye Customer Name likhna zaroori hai.');
+      return;
+    }
+
+    await runSaveWithLock(async () => {
+      setIsTransferringBalance(true);
+      try {
+        await transferOrderBalance({
+          sourceOrderId: order.id,
+          article: matchedBal.article,
+          targetArticle: uniBalanceTargetArticle.trim() || matchedBal.article,
+          sourceSize: matchedBal.size,
+          targetSize: uniBalanceTargetSize.trim() || matchedBal.size,
+          qty: qtyNum,
+          date: uniBalanceDate || new Date().toISOString().slice(0, 10),
+          targetMode: uniBalanceTargetMode,
+          targetOrderId: uniBalanceTargetMode === 'existing' ? uniBalanceTargetOrderId : undefined,
+          newCustomerName: uniBalanceTargetMode === 'new' ? uniBalanceNewCustomerName.trim() : undefined,
+          newOrderNo: uniBalanceTargetMode === 'new' ? (uniBalanceNewOrderNo.trim() || undefined) : undefined,
+          notes: uniBalanceNotes.trim() || undefined
+        });
+        showToast(`Transferred ${qtyNum.toLocaleString()} Pairs balance from ${matchedBal.article} Size ${matchedBal.size}.`);
+        setIsTransferExtraOpen(false);
+        setUnifiedTransferChoice(null);
+      } catch (err: any) {
+        setUniBalanceError(err?.message || 'Could not transfer order balance.');
+      } finally {
+        setIsTransferringBalance(false);
       }
     });
   };
@@ -1996,58 +2228,41 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     });
   };
 
-  const handleSaveBulkDelivery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!order || isSavingBulkDeliver || isSaveLocked) return;
-
-    const cleanDate = bulkDate.trim();
-    const cleanPass = bulkGatePassNo.trim() || getNextBulkPassNo();
-    if (!cleanDate) {
-      showToast('Please select a Delivery Date.', 'error');
-      return;
-    }
-
-    const itemsToDeliver: Array<{ article: string; size: string; quantity: number; extraDeliveredQty?: number }> = [];
-    const combinedByArtSize = new Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>();
-
-    for (const block of bulkBlocks) {
-      const artEntry = orderArticleCatalog.find(a => a.article.toLowerCase() === block.article.toLowerCase());
-      for (const row of block.rows) {
-        const qty = Math.round(Number(row.qty) || 0);
-        if (qty <= 0) continue;
-        if (!row.size.trim()) {
-          showToast(`Select a valid size for Article ${block.article}.`, 'error');
-          return;
-        }
-        const sizeMeta = artEntry?.sizes.find(s => s.size.toLowerCase() === row.size.trim().toLowerCase());
-        const ordered = sizeMeta ? sizeMeta.ordered : 0;
-        const delivered = sizeMeta ? sizeMeta.delivered : 0;
-        const balance = sizeMeta ? sizeMeta.balance : 0;
-        const key = `${block.article.trim().toLowerCase()}___${row.size.trim().toLowerCase()}`;
-        const prevAgg = combinedByArtSize.get(key) || {
-          article: block.article.trim(),
-          size: row.size.trim(),
-          totalQty: 0,
-          ordered,
-          delivered,
-          balance
-        };
-        prevAgg.totalQty += qty;
-        combinedByArtSize.set(key, prevAgg);
-
-        itemsToDeliver.push({
-          article: block.article.trim(),
-          size: row.size.trim(),
-          quantity: qty
+  const findDuplicateDeliveryMatches = (
+    gatePassNo: string,
+    date: string,
+    items: Array<{ article: string; size: string; quantity: number }>
+  ) => {
+    const cleanGp = gatePassNo.trim().toLowerCase();
+    const matches: Array<{ existingId: string; article: string; size: string; quantity: number }> = [];
+    items.forEach(itm => {
+      const match = (deliveryHistory || []).find(
+        d =>
+          !(d as any).isDeleted &&
+          String(d.gatePassNo || d.billNo || '').trim().toLowerCase() === cleanGp &&
+          (d.article || '').trim().toLowerCase() === itm.article.trim().toLowerCase() &&
+          normalizeArticleSize(d.size || '') === normalizeArticleSize(itm.size) &&
+          (d.date || d.deliveryDate || '') === date
+      );
+      if (match) {
+        matches.push({
+          existingId: match.id,
+          article: itm.article,
+          size: itm.size,
+          quantity: itm.quantity
         });
       }
-    }
+    });
+    return matches;
+  };
 
-    if (itemsToDeliver.length === 0) {
-      showToast('Enter This Delivery Qty (> 0) for at least one Article and Size.', 'error');
-      return;
-    }
-
+  const proceedBulkDeliveryAfterDupCheck = async (
+    cleanDate: string,
+    cleanPass: string,
+    itemsToDeliver: Array<{ article: string; size: string; quantity: number }>,
+    combinedByArtSize: Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>
+  ) => {
+    if (!order) return;
     const extraBreakdown: ExtraDeliveryLineBreakdown[] = [];
     const extraByKey = new Map<string, number>();
     let totalOrderedOver = 0;
@@ -2107,6 +2322,78 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       gatePassNo: cleanPass,
       items: itemsToDeliver
     });
+  };
+
+  const handleSaveBulkDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!order || isSavingBulkDeliver || isSaveLocked) return;
+
+    const cleanDate = bulkDate.trim();
+    const cleanPass = bulkGatePassNo.trim() || getNextBulkPassNo();
+    if (!cleanDate) {
+      showToast('Please select a Delivery Date.', 'error');
+      return;
+    }
+
+    const itemsToDeliver: Array<{ article: string; size: string; quantity: number; extraDeliveredQty?: number }> = [];
+    const combinedByArtSize = new Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>();
+
+    for (const block of bulkBlocks) {
+      const artEntry = orderArticleCatalog.find(a => a.article.toLowerCase() === block.article.toLowerCase());
+      for (const row of block.rows) {
+        const qty = Math.round(Number(row.qty) || 0);
+        if (qty <= 0) continue;
+        if (!row.size.trim()) {
+          showToast(`Select a valid size for Article ${block.article}.`, 'error');
+          return;
+        }
+        const sizeMeta = artEntry?.sizes.find(s => s.size.toLowerCase() === row.size.trim().toLowerCase());
+        const ordered = sizeMeta ? sizeMeta.ordered : 0;
+        const delivered = sizeMeta ? sizeMeta.delivered : 0;
+        const balance = sizeMeta ? sizeMeta.balance : 0;
+        const key = `${block.article.trim().toLowerCase()}___${row.size.trim().toLowerCase()}`;
+        const prevAgg = combinedByArtSize.get(key) || {
+          article: block.article.trim(),
+          size: row.size.trim(),
+          totalQty: 0,
+          ordered,
+          delivered,
+          balance
+        };
+        prevAgg.totalQty += qty;
+        combinedByArtSize.set(key, prevAgg);
+
+        itemsToDeliver.push({
+          article: block.article.trim(),
+          size: row.size.trim(),
+          quantity: qty
+        });
+      }
+    }
+
+    if (itemsToDeliver.length === 0) {
+      showToast('Enter This Delivery Qty (> 0) for at least one Article and Size.', 'error');
+      return;
+    }
+
+    const dupMatches = findDuplicateDeliveryMatches(cleanPass, cleanDate, itemsToDeliver);
+    if (dupMatches.length > 0) {
+      const first = dupMatches[0];
+      setPendingDuplicateDelivery({
+        mode: 'bulk',
+        message: `Ye Entry pehle se hai (Gate Pass ${cleanPass}, ${first.article}, Size ${first.size}, ${cleanDate}), kya aap is ko Update karna chahti hain?`,
+        matches: dupMatches,
+        payload: {
+          cleanDate,
+          cleanPass,
+          itemsToDeliver,
+          combinedByArtSize
+        }
+      });
+      return;
+    }
+
+    await proceedBulkDeliveryAfterDupCheck(cleanDate, cleanPass, itemsToDeliver, combinedByArtSize);
   };
 
   const handleConfirmDeletePassWithKey = async (reason?: string) => {
@@ -2328,65 +2615,31 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     });
   };
 
-  const handleSaveQuickDelivery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (savingDeliveryLockRef.current || isSavingDelivery || isSaveLocked) return;
-
-    const deliveryDate = String(deliveryForm.date || '').trim();
-    if (!deliveryDate) {
-      showToast('Delivery Date is required. Please choose a valid date.', 'error');
-      return;
+  const proceedQuickDeliveryAfterDupCheck = async (
+    params: {
+      customerName: string;
+      deliveryDate: string;
+      gatePassNo: string;
+      billNo: string;
+      vehicleNo: string;
+      driverName: string;
+      biltyNo: string;
+      itemsToDeliver: Array<{ article: string; size: string; quantity: number }>;
+      combinedByArtSize: Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>;
     }
-
-    const customerName = String(order?.customerName || '').trim();
-    if (!customerName) {
-      showToast('Customer Name is missing for this order.', 'error');
-      return;
-    }
-
-    const itemsToDeliver: Array<{ article: string; size: string; quantity: number }> = [];
-    const combinedByArtSize = new Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>();
-
-    for (const row of gatePassRows) {
-      const art = row.article.trim();
-      if (!art) continue;
-      const artEntry = orderArticleCatalog.find(a => a.article.toLowerCase() === art.toLowerCase());
-      Object.entries(row.sizeQtys).forEach(([szKey, rawVal]) => {
-        const qty = Math.round(Number(rawVal) || 0);
-        if (qty <= 0) return;
-        const sizeMeta = artEntry?.sizes.find(s => s.size.toLowerCase() === szKey.trim().toLowerCase());
-        const ordered = sizeMeta ? sizeMeta.ordered : totalOriginalPairs;
-        const delivered = sizeMeta ? sizeMeta.delivered : totalDeliveredPairs;
-        const balance = sizeMeta ? sizeMeta.balance : remainingToDeliverPairs;
-        const mapKey = `${art.toLowerCase()}___${szKey.trim().toLowerCase()}`;
-        const prev = combinedByArtSize.get(mapKey) || {
-          article: art,
-          size: szKey.trim(),
-          totalQty: 0,
-          ordered,
-          delivered,
-          balance
-        };
-        prev.totalQty += qty;
-        combinedByArtSize.set(mapKey, prev);
-        itemsToDeliver.push({
-          article: art,
-          size: szKey.trim(),
-          quantity: qty
-        });
-      });
-    }
-
-    if (itemsToDeliver.length === 0) {
-      showToast('Enter delivery quantity (> 0) for at least one Article and Size.', 'error');
-      return;
-    }
-
-    const billNo = String(deliveryForm.billNo || '').trim();
-    const gatePassNo = String(deliveryForm.gatePassNo || '').trim() || getNextGatePassNo();
-    const vehicleNo = String(deliveryForm.vehicleNo || '').trim();
-    const driverName = String(deliveryForm.driverName || '').trim();
-    const biltyNo = String(deliveryForm.biltyNo || '').trim();
+  ) => {
+    if (!order) return;
+    const {
+      customerName,
+      deliveryDate,
+      gatePassNo,
+      billNo,
+      vehicleNo,
+      driverName,
+      biltyNo,
+      itemsToDeliver,
+      combinedByArtSize
+    } = params;
 
     const extraBreakdown: ExtraDeliveryLineBreakdown[] = [];
     const extraByKey = new Map<string, number>();
@@ -2454,6 +2707,101 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       driverName,
       biltyNo,
       items: itemsToDeliver
+    });
+  };
+
+  const handleSaveQuickDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingDeliveryLockRef.current || isSavingDelivery || isSaveLocked) return;
+
+    const deliveryDate = String(deliveryForm.date || '').trim();
+    if (!deliveryDate) {
+      showToast('Delivery Date is required. Please choose a valid date.', 'error');
+      return;
+    }
+
+    const customerName = String(order?.customerName || '').trim();
+    if (!customerName) {
+      showToast('Customer Name is missing for this order.', 'error');
+      return;
+    }
+
+    const itemsToDeliver: Array<{ article: string; size: string; quantity: number }> = [];
+    const combinedByArtSize = new Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>();
+
+    for (const row of gatePassRows) {
+      const art = row.article.trim();
+      if (!art) continue;
+      const artEntry = orderArticleCatalog.find(a => a.article.toLowerCase() === art.toLowerCase());
+      Object.entries(row.sizeQtys).forEach(([szKey, rawVal]) => {
+        const qty = Math.round(Number(rawVal) || 0);
+        if (qty <= 0) return;
+        const sizeMeta = artEntry?.sizes.find(s => s.size.toLowerCase() === szKey.trim().toLowerCase());
+        const ordered = sizeMeta ? sizeMeta.ordered : totalOriginalPairs;
+        const delivered = sizeMeta ? sizeMeta.delivered : totalDeliveredPairs;
+        const balance = sizeMeta ? sizeMeta.balance : remainingToDeliverPairs;
+        const mapKey = `${art.toLowerCase()}___${szKey.trim().toLowerCase()}`;
+        const prev = combinedByArtSize.get(mapKey) || {
+          article: art,
+          size: szKey.trim(),
+          totalQty: 0,
+          ordered,
+          delivered,
+          balance
+        };
+        prev.totalQty += qty;
+        combinedByArtSize.set(mapKey, prev);
+        itemsToDeliver.push({
+          article: art,
+          size: szKey.trim(),
+          quantity: qty
+        });
+      });
+    }
+
+    if (itemsToDeliver.length === 0) {
+      showToast('Enter delivery quantity (> 0) for at least one Article and Size.', 'error');
+      return;
+    }
+
+    const billNo = String(deliveryForm.billNo || '').trim();
+    const gatePassNo = String(deliveryForm.gatePassNo || '').trim() || getNextGatePassNo();
+    const vehicleNo = String(deliveryForm.vehicleNo || '').trim();
+    const driverName = String(deliveryForm.driverName || '').trim();
+    const biltyNo = String(deliveryForm.biltyNo || '').trim();
+
+    const dupMatches = findDuplicateDeliveryMatches(gatePassNo, deliveryDate, itemsToDeliver);
+    if (dupMatches.length > 0) {
+      const first = dupMatches[0];
+      setPendingDuplicateDelivery({
+        mode: 'quick',
+        message: `Ye Entry pehle se hai (Gate Pass ${gatePassNo}, ${first.article}, Size ${first.size}, ${deliveryDate}), kya aap is ko Update karna chahti hain?`,
+        matches: dupMatches,
+        payload: {
+          customerName,
+          deliveryDate,
+          gatePassNo,
+          billNo,
+          vehicleNo,
+          driverName,
+          biltyNo,
+          itemsToDeliver,
+          combinedByArtSize
+        }
+      });
+      return;
+    }
+
+    await proceedQuickDeliveryAfterDupCheck({
+      customerName,
+      deliveryDate,
+      gatePassNo,
+      billNo,
+      vehicleNo,
+      driverName,
+      biltyNo,
+      itemsToDeliver,
+      combinedByArtSize
     });
   };
 
@@ -2622,12 +2970,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     });
 
     const summaryRows = Array.from(summaryMap.values())
-      .map(r => ({
-        ...r,
-        cuttingBalance: Math.max(0, r.ordered - r.cuttingReceived),
-        extraCutting: Math.max(0, r.cuttingReceived - r.ordered),
-        remaining: Math.max(0, r.ordered - r.delivered)
-      }))
+      .map(r => {
+        const extraDel = Math.max(0, r.delivered - r.ordered);
+        return {
+          ...r,
+          cuttingBalance: Math.max(0, r.ordered - r.cuttingReceived),
+          extraCutting: Math.max(0, Math.max(0, r.cuttingReceived - r.ordered) - extraDel),
+          remaining: Math.max(0, r.ordered - r.delivered)
+        };
+      })
       .sort((a, b) => a.article.localeCompare(b.article) || a.size.localeCompare(b.size, undefined, { numeric: true }));
 
     // 3. Cutting groups for PDF
@@ -2638,8 +2989,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         if (row.type === 'RETURN') return sum - row.qty;
         return sum;
       }, 0);
+      const grpDelivered = orderDeliveryRecords
+        .filter(
+          d =>
+            d.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
+            normalizeArticleSize(d.size) === normalizeArticleSize(g.size)
+        )
+        .reduce((s, d) => s + d.qty, 0);
+      const grpExtraDel = Math.max(0, grpDelivered - g.orderedPairs);
       const cuttingBalance = Math.max(0, g.orderedPairs - receivedPairs);
-      const extraCutting = Math.max(0, receivedPairs - g.orderedPairs);
+      const extraCutting = Math.max(0, Math.max(0, receivedPairs - g.orderedPairs) - grpExtraDel);
       const status =
         extraCutting > 0
           ? 'Extra Cutting'
@@ -2969,7 +3328,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setIsCloseConfirmOpen(true)}
+                    onClick={handleRequestCloseOrder}
                     className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-900 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Lock className="w-3.5 h-3.5 shrink-0" />
@@ -3069,6 +3428,104 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             ))}
         </div>
       )}
+
+      {/* ONE UNIFIED SINGLE-PATTI ORDER & BILL SUMMARY BAR */}
+      {(() => {
+        const totalBalanceTransferredOut = orderBalanceTransferLogs
+          .filter(bt => bt.sourceOrderId === order.id)
+          .reduce((s, bt) => s + (Number(bt.qty) || 0), 0);
+        const orderBalanceNet = totalOriginalPairs - totalDeliveredPairs;
+        const billRehGayaQty = orderBillSummary.netBalanceBillPairs;
+        const billRehGayaAmt = orderBillSummary.netBalanceBillAmount;
+        const itemBase =
+          'inline-flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold font-mono tabular-nums';
+
+        return (
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-3.5 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className={`${itemBase} border-slate-200 bg-slate-50 text-slate-900`}>
+                <span className="text-[11px] font-sans uppercase tracking-wide text-slate-500">Ordered:</span>
+                <span>{totalOriginalPairs.toLocaleString()}</span>
+              </div>
+
+              <div className={`${itemBase} border-amber-200 bg-amber-50/60 text-amber-900`}>
+                <span className="text-[11px] font-sans uppercase tracking-wide text-amber-700">Cutting Received:</span>
+                <span>{cuttingReceivedPairs.toLocaleString()}</span>
+              </div>
+
+              <div className={`${itemBase} border-emerald-200 bg-emerald-50/60 text-emerald-900`}>
+                <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Delivered:</span>
+                <span>{totalDeliveredPairs.toLocaleString()}</span>
+                {orderBalanceNet < 0 ? (
+                  <span className="text-[11px] font-bold text-rose-600">
+                    ({orderBalanceNet.toLocaleString()} Extra Delivered)
+                  </span>
+                ) : orderBalanceNet > 0 ? (
+                  <span className="text-[11px] font-bold text-blue-700">
+                    (Bal: {orderBalanceNet.toLocaleString()})
+                  </span>
+                ) : null}
+              </div>
+
+              <div className={`${itemBase} border-indigo-200 bg-indigo-50/60 text-indigo-900`}>
+                <span className="text-[11px] font-sans uppercase tracking-wide text-indigo-700">Extra Cutting:</span>
+                <span>{extraCuttingPairs.toLocaleString()}</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBillModalArticleFilter(null);
+                  setIsOrderBillsModalOpen(true);
+                }}
+                className={`${itemBase} border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition cursor-pointer`}
+                title="Click to open Bills for this Order"
+              >
+                <Receipt className="w-3.5 h-3.5 text-emerald-700" />
+                <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Bill Ban Gaya:</span>
+                <span>{orderBillSummary.billedPairs.toLocaleString()} Pairs</span>
+                {orderBillSummary.billedAmount > 0 && (
+                  <span className="text-[11px]">• Rs. {orderBillSummary.billedAmount.toLocaleString()}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBillModalArticleFilter(null);
+                  setIsOrderBillsModalOpen(true);
+                }}
+                className={`${itemBase} transition cursor-pointer ${
+                  billRehGayaQty !== 0
+                    ? 'border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700'
+                    : 'border-emerald-200 bg-emerald-50/40 hover:bg-emerald-50 text-emerald-700'
+                }`}
+                title="Click to open Bills for this Order"
+              >
+                <span className="text-[11px] font-sans uppercase tracking-wide">Bill Reh Gaya:</span>
+                <span>
+                  {billRehGayaQty < 0
+                    ? `${billRehGayaQty.toLocaleString()} Pairs (Extra)`
+                    : `${billRehGayaQty.toLocaleString()} Pairs`}
+                </span>
+                {billRehGayaAmt !== 0 && (
+                  <span className="text-[11px]">
+                    • {billRehGayaAmt < 0 ? `-Rs. ${Math.abs(billRehGayaAmt).toLocaleString()}` : `Rs. ${billRehGayaAmt.toLocaleString()}`}
+                  </span>
+                )}
+              </button>
+
+              {totalBalanceTransferredOut > 0 && (
+                <div className={`${itemBase} border-blue-300 bg-blue-50 text-blue-900`}>
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-blue-700" />
+                  <span className="text-[11px] font-sans uppercase tracking-wide text-blue-700">Balance Transfer:</span>
+                  <span>{totalBalanceTransferredOut.toLocaleString()} Pairs</span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* =========================================================================
           SECTION A - LIVE ORDER PROGRESS & PIPELINE STATUS (FIRST ON TOP):
@@ -3296,12 +3753,107 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           </div>
         </div>
 
-        {/* Glove Items Grouped by Article on Top with Sizes Below */}
-        <div className="p-4 sm:p-5 space-y-4">
+        {/* Balance Transfer Banner (Source Summary & Incoming Received Highlight) */}
+        {orderBalanceTransferLogs.length > 0 && (() => {
+          const outgoingBal = orderBalanceTransferLogs.filter(bt => bt.sourceOrderId === order.id);
+          const incomingBal = orderBalanceTransferLogs.filter(bt => bt.targetOrderId === order.id);
+          const totalTransferredOutBal = outgoingBal.reduce((s, bt) => s + (Number(bt.qty) || 0), 0);
+          return (
+            <div className="mx-4 sm:mx-5 mt-4 space-y-2.5">
+              {outgoingBal.length > 0 && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/75 px-3.5 py-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-black uppercase tracking-wider text-blue-900 flex items-center gap-1.5">
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-blue-700" />
+                      <span>Balance Stock Transferred Out ({outgoingBal.length})</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono font-bold">
+                      <span className="text-slate-700">
+                        Balance tha: <strong>{(totalAvailableBalancePairs + totalTransferredOutBal).toLocaleString()} Pairs</strong>
+                      </span>
+                      <span className="text-blue-700">
+                        Transferred Out: <strong>{totalTransferredOutBal.toLocaleString()} Pairs</strong>
+                      </span>
+                      <span className="text-emerald-700">
+                        Balance Ab: <strong>{totalAvailableBalancePairs.toLocaleString()} Pairs</strong>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {outgoingBal.map(bt => (
+                      <div key={bt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white border border-blue-100 px-2.5 py-1.5 text-xs font-semibold text-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCompanyName(bt.targetCustomerName);
+                            setSelectedOrderId(bt.targetOrderId);
+                          }}
+                          className="text-left hover:text-blue-700 hover:underline cursor-pointer"
+                        >
+                          <span className="font-mono font-black text-blue-700">{bt.qty.toLocaleString()} Pairs</span> ({bt.sourceArticle} Size {bt.sourceSize}) &rarr; Order #{bt.targetOrderNo} ({bt.targetCustomerName}, Size {bt.targetSize}) &bull; {formatDate(bt.date)}
+                        </button>
+                        {deleteBalanceTransfer && (
+                          <button
+                            type="button"
+                            onClick={() => deleteBalanceTransfer(bt.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Undo</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {incomingBal.length > 0 && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-2.5 space-y-1.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Incoming Balance Stock ({incomingBal.length})</span>
+                  </div>
+                  <div className="space-y-1">
+                    {incomingBal.map(bt => (
+                      <div key={bt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white border border-emerald-100 px-2.5 py-1.5 text-xs font-semibold text-emerald-950">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCompanyName(bt.sourceCustomerName);
+                            setSelectedOrderId(bt.sourceOrderId);
+                          }}
+                          className="text-left hover:text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          Received from Order #{bt.sourceOrderNo} &minus; {bt.qty.toLocaleString()} Pairs &minus; Size {bt.targetSize} &minus; Balance Transfer &minus; {bt.sourceCustomerName} &bull; {formatDate(bt.date)}
+                        </button>
+                        {deleteBalanceTransfer && (
+                          <button
+                            type="button"
+                            onClick={() => deleteBalanceTransfer(bt.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Undo</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Glove Items Grouped by Article (Multi-Open Shortcut Headers: Single-click opens, Double-click closes ONLY that article) */}
+        <div className="p-4 sm:p-5 space-y-3">
           {validOrderItems.map((item, idx) => {
             const rawItemIdx = (order.items || []).indexOf(item);
             const resolvedItemIdx = rawItemIdx >= 0 ? rawItemIdx : idx;
             const itemArticle = item.title || item.gloveType || item.article || 'Unspecified Article';
+            const artKey = item.id || `${itemArticle}___${idx}`;
+            const isArticleOpen = Boolean(openArticles[artKey]);
             const origQty = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
             let sizeRows: { size: string; quantity: number; origIdx?: number }[] = [];
             if (item.customSizes && item.customSizes.length > 0) {
@@ -3336,252 +3888,546 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               .filter(d => normalizeArt(d.article) === normalizeArt(itemArticle))
               .reduce((sum, d) => sum + d.qty, 0);
             const articleTotalRemaining = articleTotalOrdered - articleTotalDelivered;
+            const articleFulfilledPct = articleTotalOrdered > 0
+              ? Math.min(100, Math.round((articleTotalDelivered / articleTotalOrdered) * 100))
+              : 0;
+
+            const sizeSummaryText = sizeRows
+              .map(sr => `Size ${sr.size} (${sr.quantity.toLocaleString()})`)
+              .join(' | ');
+
+            const bakayaSizeList = sizeRows
+              .map(sr => {
+                const delForSz = orderDeliveryRecords
+                  .filter(d =>
+                    normalizeArt(d.article) === normalizeArt(itemArticle) &&
+                    (normalizeSize(d.size) === normalizeSize(sr.size) || (sizeRows.length === 1 && (!d.size || d.size === '-')))
+                  )
+                  .reduce((sum, d) => sum + d.qty, 0);
+                return { size: sr.size, bakaya: sr.quantity - delForSz };
+              })
+              .filter(x => x.bakaya > 0)
+              .map(x => `Size ${x.size} - ${x.bakaya.toLocaleString()} Pairs`)
+              .join(', ');
 
             return (
-              <div key={item.id || idx} className="rounded-xl border border-slate-200 overflow-hidden bg-white shadow-2xs">
-                {/* Article Header (Article on top) */}
-                <div className="bg-slate-50 border-b border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-md bg-blue-100 text-blue-800 flex items-center justify-center text-xs font-mono font-black">
-                      {idx + 1}
+              <div key={artKey} className="rounded-xl border border-slate-200 overflow-hidden bg-white shadow-2xs">
+                {/* Compact 1-Line Multi-Open Article Shortcut Header: Single click opens, Double click closes ONLY this article */}
+                <div
+                  onClick={() => setOpenArticles(prev => (prev[artKey] ? prev : { ...prev, [artKey]: true }))}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setOpenArticles(prev => ({ ...prev, [artKey]: false }));
+                  }}
+                  title={isArticleOpen ? 'Double-click header to close this article' : 'Click to expand article sizes'}
+                  className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none transition ${
+                    isArticleOpen ? 'bg-slate-100 border-b border-slate-200' : 'bg-slate-50 hover:bg-blue-50/60'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                    {isArticleOpen ? (
+                      <ChevronDown className="w-4 h-4 text-blue-700 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-600 shrink-0" />
+                    )}
+                    <span className="text-xs sm:text-sm font-black text-slate-900">
+                      Article: {itemArticle}
                     </span>
-                    <div>
-                      <h4 className="font-black text-slate-900 text-sm sm:text-base">
-                        Article: {itemArticle}
-                      </h4>
-                      <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-500">
-                        {item.leatherType && <span>Leather: {item.leatherType}</span>}
-                        {item.color && (
-                          <>
-                            <span>&bull;</span>
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">Color: {item.color}</span>
-                          </>
-                        )}
-                        <span>&bull;</span>
-                        <span className="text-slate-600 font-medium">{sizeRows.length} Size{sizeRows.length > 1 ? 's' : ''} Breakdown</span>
-                      </div>
-                    </div>
+                    <span className="text-xs font-mono text-slate-600 truncate">
+                      {sizeSummaryText}
+                    </span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenSplitSizes(resolvedItemIdx)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs transition active:scale-95 cursor-pointer"
-                      title="Split or fix size breakdown (e.g. Size 8, Size 9, Size 10)"
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-blue-600" />
-                      <span>Split / Edit Sizes</span>
-                    </button>
-                    <span className="rounded-lg bg-blue-50 border border-blue-200 px-3 py-1 font-mono text-xs sm:text-sm font-black text-blue-800">
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <span className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-0.5 font-mono text-xs font-black text-blue-800">
                       Total: {articleTotalOrdered.toLocaleString()} Pairs
                     </span>
-                  </div>
-                </div>
-
-                {/* Size-Wise Breakdown: Mobile Cards (<=768px) */}
-                <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
-                  {sizeRows.map((sr, sIdx) => {
-                    const deliveredForSize = orderDeliveryRecords
-                      .filter(d =>
-                        normalizeArt(d.article) === normalizeArt(itemArticle) &&
-                        (normalizeSize(d.size) === normalizeSize(sr.size) || (sizeRows.length === 1 && (!d.size || d.size === '-')))
-                      )
-                      .reduce((sum, d) => sum + d.qty, 0);
-                    const remainingForSize = sr.quantity - deliveredForSize;
-                    return (
-                      <div key={`${sr.origIdx ?? sIdx}-${sr.size}-mob`} className="p-3.5 bg-white space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[14px] font-mono font-bold text-slate-900">
-                            Size {sr.size}
-                          </span>
-                          <span className="text-[15px] font-mono font-black text-slate-900">
-                            {sr.quantity.toLocaleString()} Pairs
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-xs">
-                          <div>
-                            <span className="text-[11px] text-slate-500 block">Delivered</span>
-                            <span className="font-mono font-bold text-emerald-700">{deliveredForSize.toLocaleString()} Pairs</span>
-                          </div>
-                          <div className="text-right">
-                            <span className="text-[11px] text-slate-500 block">Remaining Balance</span>
-                            <span className={`font-mono font-bold ${remainingForSize < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
-                              {remainingForSize < 0
-                                ? `Extra: ${Math.abs(remainingForSize).toLocaleString()}`
-                                : `${remainingForSize.toLocaleString()} Pairs`}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditSizeRow({
-                              itemId: item.id,
-                              itemIndex: resolvedItemIdx,
-                              article: itemArticle,
-                              sizeIndex: sr.origIdx ?? sIdx,
-                              sizeName: sr.size,
-                              orderedQty: sr.quantity,
-                              deliveredQty: deliveredForSize
-                            })}
-                            className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 cursor-pointer"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingDeleteSizeRow({
-                              itemId: item.id,
-                              itemIndex: resolvedItemIdx,
-                              article: itemArticle,
-                              sizeIndex: sr.origIdx ?? sIdx,
-                              sizeName: sr.size,
-                              orderedQty: sr.quantity,
-                              deliveredQty: deliveredForSize
-                            })}
-                            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
-                            title={`Delete Size ${sr.size}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  <div className="bg-white border-t border-b border-[#D0D0D0] p-3.5 text-black flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[13px] font-bold uppercase text-black">
-                      ARTICLE TOTAL &bull; {itemArticle}
+                    <span
+                      className={`rounded-lg border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                        articleTotalRemaining < 0
+                          ? 'bg-rose-50 border-rose-200 text-rose-700'
+                          : articleTotalRemaining === 0
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {articleFulfilledPct}% Fulfilled
                     </span>
-                    <div className="text-right text-xs font-mono font-bold text-black">
-                      <span>{articleTotalOrdered.toLocaleString()} Ord</span>
-                      <span className="mx-1.5 text-slate-400">|</span>
-                      <span>{articleTotalDelivered.toLocaleString()} Del</span>
-                      <span className="mx-1.5 text-slate-400">|</span>
-                      <span>{articleTotalRemaining.toLocaleString()} Bal</span>
-                    </div>
+                    {isArticleOpen && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenSplitSizes(resolvedItemIdx);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-white hover:bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-800 cursor-pointer"
+                        title="Split or fix size breakdown"
+                      >
+                        <Pencil className="w-3 h-3 text-blue-600" />
+                        <span>Split / Edit Sizes</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Size-Wise Breakdown Table (>= 769px) */}
-                <DragScrollDiv className="erp-desktop-only overflow-x-auto">
-                  <table className="w-full text-left text-xs bg-white">
-                    <thead className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
-                      <tr>
-                        <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Size Name</th>
-                        <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Ordered Quantity</th>
-                        <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Delivered</th>
-                        <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Remaining Balance</th>
-                        <th className="py-2.5 px-4 text-center bg-[#F2F2F2] text-black">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 font-medium bg-white">
+                {isArticleOpen && (
+                  <>
+                    {/* Size-Wise Breakdown: Mobile Cards (<=768px) — BILL (Ban Gaya | Reh Gaya) & Direct Transfer */}
+                    <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
                       {sizeRows.map((sr, sIdx) => {
                         const deliveredForSize = orderDeliveryRecords
-                          .filter(d => 
-                            normalizeArt(d.article) === normalizeArt(itemArticle) && 
+                          .filter(d =>
+                            normalizeArt(d.article) === normalizeArt(itemArticle) &&
                             (normalizeSize(d.size) === normalizeSize(sr.size) || (sizeRows.length === 1 && (!d.size || d.size === '-')))
                           )
                           .reduce((sum, d) => sum + d.qty, 0);
                         const remainingForSize = sr.quantity - deliveredForSize;
+                        const billRowKey = `${normalizeArt(itemArticle)}___${normalizeSize(sr.size)}`;
+                        const billRow = orderBillSummary.sizeRows.find(b => b.key === billRowKey);
+                        const billedQty = billRow?.billedQty || 0;
+                        const billedAmt = billRow?.billedAmount || 0;
+                        const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, Math.max(sr.quantity, deliveredForSize) - billedQty);
+                        const pendingBillAmt = billRow?.pendingAmount || 0;
+                        const extraStockRow = orderExtraCuttingStockRows.find(
+                          er => normalizeArt(er.article) === normalizeArt(itemArticle) && normalizeSize(er.size) === normalizeSize(sr.size)
+                        );
+                        const rowBalTransfers = orderBalanceTransferLogs.filter(
+                          bt =>
+                            bt.sourceOrderId === order.id &&
+                            normalizeArt(bt.sourceArticle) === normalizeArt(itemArticle) &&
+                            normalizeSize(bt.sourceSize) === normalizeSize(sr.size)
+                        );
 
                         return (
-                          <tr key={`${sr.origIdx ?? sIdx}-${sr.size}`} className="bg-white hover:bg-[#F8F9FA] transition">
-                            <td className="py-2.5 px-4 font-mono font-bold text-black">
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                                Size {sr.size}
+                          <div key={`${sr.origIdx ?? sIdx}-${sr.size}-mob`} className="p-3.5 bg-white space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="text-[14px] font-mono font-bold text-slate-900">
+                                  Size {sr.size}
+                                </span>
+                                {rowBalTransfers.map(bt => (
+                                  <div key={bt.id} className="text-[10px] font-mono font-bold text-blue-700 mt-0.5">
+                                    Transferred: {bt.qty.toLocaleString()} Pairs &rarr; #{bt.targetOrderNo} - {bt.targetCustomerName}
+                                  </div>
+                                ))}
+                              </div>
+                              <span className="text-[14px] font-mono font-black text-slate-900">
+                                Ordered: {sr.quantity.toLocaleString()} Pairs
                               </span>
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono font-bold text-black">
-                              {sr.quantity.toLocaleString()} Pairs
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
-                              {deliveredForSize.toLocaleString()} Pairs
-                            </td>
-                            <td className={`py-2.5 px-4 text-right font-mono font-bold ${remainingForSize < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
-                              {remainingForSize < 0
-                                ? `Extra Delivered: ${Math.abs(remainingForSize).toLocaleString()} (-${Math.abs(remainingForSize).toLocaleString()})`
-                                : `${remainingForSize.toLocaleString()} Pairs`}
-                            </td>
-                            <td className="py-2.5 px-4 text-center">
-                              <div className="inline-flex items-center justify-center gap-2">
+                            </div>
+                            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 grid grid-cols-2 gap-2 text-xs font-mono">
+                              <div>
+                                <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">Delivered</span>
+                                <div className="font-black text-slate-900">{deliveredForSize.toLocaleString()} Pairs</div>
+                                {remainingForSize < 0 ? (
+                                  <div className="text-[10px] font-bold text-rose-600">
+                                    -{Math.abs(remainingForSize).toLocaleString()} (Extra Delivered)
+                                  </div>
+                                ) : remainingForSize === 0 ? (
+                                  <div className="text-[10px] font-bold text-emerald-700">
+                                    Balance: 0 (Poora)
+                                  </div>
+                                ) : (
+                                  <div className="text-[10px] font-bold text-blue-700">
+                                    Balance: {remainingForSize.toLocaleString()}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="text-right">
+                                <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">BILL</span>
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleOpenEditSizeRow({
-                                      itemId: item.id,
-                                      itemIndex: resolvedItemIdx,
-                                      article: itemArticle,
-                                      sizeIndex: sr.origIdx ?? sIdx,
-                                      sizeName: sr.size,
-                                      orderedQty: sr.quantity,
-                                      deliveredQty: deliveredForSize
-                                    });
+                                  onClick={() => {
+                                    setBillModalArticleFilter(itemArticle);
+                                    setIsOrderBillsModalOpen(true);
                                   }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-300 hover:bg-blue-100 transition active:scale-95 cursor-pointer"
-                                  title={`Edit Size ${sr.size}`}
+                                  className="text-right cursor-pointer hover:underline inline-block"
                                 >
-                                  <Pencil className="w-3 h-3 text-blue-600" />
-                                  <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setPendingDeleteSizeRow({
-                                      itemId: item.id,
-                                      itemIndex: resolvedItemIdx,
-                                      article: itemArticle,
-                                      sizeIndex: sr.origIdx ?? sIdx,
-                                      sizeName: sr.size,
-                                      orderedQty: sr.quantity,
-                                      deliveredQty: deliveredForSize
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-300 hover:bg-rose-100 transition active:scale-95 cursor-pointer"
-                                  title={`Delete Size ${sr.size}`}
-                                >
-                                  <Trash2 className="w-3 h-3 text-rose-600" />
-                                  <span>Delete</span>
+                                  <div className="text-[11px] font-bold text-emerald-700">
+                                    Ban Gaya: {billedQty.toLocaleString()}
+                                  </div>
+                                  {billedAmt > 0 && (
+                                    <div className="text-[10px] text-emerald-700">Rs. {billedAmt.toLocaleString()}</div>
+                                  )}
+                                  <div className={`text-[11px] font-bold ${pendingBillQty > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                                    Reh Gaya: {pendingBillQty.toLocaleString()}
+                                  </div>
+                                  {pendingBillAmt > 0 && (
+                                    <div className="text-[10px] text-rose-600">Rs. {pendingBillAmt.toLocaleString()}</div>
+                                  )}
                                 </button>
                               </div>
-                            </td>
-                          </tr>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              {remainingForSize > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setBalanceTransferModal({
+                                    article: itemArticle,
+                                    targetArticle: itemArticle,
+                                    size: sr.size,
+                                    ordered: sr.quantity,
+                                    delivered: deliveredForSize,
+                                    availableBalance: remainingForSize,
+                                    targetMode: 'new',
+                                    targetOrderId: '',
+                                    targetSize: sr.size,
+                                    newCustomerName: order.customerName,
+                                    newOrderNo: '',
+                                    qty: String(remainingForSize),
+                                    date: new Date().toISOString().slice(0, 10),
+                                    notes: ''
+                                  })}
+                                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-600 text-white cursor-pointer"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                  <span>Transfer</span>
+                                </button>
+                              )}
+                              {extraStockRow && extraStockRow.available > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDirectExtraTransfer(itemArticle, sr.size, extraStockRow.available)}
+                                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-orange-600 text-white cursor-pointer"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                  <span>Transfer Extra ({extraStockRow.available})</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditSizeRow({
+                                  itemId: item.id,
+                                  itemIndex: resolvedItemIdx,
+                                  article: itemArticle,
+                                  sizeIndex: sr.origIdx ?? sIdx,
+                                  sizeName: sr.size,
+                                  orderedQty: sr.quantity,
+                                  deliveredQty: deliveredForSize
+                                })}
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteSizeRow({
+                                  itemId: item.id,
+                                  itemIndex: resolvedItemIdx,
+                                  article: itemArticle,
+                                  sizeIndex: sr.origIdx ?? sIdx,
+                                  sizeName: sr.size,
+                                  orderedQty: sr.quantity,
+                                  deliveredQty: deliveredForSize
+                                })}
+                                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
+                                title={`Delete Size ${sr.size}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
-                    </tbody>
-                    <tfoot className="bg-white border-t border-b border-[#D0D0D0] font-bold text-[14px] text-black">
-                      <tr className="bg-white text-black">
-                        <td className="py-2.5 px-4 font-bold uppercase text-black border-t border-b border-[#D0D0D0]">
-                          ARTICLE TOTAL &bull; {itemArticle.toUpperCase()}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
-                          {articleTotalOrdered.toLocaleString()} Pairs
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
-                          {articleTotalDelivered.toLocaleString()} Pairs
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
-                          {articleTotalRemaining < 0
-                            ? `Extra Delivered: ${Math.abs(articleTotalRemaining).toLocaleString()}`
-                            : `${articleTotalRemaining.toLocaleString()} Pairs`}
-                        </td>
-                        <td className="py-2.5 px-4 text-center border-t border-b border-[#D0D0D0]">
-                          <span className="text-[11px] text-slate-600 font-semibold">
-                            {articleTotalRemaining < 0
-                              ? 'Over-Delivered'
-                              : articleTotalRemaining === 0
-                                ? 'Fully Delivered'
-                                : `${Math.round(((articleTotalOrdered - articleTotalRemaining) / (articleTotalOrdered || 1)) * 100)}% Fulfilled`}
+                      <div className="bg-white border-t border-b border-[#D0D0D0] p-3.5 text-black space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[13px] font-bold uppercase text-black">
+                            ARTICLE TOTAL &bull; {itemArticle}
                           </span>
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </DragScrollDiv>
+                          <div className="text-right text-xs font-mono font-bold text-black">
+                            <span>{articleTotalOrdered.toLocaleString()} Ord</span>
+                            <span className="mx-1.5 text-slate-400">|</span>
+                            <span>{articleTotalDelivered.toLocaleString()} Del</span>
+                          </div>
+                        </div>
+                        <div className="text-right font-mono text-xs font-bold">
+                          {articleTotalRemaining < 0 ? (
+                            <span className="text-rose-600">-{Math.abs(articleTotalRemaining).toLocaleString()} (Extra Delivered)</span>
+                          ) : articleTotalRemaining === 0 ? (
+                            <span className="text-emerald-700">Balance: 0 (Poora)</span>
+                          ) : (
+                            <span className="text-blue-700">Balance: {articleTotalRemaining.toLocaleString()}</span>
+                          )}
+                          {bakayaSizeList && (
+                            <div className="text-[11px] font-semibold text-blue-700">Bakaya: {bakayaSizeList}</div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Size-Wise Breakdown Table (>= 769px) — BILL (Ban Gaya | Reh Gaya) replaces standalone BALANCE column */}
+                    <DragScrollDiv className="erp-desktop-only overflow-x-auto">
+                      <table className="w-full text-left text-xs bg-white">
+                        <thead className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
+                          <tr>
+                            <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Size Name</th>
+                            <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Ordered Quantity</th>
+                            <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Delivered</th>
+                            <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">
+                              BILL <span className="block text-[9px] font-semibold normal-case text-slate-600">(Ban Gaya | Reh Gaya)</span>
+                            </th>
+                            <th className="py-2.5 px-4 text-center bg-[#F2F2F2] text-black">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 font-medium bg-white">
+                          {sizeRows.map((sr, sIdx) => {
+                            const deliveredForSize = orderDeliveryRecords
+                              .filter(d => 
+                                normalizeArt(d.article) === normalizeArt(itemArticle) && 
+                                (normalizeSize(d.size) === normalizeSize(sr.size) || (sizeRows.length === 1 && (!d.size || d.size === '-')))
+                              )
+                              .reduce((sum, d) => sum + d.qty, 0);
+                            const remainingForSize = sr.quantity - deliveredForSize;
+                            const billRowKey = `${normalizeArt(itemArticle)}___${normalizeSize(sr.size)}`;
+                            const billRow = orderBillSummary.sizeRows.find(b => b.key === billRowKey);
+                            const billedQty = billRow?.billedQty || 0;
+                            const billedAmt = billRow?.billedAmount || 0;
+                            const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, Math.max(sr.quantity, deliveredForSize) - billedQty);
+                            const pendingBillAmt = billRow?.pendingAmount || 0;
+                            const extraStockRow = orderExtraCuttingStockRows.find(
+                              er => normalizeArt(er.article) === normalizeArt(itemArticle) && normalizeSize(er.size) === normalizeSize(sr.size)
+                            );
+                            const rowBalTransfers = orderBalanceTransferLogs.filter(
+                              bt =>
+                                bt.sourceOrderId === order.id &&
+                                normalizeArt(bt.sourceArticle) === normalizeArt(itemArticle) &&
+                                normalizeSize(bt.sourceSize) === normalizeSize(sr.size)
+                            );
+
+                            return (
+                              <tr key={`${sr.origIdx ?? sIdx}-${sr.size}`} className="bg-white hover:bg-[#F8F9FA] transition">
+                                <td className="py-2.5 px-4 font-mono font-bold text-black">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                                    Size {sr.size}
+                                  </span>
+                                  {rowBalTransfers.map(bt => (
+                                    <div key={bt.id} className="text-[10px] font-bold text-blue-700 mt-1">
+                                      Transferred: {bt.qty.toLocaleString()} Pairs &rarr; #{bt.targetOrderNo} - {bt.targetCustomerName}
+                                    </div>
+                                  ))}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono font-bold text-black">
+                                  {sr.quantity.toLocaleString()} Pairs
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono">
+                                  <div className="font-bold text-black">
+                                    {deliveredForSize.toLocaleString()} Pairs
+                                  </div>
+                                  {remainingForSize < 0 ? (
+                                    <div className="text-[11px] font-bold text-rose-600 mt-0.5">
+                                      -{Math.abs(remainingForSize).toLocaleString()} (Extra Delivered)
+                                    </div>
+                                  ) : remainingForSize === 0 ? (
+                                    <div className="text-[11px] font-bold text-emerald-700 mt-0.5">
+                                      Balance: 0 (Poora)
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] font-bold text-blue-700 mt-0.5">
+                                      Balance: {remainingForSize.toLocaleString()}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setBillModalArticleFilter(itemArticle);
+                                      setIsOrderBillsModalOpen(true);
+                                    }}
+                                    className="text-right cursor-pointer hover:underline inline-block"
+                                    title="Click to open Bills for this Article"
+                                  >
+                                    <div className="font-bold text-emerald-700">
+                                      Ban Gaya: {billedQty.toLocaleString()} Pairs
+                                      {billedAmt > 0 && <span className="text-[10px] ml-1">(Rs. {billedAmt.toLocaleString()})</span>}
+                                    </div>
+                                    <div className={`font-bold mt-0.5 ${pendingBillQty > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                                      Reh Gaya: {pendingBillQty.toLocaleString()} Pairs
+                                      {pendingBillAmt > 0 && <span className="text-[10px] ml-1">(Rs. {pendingBillAmt.toLocaleString()})</span>}
+                                    </div>
+                                  </button>
+                                  <div className="mt-1 flex items-center justify-end gap-1">
+                                    {remainingForSize > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setBalanceTransferModal({
+                                            article: itemArticle,
+                                            targetArticle: itemArticle,
+                                            size: sr.size,
+                                            ordered: sr.quantity,
+                                            delivered: deliveredForSize,
+                                            availableBalance: remainingForSize,
+                                            targetMode: 'new',
+                                            targetOrderId: '',
+                                            targetSize: sr.size,
+                                            newCustomerName: order.customerName,
+                                            newOrderNo: '',
+                                            qty: String(remainingForSize),
+                                            date: new Date().toISOString().slice(0, 10),
+                                            notes: ''
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                        title={`Transfer ${remainingForSize} pairs balance to another order`}
+                                      >
+                                        <ArrowRightLeft className="w-2.5 h-2.5" />
+                                        <span>Transfer</span>
+                                      </button>
+                                    )}
+                                    {extraStockRow && extraStockRow.available > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleOpenDirectExtraTransfer(itemArticle, sr.size, extraStockRow.available);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-orange-600 hover:bg-orange-700 text-white cursor-pointer"
+                                        title={`Transfer ${extraStockRow.available} pairs Extra Cutting`}
+                                      >
+                                        <ArrowRightLeft className="w-2.5 h-2.5" />
+                                        <span>Transfer Extra ({extraStockRow.available})</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-4 text-center">
+                                  <div className="inline-flex items-center justify-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleOpenEditSizeRow({
+                                          itemId: item.id,
+                                          itemIndex: resolvedItemIdx,
+                                          article: itemArticle,
+                                          sizeIndex: sr.origIdx ?? sIdx,
+                                          sizeName: sr.size,
+                                          orderedQty: sr.quantity,
+                                          deliveredQty: deliveredForSize
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-300 hover:bg-blue-100 transition active:scale-95 cursor-pointer"
+                                      title={`Edit Size ${sr.size}`}
+                                    >
+                                      <Pencil className="w-3 h-3 text-blue-600" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setPendingDeleteSizeRow({
+                                          itemId: item.id,
+                                          itemIndex: resolvedItemIdx,
+                                          article: itemArticle,
+                                          sizeIndex: sr.origIdx ?? sIdx,
+                                          sizeName: sr.size,
+                                          orderedQty: sr.quantity,
+                                          deliveredQty: deliveredForSize
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-300 hover:bg-rose-100 transition active:scale-95 cursor-pointer"
+                                      title={`Delete Size ${sr.size}`}
+                                    >
+                                      <Trash2 className="w-3 h-3 text-rose-600" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot className="bg-white border-t border-b border-[#D0D0D0] font-bold text-[13px] text-black">
+                          {(() => {
+                            const artBillRows = orderBillSummary.sizeRows.filter(
+                              b => normalizeArt(b.article) === normalizeArt(itemArticle)
+                            );
+                            const artBilledQty = artBillRows.reduce((s, r) => s + r.billedQty, 0);
+                            const artBilledAmt = artBillRows.reduce((s, r) => s + r.billedAmount, 0);
+                            const artPendingBillQty =
+                              artBilledQty > articleTotalOrdered
+                                ? articleTotalOrdered - artBilledQty
+                                : artBillRows.reduce((s, r) => s + r.pendingBillQty, 0);
+                            const artPendingBillAmt = Math.round(artPendingBillQty * orderBillSummary.avgRate);
+                            return (
+                              <tr className="bg-white text-black">
+                                <td className="py-2.5 px-4 font-bold uppercase text-black border-t border-b border-[#D0D0D0]">
+                                  ARTICLE TOTAL &bull; {itemArticle.toUpperCase()}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
+                                  {articleTotalOrdered.toLocaleString()} Pairs
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
+                                  <div>DELIVERED: {articleTotalDelivered.toLocaleString()} Pairs</div>
+                                  {articleTotalRemaining < 0 ? (
+                                    <div className="text-xs font-bold text-rose-600 mt-0.5">
+                                      -{Math.abs(articleTotalRemaining).toLocaleString()} (Extra Delivered)
+                                    </div>
+                                  ) : articleTotalRemaining === 0 ? (
+                                    <div className="text-xs font-bold text-emerald-700 mt-0.5">
+                                      Balance: 0 (Poora)
+                                    </div>
+                                  ) : (
+                                    <div className="text-xs font-bold text-blue-700 mt-0.5">
+                                      Balance: {articleTotalRemaining.toLocaleString()}
+                                    </div>
+                                  )}
+                                  {bakayaSizeList && (
+                                    <div className="text-[11px] font-semibold text-blue-700 mt-0.5">
+                                      Bakaya: {bakayaSizeList}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono font-bold border-t border-b border-[#D0D0D0]">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBillModalArticleFilter(itemArticle);
+                                      setIsOrderBillsModalOpen(true);
+                                    }}
+                                    className="text-right cursor-pointer hover:underline inline-block"
+                                  >
+                                    <div className="text-xs text-emerald-700">
+                                      Ban Gaya: {artBilledQty.toLocaleString()} Pairs
+                                      {artBilledAmt > 0 && <span className="text-[10px] ml-1">(Rs. {artBilledAmt.toLocaleString()})</span>}
+                                    </div>
+                                    <div className={`text-xs mt-0.5 ${artPendingBillQty !== 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                                      Reh Gaya:{' '}
+                                      {artPendingBillQty < 0
+                                        ? `${artPendingBillQty.toLocaleString()} Pairs (Extra)`
+                                        : `${artPendingBillQty.toLocaleString()} Pairs`}
+                                      {artPendingBillAmt !== 0 && (
+                                        <span className="text-[10px] ml-1">
+                                          ({artPendingBillAmt < 0 ? `-Rs. ${Math.abs(artPendingBillAmt).toLocaleString()}` : `Rs. ${artPendingBillAmt.toLocaleString()}`})
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                </td>
+                                <td className="py-2.5 px-4 text-center border-t border-b border-[#D0D0D0]">
+                                  <span className="text-[11px] text-slate-600 font-semibold">
+                                    {articleTotalRemaining < 0
+                                      ? 'Over-Delivered'
+                                      : articleTotalRemaining === 0
+                                        ? 'Fully Delivered'
+                                        : `${articleFulfilledPct}% Fulfilled`}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })()}
+                        </tfoot>
+                      </table>
+                    </DragScrollDiv>
+                  </>
+                )}
               </div>
             );
           })}
@@ -3637,6 +4483,31 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         orderId={order.id}
         articleName=""
         totalOrder={totalOriginalPairs}
+        onOpenBillsModal={(art) => {
+          setBillModalArticleFilter(art || null);
+          setIsOrderBillsModalOpen(true);
+        }}
+        onTransferBalanceRow={(row) => {
+          setBalanceTransferModal({
+            article: row.article,
+            targetArticle: row.article,
+            size: row.size,
+            ordered: row.ordered,
+            delivered: row.delivered,
+            availableBalance: row.availableBalance,
+            targetMode: 'new',
+            targetOrderId: '',
+            targetSize: row.size,
+            newCustomerName: order.customerName,
+            newOrderNo: '',
+            qty: String(row.availableBalance),
+            date: new Date().toISOString().slice(0, 10),
+            notes: ''
+          });
+        }}
+        onTransferExtraRow={(row) => {
+          handleOpenDirectExtraTransfer(row.article, row.size, row.availableExtra);
+        }}
       />
 
       {/* =========================================================================
@@ -3790,7 +4661,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </h3>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-1 rounded-lg bg-white border border-amber-200 p-0.5 text-[11px] font-bold">
+                <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-white border border-amber-200 p-0.5 text-[11px] font-bold">
                   <button
                     type="button"
                     onClick={() => setCuttingTypeFilter('all')}
@@ -3799,6 +4670,24 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     }`}
                   >
                     Show All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCuttingTypeFilter('receive_only')}
+                    className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                      cuttingTypeFilter === 'receive_only' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-emerald-50'
+                    }`}
+                  >
+                    Show Receive Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCuttingTypeFilter('transfer_only')}
+                    className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                      cuttingTypeFilter === 'transfer_only' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-blue-50'
+                    }`}
+                  >
+                    Show Transfer Only
                   </button>
                   <button
                     type="button"
@@ -3851,41 +4740,165 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             <div className="p-4 sm:p-5 space-y-3">
               {(() => {
                 const q = cuttingArticleSearch.trim().toLowerCase();
-                const visibleGroups = cuttingArticleGroups
-                  .map(group => {
-                    const filteredRows = group.rows.filter(row => {
-                      if (cuttingTypeFilter === 'normal_extra') {
-                        return Boolean(row.isExtraCutting) && !row.isMismatch;
-                      }
-                      if (cuttingTypeFilter === 'mismatch') {
-                        return Boolean(row.isMismatch);
-                      }
-                      return true;
-                    });
-                    return { ...group, filteredRows };
-                  })
-                  .filter(group => {
-                    const matchesSearch =
-                      !q ||
-                      group.article.toLowerCase().includes(q) ||
-                      group.size.toLowerCase().includes(q) ||
-                      group.filteredRows.some(r => r.cutterName.toLowerCase().includes(q));
-                    if (!matchesSearch) return false;
-                    if (cuttingTypeFilter !== 'all' && group.filteredRows.length === 0) return false;
-                    return true;
-                  });
 
-                if (visibleGroups.length === 0) {
+                type TransferHistoryRow = {
+                  id: string;
+                  date: string;
+                  direction: 'OUT' | 'IN';
+                  kind: 'extra' | 'balance';
+                  article: string;
+                  sizeLabel: string;
+                  qty: number;
+                  otherOrderId: string;
+                  otherOrderNo: string;
+                  otherCustomerName: string;
+                };
+
+                const transferRows: TransferHistoryRow[] = [
+                  ...orderExtraTransferLogs.map(t => {
+                    const isOut = t.sourceOrderId === order.id;
+                    return {
+                      id: `ext-${t.id}`,
+                      date: t.date || t.createdAt?.slice(0, 10) || '',
+                      direction: isOut ? ('OUT' as const) : ('IN' as const),
+                      kind: 'extra' as const,
+                      article: t.article,
+                      sizeLabel: `Size ${t.size}`,
+                      qty: Number((t as any).qty ?? (t as any).transferQty ?? 0),
+                      otherOrderId: isOut ? t.targetOrderId : t.sourceOrderId,
+                      otherOrderNo: isOut ? t.targetOrderNo : t.sourceOrderNo,
+                      otherCustomerName: isOut ? t.targetCustomerName : t.sourceCustomerName
+                    };
+                  }),
+                  ...orderBalanceTransferLogs.map(bt => {
+                    const isOut = bt.sourceOrderId === order.id;
+                    return {
+                      id: `bal-${bt.id}`,
+                      date: bt.date || bt.createdAt?.slice(0, 10) || '',
+                      direction: isOut ? ('OUT' as const) : ('IN' as const),
+                      kind: 'balance' as const,
+                      article: isOut ? bt.sourceArticle : (bt.targetArticle || bt.sourceArticle),
+                      sizeLabel: bt.sourceSize === bt.targetSize ? `Size ${bt.sourceSize}` : `Size ${bt.sourceSize} -> ${bt.targetSize}`,
+                      qty: Number(bt.qty) || 0,
+                      otherOrderId: isOut ? bt.targetOrderId : bt.sourceOrderId,
+                      otherOrderNo: isOut ? bt.targetOrderNo : bt.sourceOrderNo,
+                      otherCustomerName: isOut ? bt.targetCustomerName : bt.sourceCustomerName
+                    };
+                  })
+                ]
+                  .filter(tr => {
+                    if (!q) return true;
+                    return (
+                      tr.article.toLowerCase().includes(q) ||
+                      tr.sizeLabel.toLowerCase().includes(q) ||
+                      tr.otherOrderNo.toLowerCase().includes(q) ||
+                      tr.otherCustomerName.toLowerCase().includes(q)
+                    );
+                  })
+                  .sort((a, b) => safeStringCompare(b.date, a.date));
+
+                const showTransfersSection = cuttingTypeFilter === 'all' || cuttingTypeFilter === 'transfer_only';
+                const visibleGroups =
+                  cuttingTypeFilter === 'transfer_only'
+                    ? []
+                    : cuttingArticleGroups
+                        .map(group => {
+                          const filteredRows = group.rows.filter(row => {
+                            if (cuttingTypeFilter === 'receive_only') {
+                              return row.type === 'RECEIVE';
+                            }
+                            if (cuttingTypeFilter === 'normal_extra') {
+                              return Boolean(row.isExtraCutting) && !row.isMismatch;
+                            }
+                            if (cuttingTypeFilter === 'mismatch') {
+                              return Boolean(row.isMismatch);
+                            }
+                            return true;
+                          });
+                          return { ...group, filteredRows };
+                        })
+                        .filter(group => {
+                          const matchesSearch =
+                            !q ||
+                            group.article.toLowerCase().includes(q) ||
+                            group.size.toLowerCase().includes(q) ||
+                            group.filteredRows.some(r => r.cutterName.toLowerCase().includes(q));
+                          if (!matchesSearch) return false;
+                          if (cuttingTypeFilter !== 'all' && group.filteredRows.length === 0) return false;
+                          return true;
+                        });
+
+                if (visibleGroups.length === 0 && (!showTransfersSection || transferRows.length === 0)) {
                   return (
                     <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">
                       <Scissors className="mx-auto mb-2 h-8 w-8 opacity-40 text-amber-600" />
-                      <p className="text-sm font-semibold">No cutting records found for this filter.</p>
+                      <p className="text-sm font-semibold">No cutting or transfer records found for this filter.</p>
                     </div>
                   );
                 }
 
                 return (
                   <div className="space-y-3">
+                    {showTransfersSection && transferRows.length > 0 && (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                        <div className="text-[11px] font-black uppercase tracking-wider text-slate-700 flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5">
+                            <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Cutting &amp; Stock Transfers ({transferRows.length})</span>
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-500">Click row to open linked order</span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {transferRows.map(tr => {
+                            const isOutExtra = tr.direction === 'OUT' && tr.kind === 'extra';
+                            const isOutBalance = tr.direction === 'OUT' && tr.kind === 'balance';
+                            const rowStyle =
+                              tr.direction === 'IN'
+                                ? 'border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-950'
+                                : isOutExtra
+                                  ? 'border-orange-200 bg-orange-50/80 hover:bg-orange-100/80 text-orange-950'
+                                  : 'border-blue-200 bg-blue-50/80 hover:bg-blue-100/80 text-blue-950';
+                            const badgeStyle =
+                              tr.direction === 'IN'
+                                ? 'bg-emerald-600 text-white'
+                                : isOutExtra
+                                  ? 'bg-orange-600 text-white'
+                                  : 'bg-blue-600 text-white';
+                            return (
+                              <button
+                                key={tr.id}
+                                type="button"
+                                onClick={() => {
+                                  if (tr.otherOrderId) {
+                                    setSelectedCompanyName(tr.otherCustomerName);
+                                    setSelectedOrderId(tr.otherOrderId);
+                                  }
+                                }}
+                                className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition cursor-pointer flex flex-wrap items-center justify-between gap-2 ${rowStyle}`}
+                              >
+                                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wide ${badgeStyle}`}>
+                                    {tr.direction === 'IN'
+                                      ? `RECEIVED TRANSFER (${tr.kind === 'extra' ? 'EXTRA' : 'BALANCE'})`
+                                      : isOutExtra
+                                        ? 'TRANSFER OUT • EXTRA'
+                                        : 'TRANSFER OUT • BALANCE'}
+                                  </span>
+                                  <span className="font-bold">{tr.article} &bull; {tr.sizeLabel}</span>
+                                  <span className="text-[11px] font-semibold opacity-80">
+                                    {tr.direction === 'OUT' ? `-> #${tr.otherOrderNo}` : `<- #${tr.otherOrderNo}`} ({tr.otherCustomerName})
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-3 font-mono font-black shrink-0">
+                                  <span>{tr.direction === 'IN' ? `+${tr.qty.toLocaleString()}` : tr.qty.toLocaleString()} Pairs</span>
+                                  <span className="text-[11px] font-normal opacity-75">{formatDate(tr.date)}</span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     {visibleGroups.map(group => {
                       const rawGroupReceived = group.rows.reduce((sum, row) => {
                         if (row.type === 'RECEIVE') return sum + row.qty;
@@ -3908,21 +4921,34 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             normalizeArticleSize(s.size) === normalizeArticleSize(group.size)
                         )
                         .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+                      const groupDelivered = orderDeliveryRecords
+                        .filter(
+                          d =>
+                            d.article.trim().toLowerCase() === group.article.trim().toLowerCase() &&
+                            normalizeArticleSize(d.size) === normalizeArticleSize(group.size)
+                        )
+                        .reduce((s, d) => s + d.qty, 0);
+                      const groupExtraDelivered = Math.max(0, groupDelivered - group.orderedPairs);
                       const receivedPairs = Math.max(0, rawGroupReceived - groupTransferredOut);
                       const cuttingBalance = Math.max(0, group.orderedPairs - receivedPairs);
-                      const extraCutting = Math.max(0, Math.max(0, rawGroupReceived - group.orderedPairs) - groupTransferredOut - groupSoldOut);
+                      const extraCutting = Math.max(0, Math.max(0, rawGroupReceived - group.orderedPairs) - groupExtraDelivered - groupTransferredOut - groupSoldOut);
                       const hasMismatch = group.filteredRows.some(r => r.isMismatch);
                       const isOverCut = extraCutting > 0 || hasMismatch;
                       const progress = group.orderedPairs > 0
                         ? Math.min(100, Math.round((Math.max(0, receivedPairs) / group.orderedPairs) * 100))
                         : 0;
-                      const expanded = expandedCuttingGroup === group.key;
+                      const expanded = Boolean(expandedCuttingGroups[group.key]);
 
                       return (
                         <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${hasMismatch ? 'border-orange-300' : isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
                           <button
                             type="button"
-                            onClick={() => setExpandedCuttingGroup(expanded ? null : group.key)}
+                            onClick={() => setExpandedCuttingGroups(prev => (prev[group.key] ? prev : { ...prev, [group.key]: true }))}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedCuttingGroups(prev => ({ ...prev, [group.key]: false }));
+                            }}
+                            title={expanded ? 'Double-click row to close' : 'Click to expand cutting details'}
                             aria-expanded={expanded}
                             className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(190px,1.4fr)_minmax(90px,.45fr)_repeat(2,minmax(125px,.75fr))_auto] sm:items-center ${expanded ? 'bg-amber-50/60' : ''}`}
                           >
@@ -4567,7 +5593,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             <button
               type="button"
               onClick={handleOpenTransferExtraModal}
-              disabled={!orderExtraCuttingStockRows.some(r => r.available > 0)}
+              disabled={totalAvailableExtraPairs <= 0 && totalAvailableBalancePairs <= 0}
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-black text-white shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               <ArrowRightLeft className="w-4 h-4" />
@@ -4584,20 +5610,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </div>
           ) : (
             orderExtraCuttingStockRows.map(row => (
-              <div key={`${row.key}-mob`} className="p-3.5 bg-white flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">{row.article}</div>
-                  <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                    Size {row.size} &bull; {formatDate(row.dateAdded)}
-                  </div>
+              <div key={`${row.key}-mob`} className="p-3.5 bg-white space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[14px] font-bold text-slate-900">{row.article} &bull; Size {row.size}</span>
+                  <span className="text-[14px] font-mono font-black text-emerald-700">
+                    Baaqi: {row.available.toLocaleString()} Pairs
+                  </span>
                 </div>
-                <div className="text-right shrink-0">
-                  <div className="text-[15px] font-mono font-bold text-black">
-                    {row.available > 0 ? `${row.available.toLocaleString()} Pairs` : '0 Pairs'}
-                  </div>
-                  <div className="text-[11px] font-bold text-slate-600">
-                    {row.available > 0 && row.usedOut === 0 ? 'Available' : row.status}
-                  </div>
+                <div className="text-[11px] font-mono text-slate-600 flex flex-wrap gap-3">
+                  <span>Extra Cutting: {row.rawExtra.toLocaleString()}</span>
+                  <span>Extra Delivered: {row.extraDelivered.toLocaleString()}</span>
+                  {row.usedOut > 0 && <span>Used/Transferred: {row.usedOut.toLocaleString()}</span>}
                 </div>
               </div>
             ))
@@ -4610,9 +5633,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <tr>
                 <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Article</th>
                 <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Size</th>
-                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Extra Qty</th>
-                <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Date Added</th>
-                <th className="px-4 py-2.5 text-center bg-[#F2F2F2] text-black">Status</th>
+                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Extra Cutting</th>
+                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Extra Delivered</th>
+                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Stock Baaqi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 bg-white">
@@ -4623,108 +5646,229 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </td>
                 </tr>
               ) : (
-                orderExtraCuttingStockRows.map(row => {
-                  const statusBadgeStyle =
-                    row.available > 0 && row.usedOut === 0
-                      ? 'border-emerald-300 bg-white text-emerald-700'
-                      : row.available > 0 && row.usedOut > 0
-                        ? 'border-amber-300 bg-white text-amber-700'
-                        : 'border-rose-300 bg-white text-rose-700';
-                  const statusLabel =
-                    row.available > 0 && row.usedOut === 0
-                      ? 'Available'
-                      : row.available > 0 && row.usedOut > 0
-                        ? `Remaining ${row.available.toLocaleString()} - Used ${row.usedOut.toLocaleString()}`
-                        : row.status;
-                  return (
-                    <tr key={row.key} className="bg-white hover:bg-[#F8F9FA]">
-                      <td className="px-4 py-2.5 font-bold text-black">{row.article}</td>
-                      <td className="px-4 py-2.5 font-mono font-bold text-slate-700">Size {row.size}</td>
-                      <td className="px-4 py-2.5 text-right font-mono font-bold">
-                        {row.available > 0 ? (
-                          <span className={row.usedOut > 0 ? 'text-amber-700' : 'text-emerald-700'}>
-                            {row.available.toLocaleString()} Pairs
-                            {row.usedOut > 0 && (
-                              <span className="block text-[10px] font-bold text-amber-600">
-                                ({row.usedOut.toLocaleString()} used of {row.rawExtra.toLocaleString()})
-                              </span>
-                            )}
-                          </span>
-                        ) : (
-                          <span className="text-rose-700">
-                            0 Pairs
-                            <span className="block text-[10px] font-medium text-rose-500">
-                              (Originally {row.rawExtra.toLocaleString()})
-                            </span>
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-600">{formatDate(row.dateAdded)}</td>
-                      <td className="px-4 py-2.5 text-center">
-                        <span
-                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${statusBadgeStyle}`}
-                        >
-                          {statusLabel}
+                orderExtraCuttingStockRows.map(row => (
+                  <tr key={row.key} className="bg-white hover:bg-[#F8F9FA]">
+                    <td className="px-4 py-2.5 font-bold text-black">
+                      <div>{row.article}</div>
+                      <div className="text-[10px] font-normal text-slate-500">{formatDate(row.dateAdded)}</div>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono font-bold text-slate-700">Size {row.size}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-bold text-amber-700">
+                      {row.rawExtra.toLocaleString()} Pairs
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono font-bold text-blue-700">
+                      {row.extraDelivered.toLocaleString()} Pairs
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono font-black">
+                      <span className={row.available > 0 ? 'text-emerald-700' : 'text-slate-500'}>
+                        {row.available.toLocaleString()} Pairs
+                      </span>
+                      {row.usedOut > 0 && (
+                        <span className="block text-[10px] font-semibold text-amber-700">
+                          Transferred/Sold: {row.usedOut.toLocaleString()}
                         </span>
-                      </td>
-                    </tr>
-                  );
-                })
+                      )}
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </DragScrollDiv>
 
-        {(orderExtraTransferLogs.length > 0 || orderExtraSaleLogs.length > 0) && (
-          <div className="border-t border-slate-200 bg-white px-4 py-3 sm:px-5 space-y-1.5">
-            <div className="text-[11px] font-black uppercase tracking-wider text-slate-600">
-              Extra Cutting Transfer &amp; Sale Log
-            </div>
-            <div className="space-y-1">
-              {orderExtraTransferLogs.map(log => (
-                <div
-                  key={log.id}
-                  className="text-xs font-medium text-slate-700 flex items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 shrink-0" />
-                    <span className="erp-wrap-text">{log.logMessage}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => deleteExtraCuttingTransfer?.(log.id)}
-                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
-                    title="Undo / Reverse this Extra Cutting Transfer"
+        {(orderExtraTransferLogs.length > 0 || orderBalanceTransferLogs.length > 0 || orderExtraSaleLogs.length > 0) && (() => {
+          const outExtraLogs = orderExtraTransferLogs.filter(t => t.sourceOrderId === order.id);
+          const inExtraLogs = orderExtraTransferLogs.filter(t => t.targetOrderId === order.id);
+          const outBalanceLogs = orderBalanceTransferLogs.filter(t => t.sourceOrderId === order.id);
+          const inBalanceLogs = orderBalanceTransferLogs.filter(t => t.targetOrderId === order.id);
+          const totalExtraOutQty = outExtraLogs.reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+          const totalBalanceOutQty = outBalanceLogs.reduce((s, t) => s + (Number(t.qty) || 0), 0);
+          const distinctTargetOrderIds = new Set([
+            ...outExtraLogs.map(t => t.targetOrderId),
+            ...outBalanceLogs.map(t => t.targetOrderId)
+          ].filter(Boolean));
+
+          return (
+            <div className="border-t border-slate-200 bg-slate-50/50 px-4 py-3.5 sm:px-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black uppercase tracking-wider text-slate-700">
+                  Extra Cutting Transfer - Kahan Kahan Gaya Hai
+                </div>
+                <span className="text-[11px] font-mono font-bold text-slate-600">
+                  Total Extra Transferred: <strong className="text-orange-700">{totalExtraOutQty.toLocaleString()} Pairs</strong> | Total Balance Transferred: <strong className="text-blue-700">{totalBalanceOutQty.toLocaleString()} Pairs</strong> ({distinctTargetOrderIds.size} Orders)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                {outExtraLogs.map(log => {
+                  const qtyNum = Number((log as any).qty ?? (log as any).transferQty ?? 0);
+                  return (
+                    <div
+                      key={`out-ext-${log.id}`}
+                      onClick={() => {
+                        if (log.targetOrderId) {
+                          setSelectedCompanyName(log.targetCustomerName);
+                          setSelectedOrderId(log.targetOrderId);
+                        }
+                      }}
+                      className="rounded-xl border border-orange-300 bg-orange-50/70 hover:bg-orange-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-1.5 py-0.5 rounded bg-orange-600 text-white text-[9px] font-black uppercase">
+                          Extra Out
+                        </span>
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            deleteExtraCuttingTransfer?.(log.id);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
+                          title="Undo / Reverse this Extra Cutting Transfer"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                          <span>Undo</span>
+                        </button>
+                      </div>
+                      <div className="font-black text-slate-900 truncate">
+                        {log.article} &bull; Size {log.size}
+                      </div>
+                      <div className="font-mono font-bold text-orange-800 truncate">
+                        {qtyNum.toLocaleString()} Pairs &rarr; #{log.targetOrderNo} ({log.targetCustomerName})
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        {formatDate(log.date)}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {outBalanceLogs.map(bt => (
+                  <div
+                    key={`out-bal-${bt.id}`}
+                    onClick={() => {
+                      if (bt.targetOrderId) {
+                        setSelectedCompanyName(bt.targetCustomerName);
+                        setSelectedOrderId(bt.targetOrderId);
+                      }
+                    }}
+                    className="rounded-xl border border-blue-300 bg-blue-50/70 hover:bg-blue-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
                   >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Undo</span>
-                  </button>
-                </div>
-              ))}
-              {orderExtraSaleLogs.map(sale => (
-                <div
-                  key={sale.id}
-                  className="text-xs font-medium text-slate-800 flex items-center gap-2"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0" />
-                  <span className="erp-wrap-text">
-                    Sold {sale.qty.toLocaleString()} Pairs {sale.article} Size {sale.size} to {sale.customerName} on {formatDate(sale.date)}
-                    {sale.price > 0 ? ` @ Rs. ${sale.price.toLocaleString()} (Rs. ${sale.totalAmount.toLocaleString()})` : ''}
-                  </span>
-                </div>
-              ))}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-black uppercase">
+                        Balance Out
+                      </span>
+                      {deleteBalanceTransfer && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            deleteBalanceTransfer(bt.id);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
+                          title="Undo / Reverse this Balance Transfer"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                          <span>Undo</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="font-black text-slate-900 truncate">
+                      {bt.sourceArticle} &bull; Size {bt.sourceSize}{bt.targetSize && bt.targetSize !== bt.sourceSize ? ` -> ${bt.targetSize}` : ''}
+                    </div>
+                    <div className="font-mono font-bold text-blue-800 truncate">
+                      {Number(bt.qty).toLocaleString()} Pairs &rarr; #{bt.targetOrderNo} ({bt.targetCustomerName})
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      {formatDate(bt.date)}
+                    </div>
+                  </div>
+                ))}
+
+                {inExtraLogs.map(log => {
+                  const qtyNum = Number((log as any).qty ?? (log as any).transferQty ?? 0);
+                  return (
+                    <div
+                      key={`in-ext-${log.id}`}
+                      onClick={() => {
+                        if (log.sourceOrderId) {
+                          setSelectedCompanyName(log.sourceCustomerName);
+                          setSelectedOrderId(log.sourceOrderId);
+                        }
+                      }}
+                      className="rounded-xl border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
+                    >
+                      <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
+                        Received Extra
+                      </span>
+                      <div className="font-black text-slate-900 truncate">
+                        {log.article} &bull; Size {log.size}
+                      </div>
+                      <div className="font-mono font-bold text-emerald-800 truncate">
+                        +{qtyNum.toLocaleString()} Pairs &larr; #{log.sourceOrderNo} ({log.sourceCustomerName})
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        {formatDate(log.date)}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {inBalanceLogs.map(bt => (
+                  <div
+                    key={`in-bal-${bt.id}`}
+                    onClick={() => {
+                      if (bt.sourceOrderId) {
+                        setSelectedCompanyName(bt.sourceCustomerName);
+                        setSelectedOrderId(bt.sourceOrderId);
+                      }
+                    }}
+                    className="rounded-xl border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
+                  >
+                    <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
+                      Received Balance
+                    </span>
+                    <div className="font-black text-slate-900 truncate">
+                      {bt.targetArticle || bt.sourceArticle} &bull; Size {bt.targetSize}
+                    </div>
+                    <div className="font-mono font-bold text-emerald-800 truncate">
+                      +{Number(bt.qty).toLocaleString()} Pairs &larr; #{bt.sourceOrderNo} ({bt.sourceCustomerName})
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      {formatDate(bt.date)}
+                    </div>
+                  </div>
+                ))}
+
+                {orderExtraSaleLogs.map(sale => (
+                  <div
+                    key={sale.id}
+                    className="rounded-xl border border-slate-200 bg-white p-2.5 text-xs shadow-2xs space-y-1"
+                  >
+                    <div className="font-black text-slate-900 truncate">
+                      {sale.article} &bull; Size {sale.size}
+                    </div>
+                    <div className="font-mono font-bold text-blue-700 truncate">
+                      Sold {sale.qty.toLocaleString()} Pairs &rarr; {sale.customerName}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      {formatDate(sale.date)}{sale.price > 0 ? ` • Rs. ${sale.totalAmount.toLocaleString()}` : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </section>
 
       {/* SINGLE CONSOLIDATED GRAND TOTAL BAR — Clean White Design */}
       <div className="border-t border-b border-[#D0D0D0] bg-white px-4 sm:px-5 py-4 text-black">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <span className="text-[14px] font-bold uppercase tracking-wider text-black">GRAND TOTAL</span>
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-5 text-[14px] font-mono font-bold text-black">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-4 text-[13px] font-mono font-bold text-black">
             <span className="text-black">
-              Ordered Qty: <span className="text-black font-bold">{totalOriginalPairs.toLocaleString()}</span>
+              Ordered: <span className="text-black font-bold">{totalOriginalPairs.toLocaleString()}</span>
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>
             <span className="text-black">
@@ -4736,15 +5880,35 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>
             <span className="text-black">
-              Balance:{' '}
-              <span className="text-black font-bold">
-                {remainingToDeliverPairs.toLocaleString()}
-              </span>
-            </span>
-            <span className="hidden sm:inline text-slate-300">|</span>
-            <span className="text-black">
               Extra Cutting: <span className="text-black font-bold">{extraCuttingPairs.toLocaleString()}</span>
             </span>
+            <span className="hidden sm:inline text-slate-300">|</span>
+            <button
+              type="button"
+              onClick={() => {
+                setBillModalArticleFilter(null);
+                setIsOrderBillsModalOpen(true);
+              }}
+              className="text-emerald-700 font-bold hover:underline cursor-pointer text-left"
+            >
+              Bill Ban Gaya: {orderBillSummary.billedPairs.toLocaleString()} Pairs
+            </button>
+            <span className="hidden sm:inline text-slate-300">|</span>
+            <button
+              type="button"
+              onClick={() => {
+                setBillModalArticleFilter(null);
+                setIsOrderBillsModalOpen(true);
+              }}
+              className={`font-bold hover:underline cursor-pointer text-left ${
+                orderBillSummary.netBalanceBillPairs !== 0 ? 'text-rose-600' : 'text-emerald-700'
+              }`}
+            >
+              Bill Reh Gaya:{' '}
+              {orderBillSummary.netBalanceBillPairs < 0
+                ? `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
+                : `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
+            </button>
           </div>
         </div>
       </div>
@@ -6861,33 +8025,39 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       )}
 
       {/* =========================================================================
-          5-STEP TRANSFER EXTRA CUTTING MODAL
+          UNIFIED TRANSFER CHOICE MODAL (EXTRA CUTTING OR BALANCE STOCK)
           ========================================================================= */}
       {isTransferExtraOpen && (
         <div
           onClick={e => {
-            if (e.target === e.currentTarget && !isTransferringExtra) setIsTransferExtraOpen(false);
+            if (e.target === e.currentTarget && !isTransferringExtra && !isTransferringBalance) setIsTransferExtraOpen(false);
           }}
           className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs overflow-y-auto"
         >
           <form
-            onSubmit={handleConfirmTransferExtra}
+            onSubmit={
+              unifiedTransferChoice === 'extra'
+                ? handleConfirmTransferExtra
+                : unifiedTransferChoice === 'balance'
+                  ? handleConfirmUnifiedBalanceTransfer
+                  : e => e.preventDefault()
+            }
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl bg-white shadow-2xl overflow-hidden border border-emerald-200 animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[92vh] flex flex-col"
+            className="w-full max-w-xl rounded-2xl bg-white shadow-2xl overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[92vh] flex flex-col"
           >
-            <div className="px-5 py-4 bg-emerald-700 text-white flex items-center justify-between shrink-0">
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
-                <ArrowRightLeft className="w-5 h-5" />
+                <ArrowRightLeft className="w-5 h-5 text-emerald-400" />
                 <div>
-                  <h3 className="font-black text-base">Transfer Extra Cutting</h3>
-                  <p className="text-[11px] text-emerald-100">
+                  <h3 className="font-black text-base">Stock &amp; Cutting Transfer</h3>
+                  <p className="text-[11px] text-slate-300">
                     From Order {order.orderNo} ({order.customerName})
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => !isTransferringExtra && setIsTransferExtraOpen(false)}
+                onClick={() => !isTransferringExtra && !isTransferringBalance && setIsTransferExtraOpen(false)}
                 className="p-1 rounded-lg hover:bg-white/20 text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6895,7 +8065,54 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </div>
 
             <div className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
-              {(() => {
+              {/* Top Choice Pills */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={totalAvailableExtraPairs <= 0}
+                  onClick={() => setUnifiedTransferChoice('extra')}
+                  className={`px-3.5 py-3 rounded-xl border-2 text-left transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    unifiedTransferChoice === 'extra'
+                      ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
+                      : 'bg-orange-50/70 text-orange-950 border-orange-200 hover:bg-orange-100/70'
+                  }`}
+                >
+                  <div className="text-[10px] font-black uppercase tracking-wider opacity-85">Option 1</div>
+                  <div className="text-xs sm:text-sm font-black mt-0.5">
+                    Extra Cutting Transfer - {totalAvailableExtraPairs.toLocaleString()} Pairs
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={totalAvailableBalancePairs <= 0}
+                  onClick={() => setUnifiedTransferChoice('balance')}
+                  className={`px-3.5 py-3 rounded-xl border-2 text-left transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    unifiedTransferChoice === 'balance'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-blue-50/70 text-blue-950 border-blue-200 hover:bg-blue-100/70'
+                  }`}
+                >
+                  <div className="text-[10px] font-black uppercase tracking-wider opacity-85">Option 2</div>
+                  <div className="text-xs sm:text-sm font-black mt-0.5">
+                    Balance Stock Transfer - {totalAvailableBalancePairs.toLocaleString()} Pairs
+                  </div>
+                </button>
+              </div>
+
+              {unifiedTransferChoice === null && (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center space-y-2">
+                  <ArrowRightLeft className="w-7 h-7 mx-auto text-slate-400" />
+                  <p className="text-sm font-black text-slate-800">
+                    Kaunsa Transfer karna hai? Upar me se ek option chunein.
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Extra Cutting: <strong className="text-orange-700">{totalAvailableExtraPairs.toLocaleString()} Pairs</strong> &bull; Balance Stock: <strong className="text-blue-700">{totalAvailableBalancePairs.toLocaleString()} Pairs</strong>
+                  </p>
+                </div>
+              )}
+
+              {unifiedTransferChoice === 'extra' && (() => {
                 const availableRows = orderExtraCuttingStockRows.filter(r => r.available > 0);
                 const articleOptions = Array.from(
                   availableRows.reduce((acc, r) => {
@@ -6997,10 +8214,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       const transferNum = Math.max(0, Math.round(Number(transferExtraQty) || 0));
                       const remAfter = Math.max(0, maxAvailable - transferNum);
                       return (
-                        <div className="grid grid-cols-3 gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-center">
+                        <div className="grid grid-cols-3 gap-2 rounded-xl border border-orange-200 bg-orange-50/70 p-2.5 text-center">
                           <div>
                             <span className="block text-[10px] font-bold uppercase text-slate-500">Available Extra</span>
-                            <span className="font-mono text-xs font-black text-emerald-800">{maxAvailable.toLocaleString()}</span>
+                            <span className="font-mono text-xs font-black text-orange-800">{maxAvailable.toLocaleString()}</span>
                           </div>
                           <div>
                             <span className="block text-[10px] font-bold uppercase text-blue-600">Transferring</span>
@@ -7025,7 +8242,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           onClick={() => setTransferTargetMode('new')}
                           className={`px-3 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
                             transferTargetMode === 'new'
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                              ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
                               : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                           }`}
                         >
@@ -7036,7 +8253,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           onClick={() => setTransferTargetMode('existing')}
                           className={`px-3 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
                             transferTargetMode === 'existing'
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                              ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
                               : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                           }`}
                         >
@@ -7160,34 +8377,269 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </>
                 );
               })()}
+
+              {unifiedTransferChoice === 'balance' && (() => {
+                const articleOptions = Array.from(
+                  orderRemainingBalanceSizes.reduce((acc, r) => {
+                    acc.set(r.article, (acc.get(r.article) || 0) + r.availableBalance);
+                    return acc;
+                  }, new Map<string, number>()).entries()
+                );
+                const sizeOptions = orderRemainingBalanceSizes.filter(
+                  r => r.article.trim().toLowerCase() === uniBalanceArticle.trim().toLowerCase()
+                );
+                const selectedBalRow =
+                  sizeOptions.find(r => r.size.trim().toLowerCase() === uniBalanceSize.trim().toLowerCase()) || sizeOptions[0];
+                const maxBal = selectedBalRow?.availableBalance || 0;
+                const balQtyNum = Math.max(0, Math.round(Number(uniBalanceQty) || 0));
+
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-black text-slate-800 mb-1">Article *</label>
+                        <select
+                          value={selectedBalRow?.article || uniBalanceArticle}
+                          onChange={e => {
+                            const nextArt = e.target.value;
+                            setUniBalanceArticle(nextArt);
+                            setUniBalanceTargetArticle(nextArt);
+                            const nextSizes = orderRemainingBalanceSizes.filter(
+                              r => r.article.trim().toLowerCase() === nextArt.trim().toLowerCase()
+                            );
+                            if (nextSizes[0]) {
+                              setUniBalanceSize(nextSizes[0].size);
+                              setUniBalanceTargetSize(nextSizes[0].size);
+                              setUniBalanceQty(String(nextSizes[0].availableBalance));
+                            }
+                            setUniBalanceError('');
+                          }}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold bg-white"
+                        >
+                          {articleOptions.map(([art, tot]) => (
+                            <option key={art} value={art}>
+                              {art} — Balance {tot.toLocaleString()} Pairs
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-black text-slate-800 mb-1">From Size *</label>
+                        <select
+                          value={selectedBalRow?.size || uniBalanceSize}
+                          onChange={e => {
+                            const nextSz = e.target.value;
+                            setUniBalanceSize(nextSz);
+                            setUniBalanceTargetSize(nextSz);
+                            const matched = sizeOptions.find(s => s.size === nextSz);
+                            if (matched) setUniBalanceQty(String(matched.availableBalance));
+                            setUniBalanceError('');
+                          }}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-bold bg-white"
+                        >
+                          {sizeOptions.map(s => (
+                            <option key={`${s.article}-${s.size}`} value={s.size}>
+                              Size {s.size} (Balance: {s.availableBalance.toLocaleString()})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-black text-slate-800 mb-1">Qty To Transfer *</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={uniBalanceQty}
+                          onFocus={e => e.target.select()}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setUniBalanceQty(val);
+                            const num = Number(val);
+                            if (maxBal <= 0) setUniBalanceError('Balance 0 hai, Transfer NAHI ho sakta');
+                            else if (num > maxBal) setUniBalanceError('Balance se zyada NAHI bhej sakte');
+                            else setUniBalanceError('');
+                          }}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-black"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-black text-slate-800 mb-1">To Size *</label>
+                        <input
+                          type="text"
+                          value={uniBalanceTargetSize}
+                          onChange={e => setUniBalanceTargetSize(e.target.value)}
+                          placeholder="e.g. 12"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-black text-slate-800 mb-1">Date *</label>
+                        <input
+                          type="date"
+                          value={uniBalanceDate}
+                          onChange={e => setUniBalanceDate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-xl border border-blue-200 bg-blue-50/70 p-2.5 text-center">
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-500">Available Balance</span>
+                        <span className="font-mono text-xs font-black text-blue-800">{maxBal.toLocaleString()}</span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-500">Transferring</span>
+                        <span className="font-mono text-xs font-black text-emerald-700">{balQtyNum.toLocaleString()}</span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-500">Remaining After</span>
+                        <span className="font-mono text-xs font-black text-slate-900">{Math.max(0, maxBal - balQtyNum).toLocaleString()}</span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <label className="block font-black text-slate-800">To Order *</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setUniBalanceTargetMode('existing')}
+                          className={`py-2 px-3 rounded-xl font-bold border cursor-pointer ${
+                            uniBalanceTargetMode === 'existing'
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          Existing Order
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUniBalanceTargetMode('new')}
+                          className={`py-2 px-3 rounded-xl font-bold border cursor-pointer ${
+                            uniBalanceTargetMode === 'new'
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          New Order
+                        </button>
+                      </div>
+
+                      {uniBalanceTargetMode === 'existing' ? (
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">Select Existing Order *</label>
+                          <select
+                            value={uniBalanceTargetOrderId}
+                            onChange={e => setUniBalanceTargetOrderId(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white"
+                          >
+                            <option value="">-- Select Order --</option>
+                            {orders
+                              .filter(o => o.id !== order.id && o.status !== 'Closed')
+                              .map(o => (
+                                <option key={o.id} value={o.id}>
+                                  #{o.orderNo} — {o.customerName}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">New Customer Name *</label>
+                            <input
+                              type="text"
+                              list="uni-balance-customers"
+                              value={uniBalanceNewCustomerName}
+                              onChange={e => setUniBalanceNewCustomerName(e.target.value)}
+                              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold bg-white"
+                            />
+                            <datalist id="uni-balance-customers">
+                              {Array.from(new Set([...parties.map(p => p.name), ...orders.map(o => o.customerName)].filter(Boolean))).map(c => (
+                                <option key={c} value={c} />
+                              ))}
+                            </datalist>
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">New Order No (Optional)</label>
+                            <input
+                              type="text"
+                              value={uniBalanceNewOrderNo}
+                              onChange={e => setUniBalanceNewOrderNo(e.target.value)}
+                              placeholder="Auto"
+                              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono bg-white"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Target Article (Editable)</label>
+                        <input
+                          type="text"
+                          value={uniBalanceTargetArticle}
+                          onChange={e => setUniBalanceTargetArticle(e.target.value)}
+                          placeholder={selectedBalRow?.article || uniBalanceArticle || 'Article name'}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Notes (Optional)</label>
+                        <input
+                          type="text"
+                          value={uniBalanceNotes}
+                          onChange={e => setUniBalanceNotes(e.target.value)}
+                          placeholder="e.g. Shift remaining 160 pairs to next shipment"
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    {uniBalanceError && (
+                      <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-black text-rose-700">
+                        {uniBalanceError}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
-                disabled={isTransferringExtra}
+                disabled={isTransferringExtra || isTransferringBalance}
                 onClick={() => setIsTransferExtraOpen(false)}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 transition cursor-pointer"
               >
                 Cancel
               </button>
-              <button
-                type="submit"
-                disabled={isTransferringExtra || isSaveLocked}
-                className="px-5 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
-              >
-                {(isTransferringExtra || isSaveLocked) ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Saving...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Confirm Transfer</span>
-                  </>
-                )}
-              </button>
+              {unifiedTransferChoice !== null && (
+                <button
+                  type="submit"
+                  disabled={isTransferringExtra || isTransferringBalance || isSaveLocked}
+                  className={`px-5 py-2 rounded-xl text-xs font-black text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5 ${
+                    unifiedTransferChoice === 'balance' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-orange-600 hover:bg-orange-700'
+                  }`}
+                >
+                  {(isTransferringExtra || isTransferringBalance || isSaveLocked) ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Confirm Transfer</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </form>
         </div>
@@ -7272,8 +8724,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </button>
             </div>
             <div className="p-5 text-xs text-slate-700 space-y-2">
-              <p className="font-semibold">Kya aap is Order ko Close karna chahti hain?</p>
-              <p className="text-slate-500">Order Close hone ke baad list me neeche chala jayega aur aap jab chahein Re-Open kar sakti hain.</p>
+              <p className="font-semibold">
+                Kya aap Order <strong>{order.orderNo}</strong> - <strong>{order.customerName}</strong> - <strong>{totalOriginalPairs.toLocaleString()} Pairs</strong> ko Close karna chahte hain? Is ke baad ye Order Black ho kar neeche chala jayega.
+              </p>
             </div>
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
               <button
@@ -7298,9 +8751,403 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-black bg-slate-900 hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50"
               >
-                {isClosingOrder ? 'Closing...' : 'YES - Close Order'}
+                {isClosingOrder ? 'Closing...' : 'Yes, Close Order'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* DUPLICATE DELIVERY CONFIRMATION MODAL */}
+      <DuplicateConfirmModal
+        isOpen={Boolean(pendingDuplicateDelivery)}
+        title="Duplicate Delivery Detected"
+        message={pendingDuplicateDelivery?.message || ''}
+        confirmLabel="YES - Update Existing"
+        secondaryLabel="Save New"
+        cancelLabel="Cancel"
+        isBusy={isUpdatingDuplicateDelivery || isSavingDelivery || isSavingBulkDeliver || isSaveLocked}
+        onConfirmYes={async () => {
+          if (!pendingDuplicateDelivery || !updateStockDelivery) return;
+          setIsUpdatingDuplicateDelivery(true);
+          try {
+            const p = pendingDuplicateDelivery.payload;
+            for (const match of pendingDuplicateDelivery.matches) {
+              await updateStockDelivery(match.existingId, {
+                date: pendingDuplicateDelivery.mode === 'quick' ? p.deliveryDate : p.cleanDate,
+                gatePassNo: pendingDuplicateDelivery.mode === 'quick' ? p.gatePassNo : p.cleanPass,
+                article: match.article,
+                size: match.size,
+                quantity: match.quantity,
+                ...(pendingDuplicateDelivery.mode === 'quick'
+                  ? {
+                      billNo: p.billNo || '',
+                      vehicleNo: p.vehicleNo || '',
+                      driverName: p.driverName || '',
+                      biltyNo: p.biltyNo || ''
+                    }
+                  : {})
+              });
+            }
+            showToast(`Updated ${pendingDuplicateDelivery.matches.length} existing delivery record(s).`);
+            setPendingDuplicateDelivery(null);
+            setIsDeliverModalOpen(false);
+            setIsBulkDeliverOpen(false);
+          } catch (err: any) {
+            showToast(err?.message || 'Could not update existing delivery.', 'error');
+          } finally {
+            setIsUpdatingDuplicateDelivery(false);
+          }
+        }}
+        onConfirmSecondary={async () => {
+          const pending = pendingDuplicateDelivery;
+          setPendingDuplicateDelivery(null);
+          if (!pending) return;
+          if (pending.mode === 'bulk') {
+            await proceedBulkDeliveryAfterDupCheck(
+              pending.payload.cleanDate,
+              pending.payload.cleanPass,
+              pending.payload.itemsToDeliver,
+              pending.payload.combinedByArtSize
+            );
+          } else {
+            await proceedQuickDeliveryAfterDupCheck(pending.payload);
+          }
+        }}
+        onCancelNo={() => setPendingDuplicateDelivery(null)}
+      />
+
+      {/* ORDER BILLS LIST MODAL (Clicked from Summary Patti or BILL Column) */}
+      {isOrderBillsModalOpen && (() => {
+        const displayedBills = billModalArticleFilter
+          ? orderExportBills.filter(
+              b =>
+                !b.items?.length ||
+                b.items.some(i => (i.article || '').trim().toLowerCase() === billModalArticleFilter.trim().toLowerCase())
+            )
+          : orderExportBills;
+        return (
+          <div
+            onClick={e => {
+              if (e.target === e.currentTarget) setIsOrderBillsModalOpen(false);
+            }}
+            className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          >
+            <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+              <div className="px-5 py-4 bg-blue-900 text-white flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-black text-sm flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-blue-300" />
+                    <span>Bills Linked to Order #{order.orderNo} ({displayedBills.length})</span>
+                  </h3>
+                  {billModalArticleFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setBillModalArticleFilter(null)}
+                      className="rounded-md bg-white/15 hover:bg-white/25 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                    >
+                      Article: {billModalArticleFilter} &times; Show All
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsOrderBillsModalOpen(false)}
+                  className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 max-h-[70vh] overflow-y-auto space-y-3">
+                {displayedBills.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">
+                    Is Order ka koi Bill abhi Ledger me nahi bana. Ledger Page se Bill bana sakte hain.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                    {displayedBills.map(bill => {
+                      const paid = bill.status === 'paid' ? bill.billAmount : Number(bill.paidAmount) || 0;
+                      const isPaid = paid >= bill.billAmount && bill.billAmount > 0;
+                      return (
+                        <div key={bill.id} className="p-3.5 bg-white hover:bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-black text-sm text-blue-800">{bill.billNo}</span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  isPaid
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}
+                              >
+                                {isPaid ? 'Paid' : 'Unpaid'}
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-500">{formatDate(bill.date)}</span>
+                            </div>
+                            <div className="text-xs font-mono text-slate-700 mt-1">
+                              Qty: <strong>{Number(bill.totalPairs || 0).toLocaleString()} Pairs</strong> &bull; Amount:{' '}
+                              <strong>Rs. {Number(bill.billAmount || 0).toLocaleString()}</strong> &bull; Paid:{' '}
+                              <strong className="text-emerald-700">Rs. {paid.toLocaleString()}</strong>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsOrderBillsModalOpen(false);
+                              setSelectedExportBillId(bill.id);
+                              setActiveModule('khata');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Open in Ledger
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsOrderBillsModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* BALANCE TRANSFER MODAL (Size-wise Balance Transfer To New / Existing Order) */}
+      {balanceTransferModal && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isTransferringBalance) setBalanceTransferModal(null);
+          }}
+          className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 bg-emerald-700 text-white flex items-center justify-between">
+              <h3 className="font-black text-sm flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4" />
+                <span>Transfer Balance &bull; {balanceTransferModal.article} (Size {balanceTransferModal.size})</span>
+              </h3>
+              <button
+                type="button"
+                disabled={isTransferringBalance}
+                onClick={() => setBalanceTransferModal(null)}
+                className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!balanceTransferModal || !transferOrderBalance || isTransferringBalance || isSaveLocked) return;
+                const qtyNum = Math.round(Number(balanceTransferModal.qty) || 0);
+                if (qtyNum <= 0 || qtyNum > balanceTransferModal.availableBalance) {
+                  showToast(
+                    `Quantity must be between 1 and ${balanceTransferModal.availableBalance.toLocaleString()} Pairs.`,
+                    'error'
+                  );
+                  return;
+                }
+                if (balanceTransferModal.targetMode === 'existing' && !balanceTransferModal.targetOrderId) {
+                  showToast('Please select a Target Order.', 'error');
+                  return;
+                }
+                if (balanceTransferModal.targetMode === 'new' && !balanceTransferModal.newCustomerName.trim()) {
+                  showToast('Please enter Customer Name for the New Order.', 'error');
+                  return;
+                }
+                await runSaveWithLock(async () => {
+                  setIsTransferringBalance(true);
+                  try {
+                    await transferOrderBalance({
+                      sourceOrderId: order.id,
+                      article: balanceTransferModal.article,
+                      targetArticle: balanceTransferModal.targetArticle.trim() || balanceTransferModal.article,
+                      sourceSize: balanceTransferModal.size,
+                      targetSize: balanceTransferModal.targetSize.trim() || balanceTransferModal.size,
+                      qty: qtyNum,
+                      date: balanceTransferModal.date,
+                      targetMode: balanceTransferModal.targetMode,
+                      targetOrderId: balanceTransferModal.targetOrderId || undefined,
+                      newCustomerName: balanceTransferModal.newCustomerName.trim() || undefined,
+                      newOrderNo: balanceTransferModal.newOrderNo.trim() || undefined,
+                      notes: balanceTransferModal.notes.trim() || undefined
+                    });
+                    showToast(`Transferred ${qtyNum.toLocaleString()} Pairs balance from Size ${balanceTransferModal.size}.`);
+                    setBalanceTransferModal(null);
+                  } catch (err: any) {
+                    showToast(err?.message || 'Could not transfer order balance.', 'error');
+                  } finally {
+                    setIsTransferringBalance(false);
+                  }
+                });
+              }}
+              className="p-5 space-y-3.5 text-xs"
+            >
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 font-mono text-emerald-900">
+                Available Balance: <strong>{balanceTransferModal.availableBalance.toLocaleString()} Pairs</strong>{' '}
+                (Ordered {balanceTransferModal.ordered.toLocaleString()} &minus; Delivered {balanceTransferModal.delivered.toLocaleString()})
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBalanceTransferModal(prev => prev ? { ...prev, targetMode: 'new' } : null)}
+                  className={`py-2 px-3 rounded-xl font-bold border cursor-pointer ${
+                    balanceTransferModal.targetMode === 'new'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Transfer to New Order
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBalanceTransferModal(prev => prev ? { ...prev, targetMode: 'existing' } : null)}
+                  className={`py-2 px-3 rounded-xl font-bold border cursor-pointer ${
+                    balanceTransferModal.targetMode === 'existing'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Transfer to Existing Order
+                </button>
+              </div>
+
+              {balanceTransferModal.targetMode === 'existing' ? (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Select Target Order</label>
+                  <select
+                    required
+                    value={balanceTransferModal.targetOrderId}
+                    onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, targetOrderId: e.target.value } : null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+                  >
+                    <option value="">-- Select Order --</option>
+                    {orders
+                      .filter(o => o.id !== order.id && o.status !== 'Closed')
+                      .map(o => (
+                        <option key={o.id} value={o.id}>
+                          #{o.orderNo} — {o.customerName}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Customer / Company Name</label>
+                    <input
+                      type="text"
+                      required
+                      list="balance-transfer-customers"
+                      value={balanceTransferModal.newCustomerName}
+                      onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, newCustomerName: e.target.value } : null)}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+                    />
+                    <datalist id="balance-transfer-customers">
+                      {Array.from(new Set([...parties.map(p => p.name), ...orders.map(o => o.customerName)].filter(Boolean))).map(c => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">New Order No (Optional)</label>
+                    <input
+                      type="text"
+                      value={balanceTransferModal.newOrderNo}
+                      placeholder="Auto"
+                      onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, newOrderNo: e.target.value } : null)}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Target Article (Editable)</label>
+                <input
+                  type="text"
+                  required
+                  value={balanceTransferModal.targetArticle}
+                  onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, targetArticle: e.target.value } : null)}
+                  placeholder="Enter Article for Target Order"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Qty to Transfer</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={balanceTransferModal.availableBalance}
+                    required
+                    value={balanceTransferModal.qty}
+                    onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, qty: e.target.value } : null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Target Size</label>
+                  <input
+                    type="text"
+                    required
+                    value={balanceTransferModal.targetSize}
+                    onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, targetSize: e.target.value } : null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={balanceTransferModal.date}
+                    onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, date: e.target.value } : null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Notes (Optional)</label>
+                <input
+                  type="text"
+                  value={balanceTransferModal.notes}
+                  onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, notes: e.target.value } : null)}
+                  placeholder="e.g. Shift remaining pairs to next shipment"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isTransferringBalance}
+                  onClick={() => setBalanceTransferModal(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isTransferringBalance || isSaveLocked}
+                  className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                >
+                  {isTransferringBalance || isSaveLocked ? 'Saving...' : 'Confirm Transfer'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

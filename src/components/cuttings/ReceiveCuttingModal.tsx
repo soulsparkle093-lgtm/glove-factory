@@ -14,6 +14,7 @@ import { useFactory } from '../../context/FactoryContext';
 import { CustomerOrder } from '../../types/factory';
 import { formatDate } from '../../utils/factoryFormatters';
 import { useSubmitLock } from '../../utils/formHelpers';
+import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 
 interface ReceiveCuttingModalProps {
   isOpen: boolean;
@@ -103,6 +104,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     deletedProductsList = [],
     createArticleMaster,
     saveCuttingTransaction,
+    updateCuttingEntry,
     showToast
   } = useFactory();
 
@@ -139,6 +141,11 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     qtyPreview: number;
     mode: 'select' | 'submit';
     forceExtraCutting?: boolean;
+  } | null>(null);
+  const [duplicateCuttingPrompt, setDuplicateCuttingPrompt] = useState<{
+    message: string;
+    onUpdateExisting: () => void;
+    onSaveNew: () => void;
   } | null>(null);
 
   const articlePickerRef = useRef<HTMLDivElement>(null);
@@ -365,6 +372,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
   const executeSave = async (options?: {
     bypassCompletedCheck?: boolean;
     bypassWrongArticleCheck?: boolean;
+    bypassDuplicateCheck?: boolean;
   }) => {
     if (isSubmitting || isSaveLocked) return;
     if (!selectedCutter) {
@@ -422,6 +430,68 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       });
       return;
     }
+
+    if (!options?.bypassDuplicateCheck) {
+      const targetDate = (formDate || '').slice(0, 10);
+      const targetCutterId = selectedCutter.id;
+      const targetArt = finalArticle.toLowerCase();
+      const targetOrderNo = (selectedOrder.orderNo || '').trim().toLowerCase();
+      const matchedDup = rowsToSave.find(r =>
+        cuttingEntries.some(e =>
+          !e.isDeleted &&
+          e.type === 'RECEIVE' &&
+          (e.date || '').slice(0, 10) === targetDate &&
+          e.cutterId === targetCutterId &&
+          (e.article || e.articleTitle || '').trim().toLowerCase() === targetArt &&
+          (e.size || e.sizeName || 'Standard').trim().toLowerCase() === r.size.toLowerCase() &&
+          (e.orderId === selectedOrder.id || (targetOrderNo && (e.orderNo || '').trim().toLowerCase() === targetOrderNo))
+        )
+      );
+      if (matchedDup) {
+        const existingEntry = cuttingEntries.find(e =>
+          !e.isDeleted &&
+          e.type === 'RECEIVE' &&
+          (e.date || '').slice(0, 10) === targetDate &&
+          e.cutterId === targetCutterId &&
+          (e.article || e.articleTitle || '').trim().toLowerCase() === targetArt &&
+          (e.size || e.sizeName || 'Standard').trim().toLowerCase() === matchedDup.size.toLowerCase() &&
+          (e.orderId === selectedOrder.id || (targetOrderNo && (e.orderNo || '').trim().toLowerCase() === targetOrderNo))
+        );
+        if (existingEntry) {
+          setDuplicateCuttingPrompt({
+            message: `Ye Entry pehle se hai (${formDate} · ${selectedCutter.name} · ${finalArticle} Size ${matchedDup.size} · Order ${selectedOrder.orderNo}), kya aap is ko Update karna chahti hain?`,
+            onUpdateExisting: async () => {
+              setDuplicateCuttingPrompt(null);
+              await runSaveWithLock(async () => {
+                setIsSubmitting(true);
+                try {
+                  await updateCuttingEntry(existingEntry.id, {
+                    date: formDate,
+                    pairs: matchedDup.qty,
+                    rate: matchedDup.rate,
+                    average: matchedDup.average,
+                    billNo: formBillNo.trim(),
+                    remarks: formFactoryNotes.trim()
+                  });
+                  showToast(`Cutting entry updated (${finalArticle} Size ${matchedDup.size}).`);
+                  onClose();
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Unable to update cutting entry.', 'error');
+                } finally {
+                  setIsSubmitting(false);
+                }
+              });
+            },
+            onSaveNew: () => {
+              setDuplicateCuttingPrompt(null);
+              void executeSave({ ...options, bypassDuplicateCheck: true });
+            }
+          });
+          return;
+        }
+      }
+    }
+
 
     await runSaveWithLock(async () => {
       setIsSubmitting(true);
@@ -724,7 +794,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                     onClick={() =>
                       setSizeRows(prev => [
                         ...prev,
-                        { id: String(Date.now()), size: '', qty: '', average: '', rate: selectedCutter?.perPairRate ? String(selectedCutter.perPairRate) : '' }
+                        { id: `sz-${Math.random().toString(36).slice(2, 9)}`, size: '', qty: '', average: '', rate: selectedCutter?.perPairRate ? String(selectedCutter.perPairRate) : '' }
                       ])
                     }
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
@@ -959,6 +1029,17 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
           </div>
         </div>
       )}
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicateCuttingPrompt)}
+        title="Duplicate Cutting Entry"
+        message={duplicateCuttingPrompt?.message || ''}
+        confirmLabel="Haan - Update Karein"
+        secondaryLabel="Nayi Entry Banayein"
+        onConfirmSecondary={() => duplicateCuttingPrompt?.onSaveNew()}
+        isBusy={isSubmitting || isSaveLocked}
+        onCancelNo={() => setDuplicateCuttingPrompt(null)}
+        onConfirmYes={() => duplicateCuttingPrompt?.onUpdateExisting()}
+      />
     </>
   );
 };

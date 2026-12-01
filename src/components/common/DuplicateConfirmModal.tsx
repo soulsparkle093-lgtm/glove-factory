@@ -7,7 +7,9 @@ interface DuplicateConfirmModalProps {
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  secondaryLabel?: string;
   onConfirmYes: () => void;
+  onConfirmSecondary?: () => void;
   onCancelNo: () => void;
   isBusy?: boolean;
 }
@@ -18,7 +20,9 @@ export const DuplicateConfirmModal: React.FC<DuplicateConfirmModalProps> = ({
   message,
   confirmLabel = 'YES',
   cancelLabel = 'NO',
+  secondaryLabel,
   onConfirmYes,
+  onConfirmSecondary,
   onCancelNo,
   isBusy = false,
 }) => {
@@ -64,20 +68,30 @@ export const DuplicateConfirmModal: React.FC<DuplicateConfirmModalProps> = ({
           <p className="text-sm font-medium leading-relaxed text-slate-700">{message}</p>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 bg-slate-50 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3.5">
           <button
             type="button"
             disabled={isBusy}
             onClick={onCancelNo}
-            className="min-w-[92px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+            className="min-w-[84px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
           >
             {cancelLabel}
           </button>
+          {secondaryLabel && onConfirmSecondary && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={onConfirmSecondary}
+              className="min-w-[92px] rounded-xl border border-blue-300 bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+            >
+              {secondaryLabel}
+            </button>
+          )}
           <button
             type="button"
             disabled={isBusy}
             onClick={onConfirmYes}
-            className="min-w-[92px] rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+            className="min-w-[92px] rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
           >
             {isBusy ? 'Saving...' : confirmLabel}
           </button>
