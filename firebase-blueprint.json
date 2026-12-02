@@ -18,6 +18,7 @@
         "totalAmount": { "type": "number" },
         "status": { "type": "string" },
         "notes": { "type": "string" },
+        "transferLogs": { "type": "array" },
         "createdAt": { "type": "string" },
         "createdBy": { "type": "string" },
         "updatedAt": { "type": "string" }
@@ -202,9 +203,11 @@
         "paidAmount": { "type": "number" },
         "status": { "type": "string" },
         "isDispatched": { "type": "boolean" },
-        "dispatchedOn": { "type": "string" }
+        "dispatchedOn": { "type": "string" },
+        "linkedDeliveryIds": { "type": "array" },
+        "stockReturnedOnUnassign": { "type": "array" }
       },
-      "required": ["billNo", "date", "partyId", "companyName", "billAmount", "status"]
+      "required": ["billNo", "date", "companyName", "billAmount", "status"]
     },
     "ReceiveBill": {
       "title": "Receive Bill",
@@ -217,6 +220,7 @@
         "receiveDate": { "type": "string" },
         "partyId": { "type": "string" },
         "partyName": { "type": "string" },
+        "cutterId": { "type": "string" },
         "ledgerScope": { "type": "string" },
         "orderId": { "type": "string" },
         "orderNo": { "type": "string" },
@@ -232,6 +236,8 @@
         "paymentMethod": { "type": "string" },
         "bankName": { "type": "string" },
         "receiptNo": { "type": "string" },
+        "linkedCuttingIds": { "type": "array" },
+        "createdCuttingByReceiveBill": { "type": "boolean" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },

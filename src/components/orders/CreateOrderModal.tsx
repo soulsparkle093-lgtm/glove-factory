@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Plus, Trash2, FileText, CheckCircle2, User, Calendar, ArrowLeft } from 'lucide-react';
+import { X, Plus, Trash2, FileText, CheckCircle2, User, Calendar, ArrowLeft, ArrowRightLeft, Search } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { CustomerOrder, SizeMatrix } from '../../types/factory';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
@@ -44,7 +44,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   orderToEdit,
   initialCustomerName
 }) => {
-  const { parties, orders, articleStock, createCustomerOrder, updateCustomerOrder, showToast } = useFactory();
+  const { parties, orders, articleStock, createCustomerOrder, updateCustomerOrder, transferOrderParty, showToast } = useFactory();
 
   const customers = parties.filter(p => p.type === 'customer' || p.type === 'buyer');
 
@@ -61,6 +61,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     message: string;
     onConfirm: () => Promise<void>;
   } | null>(null);
+  const [isSelectPartyOpen, setIsSelectPartyOpen] = useState(false);
+  const [partyPickerSearch, setPartyPickerSearch] = useState('');
+  const [pendingPartyTransfer, setPendingPartyTransfer] = useState<{
+    targetPartyId: string;
+    targetPartyName: string;
+    isUnassign: boolean;
+  } | null>(null);
+  const [isTransferringParty, setIsTransferringParty] = useState(false);
 
   const computeNextCompanyOrderNo = (companyName: string): string => {
     const norm = companyName.trim().toLowerCase();
@@ -494,6 +502,46 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 />
               </div>
             </div>
+
+            {orderToEdit && (
+              <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPartyPickerSearch('');
+                      setIsSelectPartyOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition cursor-pointer"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>Change Party / Transfer to Another Account</span>
+                  </button>
+                  {orderToEdit.customerName && orderToEdit.customerName.trim().toLowerCase() !== 'unassigned' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingPartyTransfer({
+                          targetPartyId: '',
+                          targetPartyName: 'Unassigned',
+                          isUnassign: true
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 transition cursor-pointer"
+                      title="Remove Party (Keep Order in All Orders as Unassigned)"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Remove Party</span>
+                    </button>
+                  )}
+                </div>
+                {Array.isArray(orderToEdit.transferLogs) && orderToEdit.transferLogs.length > 0 && (
+                  <span className="text-[11px] font-semibold text-blue-700">
+                    {orderToEdit.transferLogs[orderToEdit.transferLogs.length - 1].message}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Glove Items Section with Size Matrix */}
@@ -752,6 +800,139 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           void duplicateOrderPrompt?.onConfirm();
         }}
       />
+
+      {/* Select Party Modal for Order Party Transfer */}
+      {isSelectPartyOpen && orderToEdit && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isTransferringParty) setIsSelectPartyOpen(false);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 flex flex-col max-h-[80vh]"
+          >
+            <div className="px-5 py-3.5 bg-blue-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4" />
+                <h4 className="font-bold text-sm">Select Party — Transfer Order #{orderToEdit.orderNo}</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSelectPartyOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/20 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 border-b border-slate-100">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="Search party name or phone..."
+                  value={partyPickerSearch}
+                  onChange={e => setPartyPickerSearch(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {parties
+                .filter(p => {
+                  const q = partyPickerSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return p.name.toLowerCase().includes(q) || (p.phone || '').toLowerCase().includes(q);
+                })
+                .map(p => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() =>
+                      setPendingPartyTransfer({
+                        targetPartyId: p.id,
+                        targetPartyName: p.name,
+                        isUnassign: false
+                      })
+                    }
+                    className="w-full px-4 py-3 text-left hover:bg-blue-50 transition flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs sm:text-sm text-slate-900 truncate">{p.name}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {p.ledgerScope === 'local' ? 'Local' : 'Export'} &bull; {p.type}
+                        {p.phone ? ` • ${p.phone}` : ''}
+                      </div>
+                    </div>
+                    <span className="text-xs font-bold text-blue-700 shrink-0">Select</span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Party Transfer / Unassign Modal */}
+      {pendingPartyTransfer && orderToEdit && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isTransferringParty) setPendingPartyTransfer(null);
+          }}
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-5 border border-blue-200 space-y-4"
+          >
+            <h4 className="font-black text-base text-slate-900">
+              {pendingPartyTransfer.isUnassign ? 'Remove Party from Order?' : 'Confirm Move Order / Bill?'}
+            </h4>
+            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+              {pendingPartyTransfer.isUnassign
+                ? `Remove Party (${orderToEdit.customerName}) from Order #${orderToEdit.orderNo}? Order will stay in All Orders as Unassigned.`
+                : `Move this Bill from ${orderToEdit.customerName || 'Unassigned'} to ${pendingPartyTransfer.targetPartyName}? Yes / No`}
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={isTransferringParty}
+                onClick={() => setPendingPartyTransfer(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                disabled={isTransferringParty}
+                onClick={async () => {
+                  if (isTransferringParty) return;
+                  setIsTransferringParty(true);
+                  try {
+                    await transferOrderParty({
+                      orderId: orderToEdit.id,
+                      targetPartyId: pendingPartyTransfer.targetPartyId,
+                      targetPartyName: pendingPartyTransfer.targetPartyName,
+                      date: new Date().toISOString().slice(0, 10)
+                    });
+                    setPendingPartyTransfer(null);
+                    setIsSelectPartyOpen(false);
+                    onClose();
+                  } catch (err: any) {
+                    showToast(err?.message || 'Transfer failed.', 'error');
+                  } finally {
+                    setIsTransferringParty(false);
+                  }
+                }}
+                className="px-5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {isTransferringParty ? 'Moving...' : 'Yes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

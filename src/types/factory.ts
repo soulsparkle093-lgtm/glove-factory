@@ -113,6 +113,14 @@ export interface CustomerOrder {
   items: OrderItem[];
   cuttingArticleSizes?: Array<{ article: string; size: string }>;
   notes?: string;
+  transferLogs?: Array<{
+    id: string;
+    fromPartyName: string;
+    toPartyName: string;
+    date: string;
+    message: string;
+    createdAt: string;
+  }>;
   createdAt: string;
   createdBy?: string;
   updatedAt?: string;
@@ -582,6 +590,8 @@ export interface ExportBill {
   status: 'paid' | 'unpaid';
   isDispatched?: boolean;
   dispatchedOn?: string;
+  linkedDeliveryIds?: string[];
+  stockReturnedOnUnassign?: Array<{ article: string; size: string; qty: number; date: string }>;
   description?: string;
   createdAt: string;
   updatedAt?: string;
@@ -594,6 +604,7 @@ export interface ReceiveBill {
   receiveDate: string;
   partyId: string;
   partyName: string;
+  cutterId?: string;
   ledgerScope: 'export' | 'local';
   orderId?: string;
   orderNo?: string;
@@ -609,6 +620,8 @@ export interface ReceiveBill {
   paymentMethod: string;
   bankName?: string;
   receiptNo?: string;
+  linkedCuttingIds?: string[];
+  createdCuttingByReceiveBill?: boolean;
   createdAt: string;
   updatedAt?: string;
 }

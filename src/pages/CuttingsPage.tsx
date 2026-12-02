@@ -154,6 +154,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     createArticleMaster,
     createCustomerOrder,
     deletedProductsList = [],
+    deletedCuttingIdsList = [],
     updateCuttingEntry,
     deleteCuttingEntry,
     updateCuttingReturn,
@@ -430,11 +431,13 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   // Active cutter details
   const activeCutter = cutters.find(c => c.id === activeCutterId);
 
+  const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
+
   // Filter transactions for active cutter
   const activeCutterTransactions = useMemo(() => {
     if (!activeCutterId) return [];
-    return cuttingTransactions.filter(t => t.cutterId === activeCutterId);
-  }, [cuttingTransactions, activeCutterId]);
+    return cuttingTransactions.filter(t => t.cutterId === activeCutterId && !t.isDeleted && !deletedCuttingIdSet.has(t.id));
+  }, [cuttingTransactions, activeCutterId, deletedCuttingIdSet]);
   const activeCutterEntries = useMemo(() => {
     if (!activeCutterId) return [];
     try {
@@ -445,7 +448,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       console.error('Error fetching cutting ledger in CuttingsPage:', err);
       return [];
     }
-  }, [getCuttingLedgerByCutter, activeCutterId, cuttingEntries, cuttingTransactions]);
+  }, [getCuttingLedgerByCutter, activeCutterId, cuttingEntries, cuttingTransactions, deletedCuttingIdsList]);
 
   // Contractor name helper to match variations (NAEM, NAIM, NAEEM, NASIM)
   const isSameContractor = (a: string, b: string): boolean => {
@@ -627,15 +630,17 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       });
     });
     cuttingEntries.forEach(entry => {
+      if (entry.isDeleted || deletedCuttingIdSet.has(entry.id)) return;
       addName(entry.articleTitle);
       addName(entry.article);
     });
     cuttingTransactions.forEach(entry => {
+      if (entry.isDeleted || deletedCuttingIdSet.has(entry.id)) return;
       addName(entry.articleTitle);
       addName(entry.article);
     });
     return [...options.values()].sort((a, b) => a.articleName.localeCompare(b.articleName));
-  }, [articlesMaster, orders, cuttingEntries, cuttingTransactions]);
+  }, [articlesMaster, orders, cuttingEntries, cuttingTransactions, deletedCuttingIdSet]);
   const filteredArticleOptions = useMemo(() => {
     const query = articleSearch.trim().toLocaleLowerCase();
     return allArticleOptions.filter(article =>
@@ -852,12 +857,12 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       Number(ord.totalQty) ||
       0;
 
-    const deletedIds = new Set(cuttingEntries.filter(e => e.isDeleted).map(e => e.id));
+    const deletedIds = new Set([...deletedCuttingIdSet, ...cuttingEntries.filter(e => e.isDeleted).map(e => e.id)]);
     const receivedById = new Map<string, number>();
     const ordCustNorm = (ord.customerName || '').trim().toLowerCase();
 
     cuttingEntries.forEach(entry => {
-      if (entry.isDeleted || entry.isDirectStock) return;
+      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder || deletedIds.has(entry.id)) return;
       const entryCustNorm = (entry.customerName || '').trim().toLowerCase();
       const matches =
         entry.orderId === ord.id ||
@@ -1721,7 +1726,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const contractorArticles = useMemo(() => {
     if (!activeCutter) return [];
     const fromLedger = cuttingEntries
-      .filter(e => e.cutterId === activeCutter.id && e.type === 'RECEIVE')
+      .filter(e => e.cutterId === activeCutter.id && e.type === 'RECEIVE' && !e.isDeleted && !deletedCuttingIdSet.has(e.id))
       .map(e => (e.articleTitle || e.article).trim())
       .filter(Boolean);
     const set = new Set(fromLedger);
@@ -1729,7 +1734,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       allArticleOptions.forEach(opt => set.add(opt.articleName));
     }
     return Array.from(set);
-  }, [activeCutter, cuttingEntries, allArticleOptions]);
+  }, [activeCutter, cuttingEntries, allArticleOptions, deletedCuttingIdSet]);
 
   // Entries of this cutter for this article
   const returnEligibleEntries = useMemo(() => {
@@ -1738,9 +1743,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     return cuttingEntries.filter(
       e => e.cutterId === activeCutter.id && 
            e.type === 'RECEIVE' &&
+           !e.isDeleted &&
+           !deletedCuttingIdSet.has(e.id) &&
            (e.articleTitle || e.article).trim().toLowerCase() === target
     );
-  }, [activeCutter, returnCuttingArticle, cuttingEntries]);
+  }, [activeCutter, returnCuttingArticle, cuttingEntries, deletedCuttingIdSet]);
 
   // Target original entry matched by date
   const matchedReturnEntry = useMemo(() => {
@@ -1755,10 +1762,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const returnMaxPairs = useMemo(() => {
     if (!matchedReturnEntry) return 999999;
     const alreadyReturned = cuttingEntries
-      .filter(e => e.type === 'RETURN' && e.returnReferenceId === matchedReturnEntry.id)
+      .filter(e => e.type === 'RETURN' && e.returnReferenceId === matchedReturnEntry.id && !e.isDeleted && !deletedCuttingIdSet.has(e.id))
       .reduce((sum, e) => sum + Math.abs(e.pairs), 0);
     return Math.max(0, matchedReturnEntry.pairs - alreadyReturned);
-  }, [matchedReturnEntry, cuttingEntries]);
+  }, [matchedReturnEntry, cuttingEntries, deletedCuttingIdSet]);
 
   // Return amount auto-calculated: Qty * Rate
   const returnAutoAmount = (Number(returnCuttingPairs) || 0) * returnRate;
@@ -1766,7 +1773,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const handleOpenReturnCuttingModal = () => {
     if (!activeCutter) return;
     const cutterReceiveEntries = cuttingEntries.filter(
-      e => e.cutterId === activeCutter.id && e.type === 'RECEIVE'
+      e => e.cutterId === activeCutter.id && e.type === 'RECEIVE' && !e.isDeleted && !deletedCuttingIdSet.has(e.id)
     );
     const distinctArticles = Array.from(
       new Set(cutterReceiveEntries.map(e => (e.articleTitle || e.article).trim()).filter(Boolean))
@@ -2594,13 +2601,19 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </div>
             ) : (
               filteredCutters.map((cutter, index) => {
-                const pendingPairs = Math.max(0, (cutter.totalGiven || 0) - (cutter.totalReceived || 0));
-                const pendingAmount = cuttingEntries
-                  .filter(entry => entry.cutterId === cutter.id)
-                  .reduce((sum, entry) => sum + (entry.totalBalance ?? entry.lotTotal), 0) ||
-                  cuttingTransactions
-                    .filter(tx => tx.cutterId === cutter.id)
-                    .reduce((sum, tx) => sum + (tx.totalBalance ?? tx.lotTotal ?? tx.qty * (tx.rate || 0)), 0);
+                const cutterLiveEntries = cuttingEntries.filter(entry => entry.cutterId === cutter.id && !entry.isDeleted && !deletedCuttingIdSet.has(entry.id));
+                const cutterEntryIds = new Set(cutterLiveEntries.map(e => e.id));
+                const cutterLiveTxs = cuttingTransactions.filter(tx => tx.cutterId === cutter.id && !tx.isDeleted && !deletedCuttingIdSet.has(tx.id) && !cutterEntryIds.has(tx.id));
+                const liveGiven =
+                  cutterLiveEntries.filter(e => e.type === 'GIVE').reduce((s, e) => s + Math.abs(Number(e.pairs ?? e.totalQty) || 0), 0) +
+                  cutterLiveTxs.filter(t => t.type === 'GIVE').reduce((s, t) => s + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0);
+                const liveRec =
+                  cutterLiveEntries.filter(e => e.type === 'RECEIVE' || e.type === 'RETURN').reduce((s, e) => s + (Number(e.pairs ?? e.totalQty) || 0), 0) +
+                  cutterLiveTxs.filter(t => t.type === 'RECEIVE').reduce((s, t) => s + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0);
+                const pendingPairs = Math.max(0, liveGiven - liveRec);
+                const pendingAmount =
+                  cutterLiveEntries.reduce((sum, entry) => sum + (entry.totalBalance ?? entry.lotTotal ?? 0), 0) +
+                  cutterLiveTxs.reduce((sum, tx) => sum + (tx.totalBalance ?? tx.lotTotal ?? tx.qty * (tx.rate || 0)), 0);
                 const isActive = cutter.isActive !== false;
                 return (
                   <div
@@ -5309,10 +5322,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         }
         description={
           deletingEntry
-            ? `Customer / Order: ${deletingEntry.customerName || 'Direct Stock'}${deletingEntry.orderNo ? ` (${deletingEntry.orderNo})` : ''} · Date: ${formatConfirmationDate(deletingEntry.date)}. Moves to Recycle Bin and adjusts Ledger, Order & Stock.`
-            : undefined
+            ? `Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Khata also. (${deletingEntry.customerName || 'Direct Stock'}${deletingEntry.orderNo ? ` - ${deletingEntry.orderNo}` : ''}, ${formatConfirmationDate(deletingEntry.date)})`
+            : 'Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Khata also.'
         }
-        confirmButtonLabel="Delete Entry"
+        confirmButtonLabel="Yes, Delete"
         onClose={() => setDeletingEntry(null)}
         onConfirm={handleDeleteEntry}
       />
@@ -5614,12 +5627,12 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 : `Deactivate ${cutterStatusTarget.name}? New cutting entries will be disabled.`}
             </p>
             {cutterStatusTarget.isActive !== false && (() => {
-              const pendingAmount = cuttingEntries
-                .filter(entry => entry.cutterId === cutterStatusTarget.id)
-                .reduce((sum, entry) => sum + (entry.totalBalance ?? entry.lotTotal), 0) ||
-                cuttingTransactions
-                  .filter(tx => tx.cutterId === cutterStatusTarget.id)
-                  .reduce((sum, tx) => sum + (tx.totalBalance ?? tx.lotTotal ?? tx.qty * (tx.rate || 0)), 0);
+              const liveTargetEntries = cuttingEntries.filter(entry => entry.cutterId === cutterStatusTarget.id && !entry.isDeleted && !deletedCuttingIdSet.has(entry.id));
+              const liveTargetIds = new Set(liveTargetEntries.map(e => e.id));
+              const liveTargetTxs = cuttingTransactions.filter(tx => tx.cutterId === cutterStatusTarget.id && !tx.isDeleted && !deletedCuttingIdSet.has(tx.id) && !liveTargetIds.has(tx.id));
+              const pendingAmount =
+                liveTargetEntries.reduce((sum, entry) => sum + (entry.totalBalance ?? entry.lotTotal ?? 0), 0) +
+                liveTargetTxs.reduce((sum, tx) => sum + (tx.totalBalance ?? tx.lotTotal ?? tx.qty * (tx.rate || 0)), 0);
               return pendingAmount > 0 ? (
                 <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm font-bold text-amber-800">
                   This cutter has an outstanding balance of Rs. {pendingAmount}. Deactivate anyway?

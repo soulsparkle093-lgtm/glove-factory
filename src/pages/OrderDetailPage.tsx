@@ -171,6 +171,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     deliveryHistory,
     stockManagement,
     deletedProductsList,
+    deletedCuttingIdsList = [],
     getDistinctArticles,
     resyncStockFromHistory,
     settings,
@@ -194,6 +195,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     transferOrderBalance,
     deleteBalanceTransfer,
     sellFromExtraCutting,
+    deleteCuttingEntry,
+    deleteCuttingReturn,
+    deleteCutting,
     exportBills = [],
     parties = [],
     setSelectedExportBillId,
@@ -259,6 +263,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [transferCustomerError, setTransferCustomerError] = useState('');
   const [transferOrderNoError, setTransferOrderNoError] = useState('');
   const [selectedCutterHistory, setSelectedCutterHistory] = useState<{ article: string; size: string; cutterName: string; rows: CuttingHistoryRow[] } | null>(null);
+  const [pendingDeleteCuttingRow, setPendingDeleteCuttingRow] = useState<CuttingHistoryRow | null>(null);
   const [isAddArticleSizeOpen, setIsAddArticleSizeOpen] = useState(false);
   const [newCuttingArticle, setNewCuttingArticle] = useState('');
   const [newCuttingSize, setNewCuttingSize] = useState('');
@@ -608,12 +613,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     return sum + orig;
   }, 0) || Number(order?.totalPairs) || 0;
 
+  const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
+
   // --- 2. SECTION B DATA: LIVE CALCULATED FROM LIVE cuttingEntries (Single Source of Truth) ---
   const liveOrderCuttingEntries = useMemo(() => {
     const byId = new Map<string, (typeof cuttingEntries)[number]>();
     const orderCustNorm = (order?.customerName || '').trim().toLowerCase();
     cuttingEntries.forEach(entry => {
-      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder) return;
+      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder || deletedCuttingIdSet.has(entry.id)) return;
       const entryOrderNoNorm = (entry.orderNo || '').trim().toLowerCase();
       const entryCustNorm = (entry.customerName || '').trim().toLowerCase();
       if (
@@ -625,7 +632,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         return;
       }
       const pairs = Number(entry.pairs ?? (entry as any).totalQty ?? (entry as any).quantity ?? 0);
-      if (pairs <= 0) return;
+      if (entry.type !== 'RETURN' ? pairs <= 0 : Math.abs(pairs) <= 0) return;
       const matchesOrder = entry.orderId
         ? entry.orderId === orderId
         : (Boolean(order?.orderNo && entry.orderNo === order.orderNo) && (!entryCustNorm || !orderCustNorm || entryCustNorm === orderCustNorm));
@@ -634,16 +641,26 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       }
     });
     return [...byId.values()];
-  }, [cuttingEntries, orderId, order?.orderNo, order?.customerName]);
+  }, [cuttingEntries, deletedCuttingIdSet, orderId, order?.orderNo, order?.customerName]);
 
-  const orderCuttings = cuttings.filter(c => c.orderId === orderId);
-  const orderCuttingTxs = cuttingTransactions.filter(t => !t.isDeleted && !t.isDirectStock && !t.hideInOrder && t.orderId === orderId);
+  const orderCustLower = (order?.customerName || '').trim().toLowerCase();
+  const orderCuttings = cuttings.filter(c => {
+    if ((c as any).isDeleted || deletedCuttingIdSet.has(c.id)) return false;
+    return c.orderId ? c.orderId === orderId : Boolean(order?.orderNo && c.orderNo === order.orderNo);
+  });
+  const orderCuttingTxs = cuttingTransactions.filter(t => {
+    if (t.isDeleted || t.isDirectStock || t.hideInOrder || deletedCuttingIdSet.has(t.id)) return false;
+    const tCust = (t.customerName || '').trim().toLowerCase();
+    return t.orderId
+      ? t.orderId === orderId
+      : (Boolean(order?.orderNo && t.orderNo === order.orderNo) && (!tCust || !orderCustLower || tCust === orderCustLower));
+  });
 
   const orderCuttingRecords = useMemo(() => {
     const recordsById = new Map<string, CuttingHistoryRow>();
 
     liveOrderCuttingEntries.forEach(entry => {
-      const pairs = Number(entry.pairs ?? (entry as any).totalQty ?? (entry as any).quantity ?? 0);
+      const pairs = Math.abs(Number(entry.pairs ?? (entry as any).totalQty ?? (entry as any).quantity ?? 0));
       const rate = Number(entry.rate) || Number((entry as any).boxRate) || 0;
       recordsById.set(entry.id, {
         id: entry.id,
@@ -1289,7 +1306,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           status
         };
       })
-      .filter(r => r.rawExtra > 0 || r.usedOut > 0);
+      .filter(r => r.rawExtra > 0 || (r.usedOut > 0 && r.cuttingReceived > 0));
   }, [validOrderItems, liveOrderCuttingEntries, orderDeliveryRecords, extraCuttingTransfers, extraCuttingSales, orderId, order?.orderDate]);
 
   const orderExtraTransferLogs = useMemo(() => {
@@ -3438,6 +3455,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         </div>
       )}
 
+      {Array.isArray(order.transferLogs) && order.transferLogs.length > 0 && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs font-bold text-blue-900 space-y-1">
+          {order.transferLogs.map(log => (
+            <div key={log.id} className="flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 text-blue-700 shrink-0" />
+              <span>{log.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* ONE UNIFIED SINGLE-PATTI ORDER & BILL SUMMARY BAR */}
       {(() => {
         const totalBalanceTransferredOut = orderBalanceTransferLogs
@@ -3465,15 +3493,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <div className={`${itemBase} border-emerald-200 bg-emerald-50/60 text-emerald-900`}>
                 <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Delivered:</span>
                 <span>{totalDeliveredPairs.toLocaleString()}</span>
-                {orderBalanceNet < 0 ? (
+                {orderBalanceNet < 0 && (
                   <span className="text-[11px] font-bold text-rose-600">
                     ({orderBalanceNet.toLocaleString()} Extra Delivered)
                   </span>
-                ) : orderBalanceNet > 0 ? (
-                  <span className="text-[11px] font-bold text-blue-700">
-                    (Bal: {orderBalanceNet.toLocaleString()})
-                  </span>
-                ) : null}
+                )}
               </div>
 
               <div className={`${itemBase} border-indigo-200 bg-indigo-50/60 text-indigo-900`}>
@@ -4041,17 +4065,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               <div>
                                 <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">Delivered</span>
                                 <div className="font-black text-slate-900">{deliveredForSize.toLocaleString()} Pairs</div>
-                                {remainingForSize < 0 ? (
+                                {remainingForSize < 0 && (
                                   <div className="text-[10px] font-bold text-rose-600">
                                     -{Math.abs(remainingForSize).toLocaleString()} (Extra Delivered)
-                                  </div>
-                                ) : remainingForSize === 0 ? (
-                                  <div className="text-[10px] font-bold text-emerald-700">
-                                    Balance: 0 (Poora)
-                                  </div>
-                                ) : (
-                                  <div className="text-[10px] font-bold text-blue-700">
-                                    Balance: {remainingForSize.toLocaleString()}
                                   </div>
                                 )}
                               </div>
@@ -4171,18 +4187,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             <span>{articleTotalDelivered.toLocaleString()} Del</span>
                           </div>
                         </div>
-                        <div className="text-right font-mono text-xs font-bold">
-                          {articleTotalRemaining < 0 ? (
+                        {articleTotalRemaining < 0 && (
+                          <div className="text-right font-mono text-xs font-bold">
                             <span className="text-rose-600">-{Math.abs(articleTotalRemaining).toLocaleString()} (Extra Delivered)</span>
-                          ) : articleTotalRemaining === 0 ? (
-                            <span className="text-emerald-700">Balance: 0 (Poora)</span>
-                          ) : (
-                            <span className="text-blue-700">Balance: {articleTotalRemaining.toLocaleString()}</span>
-                          )}
-                          {bakayaSizeList && (
-                            <div className="text-[11px] font-semibold text-blue-700">Bakaya: {bakayaSizeList}</div>
-                          )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -4245,17 +4254,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   <div className="font-bold text-black">
                                     {deliveredForSize.toLocaleString()} Pairs
                                   </div>
-                                  {remainingForSize < 0 ? (
+                                  {remainingForSize < 0 && (
                                     <div className="text-[11px] font-bold text-rose-600 mt-0.5">
                                       -{Math.abs(remainingForSize).toLocaleString()} (Extra Delivered)
-                                    </div>
-                                  ) : remainingForSize === 0 ? (
-                                    <div className="text-[11px] font-bold text-emerald-700 mt-0.5">
-                                      Balance: 0 (Poora)
-                                    </div>
-                                  ) : (
-                                    <div className="text-[11px] font-bold text-blue-700 mt-0.5">
-                                      Balance: {remainingForSize.toLocaleString()}
                                     </div>
                                   )}
                                 </td>
@@ -4408,22 +4409,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono font-bold text-black border-t border-b border-[#D0D0D0]">
                                   <div>DELIVERED: {articleTotalDelivered.toLocaleString()} Pairs</div>
-                                  {articleTotalRemaining < 0 ? (
+                                  {articleTotalRemaining < 0 && (
                                     <div className="text-xs font-bold text-rose-600 mt-0.5">
                                       -{Math.abs(articleTotalRemaining).toLocaleString()} (Extra Delivered)
-                                    </div>
-                                  ) : articleTotalRemaining === 0 ? (
-                                    <div className="text-xs font-bold text-emerald-700 mt-0.5">
-                                      Balance: 0 (Poora)
-                                    </div>
-                                  ) : (
-                                    <div className="text-xs font-bold text-blue-700 mt-0.5">
-                                      Balance: {articleTotalRemaining.toLocaleString()}
-                                    </div>
-                                  )}
-                                  {bakayaSizeList && (
-                                    <div className="text-[11px] font-semibold text-blue-700 mt-0.5">
-                                      Bakaya: {bakayaSizeList}
                                     </div>
                                   )}
                                 </td>
@@ -5087,15 +5075,29 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       <div className="text-[11px] font-mono text-slate-500">
                                         {formatDate(row.date)} &bull; {row.article} &bull; Size {row.size}
                                       </div>
-                                      {isMismatchRow ? (
-                                        <div className="text-[11px] font-bold text-orange-700">
-                                          Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
-                                        </div>
-                                      ) : (
-                                        <div className="text-[11px] font-semibold text-slate-600">
-                                          {isExtra ? 'Normal Extra Cutting' : row.status}
-                                        </div>
-                                      )}
+                                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                                        {isMismatchRow ? (
+                                          <div className="text-[11px] font-bold text-orange-700">
+                                            Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
+                                          </div>
+                                        ) : (
+                                          <div className="text-[11px] font-semibold text-slate-600">
+                                            {isExtra ? 'Normal Extra Cutting' : row.status}
+                                          </div>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setPendingDeleteCuttingRow(row);
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                                          title="Delete Cutting Entry Everywhere"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>Delete</span>
+                                        </button>
+                                      </div>
                                     </div>
                                   );
                                 })}
@@ -5117,6 +5119,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Size</th>
                                       <th className="border border-slate-200 px-3 py-2 text-right bg-[#F2F2F2] text-black">Pairs</th>
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Status / Tag</th>
+                                      <th className="border border-slate-200 px-3 py-2 text-center bg-[#F2F2F2] text-black">Action</th>
                                     </tr>
                                   </thead>
                                   <tbody className="bg-white">
@@ -5163,6 +5166,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             </span>
                                           )}
                                         </td>
+                                        <td className="border border-slate-200 px-3 py-2 text-center">
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setPendingDeleteCuttingRow(row);
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                            title="Delete Cutting Entry Everywhere"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            <span>Delete</span>
+                                          </button>
+                                        </td>
                                       </tr>
                                       );
                                     })}
@@ -5176,6 +5193,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           </span>
                                         )}
                                       </td>
+                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5" />
                                       <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5" />
                                     </tr>
                                   </tbody>
@@ -9359,6 +9377,31 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           </div>
         </div>
       )}
+
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(pendingDeleteCuttingRow)}
+        title="Delete Cutting Entry?"
+        itemLabel={
+          pendingDeleteCuttingRow
+            ? `${pendingDeleteCuttingRow.article} (Size ${pendingDeleteCuttingRow.size}) · ${pendingDeleteCuttingRow.qty.toLocaleString()} Pairs`
+            : undefined
+        }
+        description="Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Khata also."
+        confirmButtonLabel="Yes, Delete"
+        onClose={() => setPendingDeleteCuttingRow(null)}
+        onConfirm={async reason => {
+          if (!pendingDeleteCuttingRow) return;
+          const row = pendingDeleteCuttingRow;
+          if (row.type === 'RETURN') {
+            await deleteCuttingReturn(row.id, { reason });
+          } else if (row.isLegacyCut) {
+            await deleteCutting(row.id, { reason });
+          } else {
+            await deleteCuttingEntry(row.id, { reason });
+          }
+          setPendingDeleteCuttingRow(null);
+        }}
+      />
     </div>
   );
 };

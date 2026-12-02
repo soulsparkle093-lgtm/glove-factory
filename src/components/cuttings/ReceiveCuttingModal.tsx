@@ -102,6 +102,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     cuttingTransactions = [],
     extraCuttingTransfers = [],
     deletedProductsList = [],
+    deletedCuttingIdsList = [],
     createArticleMaster,
     saveCuttingTransaction,
     updateCuttingEntry,
@@ -232,11 +233,11 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       Number(selectedOrder.originalTotalPairs || selectedOrder.totalPairs || selectedOrder.totalQty || 0);
     if (totalOrderQty <= 0) return false;
 
-    const deletedIds = new Set(cuttingEntries.filter(e => e.isDeleted).map(e => e.id));
+    const deletedIds = new Set([...deletedCuttingIdsList, ...cuttingEntries.filter(e => e.isDeleted).map(e => e.id)]);
     const receivedById = new Map<string, number>();
     const custNorm = (selectedOrder.customerName || '').trim().toLowerCase();
     cuttingEntries.forEach(entry => {
-      if (entry.isDeleted || entry.isDirectStock) return;
+      if (entry.isDeleted || entry.isDirectStock || deletedIds.has(entry.id)) return;
       const entryCustNorm = (entry.customerName || '').trim().toLowerCase();
       const matches =
         entry.orderId === selectedOrder.id ||
@@ -262,9 +263,10 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       .reduce((sum, t) => sum + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
     const netReceived = Math.max(0, rawReceived - transferredOut);
     return netReceived >= totalOrderQty;
-  }, [selectedOrder, orderArticleBreakdown, cuttingEntries, cuttingTransactions, extraCuttingTransfers]);
+  }, [selectedOrder, orderArticleBreakdown, cuttingEntries, cuttingTransactions, extraCuttingTransfers, deletedCuttingIdsList]);
 
   const allArticleOptions = useMemo(() => {
+    const deletedIds = new Set(deletedCuttingIdsList);
     const options = new Map<string, { id: string; articleName: string; articleCode?: string }>();
     const addName = (name?: string, id?: string, code?: string) => {
       const cleaned = (name || '').trim();
@@ -282,15 +284,17 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       });
     });
     cuttingEntries.forEach(e => {
+      if (e.isDeleted || deletedIds.has(e.id)) return;
       addName(e.articleTitle);
       addName(e.article);
     });
     cuttingTransactions.forEach(t => {
+      if (t.isDeleted || deletedIds.has(t.id)) return;
       addName(t.articleTitle);
       addName(t.article);
     });
     return [...options.values()].sort((a, b) => a.articleName.localeCompare(b.articleName));
-  }, [articlesMaster, orders, cuttingEntries, cuttingTransactions]);
+  }, [articlesMaster, orders, cuttingEntries, cuttingTransactions, deletedCuttingIdsList]);
 
   const { orderArticleOptions, otherArticleOptions } = useMemo(() => {
     const query = articleSearch.trim().toLowerCase();

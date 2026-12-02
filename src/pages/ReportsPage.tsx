@@ -8,6 +8,7 @@ export const ReportsPage: React.FC = () => {
   const { 
     orders, 
     cuttingEntries = [], 
+    deletedCuttingIdsList = [],
     products, 
     invoices, 
     purchases, 
@@ -30,8 +31,9 @@ export const ReportsPage: React.FC = () => {
 
   // Production Metrics
   const totalOrderedPairs = orders.reduce((s, o) => s + o.totalQty, 0);
+  const deletedCuttingIdSet = new Set(deletedCuttingIdsList);
   const totalReceivedPairs = cuttingEntries
-    .filter(e => !e.isDeleted && e.type === 'RECEIVE')
+    .filter(e => !e.isDeleted && !deletedCuttingIdSet.has(e.id) && e.type === 'RECEIVE')
     .reduce((s, e) => s + Math.abs(Number(e.pairs ?? e.totalQty) || 0), 0);
   const totalBilledPairs = invoices.reduce((s, inv) => s + inv.items.reduce((sum, itm) => sum + itm.qty, 0), 0);
 

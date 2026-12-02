@@ -75,6 +75,7 @@ export const StockManagement: React.FC = () => {
     deleteWholeArticle,
     restoreArticle,
     deletedProductsList = [],
+    deletedCuttingIdsList = [],
     updateCuttingReturn,
     deleteCuttingReturn,
     updateStockDelivery,
@@ -490,10 +491,11 @@ export const StockManagement: React.FC = () => {
     }>();
 
     // Expected historical IN & OUT by article
+    const deletedCuttingSet = new Set(deletedCuttingIdsList);
     const histInByArt = new Map<string, number>();
     const cuttingRefIds = new Set<string>();
     (cuttingEntries || []).forEach(c => {
-      if (c.isDeleted) return;
+      if (c.isDeleted || deletedCuttingSet.has(c.id)) return;
       cuttingRefIds.add(c.id);
       const art = (c.articleTitle || c.article || '').trim();
       const key = norm(art);
@@ -508,7 +510,7 @@ export const StockManagement: React.FC = () => {
     });
 
     (cuttingTransactions || []).forEach(t => {
-      if (t.isDeleted || cuttingRefIds.has(t.id)) return;
+      if (t.isDeleted || deletedCuttingSet.has(t.id) || cuttingRefIds.has(t.id)) return;
       cuttingRefIds.add(t.id);
       const art = (t.articleTitle || t.article || '').trim();
       const key = norm(art);
@@ -522,7 +524,9 @@ export const StockManagement: React.FC = () => {
 
     (stockLedger || []).forEach(s => {
       if ((s as any).isDeleted || s.type !== 'in') return;
-      if (s.id.startsWith('stk-') || (s.referenceId && cuttingRefIds.has(s.referenceId))) return;
+      const strippedId = s.id.replace(/^stk-/, '');
+      if (deletedCuttingSet.has(s.id) || deletedCuttingSet.has(strippedId) || (s.referenceId && (cuttingRefIds.has(s.referenceId) || deletedCuttingSet.has(s.referenceId)))) return;
+      if (s.id.startsWith('stk-')) return;
       if ((s.notes || '').toLowerCase().includes('cutting')) return;
       const art = (s.productName || (s as any).article || '').trim();
       const key = norm(art);
@@ -616,7 +620,7 @@ export const StockManagement: React.FC = () => {
       mismatchMap,
       deletedWithOrders
     };
-  }, [distinctArticles, cuttingEntries, cuttingTransactions, stockLedger, deliveryHistory, orders, stockManagement, deletedProductsList]);
+  }, [distinctArticles, cuttingEntries, cuttingTransactions, stockLedger, deliveryHistory, orders, stockManagement, deletedProductsList, deletedCuttingIdsList]);
 
   const handleRebuildAllStock = async () => {
     if (!resyncStockFromHistory || isRebuildingStock) return;
@@ -2406,8 +2410,12 @@ export const StockManagement: React.FC = () => {
       <ActionConfirmModal
         isOpen={Boolean(deletingItem)}
         mode="confirm"
-        title={deletingItem?.type === 'OUT' ? 'Delete Delivery Entry?' : 'Delete Stock History Record?'}
-        message="Kya aap is Stock Entry ko Delete karna chahti hain?"
+        title={deletingItem?.type === 'OUT' ? 'Delete Delivery Entry?' : 'Delete Cutting Entry?'}
+        message={
+          deletingItem?.type === 'OUT'
+            ? 'Kya aap is Stock Entry ko Delete karna chahti hain?'
+            : 'Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Khata also.'
+        }
         itemLabel={deletingItem ? `${deletingItem.article || selectedArticleName || 'Stock'} · ${deletingItem.label}` : undefined}
         onClose={() => setDeletingItem(null)}
         onConfirm={async () => {

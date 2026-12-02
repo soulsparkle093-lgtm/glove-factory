@@ -114,6 +114,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     balanceTransfers = [],
     exportBills = [],
     extraCuttingSales = [],
+    deletedCuttingIdsList = [],
     getCompanyStats,
     upsertOrderCompany,
     updateCompanyAndSyncOrders,
@@ -228,9 +229,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const liveCuttingByOrderId = useMemo(() => {
     const map = new Map<string, CuttingEntry[]>();
     const seenIds = new Set<string>();
+    const deletedSet = new Set(deletedCuttingIdsList);
 
     (cuttingEntries || []).forEach(entry => {
-      if (entry.isDeleted || entry.isDirectStock) return;
+      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder || deletedSet.has(entry.id)) return;
       if (seenIds.has(entry.id)) return;
       seenIds.add(entry.id);
 
@@ -251,7 +253,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     });
 
     return map;
-  }, [cuttingEntries, orders]);
+  }, [cuttingEntries, orders, deletedCuttingIdsList]);
 
   // Helper: Live deduplicated delivery history per order (matching OrderDetailPage signature)
   const liveDeliveriesByOrderId = useMemo(() => {
@@ -330,7 +332,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const cuttingGiven = rawGiven > 0 ? rawGiven : cuttingReceived;
     // Counted Cutting caps at Total Order Quantity; Balance >= 0; Extra Cutting = excess pairs
     const cuttingRemaining = Math.max(0, totalOriginal - cuttingReceived);
-    const rawExtraCutting = rawCuttingReceived > totalOriginal ? (rawCuttingReceived - totalOriginal) : flaggedExtraCutting;
+    const rawExtraCutting =
+      rawCuttingReceived <= 0
+        ? 0
+        : rawCuttingReceived > totalOriginal
+          ? (rawCuttingReceived - totalOriginal)
+          : flaggedExtraCutting;
 
     // Stock Received: strictly from Stitching / non-cutting Stock IN (never copies cutting)
     const custNorm = (order.customerName || '').trim().toLowerCase();
@@ -1633,7 +1640,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                 <tbody className="divide-y divide-slate-100">
                                   {totalHistoryRows.map((row, idx) => {
                                     const rowCuttingBalance = Math.max(0, row.ordered - row.received);
-                                    const rowExtraCutting = Math.max(0, row.received - row.ordered) || row.extraCutting;
+                                    const rowExtraCutting = row.received <= 0 ? 0 : Math.max(0, row.received - row.ordered);
                                     const isExtraRow = rowExtraCutting > 0;
                                     return (
                                     <tr key={idx} className={isExtraRow ? 'bg-rose-50/70 hover:bg-rose-50' : 'hover:bg-slate-50'}>
@@ -2076,6 +2083,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                     <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${dotColorClass}`} />
                                     <h3 className={`text-[14px] font-bold erp-wrap-text ${isClosed ? 'text-white' : 'text-slate-900'}`}>
                                       {ord.customerName}
+                                      {ord.customerName === 'Unassigned' && (
+                                        <span className="ml-1.5 inline-block rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-600">
+                                          Unassigned
+                                        </span>
+                                      )}
                                     </h3>
                                   </div>
                                   <div className={`text-[11px] font-mono mt-0.5 flex flex-wrap items-center gap-x-2 ${isClosed ? 'text-slate-300' : 'text-slate-500'}`}>
@@ -2232,6 +2244,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                       <div className={`font-black text-xs sm:text-sm truncate flex items-center gap-1.5 ${isClosed ? 'text-white' : 'text-slate-900'}`}>
                                         <Building2 className={`w-3.5 h-3.5 shrink-0 ${isClosed ? 'text-blue-300' : 'text-blue-600'}`} />
                                         <span className="truncate">{ord.customerName}</span>
+                                        {ord.customerName === 'Unassigned' && (
+                                          <span className="shrink-0 rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-600">
+                                            Unassigned
+                                          </span>
+                                        )}
                                       </div>
                                       <div className={`text-[10px] truncate leading-tight ${isClosed ? 'text-slate-300' : 'text-slate-500'}`}>
                                         {uniqueArticles.length > 0

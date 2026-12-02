@@ -57,6 +57,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     cuttingTransactions,
     cuttingEntries,
     cuttings,
+    deletedCuttingIdsList = [],
     deliveryHistory,
     orderDispatchHistory,
     extraCuttingTransfers = [],
@@ -119,9 +120,10 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     (order?.cuttingArticleSizes || []).forEach(item => getGroup(item.article, item.size));
 
     // 2. DEDUPLICATED CUTTING RECEIVED (NO DOUBLE COUNTING)
-    const deletedEntryIds = new Set<string>(
-      cuttingEntries.filter(e => e.isDeleted).map(e => e.id)
-    );
+    const deletedEntryIds = new Set<string>([
+      ...deletedCuttingIdsList,
+      ...cuttingEntries.filter(e => e.isDeleted).map(e => e.id)
+    ]);
     const dedupedCuttingById = new Map<
       string,
       {
@@ -134,10 +136,14 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       }
     >();
 
+    const orderCustNorm = normalize(order?.customerName || '');
     cuttingEntries.forEach(entry => {
-      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder) return;
+      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder || deletedEntryIds.has(entry.id)) return;
+      const eCustNorm = normalize(entry.customerName || '');
       const matchesOrder =
-        entry.orderId === orderId || Boolean(order?.orderNo && entry.orderNo === order.orderNo);
+        entry.orderId
+          ? entry.orderId === orderId
+          : (Boolean(order?.orderNo && entry.orderNo === order.orderNo) && (!eCustNorm || !orderCustNorm || eCustNorm === orderCustNorm));
       if (!matchesOrder) return;
       if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
       const art = (entry.articleTitle || entry.article || '').trim();
@@ -167,8 +173,11 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
         dedupedCuttingById.has(tx.id)
       )
         return;
+      const txCustNorm = normalize(tx.customerName || '');
       const matchesOrder =
-        tx.orderId === orderId || Boolean(order?.orderNo && tx.orderNo === order.orderNo);
+        tx.orderId
+          ? tx.orderId === orderId
+          : (Boolean(order?.orderNo && tx.orderNo === order.orderNo) && (!txCustNorm || !orderCustNorm || txCustNorm === orderCustNorm));
       if (!matchesOrder) return;
       if (tx.type !== 'RECEIVE') return;
       const art = (tx.articleTitle || tx.article || '').trim();
@@ -189,8 +198,10 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       cuttings
         .filter(
           cutting =>
-            (cutting.orderId === orderId ||
-              Boolean(order?.orderNo && cutting.orderNo === order.orderNo)) &&
+            !(cutting as any).isDeleted &&
+            (cutting.orderId
+              ? cutting.orderId === orderId
+              : Boolean(order?.orderNo && cutting.orderNo === order.orderNo)) &&
             cutting.status === 'Received' &&
             !deletedEntryIds.has(cutting.id)
         )
@@ -297,6 +308,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     cuttingEntries,
     cuttingTransactions,
     cuttings,
+    deletedCuttingIdsList,
     deliveryHistory,
     extraCuttingTransfers,
     order,
@@ -557,17 +569,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                         <span className="font-mono font-bold text-slate-900 block">
                           {row.delivered.toLocaleString()}
                         </span>
-                        {orderBalance < 0 ? (
+                        {orderBalance < 0 && (
                           <span className="text-[10px] font-mono font-bold text-rose-600 block">
                             -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
-                          </span>
-                        ) : orderBalance === 0 ? (
-                          <span className="text-[10px] font-mono font-bold text-emerald-700 block">
-                            Balance: 0
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-mono font-bold text-blue-700 block">
-                            Balance: {orderBalance.toLocaleString()}
                           </span>
                         )}
                       </div>
@@ -655,17 +659,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   <span className="text-[14px] font-bold font-mono tabular-nums text-black">
                     {totals.delivered.toLocaleString()}
                   </span>
-                  {grandOrderBalance < 0 ? (
+                  {grandOrderBalance < 0 && (
                     <span className="block text-[10px] font-mono font-bold text-rose-600">
                       -{Math.abs(grandOrderBalance).toLocaleString()} (Extra Delivered)
-                    </span>
-                  ) : grandOrderBalance > 0 ? (
-                    <span className="block text-[10px] font-mono font-bold text-blue-700">
-                      Balance: {grandOrderBalance.toLocaleString()}
-                    </span>
-                  ) : (
-                    <span className="block text-[10px] font-mono font-bold text-emerald-700">
-                      Balance: 0
                     </span>
                   )}
                 </div>
@@ -811,17 +807,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-right font-mono tabular-nums text-xs bg-white">
                         <span className="font-bold text-black block">{row.delivered.toLocaleString()}</span>
-                        {orderBalance < 0 ? (
+                        {orderBalance < 0 && (
                           <span className="block text-[10px] font-bold text-rose-600 mt-0.5">
                             -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
-                          </span>
-                        ) : orderBalance === 0 ? (
-                          <span className="block text-[10px] font-bold text-emerald-700 mt-0.5">
-                            Balance: 0
-                          </span>
-                        ) : (
-                          <span className="block text-[10px] font-bold text-blue-700 mt-0.5">
-                            Balance: {orderBalance.toLocaleString()}
                           </span>
                         )}
                       </td>
@@ -916,15 +904,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-bold text-black">
                   <span>{totals.delivered.toLocaleString()}</span>
-                  {grandOrderBalance < 0 ? (
+                  {grandOrderBalance < 0 && (
                     <span className="block text-[11px] font-bold text-rose-600">
                       -{Math.abs(grandOrderBalance).toLocaleString()} (Extra Delivered)
-                    </span>
-                  ) : grandOrderBalance === 0 ? (
-                    <span className="block text-[11px] font-bold text-emerald-700">Balance: 0</span>
-                  ) : (
-                    <span className="block text-[11px] font-bold text-blue-700">
-                      Balance: {grandOrderBalance.toLocaleString()}
                     </span>
                   )}
                 </td>
