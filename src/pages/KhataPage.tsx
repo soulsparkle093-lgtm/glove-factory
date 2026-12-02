@@ -30,14 +30,16 @@ import {
   Settings as SettingsIcon,
   MapPin,
   Copy,
-  ArrowRightLeft
+  ArrowRightLeft,
+  Ban
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate } from '../utils/factoryFormatters';
+import { formatCurrency } from '../utils/factoryFormatters';
 import { ExportBill, ExportPartyCategory, Party, PartyTransaction, PartyType, ReceiveBill } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import {
   downloadAllExportBillsPdf,
@@ -103,10 +105,13 @@ export const KhataPage: React.FC = () => {
     toggleDispatchExportBill,
     addExportPayment,
     addExportDirectDebit,
+    addLocalLedgerEntry,
+    cancelExportBill,
     updateExportTransaction,
     deleteExportTransaction,
     selectedExportBillId,
     setSelectedExportBillId,
+    requestBillUnlock,
     settings,
     showToast
   } = useFactory();
@@ -130,10 +135,20 @@ export const KhataPage: React.FC = () => {
   const [localBillFilterPartyId, setLocalBillFilterPartyId] = useState('all');
   const [localBillDateFrom, setLocalBillDateFrom] = useState('');
   const [localBillDateTo, setLocalBillDateTo] = useState('');
+  const [localBillFilterStatus, setLocalBillFilterStatus] = useState<'all' | 'active' | 'cancelled' | 'paid' | 'unpaid'>('all');
   const [selectedLocalBillDetail, setSelectedLocalBillDetail] = useState<ExportBill | null>(null);
+  const [selectedLocalPartyId, setSelectedLocalPartyId] = useState<string | null>(null);
+  const [localPartyKhataSearch, setLocalPartyKhataSearch] = useState('');
+  const [localPartyDateFrom, setLocalPartyDateFrom] = useState('');
+  const [localPartyDateTo, setLocalPartyDateTo] = useState('');
+  const [localEntryModalKind, setLocalEntryModalKind] = useState<'you_gave' | 'you_got' | null>(null);
+  const [localEntryBillNo, setLocalEntryBillNo] = useState('');
+  const [localEntryAmount, setLocalEntryAmount] = useState('');
+  const [localEntryDesc, setLocalEntryDesc] = useState('');
+  const [localEntryDate, setLocalEntryDate] = useState(new Date().toISOString().slice(0, 10));
+  const { isLocked: isSavingLocalEntry, runWithLock: runWithLocalEntryLock } = useSubmitLock(2000);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingParty, setEditingParty] = useState<Party | null>(null);
-  const [selectedPartyForLedger, setSelectedPartyForLedger] = useState<Party | null>(null);
   const [partyToDelete, setPartyToDelete] = useState<Party | null>(null);
 
   // Local Party Form States
@@ -153,6 +168,10 @@ export const KhataPage: React.FC = () => {
   const [selectedBillDetail, setSelectedBillDetail] = useState<ExportBill | null>(null);
   const [billBackTarget, setBillBackTarget] = useState<'party_khata' | 'all_bills'>('party_khata');
   const [billToDelete, setBillToDelete] = useState<ExportBill | null>(null);
+  const [billToCancel, setBillToCancel] = useState<ExportBill | null>(null);
+  const [cancelBillReasonInput, setCancelBillReasonInput] = useState('Delivery Deleted by Mistake');
+  const { isLocked: isCancellingBill, runWithLock: runWithCancelBillLock } = useSubmitLock(2000);
+  const [billToMove, setBillToMove] = useState<ExportBill | null>(null);
   const [receiveBillToDelete, setReceiveBillToDelete] = useState<ReceiveBill | null>(null);
   const [previewBill, setPreviewBill] = useState<ExportBill | null>(null);
   const [exportLedgerDateFrom, setExportLedgerDateFrom] = useState('');
@@ -189,7 +208,7 @@ export const KhataPage: React.FC = () => {
   const [billFilterCompanyId, setBillFilterCompanyId] = useState('all');
   const [billFilterDateFrom, setBillFilterDateFrom] = useState('');
   const [billFilterDateTo, setBillFilterDateTo] = useState('');
-  const [billFilterStatus, setBillFilterStatus] = useState<'all' | 'paid' | 'unpaid'>('all');
+  const [billFilterStatus, setBillFilterStatus] = useState<'all' | 'active' | 'cancelled' | 'paid' | 'unpaid'>('all');
 
   // Export Add Company Modal
   const [isAddExportCompanyOpen, setIsAddExportCompanyOpen] = useState(false);
@@ -432,7 +451,6 @@ export const KhataPage: React.FC = () => {
   useEffect(() => {
     const hasModal =
       isAddOpen ||
-      selectedPartyForLedger ||
       isKeyModalOpen ||
       isAddExportCompanyOpen ||
       isAddExportBillOpen ||
@@ -443,15 +461,20 @@ export const KhataPage: React.FC = () => {
       isReminderModalOpen ||
       isSmsModalOpen ||
       selectedKhataTx ||
-      selectedLocalBillDetail;
+      selectedLocalBillDetail ||
+      localEntryModalKind ||
+      billToCancel ||
+      billToMove;
     if (!hasModal) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (isConfirmSaveExportBillOpen) setIsConfirmSaveExportBillOpen(false);
+        else if (billToCancel) setBillToCancel(null);
+        else if (billToMove) setBillToMove(null);
+        else if (localEntryModalKind) setLocalEntryModalKind(null);
         else {
           setIsAddOpen(false);
-          setSelectedPartyForLedger(null);
           setIsKeyModalOpen(false);
           setIsAddExportCompanyOpen(false);
           setIsAddExportBillOpen(false);
@@ -469,7 +492,6 @@ export const KhataPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     isAddOpen,
-    selectedPartyForLedger,
     isKeyModalOpen,
     isAddExportCompanyOpen,
     isAddExportBillOpen,
@@ -480,7 +502,10 @@ export const KhataPage: React.FC = () => {
     isReminderModalOpen,
     isSmsModalOpen,
     selectedKhataTx,
-    selectedLocalBillDetail
+    selectedLocalBillDetail,
+    localEntryModalKind,
+    billToCancel,
+    billToMove
   ]);
 
   // Local Totals (Strictly Local Only)
@@ -492,7 +517,7 @@ export const KhataPage: React.FC = () => {
     .reduce((s, p) => s + Math.abs(getLiveBal(p)), 0);
   const localNetBalance = localReceivable - localPayable;
 
-  // Export Totals (Strictly Export Only — never mixed with Local)
+  // Export Totals (Strictly Export Only — never mixed with Local, excludes Cancelled bills)
   const exportMetrics = useMemo(() => {
     const exportPartyIds = new Set(exportParties.map(p => p.id));
     const exportTxs = partyTransactions.filter(
@@ -500,7 +525,7 @@ export const KhataPage: React.FC = () => {
     );
     const totalBilled =
       scopedExportBills
-        .filter(b => b.entryType !== 'give')
+        .filter(b => !b.isCancelled && b.entryType !== 'give')
         .reduce((s, b) => s + (Number(b.billAmount) || 0), 0) +
       exportTxs
         .filter(t => t.type === 'debit' && t.referenceType !== 'export_bill')
@@ -530,10 +555,11 @@ export const KhataPage: React.FC = () => {
     return exportParties
       .map(p => {
         const category = getPartyExportCategory(p);
-        const compBills = scopedExportBills.filter(b => b.partyId === p.id);
+        const allCompBills = scopedExportBills.filter(b => b.partyId === p.id);
+        const activeCompBills = allCompBills.filter(b => !b.isCancelled);
         const compTxs = partyTransactions.filter(t => t.partyId === p.id && t.ledgerScope !== 'local');
         const totalBill =
-          compBills
+          activeCompBills
             .filter(b => b.entryType !== 'give')
             .reduce((s, b) => s + (Number(b.billAmount) || 0), 0) +
           compTxs
@@ -550,7 +576,7 @@ export const KhataPage: React.FC = () => {
         let lastActivityTs = p.createdAt || '';
         let lastSortKey = toSortableDateTime(lastActivityDate, lastActivityTs);
 
-        compBills.forEach(b => {
+        activeCompBills.forEach(b => {
           const ts = b.updatedAt || b.createdAt || '';
           const sk = toSortableDateTime(b.date, ts);
           if (sk > lastSortKey) {
@@ -573,8 +599,8 @@ export const KhataPage: React.FC = () => {
           party: p,
           category,
           categoryLabel: CATEGORY_LABELS[category],
-          billCount: compBills.length,
-          billNos: compBills.map(b => b.billNo.toLowerCase()),
+          billCount: activeCompBills.length,
+          billNos: allCompBills.map(b => b.billNo.toLowerCase()),
           totalBill,
           totalReceived,
           balanceDue: liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0),
@@ -620,17 +646,35 @@ export const KhataPage: React.FC = () => {
     [exportParties, selectedExportPartyId]
   );
 
+  const selectedLocalParty = useMemo(
+    () => localParties.find(p => p.id === selectedLocalPartyId) || null,
+    [localParties, selectedLocalPartyId]
+  );
+
   const buildPartyKhataRows = (party: Party | null) => {
     if (!party) return [];
     const opening = Number(party.openingBalance) || 0;
-    const txs = partyTransactions
-      .filter(t => t.partyId === party.id)
-      .slice()
-      .sort((a, b) => {
-        const ka = toSortableDateTime(a.date, a.createdAt);
-        const kb = toSortableDateTime(b.date, b.createdAt);
-        return ka.localeCompare(kb) || (a.createdAt || '').localeCompare(b.createdAt || '');
-      });
+    const txs = partyTransactions.filter(t => t.partyId === party.id);
+    const cancelledAuditBills = exportBills.filter(
+      b => b.partyId === party.id && b.isCancelled
+    );
+
+    type ChronEvent =
+      | { kind: 'tx'; sortKey: string; tx: PartyTransaction }
+      | { kind: 'cancelled_bill'; sortKey: string; bill: ExportBill };
+
+    const events: ChronEvent[] = [
+      ...txs.map(tx => ({
+        kind: 'tx' as const,
+        sortKey: toSortableDateTime(tx.date, tx.createdAt),
+        tx
+      })),
+      ...cancelledAuditBills.map(bill => ({
+        kind: 'cancelled_bill' as const,
+        sortKey: toSortableDateTime(bill.date, bill.cancelledAt || bill.createdAt),
+        bill
+      }))
+    ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 
     let running = opening;
     const rows: Array<{
@@ -644,6 +688,8 @@ export const KhataPage: React.FC = () => {
       balance: number;
       isOpening?: boolean;
       isReceiveBill?: boolean;
+      isCancelled?: boolean;
+      originalAmount?: number;
       rawTx?: PartyTransaction;
       linkedBill?: ExportBill;
     }> = [];
@@ -662,7 +708,26 @@ export const KhataPage: React.FC = () => {
       });
     }
 
-    txs.forEach(t => {
+    events.forEach(ev => {
+      if (ev.kind === 'cancelled_bill') {
+        const cb = ev.bill;
+        rows.push({
+          id: `cancelled-${cb.id}`,
+          date: cb.date,
+          createdAt: cb.cancelledAt || cb.createdAt,
+          billNo: cb.billNo,
+          description: `Bill Was Deleted - Mal Not Delivered${cb.cancelReason ? ` (${cb.cancelReason})` : ''}`,
+          billAmount: 0,
+          paymentReceived: 0,
+          balance: running,
+          isCancelled: true,
+          originalAmount: Number(cb.originalBillAmount ?? cb.billAmount) || 0,
+          linkedBill: cb
+        });
+        return;
+      }
+
+      const t = ev.tx;
       const amt = Number(t.amount) || 0;
       const isDebit = t.type === 'debit';
       running += isDebit ? amt : -amt;
@@ -709,10 +774,118 @@ export const KhataPage: React.FC = () => {
     return rows.reverse();
   };
 
+  // Dedicated Local Party Statement rows (Credit/Payable = You Gave Red, Debit/Receivable = You Got Green)
+  const selectedLocalLedgerRows = useMemo(() => {
+    if (!selectedLocalParty) return [];
+    const party = selectedLocalParty;
+    const opening = Number(party.openingBalance) || 0;
+    const txs = partyTransactions.filter(t => t.partyId === party.id);
+    const cancelledLocalAuditBills = scopedLocalBills.filter(
+      b => b.partyId === party.id && b.isCancelled
+    );
+
+    type LocalEvent =
+      | { kind: 'tx'; sortKey: string; tx: PartyTransaction }
+      | { kind: 'cancelled_bill'; sortKey: string; bill: ExportBill };
+
+    const events: LocalEvent[] = [
+      ...txs.map(tx => ({
+        kind: 'tx' as const,
+        sortKey: toSortableDateTime(tx.date, tx.createdAt),
+        tx
+      })),
+      ...cancelledLocalAuditBills.map(bill => ({
+        kind: 'cancelled_bill' as const,
+        sortKey: toSortableDateTime(bill.date, bill.cancelledAt || bill.createdAt),
+        bill
+      }))
+    ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+    let running = opening;
+    const rows: Array<{
+      id: string;
+      date: string;
+      createdAt?: string;
+      billNo: string;
+      description: string;
+      youGave: number; // Credit / Payable (Red)
+      youGot: number; // Debit / Receivable (Green)
+      balance: number;
+      isOpening?: boolean;
+      isReceiveBill?: boolean;
+      isCancelled?: boolean;
+      originalAmount?: number;
+      rawTx?: PartyTransaction;
+      linkedBill?: ExportBill;
+    }> = [];
+
+    if (opening !== 0) {
+      rows.push({
+        id: 'opening-balance',
+        date: party.createdAt?.slice(0, 10) || '-',
+        createdAt: party.createdAt,
+        billNo: '-',
+        description: 'Opening Balance',
+        youGave: opening < 0 ? Math.abs(opening) : 0,
+        youGot: opening > 0 ? opening : 0,
+        balance: running,
+        isOpening: true
+      });
+    }
+
+    events.forEach(ev => {
+      if (ev.kind === 'cancelled_bill') {
+        const cb = ev.bill;
+        rows.push({
+          id: `cancelled-local-${cb.id}`,
+          date: cb.date,
+          createdAt: cb.cancelledAt || cb.createdAt,
+          billNo: cb.billNo,
+          description: `Bill Was Deleted - Mal Not Delivered${cb.cancelReason ? ` (${cb.cancelReason})` : ''}`,
+          youGave: 0,
+          youGot: 0,
+          balance: running,
+          isCancelled: true,
+          originalAmount: Number(cb.originalBillAmount ?? cb.billAmount) || 0,
+          linkedBill: cb
+        });
+        return;
+      }
+
+      const t = ev.tx;
+      const amt = Number(t.amount) || 0;
+      const isDebit = t.type === 'debit';
+      running += isDebit ? amt : -amt;
+      const isReceiveBill = t.referenceType === 'receive_bill';
+      const linkedBill =
+        !isReceiveBill && (t.exportBillId || t.referenceId)
+          ? scopedLocalBills.find(b => b.id === (t.exportBillId || t.referenceId))
+          : (!isReceiveBill && t.billNo && t.billNo !== '-'
+            ? scopedLocalBills.find(b => b.billNo === t.billNo && b.partyId === party.id)
+            : undefined);
+
+      rows.push({
+        id: t.id,
+        date: t.date,
+        createdAt: t.createdAt,
+        billNo: t.billNo || linkedBill?.billNo || '-',
+        description: formatGloveItemName(t.description),
+        youGave: isDebit ? 0 : amt,
+        youGot: isDebit ? amt : 0,
+        balance: running,
+        isReceiveBill,
+        rawTx: t,
+        linkedBill
+      });
+    });
+
+    return rows.reverse();
+  }, [selectedLocalParty, partyTransactions, scopedLocalBills]);
+
   // Chronological running balance oldest->newest, then REVERSED so newest is on TOP
   const selectedExportLedgerRows = useMemo(
     () => buildPartyKhataRows(selectedExportParty),
-    [selectedExportParty, partyTransactions, scopedExportBills]
+    [selectedExportParty, partyTransactions, scopedExportBills, exportBills]
   );
 
   const filteredExportBills = useMemo(() => {
@@ -724,7 +897,10 @@ export const KhataPage: React.FC = () => {
         } else if (billFilterCompanyId !== 'all' && b.partyId !== billFilterCompanyId) {
           return false;
         }
-        if (billFilterStatus !== 'all' && b.status !== billFilterStatus) return false;
+        if (billFilterStatus === 'active' && b.isCancelled) return false;
+        if (billFilterStatus === 'cancelled' && !b.isCancelled) return false;
+        if (billFilterStatus === 'paid' && (b.isCancelled || b.status !== 'paid')) return false;
+        if (billFilterStatus === 'unpaid' && (b.isCancelled || b.status === 'paid')) return false;
         if (billFilterDateFrom && b.date < billFilterDateFrom) return false;
         if (billFilterDateTo && b.date > billFilterDateTo) return false;
         if (q) {
@@ -747,13 +923,14 @@ export const KhataPage: React.FC = () => {
     const q = exportSearch.trim().toLowerCase();
     return scopedExportReceiveBills
       .filter(r => {
+        if (billFilterStatus === 'cancelled') return false;
         if (billFilterCompanyId === '__unassigned__') {
           if (r.partyId && r.partyId.trim() !== '') return false;
         } else if (billFilterCompanyId !== 'all' && r.partyId !== billFilterCompanyId) {
           return false;
         }
         const status = r.status || 'unpaid';
-        if (billFilterStatus !== 'all' && status !== billFilterStatus) return false;
+        if ((billFilterStatus === 'paid' || billFilterStatus === 'unpaid') && status !== billFilterStatus) return false;
         if (billFilterDateFrom && r.date < billFilterDateFrom) return false;
         if (billFilterDateTo && r.date > billFilterDateTo) return false;
         if (q) {
@@ -784,6 +961,10 @@ export const KhataPage: React.FC = () => {
         } else if (localBillFilterPartyId !== 'all' && b.partyId !== localBillFilterPartyId) {
           return false;
         }
+        if (localBillFilterStatus === 'active' && b.isCancelled) return false;
+        if (localBillFilterStatus === 'cancelled' && !b.isCancelled) return false;
+        if (localBillFilterStatus === 'paid' && (b.isCancelled || b.status !== 'paid')) return false;
+        if (localBillFilterStatus === 'unpaid' && (b.isCancelled || b.status === 'paid')) return false;
         if (localBillDateFrom && b.date < localBillDateFrom) return false;
         if (localBillDateTo && b.date > localBillDateTo) return false;
         if (q) {
@@ -800,7 +981,7 @@ export const KhataPage: React.FC = () => {
       .sort((a, b) =>
         toSortableDateTime(b.date, b.createdAt).localeCompare(toSortableDateTime(a.date, a.createdAt))
       );
-  }, [scopedLocalBills, localBillFilterPartyId, localBillDateFrom, localBillDateTo, localBillSearch]);
+  }, [scopedLocalBills, localBillFilterPartyId, localBillFilterStatus, localBillDateFrom, localBillDateTo, localBillSearch]);
 
   // Export Card Click Handler (Enforces Admin Key Privacy Lock)
   const handleOpenExportLedger = () => {
@@ -907,8 +1088,8 @@ export const KhataPage: React.FC = () => {
   const handleConfirmDeleteParty = async (reason?: string) => {
     if (!partyToDelete) return;
     await deleteParty(partyToDelete.id, { reason });
-    if (selectedPartyForLedger?.id === partyToDelete.id) {
-      setSelectedPartyForLedger(null);
+    if (selectedLocalPartyId === partyToDelete.id) {
+      setSelectedLocalPartyId(null);
     }
     if (selectedExportPartyId === partyToDelete.id) {
       setSelectedExportPartyId(null);
@@ -1178,58 +1359,35 @@ export const KhataPage: React.FC = () => {
   const getOrderBillRemainingAnalysis = (
     orderId: string,
     excludeBillId?: string | null,
-    allowOrderedFallback = false,
+    _allowOrderedFallback = false,
     billSource: 'export' | 'receive' = 'export'
   ) => {
     const ord = orders.find(o => o.id === orderId);
     if (!ord) return null;
 
     const deliveredSummary = getOrderDeliveredSummary(ord.id);
-    const orderedItems: Array<{ article: string; size: string; qty: number; rate: number }> = [];
-    (ord.items || []).forEach(itm => {
-      const art = (itm.title || itm.gloveType || itm.article || 'Glove Article').trim();
-      const rate = Number(itm.manualUnitRate ?? itm.rate ?? 0) || 0;
-      if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
-        itm.customSizes.forEach(cs => {
-          const q = Math.max(0, Number(cs.quantity) || 0);
-          if (q > 0) {
-            orderedItems.push({ article: art, size: (cs.size || 'Standard').trim() || 'Standard', qty: q, rate });
-          }
-        });
-      } else if (itm.sizes) {
-        const matrix: Array<[string, number]> = [
-          ['S', Number(itm.sizes.small) || 0],
-          ['M', Number(itm.sizes.medium) || 0],
-          ['L', Number(itm.sizes.large) || 0],
-          ['XL', Number(itm.sizes.xl) || 0],
-          ['XXL', Number(itm.sizes.xxl) || 0]
-        ];
-        const sumMatrix = matrix.reduce((s, [, q]) => s + q, 0);
-        if (sumMatrix > 0) {
-          matrix.forEach(([sz, q]) => {
-            if (q > 0) orderedItems.push({ article: art, size: sz, qty: q, rate });
-          });
-        } else {
-          const q = Math.max(0, Number(itm.originalQty || itm.totalPairs || itm.qty) || 0);
-          if (q > 0) orderedItems.push({ article: art, size: (itm.size || 'Standard').trim() || 'Standard', qty: q, rate });
-        }
-      } else {
-        const q = Math.max(0, Number(itm.originalQty || itm.totalPairs || itm.qty) || 0);
-        if (q > 0) orderedItems.push({ article: art, size: (itm.size || 'Standard').trim() || 'Standard', qty: q, rate });
-      }
-    });
-
     const totalOrderedQty =
-      orderedItems.length > 0
-        ? orderedItems.reduce((s, r) => s + r.qty, 0)
+      (ord.items || []).length > 0
+        ? (ord.items || []).reduce((s, itm) => {
+            if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
+              return s + itm.customSizes.reduce((csSum, cs) => csSum + Math.max(0, Number(cs.quantity) || 0), 0);
+            }
+            if (itm.sizes) {
+              const sumM =
+                (Number(itm.sizes.small) || 0) +
+                (Number(itm.sizes.medium) || 0) +
+                (Number(itm.sizes.large) || 0) +
+                (Number(itm.sizes.xl) || 0) +
+                (Number(itm.sizes.xxl) || 0);
+              if (sumM > 0) return s + sumM;
+            }
+            return s + Math.max(0, Number(itm.originalQty || itm.totalPairs || itm.qty) || 0);
+          }, 0)
         : Math.max(0, Number(ord.originalTotalPairs || ord.totalPairs || ord.totalQty) || 0);
 
+    // STRICT RULE: Bill Reh Gaya & Ban Gaya always calculate from DELIVERED Qty ONLY (NEVER Ordered Qty)
     const hasDelivered = deliveredSummary.items.length > 0 && deliveredSummary.totalDelivered > 0;
-    const baseItems = hasDelivered
-      ? deliveredSummary.items
-      : allowOrderedFallback
-        ? orderedItems
-        : [];
+    const baseItems = hasDelivered ? deliveredSummary.items : [];
 
     const sourceList: Array<{
       id: string;
@@ -1237,10 +1395,12 @@ export const KhataPage: React.FC = () => {
       orderNo?: string;
       totalPairs?: number;
       qty?: number;
+      isCancelled?: boolean;
       items?: Array<{ article: string; size?: string; qty: number }>;
     }> = billSource === 'receive' ? receiveBills : exportBills;
 
     const matchingBills = sourceList.filter(b => {
+      if (b.isCancelled) return false;
       if (excludeBillId && b.id === excludeBillId) return false;
       if (b.orderId) return b.orderId === ord.id;
       return Boolean(ord.orderNo && b.orderNo && b.orderNo.trim().toLowerCase() === ord.orderNo.trim().toLowerCase());
@@ -1305,22 +1465,24 @@ export const KhataPage: React.FC = () => {
 
     const totalBaseQty = rows.reduce((s, r) => s + r.baseQty, 0);
     const totalPreviouslyBilled = matchingBills.reduce((s, b) => s + (Number(b.totalPairs ?? b.qty) || 0), 0);
-    const totalRemainingQty =
-      rows.length > 0
+    const totalRemainingQty = !hasDelivered
+      ? 0
+      : rows.length > 0
         ? rows.reduce((s, r) => s + r.remainingQty, 0)
-        : Math.max(0, (hasDelivered ? deliveredSummary.totalDelivered : totalOrderedQty) - totalPreviouslyBilled);
+        : Math.max(0, deliveredSummary.totalDelivered - totalPreviouslyBilled);
 
     return {
       orderId: ord.id,
       orderNo: ord.orderNo,
       customerName: ord.customerName,
       hasDelivered,
+      isUndeliveredOrder: !hasDelivered,
       totalOrderedQty,
       totalDeliveredQty: deliveredSummary.totalDelivered,
       totalBaseQty,
       totalPreviouslyBilled,
       totalRemainingQty,
-      isFullyBilled: (totalBaseQty > 0 || matchingBills.length > 0) && totalRemainingQty === 0,
+      isFullyBilled: hasDelivered && (totalBaseQty > 0 || matchingBills.length > 0) && totalRemainingQty === 0,
       rows,
       rowByKey
     };
@@ -1597,6 +1759,11 @@ export const KhataPage: React.FC = () => {
 
     if (!billNoInput.trim()) {
       showToast('Enter Bill No.', 'error');
+      return;
+    }
+    if (billOrderIdInput && orderBillAnalysis?.isUndeliveredOrder) {
+      setBillRateError('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta');
+      showToast('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta', 'error');
       return;
     }
     if (orderBillAnalysis && orderBillAnalysis.rows.length > 0) {
@@ -2133,6 +2300,11 @@ export const KhataPage: React.FC = () => {
       showToast('Enter Bill No.', 'error');
       return;
     }
+    if (rcvOrderId && orderRcvBillAnalysis?.isUndeliveredOrder) {
+      setRcvRateError('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta');
+      showToast('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta', 'error');
+      return;
+    }
     if (orderRcvBillAnalysis && orderRcvBillAnalysis.rows.length > 0) {
       if (orderRcvBillAnalysis.totalRemainingQty <= 0 && computedRcvTotals.totalPairs > 0) {
         setRcvRateError('Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs');
@@ -2188,6 +2360,67 @@ export const KhataPage: React.FC = () => {
     await executeSaveReceiveBill(targetPartyId, targetPartyName);
   };
 
+  const handleConfirmCancelBill = async () => {
+    if (!billToCancel || isCancellingBill) return;
+    await runWithCancelBillLock(async () => {
+      try {
+        const updated = await cancelExportBill(
+          billToCancel.id,
+          cancelBillReasonInput.trim() || 'Delivery Deleted by Mistake'
+        );
+        if (selectedBillDetail?.id === updated.id) setSelectedBillDetail(updated);
+        if (selectedLocalBillDetail?.id === updated.id) setSelectedLocalBillDetail(updated);
+        if (previewBill?.id === updated.id) setPreviewBill(updated);
+        setBillToCancel(null);
+        setCancelBillReasonInput('Delivery Deleted by Mistake');
+      } catch (err: any) {
+        showToast(err?.message || 'Could not cancel bill.', 'error');
+      }
+    });
+  };
+
+  const handleOpenLocalEntryModal = (kind: 'you_gave' | 'you_got') => {
+    setLocalEntryBillNo('');
+    setLocalEntryAmount('');
+    setLocalEntryDesc('');
+    setLocalEntryDate(new Date().toISOString().slice(0, 10));
+    setLocalEntryModalKind(kind);
+  };
+
+  const handleSubmitLocalEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLocalParty || !localEntryModalKind || isSavingLocalEntry) return;
+    const amt = parseFloat(localEntryAmount) || 0;
+    if (!localEntryBillNo.trim()) {
+      showToast('Bill No. likhna zaroori hai.', 'error');
+      return;
+    }
+    if (amt <= 0) {
+      showToast('Enter a valid amount greater than 0.', 'error');
+      return;
+    }
+    if (!localEntryDesc.trim()) {
+      showToast('Details / Comment likhna zaroori hai.', 'error');
+      return;
+    }
+    await runWithLocalEntryLock(async () => {
+      try {
+        await addLocalLedgerEntry({
+          partyId: selectedLocalParty.id,
+          partyName: selectedLocalParty.name,
+          entryKind: localEntryModalKind,
+          billNo: localEntryBillNo.trim(),
+          amount: amt,
+          date: localEntryDate || new Date().toISOString().slice(0, 10),
+          description: localEntryDesc.trim()
+        });
+        setLocalEntryModalKind(null);
+      } catch (err: any) {
+        showToast(err?.message || 'Entry save nahi ho saki.', 'error');
+      }
+    });
+  };
+
   const handleSendBillWhatsApp = (bill: ExportBill) => {
     const buyer = exportParties.find(p => p.id === bill.partyId);
     const seller = getExportSellerName(settings.factoryName);
@@ -2218,10 +2451,15 @@ export const KhataPage: React.FC = () => {
     }, 100);
   };
 
-  // Ledger transactions for selected local party
-  const localPartyTxs = selectedPartyForLedger
-    ? partyTransactions.filter(t => t.partyId === selectedPartyForLedger.id)
-    : [];
+  const liveSelectedBillDetail = selectedBillDetail
+    ? exportBills.find(b => b.id === selectedBillDetail.id) || selectedBillDetail
+    : null;
+  const liveSelectedLocalBillDetail = selectedLocalBillDetail
+    ? exportBills.find(b => b.id === selectedLocalBillDetail.id) || selectedLocalBillDetail
+    : null;
+  const livePreviewBill = previewBill
+    ? exportBills.find(b => b.id === previewBill.id) || previewBill
+    : null;
 
   return (
     <>
@@ -2342,7 +2580,290 @@ export const KhataPage: React.FC = () => {
         {/* =====================================================================
             LOCAL LEDGER VIEW (Local Parties Only — Completely Separate Totals)
             ===================================================================== */}
-        {ledgerMode === 'local' && (
+        {ledgerMode === 'local' && selectedLocalParty && (() => {
+          const filteredLocalRows = selectedLocalLedgerRows.filter(row => {
+            if (localPartyDateFrom && (!row.date || row.date === '-' || row.date < localPartyDateFrom)) return false;
+            if (localPartyDateTo && (!row.date || row.date === '-' || row.date > localPartyDateTo)) return false;
+            if (localPartyKhataSearch.trim()) {
+              const q = localPartyKhataSearch.trim().toLowerCase();
+              return (
+                row.description.toLowerCase().includes(q) ||
+                row.billNo.toLowerCase().includes(q) ||
+                row.date.toLowerCase().includes(q)
+              );
+            }
+            return true;
+          });
+          const localBal = getLiveBal(selectedLocalParty);
+          const isRec = localBal > 0;
+          const isPay = localBal < 0;
+          const totalYouGave = selectedLocalLedgerRows.reduce((s, r) => s + r.youGave, 0);
+          const totalYouGot = selectedLocalLedgerRows.reduce((s, r) => s + r.youGot, 0);
+
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSelectedLocalPartyId(null)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back to Local Parties</span>
+                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditLocal(selectedLocalParty)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Edit className="w-3.5 h-3.5" />
+                    <span>Edit Party</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerPrintLedger(selectedLocalParty)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print Statement</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAddExportBill(selectedLocalParty.id, false, 'local')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>+ Add Local Bill</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col">
+                {/* Party Header & Live Balance */}
+                <div className="px-4 sm:px-6 py-4 bg-blue-50/70 border-b border-blue-200 flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg sm:text-xl font-black text-slate-900">{selectedLocalParty.name}</h2>
+                      <span className="px-2.5 py-0.5 rounded-full bg-white border border-blue-200 text-[10px] font-bold uppercase text-blue-700">
+                        {selectedLocalParty.type.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-3">
+                      {selectedLocalParty.phone && <span className="font-mono">{selectedLocalParty.phone}</span>}
+                      {selectedLocalParty.address && <span>&bull; {selectedLocalParty.address}</span>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="hidden sm:grid grid-cols-2 gap-2.5">
+                      <div className="bg-white rounded-xl border border-rose-200 px-3 py-1.5 text-right">
+                        <span className="text-[10px] font-bold uppercase text-rose-600 block">You Gave</span>
+                        <span className="text-xs font-black font-mono text-rose-700">{formatCurrency(totalYouGave, settings.currency)}</span>
+                      </div>
+                      <div className="bg-white rounded-xl border border-emerald-200 px-3 py-1.5 text-right">
+                        <span className="text-[10px] font-bold uppercase text-emerald-700 block">You Got</span>
+                        <span className="text-xs font-black font-mono text-emerald-700">{formatCurrency(totalYouGot, settings.currency)}</span>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Current Balance</span>
+                      <div className={`text-xl sm:text-2xl font-black font-mono tabular-nums ${
+                        isRec ? 'text-emerald-700' : isPay ? 'text-rose-600' : 'text-slate-700'
+                      }`}>
+                        {formatCurrency(Math.abs(localBal), settings.currency)}
+                      </div>
+                      <div className={`text-xs font-bold ${
+                        isRec ? 'text-emerald-600' : isPay ? 'text-rose-600' : 'text-slate-500'
+                      }`}>
+                        {isRec ? "You'll Receive" : isPay ? "You'll Pay" : 'Settled'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Search & Date Filter */}
+                <div className="px-4 sm:px-6 py-3 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
+                  <div className="sm:col-span-2 relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="Search by Bill No., Description, or Date..."
+                      value={localPartyKhataSearch}
+                      onChange={e => setLocalPartyKhataSearch(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <input
+                    type="date"
+                    value={localPartyDateFrom}
+                    onChange={e => setLocalPartyDateFrom(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="date"
+                      value={localPartyDateTo}
+                      onChange={e => setLocalPartyDateTo(e.target.value)}
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                    />
+                    {(localPartyKhataSearch || localPartyDateFrom || localPartyDateTo) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocalPartyKhataSearch('');
+                          setLocalPartyDateFrom('');
+                          setLocalPartyDateTo('');
+                        }}
+                        className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Local Statement Table: Date | Bill No. | Description / Comment | You Gave (Credit/Payable) | You Got (Debit/Receivable) | Balance */}
+                <DragScrollDiv className="overflow-x-auto">
+                  {filteredLocalRows.length === 0 ? (
+                    <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
+                      <FileText className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+                      <p>No transactions recorded yet for this party.</p>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-xs sm:text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
+                        <tr>
+                          <th className="py-3 px-4">Date</th>
+                          <th className="py-3 px-4">Bill No.</th>
+                          <th className="py-3 px-4">Description / Comment</th>
+                          <th className="py-3 px-4 text-right text-rose-600">You Gave (Credit/Payable)</th>
+                          <th className="py-3 px-4 text-right text-emerald-700">You Got (Debit/Receivable)</th>
+                          <th className="py-3 px-4 text-right">Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredLocalRows.map(row => {
+                          const clickable = Boolean(row.linkedBill || row.rawTx);
+                          return (
+                            <tr
+                              key={row.id}
+                              onClick={() => {
+                                if (row.linkedBill) {
+                                  const lb = row.linkedBill;
+                                  requestBillUnlock(() => setSelectedLocalBillDetail(lb));
+                                } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
+                                  const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
+                                  if (rb) requestBillUnlock(() => setSelectedReceiveBillDetail(rb));
+                                } else if (row.rawTx && !row.isReceiveBill) {
+                                  handleOpenEditKhataTx(row.rawTx);
+                                }
+                              }}
+                              className={`${
+                                row.isCancelled
+                                  ? 'bg-rose-50/50 hover:bg-rose-50/80'
+                                  : row.isReceiveBill
+                                    ? 'bg-orange-50/75 border-l-4 border-l-orange-500 hover:bg-orange-100/60'
+                                    : row.isOpening
+                                      ? 'bg-slate-50/70'
+                                      : clickable
+                                        ? 'hover:bg-blue-50/50'
+                                        : ''
+                              } ${clickable ? 'cursor-pointer' : ''} transition`}
+                            >
+                              <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                                {row.date && row.date !== '-' ? formatDDMMYYYY(row.date) : 'Opening'}
+                              </td>
+                              <td className="py-3 px-4 font-mono font-bold whitespace-nowrap">
+                                <span className={row.isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
+                                  {row.billNo || '-'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-semibold text-slate-900">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {row.isCancelled && (
+                                    <span className="rounded bg-rose-100 border border-rose-300 px-1.5 py-0.5 text-[10px] font-black text-rose-800 uppercase">
+                                      Bill Cancelled
+                                    </span>
+                                  )}
+                                  {row.linkedBill && !row.isCancelled && (
+                                    <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                                      Bill
+                                    </span>
+                                  )}
+                                  {row.isReceiveBill && (
+                                    <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
+                                      Receive Bill
+                                    </span>
+                                  )}
+                                  <span className={row.isCancelled ? 'text-rose-700 font-bold' : ''}>
+                                    {row.description}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums font-black text-rose-600 whitespace-nowrap">
+                                {row.isCancelled ? (
+                                  <div>
+                                    <span>{formatCurrency(0, settings.currency)}</span>
+                                    {(row.originalAmount || 0) > 0 && (
+                                      <span className="block text-[10px] font-normal line-through text-slate-400">
+                                        {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : row.youGave > 0 ? (
+                                  formatCurrency(row.youGave, settings.currency)
+                                ) : (
+                                  '-'
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums font-black text-emerald-700 whitespace-nowrap">
+                                {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
+                                <span
+                                  className={
+                                    row.balance > 0
+                                      ? 'text-emerald-700'
+                                      : row.balance < 0
+                                        ? 'text-rose-600'
+                                        : 'text-slate-600'
+                                  }
+                                >
+                                  {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                  {row.balance < 0 ? ' (Pay)' : row.balance > 0 ? ' (Rec)' : ''}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </DragScrollDiv>
+
+                {/* Pinned Bottom 2 Large Buttons: Left RED [ YOU GAVE Rs. ] | Right GREEN [ YOU GOT Rs. ] */}
+                <div className="p-4 sm:px-6 bg-slate-50 border-t border-slate-200 grid grid-cols-2 gap-3 sticky bottom-0">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenLocalEntryModal('you_gave')}
+                    className="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition"
+                  >
+                    YOU GAVE {settings.currency} {totalYouGave.toLocaleString()}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenLocalEntryModal('you_got')}
+                    className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition"
+                  >
+                    YOU GOT {settings.currency} {totalYouGot.toLocaleString()}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {ledgerMode === 'local' && !selectedLocalParty && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <button
@@ -2549,7 +3070,7 @@ export const KhataPage: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100">
                       <div className="relative">
                         <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Search</label>
                         <div className="relative">
@@ -2578,6 +3099,20 @@ export const KhataPage: React.FC = () => {
                         </select>
                       </div>
                       <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Status</label>
+                        <select
+                          value={localBillFilterStatus}
+                          onChange={e => setLocalBillFilterStatus(e.target.value as any)}
+                          className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 bg-white font-semibold"
+                        >
+                          <option value="all">All Bills</option>
+                          <option value="active">Active Bills</option>
+                          <option value="cancelled">Cancelled Bills</option>
+                          <option value="paid">Paid</option>
+                          <option value="unpaid">Unpaid</option>
+                        </select>
+                      </div>
+                      <div>
                         <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">From Date</label>
                         <input
                           type="date"
@@ -2601,6 +3136,7 @@ export const KhataPage: React.FC = () => {
                           onClick={() => {
                             setLocalBillSearch('');
                             setLocalBillFilterPartyId('all');
+                            setLocalBillFilterStatus('all');
                             setLocalBillDateFrom('');
                             setLocalBillDateTo('');
                           }}
@@ -2647,10 +3183,26 @@ export const KhataPage: React.FC = () => {
                           const isPay = liveBal < 0;
 
                           return (
-                            <tr key={p.id} className="hover:bg-slate-50/70 transition">
+                            <tr
+                              key={p.id}
+                              onClick={() => {
+                                setSelectedLocalPartyId(p.id);
+                                setLocalPartyKhataSearch('');
+                                setLocalPartyDateFrom('');
+                                setLocalPartyDateTo('');
+                              }}
+                              className="hover:bg-blue-50/50 transition cursor-pointer"
+                            >
                               <td className="py-3.5 px-4">
                                 <button
-                                  onClick={() => setSelectedPartyForLedger(p)}
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setSelectedLocalPartyId(p.id);
+                                    setLocalPartyKhataSearch('');
+                                    setLocalPartyDateFrom('');
+                                    setLocalPartyDateTo('');
+                                  }}
                                   className="font-bold text-slate-900 hover:text-blue-700 text-left cursor-pointer"
                                 >
                                   {p.name}
@@ -2673,9 +3225,10 @@ export const KhataPage: React.FC = () => {
                                   {isRec ? "You'll Receive" : isPay ? "You'll Pay" : 'Cleared'}
                                 </span>
                               </td>
-                              <td className="py-3.5 px-4 text-center">
+                              <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
                                 <div className="flex items-center justify-center gap-1.5">
                                   <button
+                                    type="button"
                                     onClick={() => {
                                       const msg = `Dear ${p.name},\nReminder from ${settings.factoryName}: Your current balance is ${settings.currency} ${Math.abs(liveBal)}. Thank you!`;
                                       openWhatsApp(p.phone, msg);
@@ -2696,18 +3249,26 @@ export const KhataPage: React.FC = () => {
                                     View Bills
                                   </button>
                                   <button
-                                    onClick={() => setSelectedPartyForLedger(p)}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedLocalPartyId(p.id);
+                                      setLocalPartyKhataSearch('');
+                                      setLocalPartyDateFrom('');
+                                      setLocalPartyDateTo('');
+                                    }}
                                     className="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 transition cursor-pointer"
                                   >
                                     Ledger
                                   </button>
                                   <button
+                                    type="button"
                                     onClick={() => handleOpenEditLocal(p)}
                                     className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
                                   >
                                     <Edit className="w-3.5 h-3.5" />
                                   </button>
                                   <button
+                                    type="button"
                                     onClick={() => setPartyToDelete(p)}
                                     className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
                                     title="Delete Party Permanently"
@@ -2753,36 +3314,69 @@ export const KhataPage: React.FC = () => {
                             <th className="py-3 px-4 text-right">Paid</th>
                             <th className="py-3 px-4 text-right">Balance</th>
                             <th className="py-3 px-4">Method</th>
-                            <th className="py-3 px-4 text-center">Type (Diya / Liya)</th>
+                            <th className="py-3 px-4 text-center">Status / Type</th>
                             <th className="py-3 px-4 text-center">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {filteredLocalBills.map(bill => {
-                            const paid = Number(bill.paidAmount) || 0;
-                            const bal = Math.max(0, (Number(bill.billAmount) || 0) - paid);
+                            const isCancelled = Boolean(bill.isCancelled);
+                            const effAmt = isCancelled ? 0 : (Number(bill.billAmount) || 0);
+                            const paid = isCancelled ? 0 : (Number(bill.paidAmount) || 0);
+                            const bal = Math.max(0, effAmt - paid);
                             const isGive = bill.entryType === 'give';
                             return (
                               <tr
                                 key={bill.id}
-                                onClick={() => setSelectedLocalBillDetail(bill)}
-                                className="hover:bg-blue-50/40 transition cursor-pointer"
+                                onClick={() => requestBillUnlock(() => setSelectedLocalBillDetail(bill))}
+                                className={`${
+                                  isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
+                                } transition cursor-pointer`}
                               >
-                                <td className="py-3.5 px-4 font-mono font-black text-blue-700">{bill.billNo}</td>
+                                <td className="py-3.5 px-4 font-mono font-black">
+                                  <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
+                                    {bill.billNo}
+                                  </span>
+                                </td>
                                 <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
                                 <td className="py-3.5 px-4 font-bold text-slate-900">
-                                  {bill.companyName || 'Unassigned'}
-                                  {(!bill.partyId || bill.companyName === 'Unassigned') && (
-                                    <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
-                                      Unassigned
+                                  <div>
+                                    {bill.companyName || 'Unassigned'}
+                                    {(!bill.partyId || bill.companyName === 'Unassigned') && (
+                                      <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                        Unassigned
+                                      </span>
+                                    )}
+                                  </div>
+                                  {isCancelled && (
+                                    <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
+                                      Bill Was Deleted - Mal Not Delivered
                                     </span>
                                   )}
                                 </td>
                                 <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700">
-                                  {(Number(bill.totalPairs) || 0).toLocaleString()}
+                                  {isCancelled ? (
+                                    <div>
+                                      <span>0</span>
+                                      <span className="block text-[10px] line-through text-slate-400">
+                                        {(Number(bill.originalTotalPairs ?? bill.totalPairs) || 0).toLocaleString()}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    (Number(bill.totalPairs) || 0).toLocaleString()
+                                  )}
                                 </td>
                                 <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
-                                  {formatCurrency(bill.billAmount, settings.currency)}
+                                  {isCancelled ? (
+                                    <div>
+                                      <span className="text-rose-700">{formatCurrency(0, settings.currency)}</span>
+                                      <span className="block text-[10px] font-normal line-through text-slate-400">
+                                        {formatCurrency(bill.originalBillAmount ?? bill.billAmount, settings.currency)}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    formatCurrency(bill.billAmount, settings.currency)
+                                  )}
                                 </td>
                                 <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-bold">
                                   {formatCurrency(paid, settings.currency)}
@@ -2791,36 +3385,44 @@ export const KhataPage: React.FC = () => {
                                   {formatCurrency(bal, settings.currency)}
                                 </td>
                                 <td className="py-3.5 px-4 text-xs text-slate-600">
-                                  {bill.status === 'paid' ? 'Paid / Cash' : 'Credit / Ledger'}
+                                  {isCancelled ? 'Cancelled' : bill.status === 'paid' ? 'Paid / Cash' : 'Credit / Ledger'}
                                 </td>
                                 <td className="py-3.5 px-4 text-center">
-                                  <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
-                                    isGive
-                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  }`}>
-                                    {isGive ? 'Diya (Purchase)' : 'Liya (Sale)'}
-                                  </span>
+                                  {isCancelled ? (
+                                    <span className="inline-flex items-center rounded-full border border-rose-300 bg-rose-100 px-2.5 py-0.5 text-[10px] font-black uppercase text-rose-800">
+                                      NOT DELIVERED - CANCELLED
+                                    </span>
+                                  ) : (
+                                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                                      isGive
+                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    }`}>
+                                      {isGive ? 'Diya (Purchase)' : 'Liya (Sale)'}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
                                   <div className="flex items-center justify-center gap-1.5">
                                     <button
                                       type="button"
-                                      onClick={() => setSelectedLocalBillDetail(bill)}
+                                      onClick={() => requestBillUnlock(() => setSelectedLocalBillDetail(bill))}
                                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
                                       title="View Bill"
                                     >
                                       <Eye className="w-3.5 h-3.5" />
                                       <span>View</span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenEditExportBill(bill)}
-                                      className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
-                                      title="Edit Bill"
-                                    >
-                                      <Pencil className="w-3.5 h-3.5" />
-                                    </button>
+                                    {!isCancelled && (
+                                      <button
+                                        type="button"
+                                        onClick={() => requestBillUnlock(() => handleOpenEditExportBill(bill))}
+                                        className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                        title="Edit Bill"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => setBillToDelete(bill)}
@@ -2892,7 +3494,7 @@ export const KhataPage: React.FC = () => {
                                 return (
                                   <tr
                                     key={rb.id}
-                                    onClick={() => setSelectedReceiveBillDetail(rb)}
+                                    onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
                                     className="hover:bg-orange-50/50 cursor-pointer"
                                   >
                                     <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
@@ -2918,7 +3520,7 @@ export const KhataPage: React.FC = () => {
                                       <div className="flex items-center justify-center gap-1.5">
                                         <button
                                           type="button"
-                                          onClick={() => setSelectedReceiveBillDetail(rb)}
+                                          onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
                                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
                                           title="View Bill"
                                         >
@@ -2927,7 +3529,7 @@ export const KhataPage: React.FC = () => {
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => handleOpenEditReceiveBill(rb)}
+                                          onClick={() => requestBillUnlock(() => handleOpenEditReceiveBill(rb))}
                                           className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
                                           title="Edit Bill"
                                         >
@@ -3221,13 +3823,15 @@ export const KhataPage: React.FC = () => {
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">By Paid / Unpaid</label>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Status / Filter</label>
                           <select
                             value={billFilterStatus}
                             onChange={e => setBillFilterStatus(e.target.value as any)}
                             className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 bg-white font-semibold"
                           >
-                            <option value="all">All Status</option>
+                            <option value="all">All Bills</option>
+                            <option value="active">Active Bills</option>
+                            <option value="cancelled">Cancelled Bills</option>
                             <option value="paid">Paid</option>
                             <option value="unpaid">Unpaid</option>
                           </select>
@@ -3364,55 +3968,97 @@ export const KhataPage: React.FC = () => {
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {filteredExportBills.map(bill => {
-                              const isPaid = bill.status === 'paid';
+                              const isCancelled = Boolean(bill.isCancelled);
+                              const isPaid = !isCancelled && bill.status === 'paid';
                               return (
                                 <tr
                                   key={bill.id}
                                   onClick={() => {
-                                    setSelectedBillDetail(bill);
-                                    setSelectedExportPartyId(bill.partyId);
-                                    setBillBackTarget('all_bills');
-                                    setIsAddingBillAddress(false);
-                                    setExportView('bill_detail');
+                                    requestBillUnlock(() => {
+                                      setSelectedBillDetail(bill);
+                                      setSelectedExportPartyId(bill.partyId);
+                                      setBillBackTarget('all_bills');
+                                      setIsAddingBillAddress(false);
+                                      setExportView('bill_detail');
+                                    });
                                   }}
-                                  className="hover:bg-blue-50/40 transition cursor-pointer"
+                                  className={`${
+                                    isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
+                                  } transition cursor-pointer`}
                                 >
-                                  <td className="py-3.5 px-4 font-mono font-black text-blue-700">{bill.billNo}</td>
+                                  <td className="py-3.5 px-4 font-mono font-black">
+                                    <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
+                                      {bill.billNo}
+                                    </span>
+                                  </td>
                                   <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
                                   <td className="py-3.5 px-4 font-bold text-slate-900">
-                                    {bill.companyName || 'Unassigned'}
-                                    {(!bill.partyId || bill.companyName === 'Unassigned') && (
-                                      <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
-                                        Unassigned
+                                    <div>
+                                      {bill.companyName || 'Unassigned'}
+                                      {(!bill.partyId || bill.companyName === 'Unassigned') && (
+                                        <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                          Unassigned
+                                        </span>
+                                      )}
+                                    </div>
+                                    {isCancelled && (
+                                      <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
+                                        Bill Was Deleted - Mal Not Delivered
                                       </span>
                                     )}
                                   </td>
                                   <td className="py-3.5 px-4 font-mono text-slate-600">{bill.orderNo || '-'}</td>
                                   <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-700">
-                                    {(Number(bill.totalPairs) || 0).toLocaleString()}
+                                    {isCancelled ? (
+                                      <div>
+                                        <span>0</span>
+                                        <span className="block text-[10px] line-through text-slate-400">
+                                          {(Number(bill.originalTotalPairs ?? bill.totalPairs) || 0).toLocaleString()}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      (Number(bill.totalPairs) || 0).toLocaleString()
+                                    )}
                                   </td>
                                   <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
-                                    {formatCurrency(bill.billAmount, settings.currency)}
+                                    {isCancelled ? (
+                                      <div>
+                                        <span className="text-rose-700">{formatCurrency(0, settings.currency)}</span>
+                                        <span className="block text-[10px] font-normal line-through text-slate-400">
+                                          {formatCurrency(bill.originalBillAmount ?? bill.billAmount, settings.currency)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      formatCurrency(bill.billAmount, settings.currency)
+                                    )}
                                   </td>
                                   <td className="py-3.5 px-4 text-center">
-                                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${
-                                      isPaid
-                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                        : 'bg-rose-100 text-rose-800 border-rose-300'
-                                    }`}>
-                                      {isPaid ? 'Paid' : 'Unpaid'}
-                                    </span>
+                                    {isCancelled ? (
+                                      <span className="inline-flex items-center rounded-full border border-rose-300 bg-rose-100 px-2.5 py-0.5 text-[10px] font-black uppercase text-rose-800">
+                                        NOT DELIVERED - CANCELLED
+                                      </span>
+                                    ) : (
+                                      <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                                        isPaid
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                          : 'bg-rose-100 text-rose-800 border-rose-300'
+                                      }`}>
+                                        {isPaid ? 'Paid' : 'Unpaid'}
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
                                     <div className="flex items-center justify-center gap-1.5">
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          setSelectedBillDetail(bill);
-                                          setSelectedExportPartyId(bill.partyId);
-                                          setBillBackTarget('all_bills');
-                                          setIsAddingBillAddress(false);
-                                          setExportView('bill_detail');
+                                          requestBillUnlock(() => {
+                                            setSelectedBillDetail(bill);
+                                            setSelectedExportPartyId(bill.partyId);
+                                            setBillBackTarget('all_bills');
+                                            setIsAddingBillAddress(false);
+                                            setExportView('bill_detail');
+                                          });
                                         }}
                                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
                                         title="View Bill"
@@ -3420,14 +4066,16 @@ export const KhataPage: React.FC = () => {
                                         <Eye className="w-3.5 h-3.5" />
                                         <span>View</span>
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenEditExportBill(bill)}
-                                        className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
-                                        title="Edit Bill"
-                                      >
-                                        <Pencil className="w-3.5 h-3.5" />
-                                      </button>
+                                      {!isCancelled && (
+                                        <button
+                                          type="button"
+                                          onClick={() => requestBillUnlock(() => handleOpenEditExportBill(bill))}
+                                          className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                          title="Edit Bill"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => setBillToDelete(bill)}
@@ -3475,7 +4123,7 @@ export const KhataPage: React.FC = () => {
                                 return (
                                   <tr
                                     key={rb.id}
-                                    onClick={() => setSelectedReceiveBillDetail(rb)}
+                                    onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
                                     className="hover:bg-orange-50/50 cursor-pointer"
                                   >
                                     <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
@@ -3501,7 +4149,7 @@ export const KhataPage: React.FC = () => {
                                       <div className="flex items-center justify-center gap-1.5">
                                         <button
                                           type="button"
-                                          onClick={() => setSelectedReceiveBillDetail(rb)}
+                                          onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
                                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
                                           title="View Bill"
                                         >
@@ -3510,7 +4158,7 @@ export const KhataPage: React.FC = () => {
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => handleOpenEditReceiveBill(rb)}
+                                          onClick={() => requestBillUnlock(() => handleOpenEditReceiveBill(rb))}
                                           className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
                                           title="Edit Bill"
                                         >
@@ -3762,32 +4410,37 @@ export const KhataPage: React.FC = () => {
                                 key={row.id}
                                 onClick={() => {
                                   if (row.linkedBill) {
-                                    setSelectedBillDetail(row.linkedBill);
-                                    setBillBackTarget('party_khata');
-                                    setIsAddingBillAddress(false);
-                                    setExportView('bill_detail');
+                                    const linked = row.linkedBill;
+                                    requestBillUnlock(() => {
+                                      setSelectedBillDetail(linked);
+                                      setBillBackTarget('party_khata');
+                                      setIsAddingBillAddress(false);
+                                      setExportView('bill_detail');
+                                    });
                                   } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
                                     const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
-                                    if (rb) setSelectedReceiveBillDetail(rb);
+                                    if (rb) requestBillUnlock(() => setSelectedReceiveBillDetail(rb));
                                   } else if (row.rawTx && !row.isReceiveBill) {
                                     handleOpenEditKhataTx(row.rawTx);
                                   }
                                 }}
                                 className={`${
-                                  row.isReceiveBill
-                                    ? 'bg-orange-50/75 border-l-4 border-l-orange-500 hover:bg-orange-100/60 cursor-pointer'
-                                    : row.isOpening
-                                      ? 'bg-slate-50/70'
-                                      : ''
+                                  row.isCancelled
+                                    ? 'bg-rose-50/50 border-l-4 border-l-rose-400 hover:bg-rose-50/80 cursor-pointer'
+                                    : row.isReceiveBill
+                                      ? 'bg-orange-50/75 border-l-4 border-l-orange-500 hover:bg-orange-100/60 cursor-pointer'
+                                      : row.isOpening
+                                        ? 'bg-slate-50/70'
+                                        : ''
                                 } ${
-                                  isClickable && !row.isReceiveBill ? 'hover:bg-blue-50/50 cursor-pointer' : ''
+                                  isClickable && !row.isReceiveBill && !row.isCancelled ? 'hover:bg-blue-50/50 cursor-pointer' : ''
                                 } transition`}
                               >
                                 <td className="py-3.5 px-4 sm:px-6">
                                   <div className="text-[11px] font-mono tabular-nums text-slate-500">
                                     {row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening Entry'}
                                   </div>
-                                  <div className="inline-flex items-center gap-2 mt-1">
+                                  <div className="inline-flex flex-wrap items-center gap-2 mt-1">
                                     <span
                                       className={`rounded-md px-2 py-0.5 text-[11px] font-mono tabular-nums font-bold ${
                                         row.balance > 0
@@ -3800,7 +4453,12 @@ export const KhataPage: React.FC = () => {
                                       Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
                                       {row.balance < 0 ? ' (Give)' : ''}
                                     </span>
-                                    {row.linkedBill && (
+                                    {row.isCancelled && (
+                                      <span className="rounded bg-rose-100 border border-rose-300 px-1.5 py-0.5 text-[10px] font-black text-rose-800 uppercase">
+                                        Bill Cancelled (<span className="line-through">{row.billNo}</span>)
+                                      </span>
+                                    )}
+                                    {row.linkedBill && !row.isCancelled && (
                                       <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
                                         Bill
                                       </span>
@@ -3811,12 +4469,25 @@ export const KhataPage: React.FC = () => {
                                       </span>
                                     )}
                                   </div>
-                                  <div className="text-slate-900 font-bold mt-1">
+                                  <div className={`font-bold mt-1 ${row.isCancelled ? 'text-rose-700' : 'text-slate-900'}`}>
                                     {row.description}
                                   </div>
                                 </td>
                                 <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-rose-600 whitespace-nowrap align-middle">
-                                  {row.billAmount > 0 ? formatCurrency(row.billAmount, settings.currency) : '-'}
+                                  {row.isCancelled ? (
+                                    <div>
+                                      <span>{formatCurrency(0, settings.currency)}</span>
+                                      {(row.originalAmount || 0) > 0 && (
+                                        <span className="block text-[10px] font-normal line-through text-slate-400">
+                                          {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : row.billAmount > 0 ? (
+                                    formatCurrency(row.billAmount, settings.currency)
+                                  ) : (
+                                    '-'
+                                  )}
                                 </td>
                                 <td className="py-3.5 px-4 sm:px-6 text-right font-mono tabular-nums font-black text-emerald-700 whitespace-nowrap align-middle">
                                   {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
@@ -3853,8 +4524,10 @@ export const KhataPage: React.FC = () => {
             {/* ===============================================================
                 PAGE 3: BILL DETAIL PAGE (LIGHT / BLUE / WHITE + ORANGE PREVIEW)
                 =============================================================== */}
-            {exportView === 'bill_detail' && selectedBillDetail && (() => {
-              const linkedParty = exportParties.find(p => p.id === selectedBillDetail.partyId) || null;
+            {exportView === 'bill_detail' && liveSelectedBillDetail && (() => {
+              const billDetail = liveSelectedBillDetail;
+              const isCancelled = Boolean(billDetail.isCancelled);
+              const linkedParty = exportParties.find(p => p.id === billDetail.partyId) || null;
               const sellerName = getExportSellerName(settings.factoryName);
               const sellerAddress = [settings.address, settings.city].filter(Boolean).join(', ');
 
@@ -3882,16 +4555,64 @@ export const KhataPage: React.FC = () => {
                           : 'Back to All Bills'}
                       </span>
                     </button>
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-black uppercase ${
-                        selectedBillDetail.status === 'paid'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border-rose-200'
-                      }`}
-                    >
-                      {selectedBillDetail.status === 'paid' ? 'Paid' : 'Unpaid'}
-                    </span>
+                    {isCancelled ? (
+                      <span className="rounded-full border border-rose-300 bg-rose-100 px-2.5 py-0.5 text-[11px] font-black uppercase text-rose-800">
+                        NOT DELIVERED - BILL CANCELLED
+                      </span>
+                    ) : (
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-black uppercase ${
+                          billDetail.status === 'paid'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}
+                      >
+                        {billDetail.status === 'paid' ? 'Paid' : 'Unpaid'}
+                      </span>
+                    )}
                   </div>
+
+                  {/* Cancelled Audit Banner */}
+                  {isCancelled && (
+                    <div className="px-5 sm:px-6 py-3.5 bg-rose-50 border-b border-rose-200 text-xs text-rose-900 space-y-1">
+                      <div className="font-black uppercase flex items-center gap-1.5 text-rose-800">
+                        <Ban className="w-4 h-4" />
+                        <span>Status: CANCELLED - Mal Not Delivered, Bill Galti Se Ban Gaya Tha</span>
+                      </div>
+                      <div className="text-[11px] text-rose-700 flex flex-wrap gap-x-4 gap-y-1">
+                        {billDetail.cancelledAt && (
+                          <span>Cancelled Date: <strong>{formatDDMMYYYY(billDetail.cancelledAt.slice(0, 10))}</strong></span>
+                        )}
+                        {billDetail.cancelReason && (
+                          <span>Reason: <strong>{billDetail.cancelReason}</strong></span>
+                        )}
+                        <span>
+                          Effective Amount: <strong>{formatCurrency(0, settings.currency)}</strong>
+                          {(billDetail.originalBillAmount || 0) > 0 && (
+                            <span className="ml-1.5 line-through text-rose-500">
+                              ({formatCurrency(billDetail.originalBillAmount || 0, settings.currency)} / {(billDetail.originalTotalPairs || 0).toLocaleString()} Pairs)
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Move History Audit Banner */}
+                  {billDetail.moveHistory && billDetail.moveHistory.length > 0 && (
+                    <div className="px-5 sm:px-6 py-2.5 bg-indigo-50 border-b border-indigo-200 text-[11px] text-indigo-900 space-y-1">
+                      {billDetail.moveHistory.map((mh, idx) => (
+                        <div key={idx} className="font-bold flex items-center gap-1.5">
+                          <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>
+                            Bill Moved From <strong>{mh.fromCustomerName}</strong> to <strong>{mh.toCustomerName}</strong> on{' '}
+                            {formatDDMMYYYY(mh.movedAt.slice(0, 10))}
+                            {mh.reason ? ` (${mh.reason})` : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Seller Company Header + Bill # & Date/Time */}
                   <div className="px-5 sm:px-6 py-5 bg-blue-50/60 border-b border-blue-100 flex flex-wrap items-start justify-between gap-4">
@@ -3904,11 +4625,11 @@ export const KhataPage: React.FC = () => {
                       </p>
                     </div>
                     <div className="text-left sm:text-right">
-                      <div className="text-base font-black font-mono text-blue-700">
-                        Bill # {selectedBillDetail.billNo}
+                      <div className={`text-base font-black font-mono ${isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}`}>
+                        Bill # {billDetail.billNo}
                       </div>
                       <div className="text-xs font-mono tabular-nums text-slate-600 mt-0.5">
-                        {formatKhataDateTime(selectedBillDetail.date, selectedBillDetail.createdAt)}
+                        {formatKhataDateTime(billDetail.date, billDetail.createdAt)}
                       </div>
                     </div>
                   </div>
@@ -3918,16 +4639,16 @@ export const KhataPage: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="text-slate-500 font-semibold">Customer: </span>
-                        <span className="font-black text-slate-900">{selectedBillDetail.companyName || 'Unassigned'}</span>
-                        {(!selectedBillDetail.partyId || selectedBillDetail.companyName === 'Unassigned') && (
+                        <span className="font-black text-slate-900">{billDetail.companyName || 'Unassigned'}</span>
+                        {(!billDetail.partyId || billDetail.companyName === 'Unassigned') && (
                           <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
                             Unassigned
                           </span>
                         )}
                       </div>
-                      {selectedBillDetail.orderNo && (
+                      {billDetail.orderNo && (
                         <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-lg">
-                          Order #{selectedBillDetail.orderNo}
+                          Order #{billDetail.orderNo}
                         </span>
                       )}
                     </div>
@@ -4009,9 +4730,9 @@ export const KhataPage: React.FC = () => {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {selectedBillDetail.items && selectedBillDetail.items.length > 0 ? (
-                            selectedBillDetail.items.map((it, idx) => (
-                              <tr key={it.id || idx}>
+                          {billDetail.items && billDetail.items.length > 0 ? (
+                            billDetail.items.map((it, idx) => (
+                              <tr key={it.id || idx} className={isCancelled ? 'opacity-60 line-through' : ''}>
                                 <td className="py-2.5 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
                                 <td className="py-2.5 px-3 font-bold text-slate-900">
                                   {formatGloveItemName(it.article)}
@@ -4033,51 +4754,60 @@ export const KhataPage: React.FC = () => {
                               </tr>
                             ))
                           ) : (
-                            <tr>
+                            <tr className={isCancelled ? 'opacity-60 line-through' : ''}>
                               <td className="py-2.5 px-3 text-center font-mono text-slate-500">1</td>
                               <td className="py-2.5 px-3 font-bold text-slate-900">
-                                {formatGloveItemName(selectedBillDetail.description || 'Export Gloves')}
+                                {formatGloveItemName(billDetail.description || 'Export Gloves')}
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
-                                {(Number(selectedBillDetail.totalPairs) || 0).toLocaleString()}
+                                {(Number(billDetail.totalPairs) || 0).toLocaleString()}
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums">-</td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
-                                {formatCurrency(selectedBillDetail.billAmount, settings.currency)}
+                                {formatCurrency(billDetail.billAmount, settings.currency)}
                               </td>
                             </tr>
                           )}
                         </tbody>
-                        <tfoot className="bg-blue-50/60 border-t border-blue-200 font-black">
+                        <tfoot className={`border-t font-black ${isCancelled ? 'bg-rose-50/70 border-rose-200' : 'bg-blue-50/60 border-blue-200'}`}>
                           <tr>
                             <td className="py-3 px-3" colSpan={2}>Total</td>
                             <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800">
-                              {(Number(selectedBillDetail.totalPairs) || 0).toLocaleString()}
+                              {isCancelled ? (
+                                <span>
+                                  0{' '}
+                                  <span className="text-[10px] font-normal line-through text-slate-400">
+                                    ({(Number(billDetail.originalTotalPairs ?? billDetail.totalPairs) || 0).toLocaleString()})
+                                  </span>
+                                </span>
+                              ) : (
+                                (Number(billDetail.totalPairs) || 0).toLocaleString()
+                              )}
                             </td>
                             <td className="py-3 px-3" />
-                            <td className="py-3 px-3 text-right font-mono tabular-nums text-base text-blue-700">
-                              {formatCurrency(selectedBillDetail.billAmount, settings.currency)}
+                            <td className={`py-3 px-3 text-right font-mono tabular-nums text-base ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
+                              {isCancelled ? formatCurrency(0, settings.currency) : formatCurrency(billDetail.billAmount, settings.currency)}
                             </td>
                           </tr>
                         </tfoot>
                       </table>
                     </DragScrollDiv>
 
-                    {(selectedBillDetail.paidAmount > 0 || selectedBillDetail.description) && (
+                    {(billDetail.paidAmount > 0 || billDetail.description) && (
                       <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-1.5">
-                        {selectedBillDetail.description && (
+                        {billDetail.description && (
                           <div className="text-slate-600">
                             <span className="font-bold text-slate-800">Details: </span>
-                            {formatGloveItemName(selectedBillDetail.description)}
+                            {formatGloveItemName(billDetail.description)}
                           </div>
                         )}
-                        {selectedBillDetail.paidAmount > 0 && (
+                        {!isCancelled && billDetail.paidAmount > 0 && (
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200">
                             <span className="font-bold text-emerald-700">
-                              Paid: {formatCurrency(selectedBillDetail.paidAmount || 0, settings.currency)}
+                              Paid: {formatCurrency(billDetail.paidAmount || 0, settings.currency)}
                             </span>
                             <span className="font-black text-rose-600">
-                              Remaining: {formatCurrency(Math.max(0, selectedBillDetail.billAmount - (selectedBillDetail.paidAmount || 0)), settings.currency)}
+                              Remaining: {formatCurrency(Math.max(0, billDetail.billAmount - (billDetail.paidAmount || 0)), settings.currency)}
                             </span>
                           </div>
                         )}
@@ -4085,55 +4815,80 @@ export const KhataPage: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Bottom Buttons: [ Edit Entry ] [ Delete Entry ] [ Download This Bill PDF (Red) ] [ PREVIEW (Orange) ] */}
+                  {/* Bottom Buttons */}
                   <div className="px-5 sm:px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-2">
+                      {!isCancelled && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditExportBill(billDetail)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 cursor-pointer transition"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                            <span>Edit Entry</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBillToMove(billDetail)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 cursor-pointer transition"
+                          >
+                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                            <span>Move Bill To Another Order</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCancelBillReasonInput('Delivery Deleted by Mistake');
+                              setBillToCancel(billDetail);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 cursor-pointer transition"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>Mark as Not Delivered / Cancel Bill</span>
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
-                        onClick={() => handleOpenEditExportBill(selectedBillDetail)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 cursor-pointer transition"
-                      >
-                        <Edit className="w-3.5 h-3.5" />
-                        <span>Edit Entry</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setBillToDelete(selectedBillDetail)}
+                        onClick={() => setBillToDelete(billDetail)}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer transition"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Delete Entry</span>
                       </button>
-                      {selectedBillDetail.status !== 'paid' && (
+                      {!isCancelled && billDetail.status !== 'paid' && (
                         <button
                           type="button"
-                          onClick={() => handleOpenAddExportPayment(selectedBillDetail.partyId, selectedBillDetail)}
+                          onClick={() => handleOpenAddExportPayment(billDetail.partyId, billDetail)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer transition"
                         >
                           <ArrowDownLeft className="w-3.5 h-3.5" />
                           <span>Record Payment</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleToggleDispatchBill(selectedBillDetail)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer transition ${
-                          selectedBillDetail.isDispatched
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Truck className="w-3.5 h-3.5" />
-                        <span>{selectedBillDetail.isDispatched ? 'Dispatched' : 'Mark Dispatched'}</span>
-                      </button>
+                      {!isCancelled && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDispatchBill(billDetail)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer transition ${
+                            billDetail.isDispatched
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <Truck className="w-3.5 h-3.5" />
+                          <span>{billDetail.isDispatched ? 'Dispatched' : 'Mark Dispatched'}</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
-                          downloadExportBillPdf({ bill: selectedBillDetail, party: linkedParty, settings });
-                          showToast(`Bill ${selectedBillDetail.billNo} PDF downloaded`);
+                          downloadExportBillPdf({ bill: billDetail, party: linkedParty, settings });
+                          showToast(`Bill ${billDetail.billNo} PDF downloaded`);
                         }}
                         className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white shadow-sm cursor-pointer transition"
                       >
@@ -4144,7 +4899,7 @@ export const KhataPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setPreviewBill(selectedBillDetail);
+                          setPreviewBill(billDetail);
                           setExportView('bill_preview');
                         }}
                         className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-black bg-orange-500 hover:bg-orange-600 text-white shadow-sm cursor-pointer transition"
@@ -4161,13 +4916,20 @@ export const KhataPage: React.FC = () => {
             {/* ===============================================================
                 PAGE 4: WHITE PDF BILL PREVIEW PAGE
                 =============================================================== */}
-            {exportView === 'bill_preview' && previewBill && (() => {
-              const linkedParty = exportParties.find(p => p.id === previewBill.partyId) || null;
+            {exportView === 'bill_preview' && livePreviewBill && (() => {
+              const pvBill = livePreviewBill;
+              const linkedParty = exportParties.find(p => p.id === pvBill.partyId) || null;
               const sellerName = getExportSellerName(settings.factoryName);
               const sellerAddress = [settings.address, settings.city].filter(Boolean).join(', ');
 
               return (
                 <div className="space-y-4 max-w-3xl mx-auto">
+                  {pvBill.isCancelled && (
+                    <div className="rounded-xl bg-rose-50 border border-rose-300 px-4 py-2.5 text-xs font-black text-rose-800 flex items-center gap-2">
+                      <Ban className="w-4 h-4 shrink-0" />
+                      <span>NOT DELIVERED - BILL CANCELLED ({pvBill.cancelReason || 'Bill Was Deleted - Mal Not Delivered'})</span>
+                    </div>
+                  )}
                   {/* White Printable Invoice Card */}
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-10 text-slate-900 space-y-6">
                     {/* Top Seller Info */}
@@ -4185,7 +4947,7 @@ export const KhataPage: React.FC = () => {
                       </div>
                       <div className="sm:text-right">
                         <div className="text-2xl font-black uppercase tracking-wide text-blue-700">
-                          Bill
+                          {pvBill.isCancelled ? 'CANCELLED BILL' : 'Bill'}
                         </div>
                       </div>
                     </div>
@@ -4197,7 +4959,7 @@ export const KhataPage: React.FC = () => {
                           Bill To
                         </span>
                         <span className="text-sm sm:text-base font-black text-slate-900 block mt-0.5">
-                          {previewBill.companyName}
+                          {pvBill.companyName}
                         </span>
                         {linkedParty?.phone && (
                           <span className="text-slate-600 font-mono block mt-0.5">{linkedParty.phone}</span>
@@ -4212,8 +4974,8 @@ export const KhataPage: React.FC = () => {
                           <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 mr-2">
                             Bill No.
                           </span>
-                          <span className="font-mono text-sm font-black text-slate-900">
-                            {previewBill.billNo}
+                          <span className={`font-mono text-sm font-black ${pvBill.isCancelled ? 'line-through text-rose-700' : 'text-slate-900'}`}>
+                            {pvBill.billNo}
                           </span>
                         </div>
                         <div>
@@ -4221,7 +4983,7 @@ export const KhataPage: React.FC = () => {
                             Date
                           </span>
                           <span className="font-mono tabular-nums text-xs font-bold text-slate-800">
-                            {formatDDMMYYYY(previewBill.date)}
+                            {formatDDMMYYYY(pvBill.date)}
                           </span>
                         </div>
                       </div>
@@ -4240,8 +5002,8 @@ export const KhataPage: React.FC = () => {
                           </tr>
                         </thead>
                         <tbody>
-                          {previewBill.items && previewBill.items.length > 0 ? (
-                            previewBill.items.map((it, idx) => (
+                          {pvBill.items && pvBill.items.length > 0 ? (
+                            pvBill.items.map((it, idx) => (
                               <tr key={it.id || idx}>
                                 <td className="border border-slate-300 px-3 py-2 text-center font-mono">{idx + 1}</td>
                                 <td className="border border-slate-300 px-3 py-2 font-bold">
@@ -4263,14 +5025,14 @@ export const KhataPage: React.FC = () => {
                             <tr>
                               <td className="border border-slate-300 px-3 py-2 text-center font-mono">1</td>
                               <td className="border border-slate-300 px-3 py-2 font-bold">
-                                {formatGloveItemName(previewBill.description || 'Export Gloves Shipment')}
+                                {formatGloveItemName(pvBill.description || 'Export Gloves Shipment')}
                               </td>
                               <td className="border border-slate-300 px-3 py-2 text-right font-mono tabular-nums">
-                                {(Number(previewBill.totalPairs) || 0).toLocaleString()}
+                                {(Number(pvBill.totalPairs) || 0).toLocaleString()}
                               </td>
                               <td className="border border-slate-300 px-3 py-2 text-right font-mono tabular-nums">-</td>
                               <td className="border border-slate-300 px-3 py-2 text-right font-mono tabular-nums font-bold">
-                                {formatCurrency(previewBill.billAmount, settings.currency)}
+                                {formatCurrency(pvBill.billAmount, settings.currency)}
                               </td>
                             </tr>
                           )}
@@ -4284,8 +5046,8 @@ export const KhataPage: React.FC = () => {
                         <span className="font-black uppercase text-[10px] text-slate-500 block mb-1">Details</span>
                         <p className="text-slate-800">
                           {[
-                            previewBill.orderNo ? `Order #${previewBill.orderNo}` : '',
-                            formatGloveItemName(previewBill.description || 'Thank you for your business.')
+                            pvBill.orderNo ? `Order #${pvBill.orderNo}` : '',
+                            formatGloveItemName(pvBill.description || 'Thank you for your business.')
                           ].filter(Boolean).join(' • ')}
                         </p>
                       </div>
@@ -4294,13 +5056,13 @@ export const KhataPage: React.FC = () => {
                         <div className="flex justify-between">
                           <span className="text-slate-600 font-semibold">Total</span>
                           <span className="font-mono tabular-nums font-bold text-slate-900">
-                            {formatCurrency(previewBill.billAmount, settings.currency)}
+                            {formatCurrency(pvBill.billAmount, settings.currency)}
                           </span>
                         </div>
                         <div className="flex justify-between border-t-2 border-slate-200 pt-2 text-sm font-black">
                           <span className="text-slate-900">Grand Total</span>
                           <span className="font-mono tabular-nums text-blue-700">
-                            {formatCurrency(previewBill.billAmount, settings.currency)}
+                            {formatCurrency(pvBill.billAmount, settings.currency)}
                           </span>
                         </div>
                       </div>
@@ -4312,7 +5074,7 @@ export const KhataPage: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => handleOpenEditExportBill(previewBill)}
+                        onClick={() => handleOpenEditExportBill(pvBill)}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer transition"
                       >
                         <Edit className="w-3.5 h-3.5" />
@@ -4320,7 +5082,7 @@ export const KhataPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleSendBillWhatsApp(previewBill)}
+                        onClick={() => handleSendBillWhatsApp(pvBill)}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-2xs cursor-pointer transition"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
@@ -4329,8 +5091,8 @@ export const KhataPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          downloadExportBillPdf({ bill: previewBill, party: linkedParty, settings });
-                          showToast(`Bill ${previewBill.billNo} PDF downloaded`);
+                          downloadExportBillPdf({ bill: pvBill, party: linkedParty, settings });
+                          showToast(`Bill ${pvBill.billNo} PDF downloaded`);
                         }}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-2xs cursor-pointer transition"
                       >
@@ -4339,7 +5101,7 @@ export const KhataPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => triggerPrintBill(previewBill)}
+                        onClick={() => triggerPrintBill(pvBill)}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-black shadow-2xs cursor-pointer transition"
                       >
                         <Printer className="w-3.5 h-3.5" />
@@ -4351,7 +5113,7 @@ export const KhataPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setSelectedBillDetail(previewBill);
+                          setSelectedBillDetail(pvBill);
                           setExportView('bill_detail');
                         }}
                         className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black cursor-pointer transition"
@@ -4360,7 +5122,7 @@ export const KhataPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleOpenAddExportBill(previewBill.partyId)}
+                        onClick={() => handleOpenAddExportBill(pvBill.partyId)}
                         className="w-9 h-9 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 flex items-center justify-center font-black cursor-pointer transition"
                         title="Create New Bill"
                       >
@@ -5256,15 +6018,11 @@ export const KhataPage: React.FC = () => {
                                 );
                                 if (matchedParty) setBillCompanyId(matchedParty.id);
                               }
-                              const allowFallback = billEntryMode === 'manual';
-                              const an = getOrderBillRemainingAnalysis(match.id, editingExportBillId, allowFallback);
-                              const populated = buildBillItemsFromOrder(match.id, allowFallback);
+                              const an = getOrderBillRemainingAnalysis(match.id, editingExportBillId, false);
+                              const populated = buildBillItemsFromOrder(match.id, false);
                               if (populated.length > 0) {
                                 setBillItems(populated);
-                              } else if (an?.isFullyBilled) {
-                                setBillItems([]);
-                                showToast('Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs', 'error');
-                              } else if (billEntryMode === 'automatic') {
+                              } else if (an?.isUndeliveredOrder) {
                                 setBillItems([
                                   {
                                     id: `row-${Date.now()}`,
@@ -5274,7 +6032,11 @@ export const KhataPage: React.FC = () => {
                                     rate: match.items?.[0]?.rate ? String(match.items[0].rate) : ''
                                   }
                                 ]);
-                                showToast('Is Order ki abhi koi Delivery nahi hui — sirf Delivered Qty bill hoti hai', 'error');
+                                setBillRateError('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta');
+                                showToast('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta', 'error');
+                              } else if (an?.isFullyBilled) {
+                                setBillItems([]);
+                                showToast('Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs', 'error');
                               }
                             } else if (billEntryMode === 'automatic' && !editingExportBillId) {
                               setBillItems([{ id: `row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
@@ -5290,11 +6052,11 @@ export const KhataPage: React.FC = () => {
                           {orders.map(o => {
                             const delQty = orderDeliveredById.get(o.id) || 0;
                             const ordQty = Number(o.totalPairs) || 0;
-                            const ordAn = getOrderBillRemainingAnalysis(o.id, editingExportBillId, true);
-                            const baqayaQty = ordAn ? ordAn.totalRemainingQty : delQty;
+                            const ordAn = getOrderBillRemainingAnalysis(o.id, editingExportBillId, false);
+                            const baqayaQty = ordAn ? ordAn.totalRemainingQty : 0;
                             return (
                               <option key={o.id} value={o.id}>
-                                #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} | Order: {ordQty.toLocaleString()} | Baqaya: {baqayaQty.toLocaleString()} Pairs)
+                                #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} | Order: {ordQty.toLocaleString()} | Bill Reh Gaya: {baqayaQty.toLocaleString()} Pairs)
                               </option>
                             );
                           })}
@@ -5336,19 +6098,25 @@ export const KhataPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Order Bill Summary Patti (Total Order / Previously Billed / Baqaya Remaining) */}
+                    {/* Order Bill Summary Patti (Delivered / Ban Gaya / Bill Reh Gaya) */}
                     {orderBillAnalysis && (
                       <div
                         className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
-                          orderBillAnalysis.isFullyBilled
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                            : 'bg-blue-50 border-blue-200 text-blue-900'
+                          orderBillAnalysis.isUndeliveredOrder
+                            ? 'bg-rose-50 border-rose-300 text-rose-900'
+                            : orderBillAnalysis.isFullyBilled
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                              : 'bg-blue-50 border-blue-200 text-blue-900'
                         }`}
                       >
                         <div className="font-bold">
-                          {orderBillAnalysis.isFullyBilled ? (
+                          {orderBillAnalysis.isUndeliveredOrder ? (
+                            <span className="text-rose-800 font-black">
+                              Is Order ka abhi koi Delivery nahi hui (Delivered: 0) — Bill nahi ban sakta
+                            </span>
+                          ) : orderBillAnalysis.isFullyBilled ? (
                             <span className="text-emerald-800 font-black">
-                              Is Order ka Bill Poora Ho Gaya Hai — Baqaya: 0 Pairs
+                              Is Order ka Bill Poora Ho Gaya Hai — Bill Reh Gaya: 0 Pairs
                             </span>
                           ) : (
                             <span>
@@ -5358,33 +6126,27 @@ export const KhataPage: React.FC = () => {
                         </div>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] font-bold">
                           <span>
-                            Total Order:{' '}
+                            Delivered:{' '}
                             <strong className="text-slate-900">
-                              {(orderBillAnalysis.totalBaseQty > 0
-                                ? orderBillAnalysis.totalBaseQty
-                                : orderBillAnalysis.totalOrderedQty
-                              ).toLocaleString()}{' '}
-                              Pairs
+                              {orderBillAnalysis.totalDeliveredQty.toLocaleString()} Pairs
                             </strong>
-                            {orderBillAnalysis.hasDelivered &&
-                              orderBillAnalysis.totalOrderedQty > 0 &&
-                              orderBillAnalysis.totalBaseQty !== orderBillAnalysis.totalOrderedQty && (
-                                <span className="text-slate-500 font-normal">
-                                  {' '}
-                                  (Ordered: {orderBillAnalysis.totalOrderedQty.toLocaleString()})
-                                </span>
-                              )}
+                            {orderBillAnalysis.totalOrderedQty > 0 && (
+                              <span className="text-slate-500 font-normal">
+                                {' '}
+                                (Ordered: {orderBillAnalysis.totalOrderedQty.toLocaleString()})
+                              </span>
+                            )}
                           </span>
                           <span className="text-slate-400">•</span>
                           <span>
-                            Pehle Bill Ban Gaya:{' '}
+                            Ban Gaya:{' '}
                             <strong className="text-amber-700">
                               {orderBillAnalysis.totalPreviouslyBilled.toLocaleString()} Pairs
                             </strong>
                           </span>
                           <span className="text-slate-400">•</span>
                           <span>
-                            Baqaya Reh Gaya:{' '}
+                            Bill Reh Gaya:{' '}
                             <strong className={orderBillAnalysis.totalRemainingQty > 0 ? 'text-blue-700' : 'text-emerald-700'}>
                               {orderBillAnalysis.totalRemainingQty.toLocaleString()} Pairs
                             </strong>
@@ -5600,7 +6362,10 @@ export const KhataPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingExportBill}
+                  disabled={
+                    isSavingExportBill ||
+                    (billSaveKind !== 'direct_debit' && Boolean(billOrderIdInput && orderBillAnalysis?.isUndeliveredOrder))
+                  }
                   className={`px-5 py-2 rounded-xl text-xs font-black text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
                     billSaveKind === 'direct_debit' && !editingExportBillId
                       ? 'bg-rose-600 hover:bg-rose-700'
@@ -5935,7 +6700,7 @@ export const KhataPage: React.FC = () => {
                   >
                     <option value="">General Account Payment (cash wasool)</option>
                     {(payModalScope === 'local' ? scopedLocalBills : scopedExportBills)
-                      .filter(b => b.partyId === payCompanyId && b.status !== 'paid')
+                      .filter(b => !b.isCancelled && b.partyId === payCompanyId && b.status !== 'paid')
                       .map(b => (
                         <option key={b.id} value={b.id}>
                           {b.billNo} — Due {formatCurrency(Math.max(0, b.billAmount - (b.paidAmount || 0)), settings.currency)}
@@ -6230,15 +6995,11 @@ export const KhataPage: React.FC = () => {
                             );
                             if (matchedParty) setRcvPartyId(matchedParty.id);
                           }
-                          const allowFallback = rcvEntryMode === 'manual';
-                          const an = getOrderBillRemainingAnalysis(match.id, editingReceiveBillId, allowFallback, 'receive');
-                          const populated = buildReceiveBillItemsFromOrder(match.id, allowFallback);
+                          const an = getOrderBillRemainingAnalysis(match.id, editingReceiveBillId, false, 'receive');
+                          const populated = buildReceiveBillItemsFromOrder(match.id, false);
                           if (populated.length > 0) {
                             setRcvItems(populated);
-                          } else if (an?.isFullyBilled) {
-                            setRcvItems([]);
-                            showToast('Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs', 'error');
-                          } else if (rcvEntryMode === 'automatic') {
+                          } else if (an?.isUndeliveredOrder) {
                             setRcvItems([
                               {
                                 id: `rcv-row-${Date.now()}`,
@@ -6248,7 +7009,11 @@ export const KhataPage: React.FC = () => {
                                 rate: match.items?.[0]?.rate ? String(match.items[0].rate) : ''
                               }
                             ]);
-                            showToast('Is Order ki abhi koi Delivery nahi hui — sirf Delivered Qty bill hoti hai', 'error');
+                            setRcvRateError('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta');
+                            showToast('Is Order ka abhi koi Delivery nahi hui (Delivered: 0) - Bill nahi ban sakta', 'error');
+                          } else if (an?.isFullyBilled) {
+                            setRcvItems([]);
+                            showToast('Is Order ka Bill Poora Ho Gaya Hai - Baqaya: 0 Pairs', 'error');
                           }
                         } else if (rcvEntryMode === 'automatic' && !editingReceiveBillId) {
                           setRcvItems([{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
@@ -6262,11 +7027,11 @@ export const KhataPage: React.FC = () => {
                       {rcvFilteredOrders.map(o => {
                         const delQty = orderDeliveredById.get(o.id) || 0;
                         const ordQty = Number(o.totalPairs) || 0;
-                        const ordAn = getOrderBillRemainingAnalysis(o.id, editingReceiveBillId, true, 'receive');
-                        const baqayaQty = ordAn ? ordAn.totalRemainingQty : delQty;
+                        const ordAn = getOrderBillRemainingAnalysis(o.id, editingReceiveBillId, false, 'receive');
+                        const baqayaQty = ordAn ? ordAn.totalRemainingQty : 0;
                         return (
                           <option key={o.id} value={o.id}>
-                            #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} | Order: {ordQty.toLocaleString()} | Baqaya: {baqayaQty.toLocaleString()} Pairs)
+                            #{o.orderNo} — {o.customerName} (Delivered: {delQty.toLocaleString()} | Order: {ordQty.toLocaleString()} | Bill Reh Gaya: {baqayaQty.toLocaleString()} Pairs)
                           </option>
                         );
                       })}
@@ -6309,19 +7074,25 @@ export const KhataPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Order Bill Summary Patti (Total Order / Previously Billed / Baqaya Remaining) */}
+                {/* Order Bill Summary Patti (Delivered / Ban Gaya / Bill Reh Gaya) */}
                 {orderRcvBillAnalysis && (
                   <div
                     className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
-                      orderRcvBillAnalysis.isFullyBilled
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                        : 'bg-orange-50 border-orange-200 text-orange-900'
+                      orderRcvBillAnalysis.isUndeliveredOrder
+                        ? 'bg-rose-50 border-rose-300 text-rose-900'
+                        : orderRcvBillAnalysis.isFullyBilled
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                          : 'bg-orange-50 border-orange-200 text-orange-900'
                     }`}
                   >
                     <div className="font-bold">
-                      {orderRcvBillAnalysis.isFullyBilled ? (
+                      {orderRcvBillAnalysis.isUndeliveredOrder ? (
+                        <span className="text-rose-800 font-black">
+                          Is Order ka abhi koi Delivery nahi hui (Delivered: 0) — Bill nahi ban sakta
+                        </span>
+                      ) : orderRcvBillAnalysis.isFullyBilled ? (
                         <span className="text-emerald-800 font-black">
-                          Is Order ka Bill Poora Ho Gaya Hai — Baqaya: 0 Pairs
+                          Is Order ka Bill Poora Ho Gaya Hai — Bill Reh Gaya: 0 Pairs
                         </span>
                       ) : (
                         <span>
@@ -6331,25 +7102,21 @@ export const KhataPage: React.FC = () => {
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] font-bold">
                       <span>
-                        Total Order:{' '}
+                        Delivered:{' '}
                         <strong className="text-slate-900">
-                          {(orderRcvBillAnalysis.totalBaseQty > 0
-                            ? orderRcvBillAnalysis.totalBaseQty
-                            : orderRcvBillAnalysis.totalOrderedQty
-                          ).toLocaleString()}{' '}
-                          Pairs
+                          {orderRcvBillAnalysis.totalDeliveredQty.toLocaleString()} Pairs
                         </strong>
                       </span>
                       <span className="text-slate-400">•</span>
                       <span>
-                        Pehle Bill Ban Gaya:{' '}
+                        Ban Gaya:{' '}
                         <strong className="text-amber-700">
                           {orderRcvBillAnalysis.totalPreviouslyBilled.toLocaleString()} Pairs
                         </strong>
                       </span>
                       <span className="text-slate-400">•</span>
                       <span>
-                        Baqaya Reh Gaya:{' '}
+                        Bill Reh Gaya:{' '}
                         <strong className={orderRcvBillAnalysis.totalRemainingQty > 0 ? 'text-orange-700' : 'text-emerald-700'}>
                           {orderRcvBillAnalysis.totalRemainingQty.toLocaleString()} Pairs
                         </strong>
@@ -6575,7 +7342,7 @@ export const KhataPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingReceiveBill}
+                  disabled={isSavingReceiveBill || Boolean(rcvOrderId && orderRcvBillAnalysis?.isUndeliveredOrder)}
                   className="px-5 py-2 rounded-xl text-xs font-black bg-orange-500 hover:bg-orange-600 text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                 >
                   {isSavingReceiveBill ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
@@ -6707,10 +7474,12 @@ export const KhataPage: React.FC = () => {
         })()}
 
         {/* LOCAL BILL DETAIL MODAL */}
-        {selectedLocalBillDetail && (() => {
-          const lb = selectedLocalBillDetail;
-          const paid = Number(lb.paidAmount) || 0;
-          const due = Math.max(0, (Number(lb.billAmount) || 0) - paid);
+        {liveSelectedLocalBillDetail && (() => {
+          const lb = liveSelectedLocalBillDetail;
+          const isCancelled = Boolean(lb.isCancelled);
+          const effAmt = isCancelled ? 0 : (Number(lb.billAmount) || 0);
+          const paid = isCancelled ? 0 : (Number(lb.paidAmount) || 0);
+          const due = Math.max(0, effAmt - paid);
           return (
             <div
               onClick={e => {
@@ -6722,20 +7491,59 @@ export const KhataPage: React.FC = () => {
                 onClick={e => e.stopPropagation()}
                 className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden my-auto border border-slate-200"
               >
-                <div className="px-6 py-4 bg-blue-600 text-white flex items-center justify-between">
+                <div className={`px-6 py-4 text-white flex items-center justify-between ${isCancelled ? 'bg-rose-700' : 'bg-blue-600'}`}>
                   <div>
-                    <h3 className="font-black text-base">Local Bill — {lb.billNo}</h3>
-                    <p className="text-xs text-blue-100">{lb.companyName} &bull; {formatDDMMYYYY(lb.date)}</p>
+                    <h3 className="font-black text-base">
+                      Local Bill — <span className={isCancelled ? 'line-through' : ''}>{lb.billNo}</span>
+                      {isCancelled ? ' (CANCELLED)' : ''}
+                    </h3>
+                    <p className="text-xs text-blue-100">
+                      {lb.companyName} &bull; {formatDDMMYYYY(lb.date)}
+                      {lb.orderNo ? ` • Order #${lb.orderNo}` : ''}
+                    </p>
                   </div>
                   <button type="button" onClick={() => setSelectedLocalBillDetail(null)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
                     <X className="w-5 h-5" />
                   </button>
                 </div>
+                {isCancelled && (
+                  <div className="px-6 py-3 bg-rose-50 border-b border-rose-200 text-xs text-rose-900 space-y-1">
+                    <div className="font-black uppercase flex items-center gap-1.5 text-rose-800">
+                      <Ban className="w-4 h-4" />
+                      <span>Status: CANCELLED - Mal Not Delivered, Bill Galti Se Ban Gaya Tha</span>
+                    </div>
+                    <div className="text-[11px] text-rose-700 flex flex-wrap gap-x-4 gap-y-1">
+                      {lb.cancelledAt && <span>Cancelled: <strong>{formatDDMMYYYY(lb.cancelledAt.slice(0, 10))}</strong></span>}
+                      {lb.cancelReason && <span>Reason: <strong>{lb.cancelReason}</strong></span>}
+                    </div>
+                  </div>
+                )}
+                {lb.moveHistory && lb.moveHistory.length > 0 && (
+                  <div className="px-6 py-2.5 bg-indigo-50 border-b border-indigo-200 text-[11px] text-indigo-900 space-y-1">
+                    {lb.moveHistory.map((mh, idx) => (
+                      <div key={idx} className="font-bold flex items-center gap-1.5">
+                        <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <span>
+                          Bill Moved From <strong>{mh.fromCustomerName}</strong> to <strong>{mh.toCustomerName}</strong> on{' '}
+                          {formatDDMMYYYY(mh.movedAt.slice(0, 10))}
+                          {mh.reason ? ` (${mh.reason})` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="p-6 space-y-4 text-xs">
                   <div className="grid grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                     <div>
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
-                      <span className="text-base font-black font-mono text-slate-900">{formatCurrency(lb.billAmount, settings.currency)}</span>
+                      <span className={`text-base font-black font-mono ${isCancelled ? 'text-rose-700' : 'text-slate-900'}`}>
+                        {formatCurrency(effAmt, settings.currency)}
+                      </span>
+                      {isCancelled && (lb.originalBillAmount || 0) > 0 && (
+                        <span className="block text-[10px] line-through text-slate-400">
+                          {formatCurrency(lb.originalBillAmount || 0, settings.currency)}
+                        </span>
+                      )}
                     </div>
                     <div>
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">Paid</span>
@@ -6759,7 +7567,7 @@ export const KhataPage: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {lb.items.map((it, i) => (
-                          <tr key={it.id || i}>
+                          <tr key={it.id || i} className={isCancelled ? 'opacity-60 line-through' : ''}>
                             <td className="py-2 px-3 font-bold text-slate-900">{formatGloveItemName(it.article)}</td>
                             <td className="py-2 px-3 font-mono text-slate-600">{it.size || 'Standard'}</td>
                             <td className="py-2 px-3 text-right font-mono">{Number(it.qty).toLocaleString()}</td>
@@ -6775,7 +7583,7 @@ export const KhataPage: React.FC = () => {
                   )}
                 </div>
                 <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => triggerPrintBill(lb)}
@@ -6784,17 +7592,40 @@ export const KhataPage: React.FC = () => {
                       <Printer className="w-3.5 h-3.5" />
                       <span>Print</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedLocalBillDetail(null);
-                        handleOpenEditExportBill(lb);
-                      }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
-                    >
-                      <Edit className="w-3.5 h-3.5" />
-                      <span>Edit</span>
-                    </button>
+                    {!isCancelled && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedLocalBillDetail(null);
+                            handleOpenEditExportBill(lb);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBillToMove(lb)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 text-xs font-bold text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                        >
+                          <ArrowRightLeft className="w-3.5 h-3.5" />
+                          <span>Move Bill To Another Order</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancelBillReasonInput('Delivery Deleted by Mistake');
+                            setBillToCancel(lb);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 text-xs font-bold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Cancel Bill</span>
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => setBillToDelete(lb)}
@@ -6805,7 +7636,7 @@ export const KhataPage: React.FC = () => {
                     </button>
                   </div>
                   <div className="flex items-center gap-2">
-                    {lb.status !== 'paid' && (
+                    {!isCancelled && lb.status !== 'paid' && (
                       <button
                         type="button"
                         onClick={() => handleOpenAddExportPayment(lb.partyId, lb, 'local')}
@@ -6944,104 +7775,216 @@ export const KhataPage: React.FC = () => {
         )}
 
         {/* =====================================================================
-            LOCAL PARTY LEDGER STATEMENT MODAL
+            LOCAL DIRECT CASH / BANK ENTRY MODAL (YOU GAVE / YOU GOT)
             ===================================================================== */}
-        {selectedPartyForLedger && (
+        {localEntryModalKind && selectedLocalParty && (
           <div
             onClick={e => {
-              if (e.target === e.currentTarget) setSelectedPartyForLedger(null);
+              if (e.target === e.currentTarget && !isSavingLocalEntry) setLocalEntryModalKind(null);
             }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
           >
-            <div
+            <form
+              onSubmit={handleSubmitLocalEntry}
               onClick={e => e.stopPropagation()}
-              className="bg-white rounded-2xl shadow-xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh] my-auto animate-in fade-in zoom-in-95 duration-150"
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200"
             >
-              <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
-                <div>
-                  <h3 className="font-bold text-lg">{selectedPartyForLedger.name} - Statement</h3>
-                  <p className="text-xs text-slate-400">{selectedPartyForLedger.phone} &bull; Type: {selectedPartyForLedger.type}</p>
-                </div>
+              <div
+                className={`px-6 py-4 text-white flex items-center justify-between ${
+                  localEntryModalKind === 'you_gave' ? 'bg-rose-600' : 'bg-emerald-600'
+                }`}
+              >
+                <h3 className="font-bold text-base">
+                  {localEntryModalKind === 'you_gave'
+                    ? 'You Gave - Direct Cash / Bank Entry'
+                    : 'You Got - Direct Cash / Bank Entry'}
+                </h3>
                 <button
-                  onClick={() => setSelectedPartyForLedger(null)}
-                  className="p-1 text-white hover:bg-white/20 rounded-lg cursor-pointer"
-                  title="Close / Back (Esc)"
-                  aria-label="Close / Back"
+                  type="button"
+                  disabled={isSavingLocalEntry}
+                  onClick={() => setLocalEntryModalKind(null)}
+                  className="p-1 hover:bg-white/20 rounded-lg cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
-
-              <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
-                <span className="text-xs font-bold text-slate-700 uppercase">Current Account Balance:</span>
-                {(() => {
-                  const selectedPartyLiveBal = getLiveBal(selectedPartyForLedger);
-                  return (
-                    <span className={`text-xl font-black ${
-                      selectedPartyLiveBal > 0 ? 'text-emerald-600' : selectedPartyLiveBal < 0 ? 'text-rose-600' : 'text-slate-600'
-                    }`}>
-                      {formatCurrency(selectedPartyLiveBal, settings.currency)}
-                    </span>
-                  );
-                })()}
+              <div className="p-6 space-y-4 text-xs">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Party / Supplier / Bank *</label>
+                  <input
+                    type="text"
+                    disabled
+                    value={selectedLocalParty.name}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-bold text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Bill No. *</label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      value={localEntryBillNo}
+                      onChange={e => setLocalEntryBillNo(e.target.value)}
+                      placeholder="e.g. Bill 191"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Date *</label>
+                    <input
+                      type="date"
+                      required
+                      value={localEntryDate}
+                      onChange={e => setLocalEntryDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Amount ({settings.currency}) *</label>
+                  <input
+                    type="number"
+                    required
+                    min={0.01}
+                    step="any"
+                    value={localEntryAmount}
+                    onChange={e => setLocalEntryAmount(e.target.value)}
+                    onFocus={e => e.target.select()}
+                    placeholder="Enter amount..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-black text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Details / Description / Comment *</label>
+                  <input
+                    type="text"
+                    required
+                    value={localEntryDesc}
+                    onChange={e => setLocalEntryDesc(e.target.value)}
+                    placeholder="e.g. Cash / Bank payment / Material bill"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
               </div>
-
-              <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-                {localPartyTxs.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-12">No transactions recorded yet for this party.</p>
-                ) : (
-                  <table className="w-full text-left text-xs sm:text-sm">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                      <tr>
-                        <th className="py-2.5 px-3">Date</th>
-                        <th className="py-2.5 px-3">Description</th>
-                        <th className="py-2.5 px-3 text-right text-rose-600">Credit (Payable)</th>
-                        <th className="py-2.5 px-3 text-right text-emerald-600">Debit (Receivable)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {localPartyTxs.map(t => {
-                        const isRcv = t.referenceType === 'receive_bill';
-                        return (
-                          <tr key={t.id} className={isRcv ? 'bg-orange-50/75 border-l-4 border-l-orange-500' : ''}>
-                            <td className="py-2.5 px-3 text-slate-600">{formatDate(t.date)}</td>
-                            <td className="py-2.5 px-3 font-medium text-slate-900">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {isRcv && (
-                                  <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
-                                    Receive Bill
-                                  </span>
-                                )}
-                                <span>{t.description}</span>
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-rose-600">
-                              {t.type === 'credit' ? formatCurrency(t.amount, settings.currency) : '-'}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-emerald-600">
-                              {t.type === 'debit' ? formatCurrency(t.amount, settings.currency) : '-'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-
-              <div className="p-3 border-t border-slate-200 flex justify-end shrink-0">
+              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedPartyForLedger(null)}
-                  className="flex items-center gap-1 px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  disabled={isSavingLocalEntry}
+                  onClick={() => setLocalEntryModalKind(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
                 >
-                  <ArrowLeft className="w-4 h-4" />
-                  Close / Back
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingLocalEntry}
+                  className={`px-5 py-2 rounded-xl text-xs font-black text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
+                    localEntryModalKind === 'you_gave'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {isSavingLocalEntry ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  <span>
+                    {isSavingLocalEntry
+                      ? 'Saving...'
+                      : localEntryModalKind === 'you_gave'
+                        ? 'Save You Gave Entry'
+                        : 'Save You Got Entry'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* MARK AS NOT DELIVERED / CANCEL BILL CONFIRMATION MODAL */}
+        {billToCancel && (
+          <div
+            onClick={e => {
+              if (e.target === e.currentTarget && !isCancellingBill) setBillToCancel(null);
+            }}
+            className="fixed inset-0 z-[92] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-rose-200 animate-in fade-in zoom-in-95 duration-150"
+            >
+              <div className="px-6 py-4 bg-rose-600 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Ban className="w-5 h-5" />
+                  <h3 className="font-black text-base">Mark as Not Delivered / Cancel Bill</h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={isCancellingBill}
+                  onClick={() => setBillToCancel(null)}
+                  className="p-1 hover:bg-white/20 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-6 space-y-4 text-xs">
+                <p className="text-sm font-black text-slate-900">
+                  Are you sure? Maal Delivered Nahi Hua? Bill Cancel karna hai?
+                </p>
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-rose-900 space-y-1">
+                  <div>
+                    Bill No: <strong className="font-mono">{billToCancel.billNo}</strong> &bull; Party:{' '}
+                    <strong>{billToCancel.companyName || 'Unassigned'}</strong>
+                  </div>
+                  <div>
+                    Amount: <strong className="font-mono">{formatCurrency(billToCancel.billAmount, settings.currency)}</strong>{' '}
+                    ({(Number(billToCancel.totalPairs) || 0).toLocaleString()} Pairs) &rarr; Effective <strong>Rs. 0</strong>
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Cancel Reason (Optional)</label>
+                  <input
+                    type="text"
+                    value={cancelBillReasonInput}
+                    onChange={e => setCancelBillReasonInput(e.target.value)}
+                    placeholder="e.g. Delivery Deleted by Mistake"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isCancellingBill}
+                  onClick={() => setBillToCancel(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 cursor-pointer"
+                >
+                  No
+                </button>
+                <button
+                  type="button"
+                  disabled={isCancellingBill}
+                  onClick={handleConfirmCancelBill}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+                >
+                  {isCancellingBill ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Ban className="w-3.5 h-3.5" />}
+                  <span>{isCancellingBill ? 'Cancelling...' : 'Yes, Cancel'}</span>
                 </button>
               </div>
             </div>
           </div>
         )}
+
+        {/* MOVE BILL TO ANOTHER ORDER MODAL */}
+        <MoveBillToOrderModal
+          isOpen={Boolean(billToMove)}
+          bill={billToMove}
+          onClose={() => setBillToMove(null)}
+          onMoved={updated => {
+            if (selectedBillDetail?.id === updated.id) setSelectedBillDetail(updated);
+            if (selectedLocalBillDetail?.id === updated.id) setSelectedLocalBillDetail(updated);
+            if (previewBill?.id === updated.id) setPreviewBill(updated);
+          }}
+        />
 
         <PrivateKeyDeleteModal
           isOpen={Boolean(partyToDelete)}
@@ -7328,7 +8271,11 @@ export const KhataPage: React.FC = () => {
             </div>
             <div className="text-right">
               <div className="font-black uppercase text-base text-blue-700">
-                {printDoc.kind === 'ledger' ? 'Export Party Ledger Statement' : 'Bill'}
+                {printDoc.kind === 'ledger'
+                  ? printDoc.party.ledgerScope === 'local'
+                    ? 'Local Party Ledger Statement'
+                    : 'Export Party Ledger Statement'
+                  : 'Bill'}
               </div>
               <div className="text-slate-600">
                 {printDoc.kind === 'ledger'
@@ -7341,6 +8288,7 @@ export const KhataPage: React.FC = () => {
           {printDoc.kind === 'ledger' ? (
             (() => {
               const p = printDoc.party;
+              const isLocalScope = p.ledgerScope === 'local';
               const txs = partyTransactions
                 .filter(t => t.partyId === p.id)
                 .slice()
@@ -7361,8 +8309,12 @@ export const KhataPage: React.FC = () => {
                         <th className="border border-slate-300 p-2 text-left">Date</th>
                         <th className="border border-slate-300 p-2 text-left">Bill No.</th>
                         <th className="border border-slate-300 p-2 text-left">Entries</th>
-                        <th className="border border-slate-300 p-2 text-right">You Gave</th>
-                        <th className="border border-slate-300 p-2 text-right">You Got</th>
+                        <th className="border border-slate-300 p-2 text-right">
+                          {isLocalScope ? 'You Gave (Credit/Payable)' : 'You Gave'}
+                        </th>
+                        <th className="border border-slate-300 p-2 text-right">
+                          {isLocalScope ? 'You Got (Debit/Receivable)' : 'You Got'}
+                        </th>
                         <th className="border border-slate-300 p-2 text-right">Balance</th>
                       </tr>
                     </thead>
@@ -7372,21 +8324,31 @@ export const KhataPage: React.FC = () => {
                           <td className="border border-slate-300 p-2">-</td>
                           <td className="border border-slate-300 p-2">-</td>
                           <td className="border border-slate-300 p-2">Opening Balance</td>
-                          <td className="border border-slate-300 p-2 text-right">{p.openingBalance > 0 ? formatCurrency(p.openingBalance, settings.currency) : '-'}</td>
-                          <td className="border border-slate-300 p-2 text-right">{p.openingBalance < 0 ? formatCurrency(Math.abs(p.openingBalance), settings.currency) : '-'}</td>
+                          <td className="border border-slate-300 p-2 text-right">
+                            {(isLocalScope ? p.openingBalance < 0 : p.openingBalance > 0)
+                              ? formatCurrency(Math.abs(p.openingBalance), settings.currency)
+                              : '-'}
+                          </td>
+                          <td className="border border-slate-300 p-2 text-right">
+                            {(isLocalScope ? p.openingBalance > 0 : p.openingBalance < 0)
+                              ? formatCurrency(Math.abs(p.openingBalance), settings.currency)
+                              : '-'}
+                          </td>
                           <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(bal, settings.currency)}</td>
                         </tr>
                       )}
                       {txs.map(t => {
-                        const isBill = t.type === 'debit';
-                        bal += isBill ? t.amount : -t.amount;
+                        const isDebit = t.type === 'debit';
+                        bal += isDebit ? t.amount : -t.amount;
+                        const col1Amt = isLocalScope ? (!isDebit ? t.amount : 0) : (isDebit ? t.amount : 0);
+                        const col2Amt = isLocalScope ? (isDebit ? t.amount : 0) : (!isDebit ? t.amount : 0);
                         return (
                           <tr key={t.id}>
                             <td className="border border-slate-300 p-2">{formatDDMMYYYY(t.date)}</td>
                             <td className="border border-slate-300 p-2">{t.billNo || '-'}</td>
                             <td className="border border-slate-300 p-2">{formatGloveItemName(t.description)}</td>
-                            <td className="border border-slate-300 p-2 text-right">{isBill ? formatCurrency(t.amount, settings.currency) : '-'}</td>
-                            <td className="border border-slate-300 p-2 text-right">{!isBill ? formatCurrency(t.amount, settings.currency) : '-'}</td>
+                            <td className="border border-slate-300 p-2 text-right">{col1Amt > 0 ? formatCurrency(col1Amt, settings.currency) : '-'}</td>
+                            <td className="border border-slate-300 p-2 text-right">{col2Amt > 0 ? formatCurrency(col2Amt, settings.currency) : '-'}</td>
                             <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(bal, settings.currency)}</td>
                           </tr>
                         );

@@ -16,6 +16,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
     deleteSaleInvoice, 
     selectedInvoiceId, 
     setSelectedInvoiceId, 
+    requestBillUnlock,
     settings 
   } = useFactory();
 
@@ -185,7 +186,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
-                          onClick={() => setSelectedInvoiceId(inv.id)}
+                          onClick={() => requestBillUnlock(() => setSelectedInvoiceId(inv.id))}
                           className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Printer className="w-3.5 h-3.5" />
@@ -265,7 +266,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                       <td className="py-3.5 px-4 text-center">
                         <div className="flex items-center justify-center gap-1.5">
                           <button
-                            onClick={() => setSelectedInvoiceId(inv.id)}
+                            onClick={() => requestBillUnlock(() => setSelectedInvoiceId(inv.id))}
                             className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
                           >
                             <Printer className="w-3.5 h-3.5" />

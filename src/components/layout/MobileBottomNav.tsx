@@ -40,6 +40,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMe
           activeModule === item.id ||
           (item.id === 'orders' &&
             (activeModule === 'order_detail' ||
+              activeModule === 'po_orders' ||
               activeModule === 'order_companies' ||
               activeModule === 'company_detail'));
 

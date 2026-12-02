@@ -32,7 +32,8 @@ import {
   RefreshCw,
   Lock,
   ArrowRightLeft,
-  Eye
+  Eye,
+  Ban
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/factoryFormatters';
@@ -55,6 +56,7 @@ import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../compon
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { useSubmitLock } from '../utils/formHelpers';
 import { computeOrderBillSummary } from '../utils/orderBillCalculations';
+import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 
 interface OrderDetailPageProps {
   orderId: string;
@@ -76,12 +78,18 @@ interface CuttingHistoryRow {
   qty: number;
   rate: number;
   amount: number;
-  type: 'GIVE' | 'RECEIVE' | 'RETURN';
+  type: 'GIVE' | 'RECEIVE' | 'RETURN' | 'TRANSFER_OUT';
   status: string;
   notes: string;
   isLegacyCut?: boolean;
   isExtraCutting?: boolean;
   isExtraTransferCredit?: boolean;
+  extraTransferId?: string;
+  transferredFromOrderNo?: string;
+  transferredFromCustomerName?: string;
+  transferredToOrderId?: string;
+  transferredToOrderNo?: string;
+  transferredToCustomerName?: string;
   isMismatch?: boolean;
   mismatchConfirmed?: boolean;
   orderArticlesAtTime?: string[];
@@ -199,8 +207,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     deleteCuttingReturn,
     deleteCutting,
     exportBills = [],
+    cancelExportBill,
     parties = [],
     setSelectedExportBillId,
+    requestBillUnlock,
     setActiveModule,
     setSelectedOrderId,
     setSelectedCompanyName,
@@ -214,12 +224,30 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [openArticles, setOpenArticles] = useState<Record<string, boolean>>({});
   const [isOrderBillsModalOpen, setIsOrderBillsModalOpen] = useState(false);
   const [billModalArticleFilter, setBillModalArticleFilter] = useState<string | null>(null);
+  const [billModalStatusFilter, setBillModalStatusFilter] = useState<'all' | 'active' | 'cancelled'>('all');
   const [selectedOrderBillDetail, setSelectedOrderBillDetail] = useState<ExportBill | null>(null);
+  const [cancelReasonPopupBill, setCancelReasonPopupBill] = useState<ExportBill | null>(null);
+  const [cancelBillTarget, setCancelBillTarget] = useState<ExportBill | null>(null);
+  const [cancelBillReason, setCancelBillReason] = useState('Delivery Deleted by User - By Mistake Delivery Ki Thi');
+  const [isCancellingBill, setIsCancellingBill] = useState(false);
+  const [moveBillTarget, setMoveBillTarget] = useState<ExportBill | null>(null);
   const openOrderBillById = (billId: string) => {
     const found = exportBills.find(b => b.id === billId);
     if (found) {
-      setSelectedOrderBillDetail(found);
+      requestBillUnlock(() => {
+        setSelectedOrderBillDetail(found);
+      });
     } else {
+      setBillModalStatusFilter('all');
+      setIsOrderBillsModalOpen(true);
+    }
+  };
+  const openCancelReasonById = (billId: string) => {
+    const found = exportBills.find(b => b.id === billId);
+    if (found) {
+      setCancelReasonPopupBill(found);
+    } else {
+      setBillModalStatusFilter('cancelled');
       setIsOrderBillsModalOpen(true);
     }
   };
@@ -665,6 +693,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     liveOrderCuttingEntries.forEach(entry => {
       const pairs = Math.abs(Number(entry.pairs ?? (entry as any).totalQty ?? (entry as any).quantity ?? 0));
       const rate = Number(entry.rate) || Number((entry as any).boxRate) || 0;
+      const matchedTr = entry.isExtraTransferCredit
+        ? extraCuttingTransfers.find(t => t.id === entry.extraTransferId || t.creditedCuttingEntryId === entry.id)
+        : undefined;
       recordsById.set(entry.id, {
         id: entry.id,
         date: entry.date,
@@ -676,10 +707,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         rate,
         amount: Number(entry.totalBalance) || Number(entry.lotTotal) || pairs * rate,
         type: entry.type,
-        status: entry.isExtraCutting ? 'Extra Cutting' : entry.type === 'GIVE' ? 'Cutting Issued' : entry.type === 'RETURN' ? 'Cutting Returned' : 'Cutting Received',
+        status: entry.isExtraTransferCredit
+          ? 'TRANSFER IN - EXTRA'
+          : entry.isExtraCutting
+            ? 'Extra Cutting'
+            : entry.type === 'GIVE'
+              ? 'Cutting Issued'
+              : entry.type === 'RETURN'
+                ? 'Cutting Returned'
+                : 'Cutting Received',
         notes: entry.remarks || (entry.billNo ? `Bill #${entry.billNo}` : ''),
         isExtraCutting: Boolean(entry.isExtraCutting),
         isExtraTransferCredit: Boolean(entry.isExtraTransferCredit),
+        extraTransferId: entry.extraTransferId || matchedTr?.id,
+        transferredFromOrderNo: entry.transferredFromOrderNo || matchedTr?.sourceOrderNo || '',
+        transferredFromCustomerName: matchedTr?.sourceCustomerName || '',
         isMismatch: Boolean(entry.isMismatch),
         mismatchConfirmed: Boolean(entry.mismatchConfirmed),
         orderArticlesAtTime: entry.orderArticlesAtTime,
@@ -747,7 +789,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       .sort((a, b) =>
         safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id)
       );
-  }, [liveOrderCuttingEntries, orderCuttingTxs, orderCuttings]);
+  }, [liveOrderCuttingEntries, orderCuttingTxs, orderCuttings, extraCuttingTransfers]);
 
   const cuttingArticleGroups = useMemo(() => {
     const groups = new Map<string, CuttingArticleSizeGroup>();
@@ -792,7 +834,39 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       addGroup(record.article, record.size).rows.push(record);
     });
 
+    // Inject outgoing Extra Cutting Transfers directly into the matching Section C cutting table
+    extraCuttingTransfers
+      .filter(t => t.sourceOrderId === orderId)
+      .forEach(tr => {
+        const trQty = Math.abs(Number((tr as any).qty ?? (tr as any).transferQty ?? 0));
+        if (trQty <= 0) return;
+        const targetLabel = tr.targetOrderNo ? `#${tr.targetOrderNo}` : '';
+        const custLabel = tr.targetCustomerName ? ` (${tr.targetCustomerName})` : '';
+        const noteText = `Transferred to Next Order - ${targetLabel}${custLabel}`.trim();
+        addGroup(tr.article, tr.size || '-').rows.push({
+          id: `xtr-out-${tr.id}`,
+          date: tr.date || tr.createdAt?.slice(0, 10) || '',
+          cutterName: 'TRANSFER OUT - EXTRA',
+          article: tr.article,
+          size: tr.size || '-',
+          qty: trQty,
+          rate: 0,
+          amount: 0,
+          type: 'TRANSFER_OUT',
+          status: 'TRANSFER OUT - EXTRA',
+          notes: noteText,
+          extraTransferId: tr.id,
+          transferredToOrderId: tr.targetOrderId,
+          transferredToOrderNo: tr.targetOrderNo,
+          transferredToCustomerName: tr.targetCustomerName
+        });
+      });
+
     return [...groups.values()]
+      .map(g => ({
+        ...g,
+        rows: [...g.rows].sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id))
+      }))
       .filter(group => {
         // Exclude any orphan group with 0 ordered pairs and 0 records
         if (group.orderedPairs <= 0 && group.rows.length === 0) return false;
@@ -802,7 +876,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       .sort((a, b) =>
         a.article.localeCompare(b.article) || a.size.localeCompare(b.size)
       );
-  }, [validOrderItems, order?.cuttingArticleSizes, orderCuttingRecords]);
+  }, [validOrderItems, order?.cuttingArticleSizes, orderCuttingRecords, extraCuttingTransfers, orderId]);
 
   // Delivery History:
   // Authoritative queries from stock_delivery_history (deliveryHistory). Fallback to orderDispatchHistory only if none found.
@@ -1324,12 +1398,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       .sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
   }, [balanceTransfers, orderId]);
 
-  const orderExtraSaleLogs = useMemo(() => {
-    return extraCuttingSales
-      .filter(s => s.sourceOrderId === orderId)
-      .sort((a, b) => (b.date || b.createdAt).localeCompare(a.date || a.createdAt));
-  }, [extraCuttingSales, orderId]);
-
   const orderRemainingBalanceSizes = useMemo(() => {
     return orderArticleCatalog.flatMap(art =>
       art.sizes
@@ -1562,7 +1630,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     if (!order) return;
     const isCuttingDone = isFulfilledByCutting;
     const isDeliveredDone = totalOriginalPairs > 0 && dispatchedPairs >= totalOriginalPairs;
-    const isBillDone = orderExportBills.length > 0;
+    const isBillDone = orderExportBills.some(b => !b.isCancelled);
     const isStockTransferDone =
       extraCuttingTransfers.some(t => t.sourceOrderId === order.id) ||
       balanceTransfers.some(t => t.sourceOrderId === order.id);
@@ -3019,11 +3087,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     // 3. Cutting groups for PDF
     const pdfCuttingGroups: OrderPdfCuttingGroup[] = cuttingArticleGroups.map(g => {
       const issuedPairs = g.rows.reduce((sum, row) => sum + (row.type === 'GIVE' || row.isLegacyCut ? row.qty : 0), 0);
-      const receivedPairs = g.rows.reduce((sum, row) => {
+      const rawReceived = g.rows.reduce((sum, row) => {
+        if (row.type === 'TRANSFER_OUT') return sum;
         if (row.type === 'RECEIVE') return sum + row.qty;
         if (row.type === 'RETURN') return sum - row.qty;
         return sum;
       }, 0);
+      const grpTransferredOut = extraCuttingTransfers
+        .filter(
+          t =>
+            t.sourceOrderId === order.id &&
+            t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
+            normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
+        )
+        .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+      const receivedPairs = Math.max(0, rawReceived - grpTransferredOut);
       const grpDelivered = orderDeliveryRecords
         .filter(
           d =>
@@ -3033,7 +3111,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         .reduce((s, d) => s + d.qty, 0);
       const grpExtraDel = Math.max(0, grpDelivered - g.orderedPairs);
       const cuttingBalance = Math.max(0, g.orderedPairs - receivedPairs);
-      const extraCutting = Math.max(0, Math.max(0, receivedPairs - g.orderedPairs) - grpExtraDel);
+      const extraCutting = Math.max(0, Math.max(0, rawReceived - g.orderedPairs) - grpExtraDel - grpTransferredOut);
       const status =
         extraCutting > 0
           ? 'Extra Cutting'
@@ -3055,6 +3133,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         rows: g.rows
       };
     });
+
+    const pdfCuttingBatches = cuttingArticleGroups
+      .flatMap(g => g.rows)
+      .sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id));
 
     // 4. Stitching records for this order
     const orderStitchOrders = (stitchingOrders || []).filter(
@@ -3112,7 +3194,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       originalSizeRows,
       summaryRows,
       cuttingGroups: pdfCuttingGroups,
-      cuttingBatches: orderCuttingRecords,
+      cuttingBatches: pdfCuttingBatches,
       stitchingOrders: orderStitchOrders,
       stitchingHistory: orderStitchHistory,
       deliveryRows: orderDeliveryRecords,
@@ -3195,6 +3277,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <span className="font-bold text-slate-900 max-w-[100px] sm:max-w-[240px] truncate shrink-0">
                 {order.customerName}
               </span>
+              {order.poNo && (
+                <>
+                  <span className="text-slate-300 select-none shrink-0">|</span>
+                  <span className="font-mono font-bold text-indigo-700 shrink-0">
+                    PO No: {order.poNo}
+                  </span>
+                </>
+              )}
               <span className="text-slate-300 select-none shrink-0">|</span>
               <span
                 className={`font-bold shrink-0 ${
@@ -3265,6 +3355,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     >
                       {isOrderClosed ? 'Closed' : isOrderCompleted ? 'Completed' : 'In Progress'}
                     </span>
+                    {order.poNo && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveModule('po_orders')}
+                        className="px-2.5 py-0.5 rounded-md text-xs font-black font-mono bg-indigo-100 text-indigo-800 border border-indigo-300 hover:bg-indigo-200 transition cursor-pointer"
+                        title="Converted from Purchase Order"
+                      >
+                        PO No: {order.poNo}
+                      </button>
+                    )}
                     {extraCuttingPairs > 0 && (
                       <span className="px-2.5 py-0.5 rounded-md text-xs font-black font-mono tabular-nums bg-emerald-100 text-emerald-800 border border-emerald-300">
                         Extra Cutting: {extraCuttingPairs.toLocaleString()} Pairs
@@ -3274,8 +3374,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setSelectedExportBillId(matchedExportBill.id);
-                          setActiveModule('khata');
+                          requestBillUnlock(() => {
+                            setSelectedExportBillId(matchedExportBill.id);
+                            setActiveModule('khata');
+                          });
                         }}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
                           matchedExportBill.isDispatched
@@ -3548,10 +3650,32 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 )}
               </div>
 
+              {orderBillSummary.cancelledBills.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBillModalArticleFilter(null);
+                    setBillModalStatusFilter('cancelled');
+                    setIsOrderBillsModalOpen(true);
+                  }}
+                  className={`${itemBase} border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer`}
+                  title="Click to inspect cancelled delivery bills"
+                >
+                  <Ban className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                  <span className="line-through font-black">
+                    {orderBillSummary.cancelledBills.map(cb => cb.billNo).join(', ')}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">
+                    DELIVERY CANCELLED - MAL DELIVER NAHI HUA
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
                   setBillModalArticleFilter(null);
+                  setBillModalStatusFilter('all');
                   setIsOrderBillsModalOpen(true);
                 }}
                 className={`${itemBase} transition cursor-pointer border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700`}
@@ -3563,11 +3687,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     ? `${billRehGayaQty.toLocaleString()} Pairs (Extra)`
                     : `${billRehGayaQty.toLocaleString()} Pairs`}
                 </span>
-                {billRehGayaQty === 0 && (
+                {billRehGayaQty === 0 ? (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">
-                    Bill Complete
+                    {orderBillSummary.billedPairs > 0 ? 'Koi Bill Nahi Reh Gaya' : 'Bill Complete'}
                   </span>
-                )}
+                ) : billRehGayaQty > 0 ? (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-black">
+                    {billRehGayaQty.toLocaleString()} Ka Bill Reh Gaya Hai
+                  </span>
+                ) : null}
               </button>
 
               {totalBalanceTransferredOut > 0 && (
@@ -3788,6 +3916,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           <div>
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Customer Name</span>
             <span className="font-bold text-slate-800 text-sm mt-0.5 block">{order.customerName}</span>
+            {order.poNo && (
+              <span className="inline-block mt-1 px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[11px]">
+                PO No: {order.poNo}
+              </span>
+            )}
             {order.customerPhone && (
               <span className="text-slate-500 text-[11px] flex items-center gap-1 mt-0.5">
                 <Phone className="w-3 h-3 text-slate-400" /> {order.customerPhone}
@@ -4041,7 +4174,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         const billRow = orderBillSummary.sizeRows.find(b => b.key === billRowKey);
                         const billedQty = billRow?.billedQty || 0;
                         const billedAmt = billRow?.billedAmount || 0;
-                        const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, Math.max(sr.quantity, deliveredForSize) - billedQty);
+                        const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, deliveredForSize - billedQty);
                         const pendingBillAmt = billRow?.pendingAmount || 0;
                         const extraStockRow = orderExtraCuttingStockRows.find(
                           er => normalizeArt(er.article) === normalizeArt(itemArticle) && normalizeSize(er.size) === normalizeSize(sr.size)
@@ -4082,7 +4215,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               </div>
                               <div className="text-right">
                                 <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">BILL</span>
-                                <div className="text-right space-y-0.5">
+                                <div className="text-right space-y-1">
                                   {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
                                     billRow.billEntries.map((be, biIdx) => (
                                       <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
@@ -4099,6 +4232,38 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   ) : (
                                     <div className="text-[11px] font-bold text-emerald-700 leading-snug">
                                       Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                                    </div>
+                                  )}
+                                  {(billRow?.cancelledBillEntries && billRow.cancelledBillEntries.length > 0) && (
+                                    <div className="space-y-1 pt-0.5">
+                                      {billRow.cancelledBillEntries.map((cbe, cIdx) => (
+                                        <div
+                                          key={`${cbe.billId}-${cIdx}`}
+                                          className="rounded-lg border border-rose-300 bg-rose-50 px-2 py-1.5 text-left space-y-0.5"
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-1">
+                                            <span className="font-mono text-[11px] font-black line-through text-rose-700">
+                                              {cbe.billNo}
+                                            </span>
+                                            <span className="text-[10px] font-bold text-rose-800">
+                                              Ban Gaya: 0 Pairs
+                                            </span>
+                                          </div>
+                                          <div className="text-[10px] font-black text-rose-700 uppercase leading-tight">
+                                            DELIVERY CANCELLED - MAL DELIVER NAHI HUA
+                                          </div>
+                                          <div className="text-[10px] text-rose-800 leading-snug">
+                                            Is Bill ka maal aapne Delete / Cancel kar diya tha. Ye Bill ab valid nahi hai.
+                                          </div>
+                                          <button
+                                            type="button"
+                                            onClick={() => openCancelReasonById(cbe.billId)}
+                                            className="mt-0.5 inline-flex items-center px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[9px] font-bold cursor-pointer"
+                                          >
+                                            View Cancel Reason
+                                          </button>
+                                        </div>
+                                      ))}
                                     </div>
                                   )}
                                   <div className="text-[11px] font-bold text-rose-600 leading-snug">
@@ -4231,7 +4396,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             const billRow = orderBillSummary.sizeRows.find(b => b.key === billRowKey);
                             const billedQty = billRow?.billedQty || 0;
                             const billedAmt = billRow?.billedAmount || 0;
-                            const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, Math.max(sr.quantity, deliveredForSize) - billedQty);
+                            const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, deliveredForSize - billedQty);
                             const pendingBillAmt = billRow?.pendingAmount || 0;
                             const extraStockRow = orderExtraCuttingStockRows.find(
                               er => normalizeArt(er.article) === normalizeArt(itemArticle) && normalizeSize(er.size) === normalizeSize(sr.size)
@@ -4270,7 +4435,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   )}
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono">
-                                  <div className="text-right space-y-0.5">
+                                  <div className="text-right space-y-1">
                                     {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
                                       billRow.billEntries.map((be, biIdx) => (
                                         <div key={`${be.billId}-${biIdx}`} className="font-bold text-emerald-700 leading-snug">
@@ -4291,6 +4456,41 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     ) : (
                                       <div className="font-bold text-emerald-700 leading-snug">
                                         Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                                      </div>
+                                    )}
+                                    {(billRow?.cancelledBillEntries && billRow.cancelledBillEntries.length > 0) && (
+                                      <div className="space-y-1 pt-0.5 flex flex-col items-end">
+                                        {billRow.cancelledBillEntries.map((cbe, cIdx) => (
+                                          <div
+                                            key={`${cbe.billId}-${cIdx}`}
+                                            className="max-w-xs rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-right space-y-0.5"
+                                          >
+                                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                              <span className="font-mono text-[11px] font-black line-through text-rose-700">
+                                                {cbe.billNo}
+                                              </span>
+                                              <span className="text-[10px] font-bold text-rose-800">
+                                                Ban Gaya: 0 Pairs
+                                              </span>
+                                            </div>
+                                            <div className="text-[10px] font-black text-rose-700 uppercase leading-tight">
+                                              DELIVERY CANCELLED - MAL DELIVER NAHI HUA
+                                            </div>
+                                            <div className="text-[10px] font-sans text-rose-800 leading-snug">
+                                              Is Bill ka maal aapne Delete / Cancel kar diya tha. Ye Bill ab valid nahi hai.
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                openCancelReasonById(cbe.billId);
+                                              }}
+                                              className="mt-0.5 inline-flex items-center px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[9px] font-sans font-bold cursor-pointer"
+                                            >
+                                              View Cancel Reason
+                                            </button>
+                                          </div>
+                                        ))}
                                       </div>
                                     )}
                                     <div className="font-bold text-rose-600 mt-0.5 leading-snug">
@@ -4403,10 +4603,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             );
                             const artBilledQty = artBillRows.reduce((s, r) => s + r.billedQty, 0);
                             const artBilledAmt = artBillRows.reduce((s, r) => s + r.billedAmount, 0);
-                            const artPendingBillQty =
-                              artBilledQty > articleTotalOrdered
-                                ? articleTotalOrdered - artBilledQty
-                                : artBillRows.reduce((s, r) => s + r.pendingBillQty, 0);
+                            const artPendingBillQty = articleTotalDelivered - artBilledQty;
                             const artPendingBillAmt = Math.round(artPendingBillQty * orderBillSummary.avgRate);
                             return (
                               <tr className="bg-white text-black">
@@ -4789,6 +4986,26 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <Plus className="h-3.5 w-3.5" />
                   + Receive Cutting
                 </button>
+                {totalAvailableExtraPairs > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleOpenTransferExtraModal}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-700 shadow-xs cursor-pointer"
+                    >
+                      <ArrowRightLeft className="h-3.5 w-3.5" />
+                      <span>Transfer Extra</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenSellExtraModal}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 shadow-xs cursor-pointer"
+                    >
+                      <Truck className="h-3.5 w-3.5" />
+                      <span>Sell Extra</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => handleGenerateOrderPdf(['cutting_detail'])}
@@ -4804,94 +5021,43 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               {(() => {
                 const q = cuttingArticleSearch.trim().toLowerCase();
 
-                type TransferHistoryRow = {
-                  id: string;
-                  date: string;
-                  direction: 'OUT' | 'IN';
-                  kind: 'extra' | 'balance';
-                  article: string;
-                  sizeLabel: string;
-                  qty: number;
-                  otherOrderId: string;
-                  otherOrderNo: string;
-                  otherCustomerName: string;
-                };
-
-                const transferRows: TransferHistoryRow[] = [
-                  ...orderExtraTransferLogs.map(t => {
-                    const isOut = t.sourceOrderId === order.id;
-                    return {
-                      id: `ext-${t.id}`,
-                      date: t.date || t.createdAt?.slice(0, 10) || '',
-                      direction: isOut ? ('OUT' as const) : ('IN' as const),
-                      kind: 'extra' as const,
-                      article: t.article,
-                      sizeLabel: `Size ${t.size}`,
-                      qty: Number((t as any).qty ?? (t as any).transferQty ?? 0),
-                      otherOrderId: isOut ? t.targetOrderId : t.sourceOrderId,
-                      otherOrderNo: isOut ? t.targetOrderNo : t.sourceOrderNo,
-                      otherCustomerName: isOut ? t.targetCustomerName : t.sourceCustomerName
-                    };
-                  }),
-                  ...orderBalanceTransferLogs.map(bt => {
-                    const isOut = bt.sourceOrderId === order.id;
-                    return {
-                      id: `bal-${bt.id}`,
-                      date: bt.date || bt.createdAt?.slice(0, 10) || '',
-                      direction: isOut ? ('OUT' as const) : ('IN' as const),
-                      kind: 'balance' as const,
-                      article: isOut ? bt.sourceArticle : (bt.targetArticle || bt.sourceArticle),
-                      sizeLabel: bt.sourceSize === bt.targetSize ? `Size ${bt.sourceSize}` : `Size ${bt.sourceSize} -> ${bt.targetSize}`,
-                      qty: Number(bt.qty) || 0,
-                      otherOrderId: isOut ? bt.targetOrderId : bt.sourceOrderId,
-                      otherOrderNo: isOut ? bt.targetOrderNo : bt.sourceOrderNo,
-                      otherCustomerName: isOut ? bt.targetCustomerName : bt.sourceCustomerName
-                    };
+                const visibleGroups = cuttingArticleGroups
+                  .map(group => {
+                    const filteredRows = group.rows.filter(row => {
+                      if (cuttingTypeFilter === 'receive_only') {
+                        return row.type === 'RECEIVE';
+                      }
+                      if (cuttingTypeFilter === 'transfer_only') {
+                        return row.type === 'TRANSFER_OUT' || Boolean(row.isExtraTransferCredit);
+                      }
+                      if (cuttingTypeFilter === 'normal_extra') {
+                        return Boolean(row.isExtraCutting) && !row.isMismatch;
+                      }
+                      if (cuttingTypeFilter === 'mismatch') {
+                        return Boolean(row.isMismatch);
+                      }
+                      return true;
+                    });
+                    return { ...group, filteredRows };
                   })
-                ]
-                  .filter(tr => {
-                    if (!q) return true;
-                    return (
-                      tr.article.toLowerCase().includes(q) ||
-                      tr.sizeLabel.toLowerCase().includes(q) ||
-                      tr.otherOrderNo.toLowerCase().includes(q) ||
-                      tr.otherCustomerName.toLowerCase().includes(q)
-                    );
-                  })
-                  .sort((a, b) => safeStringCompare(b.date, a.date));
+                  .filter(group => {
+                    const matchesSearch =
+                      !q ||
+                      group.article.toLowerCase().includes(q) ||
+                      group.size.toLowerCase().includes(q) ||
+                      group.filteredRows.some(
+                        r =>
+                          r.cutterName.toLowerCase().includes(q) ||
+                          (r.notes || '').toLowerCase().includes(q) ||
+                          (r.transferredToOrderNo || '').toLowerCase().includes(q) ||
+                          (r.transferredFromOrderNo || '').toLowerCase().includes(q)
+                      );
+                    if (!matchesSearch) return false;
+                    if (cuttingTypeFilter !== 'all' && group.filteredRows.length === 0) return false;
+                    return true;
+                  });
 
-                const showTransfersSection = cuttingTypeFilter === 'all' || cuttingTypeFilter === 'transfer_only';
-                const visibleGroups =
-                  cuttingTypeFilter === 'transfer_only'
-                    ? []
-                    : cuttingArticleGroups
-                        .map(group => {
-                          const filteredRows = group.rows.filter(row => {
-                            if (cuttingTypeFilter === 'receive_only') {
-                              return row.type === 'RECEIVE';
-                            }
-                            if (cuttingTypeFilter === 'normal_extra') {
-                              return Boolean(row.isExtraCutting) && !row.isMismatch;
-                            }
-                            if (cuttingTypeFilter === 'mismatch') {
-                              return Boolean(row.isMismatch);
-                            }
-                            return true;
-                          });
-                          return { ...group, filteredRows };
-                        })
-                        .filter(group => {
-                          const matchesSearch =
-                            !q ||
-                            group.article.toLowerCase().includes(q) ||
-                            group.size.toLowerCase().includes(q) ||
-                            group.filteredRows.some(r => r.cutterName.toLowerCase().includes(q));
-                          if (!matchesSearch) return false;
-                          if (cuttingTypeFilter !== 'all' && group.filteredRows.length === 0) return false;
-                          return true;
-                        });
-
-                if (visibleGroups.length === 0 && (!showTransfersSection || transferRows.length === 0)) {
+                if (visibleGroups.length === 0) {
                   return (
                     <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">
                       <Scissors className="mx-auto mb-2 h-8 w-8 opacity-40 text-amber-600" />
@@ -4902,68 +5068,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                 return (
                   <div className="space-y-3">
-                    {showTransfersSection && transferRows.length > 0 && (
-                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
-                        <div className="text-[11px] font-black uppercase tracking-wider text-slate-700 flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5">
-                            <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600" />
-                            <span>Cutting &amp; Stock Transfers ({transferRows.length})</span>
-                          </span>
-                          <span className="text-[10px] font-semibold text-slate-500">Click row to open linked order</span>
-                        </div>
-                        <div className="space-y-1.5">
-                          {transferRows.map(tr => {
-                            const isOutExtra = tr.direction === 'OUT' && tr.kind === 'extra';
-                            const isOutBalance = tr.direction === 'OUT' && tr.kind === 'balance';
-                            const rowStyle =
-                              tr.direction === 'IN'
-                                ? 'border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-950'
-                                : isOutExtra
-                                  ? 'border-orange-200 bg-orange-50/80 hover:bg-orange-100/80 text-orange-950'
-                                  : 'border-blue-200 bg-blue-50/80 hover:bg-blue-100/80 text-blue-950';
-                            const badgeStyle =
-                              tr.direction === 'IN'
-                                ? 'bg-emerald-600 text-white'
-                                : isOutExtra
-                                  ? 'bg-orange-600 text-white'
-                                  : 'bg-blue-600 text-white';
-                            return (
-                              <button
-                                key={tr.id}
-                                type="button"
-                                onClick={() => {
-                                  if (tr.otherOrderId) {
-                                    setSelectedCompanyName(tr.otherCustomerName);
-                                    setSelectedOrderId(tr.otherOrderId);
-                                  }
-                                }}
-                                className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition cursor-pointer flex flex-wrap items-center justify-between gap-2 ${rowStyle}`}
-                              >
-                                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wide ${badgeStyle}`}>
-                                    {tr.direction === 'IN'
-                                      ? `RECEIVED TRANSFER (${tr.kind === 'extra' ? 'EXTRA' : 'BALANCE'})`
-                                      : isOutExtra
-                                        ? 'TRANSFER OUT • EXTRA'
-                                        : 'TRANSFER OUT • BALANCE'}
-                                  </span>
-                                  <span className="font-bold">{tr.article} &bull; {tr.sizeLabel}</span>
-                                  <span className="text-[11px] font-semibold opacity-80">
-                                    {tr.direction === 'OUT' ? `-> #${tr.otherOrderNo}` : `<- #${tr.otherOrderNo}`} ({tr.otherCustomerName})
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-3 font-mono font-black shrink-0">
-                                  <span>{tr.direction === 'IN' ? `+${tr.qty.toLocaleString()}` : tr.qty.toLocaleString()} Pairs</span>
-                                  <span className="text-[11px] font-normal opacity-75">{formatDate(tr.date)}</span>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
                     {visibleGroups.map(group => {
                       const rawGroupReceived = group.rows.reduce((sum, row) => {
+                        if (row.type === 'TRANSFER_OUT') return sum;
                         if (row.type === 'RECEIVE') return sum + row.qty;
                         if (row.type === 'RETURN') return sum - row.qty;
                         return sum;
@@ -5042,7 +5149,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             </span>
                             <span>
                               <span className="block text-sm font-black text-amber-700 font-mono">{receivedPairs.toLocaleString()} Pairs</span>
-                              <span className="block text-[11px] text-slate-500">{group.filteredRows.length} Cutting Received Batches</span>
+                              <span className="block text-[11px] text-slate-500">{group.filteredRows.length} Cutting Entries</span>
                             </span>
                             <span>
                               <span className={`block text-sm font-black font-mono ${isOverCut ? 'text-rose-700' : 'text-blue-800'}`}>
@@ -5069,23 +5176,48 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               {/* Mobile Batch Cards */}
                               <div className="erp-mobile-only divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
                                 {group.filteredRows.map((row, rIdx) => {
+                                  const isTransferOut = row.type === 'TRANSFER_OUT';
+                                  const isTransferIn = Boolean(row.isExtraTransferCredit);
                                   const isMismatchRow = Boolean(row.isMismatch);
-                                  const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE';
+                                  const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE' && !isTransferIn;
+                                  const prevOrderNote = `Received from Previous Order - ${row.transferredFromOrderNo ? `#${row.transferredFromOrderNo}` : ''}${row.transferredFromCustomerName ? ` (${row.transferredFromCustomerName})` : ''}`.trim();
                                   return (
                                     <div key={`${row.id}-mob`} className="p-3 bg-white space-y-1">
                                       <div className="flex items-start justify-between gap-2">
-                                        <span className="text-[14px] font-bold text-slate-900 erp-wrap-text">
-                                          {rIdx + 1}. {row.deletedCutterDisplay || row.cutterName}
+                                        <span className={`text-[14px] font-bold erp-wrap-text ${isTransferOut ? 'text-rose-700' : isTransferIn ? 'text-emerald-700' : 'text-slate-900'}`}>
+                                          {rIdx + 1}. {isTransferOut ? 'TRANSFER OUT - EXTRA' : isTransferIn ? 'TRANSFER IN - EXTRA' : (row.deletedCutterDisplay || row.cutterName)}
                                         </span>
-                                        <span className={`text-[15px] font-mono font-bold shrink-0 ${isMismatchRow ? 'text-orange-700' : isExtra ? 'text-rose-700' : 'text-black'}`}>
-                                          {row.qty.toLocaleString()} Pairs
+                                        <span className={`text-[15px] font-mono font-bold shrink-0 ${
+                                          isTransferOut
+                                            ? 'text-rose-600'
+                                            : isTransferIn
+                                              ? 'text-emerald-700'
+                                              : isMismatchRow
+                                                ? 'text-orange-700'
+                                                : isExtra
+                                                  ? 'text-rose-700'
+                                                  : 'text-black'
+                                        }`}>
+                                          {isTransferOut
+                                            ? `-${row.qty.toLocaleString()} Pairs`
+                                            : isTransferIn
+                                              ? `+${row.qty.toLocaleString()} Pairs`
+                                              : `${row.qty.toLocaleString()} Pairs`}
                                         </span>
                                       </div>
                                       <div className="text-[11px] font-mono text-slate-500">
                                         {formatDate(row.date)} &bull; {row.article} &bull; Size {row.size}
                                       </div>
                                       <div className="flex items-center justify-between gap-2 pt-0.5">
-                                        {isMismatchRow ? (
+                                        {isTransferOut ? (
+                                          <div className="text-[11px] font-semibold text-rose-700 erp-wrap-text">
+                                            {row.notes}
+                                          </div>
+                                        ) : isTransferIn ? (
+                                          <div className="text-[11px] font-semibold text-emerald-700 erp-wrap-text">
+                                            {prevOrderNote}
+                                          </div>
+                                        ) : isMismatchRow ? (
                                           <div className="text-[11px] font-bold text-orange-700">
                                             Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
                                           </div>
@@ -5094,18 +5226,35 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             {isExtra ? 'Normal Extra Cutting' : row.status}
                                           </div>
                                         )}
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setPendingDeleteCuttingRow(row);
-                                          }}
-                                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
-                                          title="Delete Cutting Entry Everywhere"
-                                        >
-                                          <Trash2 className="w-3 h-3" />
-                                          <span>Delete</span>
-                                        </button>
+                                        {isTransferOut ? (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (row.extraTransferId) {
+                                                deleteExtraCuttingTransfer?.(row.extraTransferId);
+                                              }
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                                            title="Undo Extra Cutting Transfer"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            <span>Undo</span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setPendingDeleteCuttingRow(row);
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                                            title="Delete Cutting Entry Everywhere"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            <span>Delete</span>
+                                          </button>
+                                        )}
                                       </div>
                                     </div>
                                   );
@@ -5123,18 +5272,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0]">
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Sr #</th>
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Date</th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter Name</th>
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter / Type</th>
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Article</th>
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Size</th>
                                       <th className="border border-slate-200 px-3 py-2 text-right bg-[#F2F2F2] text-black">Pairs</th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Status / Tag</th>
+                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Note / Tag</th>
                                       <th className="border border-slate-200 px-3 py-2 text-center bg-[#F2F2F2] text-black">Action</th>
                                     </tr>
                                   </thead>
                                   <tbody className="bg-white">
                                     {group.filteredRows.map((row, rIdx) => {
+                                      const isTransferOut = row.type === 'TRANSFER_OUT';
+                                      const isTransferIn = Boolean(row.isExtraTransferCredit);
                                       const isMismatchRow = Boolean(row.isMismatch);
-                                      const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE';
+                                      const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE' && !isTransferIn;
+                                      const prevOrderNote = `Received from Previous Order - ${row.transferredFromOrderNo ? `#${row.transferredFromOrderNo}` : ''}${row.transferredFromCustomerName ? ` (${row.transferredFromCustomerName})` : ''}`.trim();
                                       return (
                                       <tr
                                         key={row.id}
@@ -5142,8 +5294,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       >
                                         <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600">{rIdx + 1}</td>
                                         <td className="border border-slate-200 px-3 py-2 font-mono text-black">{formatDate(row.date)}</td>
-                                        <td className={`border border-slate-200 px-3 py-2 font-bold ${row.deletedCutterDisplay ? 'text-amber-700 font-black' : 'text-black'}`}>
-                                          {row.deletedCutterDisplay || row.cutterName}
+                                        <td className={`border border-slate-200 px-3 py-2 font-bold ${
+                                          isTransferOut
+                                            ? 'text-rose-700'
+                                            : isTransferIn
+                                              ? 'text-emerald-700'
+                                              : row.deletedCutterDisplay
+                                                ? 'text-amber-700 font-black'
+                                                : 'text-black'
+                                        }`}>
+                                          {isTransferOut
+                                            ? 'TRANSFER OUT - EXTRA'
+                                            : isTransferIn
+                                              ? 'TRANSFER IN - EXTRA'
+                                              : (row.deletedCutterDisplay || row.cutterName)}
                                         </td>
                                         <td className="border border-slate-200 px-3 py-2">
                                           <div className="font-bold text-black">{row.article}</div>
@@ -5155,11 +5319,56 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           )}
                                         </td>
                                         <td className="border border-slate-200 px-3 py-2 text-black">{row.size}</td>
-                                        <td className={`border border-slate-200 px-3 py-2 text-right font-mono font-bold ${isMismatchRow ? 'text-orange-700' : isExtra ? 'text-rose-700' : 'text-black'}`}>
-                                          {row.qty.toLocaleString()}
+                                        <td className={`border border-slate-200 px-3 py-2 text-right font-mono font-bold ${
+                                          isTransferOut
+                                            ? 'text-rose-600'
+                                            : isTransferIn
+                                              ? 'text-emerald-700'
+                                              : isMismatchRow
+                                                ? 'text-orange-700'
+                                                : isExtra
+                                                  ? 'text-rose-700'
+                                                  : 'text-black'
+                                        }`}>
+                                          {isTransferOut
+                                            ? `-${row.qty.toLocaleString()} Pairs`
+                                            : isTransferIn
+                                              ? `+${row.qty.toLocaleString()} Pairs`
+                                              : row.qty.toLocaleString()}
                                         </td>
                                         <td className="border border-slate-200 px-3 py-2">
-                                          {isMismatchRow ? (
+                                          {isTransferOut ? (
+                                            <div className="space-y-0.5">
+                                              <span className="inline-block px-2 py-0.5 rounded border border-rose-300 bg-rose-50 text-[10px] font-bold text-rose-700">
+                                                TRANSFER OUT - EXTRA
+                                              </span>
+                                              <div className="text-[11px] font-semibold text-slate-700">
+                                                {row.transferredToOrderId ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      if (row.transferredToCustomerName) setSelectedCompanyName(row.transferredToCustomerName);
+                                                      setSelectedOrderId(row.transferredToOrderId!);
+                                                    }}
+                                                    className="hover:underline text-left cursor-pointer text-rose-700 font-semibold"
+                                                  >
+                                                    {row.notes}
+                                                  </button>
+                                                ) : (
+                                                  row.notes
+                                                )}
+                                              </div>
+                                            </div>
+                                          ) : isTransferIn ? (
+                                            <div className="space-y-0.5">
+                                              <span className="inline-block px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-[10px] font-bold text-emerald-700">
+                                                TRANSFER IN - EXTRA
+                                              </span>
+                                              <div className="text-[11px] font-semibold text-emerald-800">
+                                                {prevOrderNote}
+                                              </div>
+                                            </div>
+                                          ) : isMismatchRow ? (
                                             <span className="inline-block px-2 py-0.5 rounded border border-orange-300 bg-white text-[10px] font-bold text-orange-700">
                                               Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
                                             </span>
@@ -5176,18 +5385,35 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           )}
                                         </td>
                                         <td className="border border-slate-200 px-3 py-2 text-center">
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setPendingDeleteCuttingRow(row);
-                                            }}
-                                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                                            title="Delete Cutting Entry Everywhere"
-                                          >
-                                            <Trash2 className="w-3 h-3" />
-                                            <span>Delete</span>
-                                          </button>
+                                          {isTransferOut ? (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                if (row.extraTransferId) {
+                                                  deleteExtraCuttingTransfer?.(row.extraTransferId);
+                                                }
+                                              }}
+                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                              title="Undo Extra Cutting Transfer"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                              <span>Undo</span>
+                                            </button>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setPendingDeleteCuttingRow(row);
+                                              }}
+                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                              title="Delete Cutting Entry Everywhere"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                              <span>Delete</span>
+                                            </button>
+                                          )}
                                         </td>
                                       </tr>
                                       );
@@ -5659,302 +5885,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         )}
       </section>
 
-      {/* =========================================================================
-          SECTION D - EXTRA CUTTING STOCK - THIS ORDER + TRANSFER TO NEW / EXISTING ORDER
-          ========================================================================= */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="border-b border-slate-200 bg-[#F8F9FA] px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
-              <Scissors className="w-4 h-4 text-emerald-700" />
-              <span>Section D: Extra Cutting Stock - This Order</span>
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Accumulates automatically whenever Cutting Received exceeds Ordered Qty per Article &amp; Size
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleOpenSellExtraModal}
-              disabled={!orderExtraCuttingStockRows.some(r => r.available > 0)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 px-3.5 py-2 text-xs font-black text-white shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <Truck className="w-3.5 h-3.5" />
-              <span>Sell From Stock</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenTransferExtraModal}
-              disabled={totalAvailableExtraPairs <= 0 && totalAvailableBalancePairs <= 0}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-black text-white shadow-sm transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <ArrowRightLeft className="w-4 h-4" />
-              <span>Transfer Extra To New Order</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Extra Cutting Cards */}
-        <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
-          {orderExtraCuttingStockRows.length === 0 ? (
-            <div className="px-4 py-6 text-center text-xs text-slate-400">
-              No extra cutting recorded for this order yet.
-            </div>
-          ) : (
-            orderExtraCuttingStockRows.map(row => (
-              <div key={`${row.key}-mob`} className="p-3.5 bg-white space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[14px] font-bold text-slate-900">{row.article} &bull; Size {row.size}</span>
-                  <span className="text-[14px] font-mono font-black text-emerald-700">
-                    Baaqi: {row.available.toLocaleString()} Pairs
-                  </span>
-                </div>
-                <div className="text-[11px] font-mono text-slate-600 flex flex-wrap gap-3">
-                  <span>Extra Cutting: {row.rawExtra.toLocaleString()}</span>
-                  <span>Extra Delivered: {row.extraDelivered.toLocaleString()}</span>
-                  {row.usedOut > 0 && <span>Used/Transferred: {row.usedOut.toLocaleString()}</span>}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-
-        <DragScrollDiv className="erp-desktop-only overflow-x-auto">
-          <table className="w-full min-w-[640px] text-left text-xs sm:text-sm bg-white">
-            <thead className="bg-[#F2F2F2] border-b border-[#D0D0D0] text-black font-bold text-xs uppercase tracking-wide">
-              <tr>
-                <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Article</th>
-                <th className="px-4 py-2.5 bg-[#F2F2F2] text-black">Size</th>
-                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Extra Cutting</th>
-                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Extra Delivered</th>
-                <th className="px-4 py-2.5 text-right bg-[#F2F2F2] text-black">Stock Baaqi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 bg-white">
-              {orderExtraCuttingStockRows.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-400 bg-white">
-                    No extra cutting recorded for this order yet.
-                  </td>
-                </tr>
-              ) : (
-                orderExtraCuttingStockRows.map(row => (
-                  <tr key={row.key} className="bg-white hover:bg-[#F8F9FA]">
-                    <td className="px-4 py-2.5 font-bold text-black">
-                      <div>{row.article}</div>
-                      <div className="text-[10px] font-normal text-slate-500">{formatDate(row.dateAdded)}</div>
-                    </td>
-                    <td className="px-4 py-2.5 font-mono font-bold text-slate-700">Size {row.size}</td>
-                    <td className="px-4 py-2.5 text-right font-mono font-bold text-amber-700">
-                      {row.rawExtra.toLocaleString()} Pairs
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono font-bold text-blue-700">
-                      {row.extraDelivered.toLocaleString()} Pairs
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono font-black">
-                      <span className={row.available > 0 ? 'text-emerald-700' : 'text-slate-500'}>
-                        {row.available.toLocaleString()} Pairs
-                      </span>
-                      {row.usedOut > 0 && (
-                        <span className="block text-[10px] font-semibold text-amber-700">
-                          Transferred/Sold: {row.usedOut.toLocaleString()}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </DragScrollDiv>
-
-        {(orderExtraTransferLogs.length > 0 || orderBalanceTransferLogs.length > 0 || orderExtraSaleLogs.length > 0) && (() => {
-          const outExtraLogs = orderExtraTransferLogs.filter(t => t.sourceOrderId === order.id);
-          const inExtraLogs = orderExtraTransferLogs.filter(t => t.targetOrderId === order.id);
-          const outBalanceLogs = orderBalanceTransferLogs.filter(t => t.sourceOrderId === order.id);
-          const inBalanceLogs = orderBalanceTransferLogs.filter(t => t.targetOrderId === order.id);
-          const totalExtraOutQty = outExtraLogs.reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
-          const totalBalanceOutQty = outBalanceLogs.reduce((s, t) => s + (Number(t.qty) || 0), 0);
-          const distinctTargetOrderIds = new Set([
-            ...outExtraLogs.map(t => t.targetOrderId),
-            ...outBalanceLogs.map(t => t.targetOrderId)
-          ].filter(Boolean));
-
-          return (
-            <div className="border-t border-slate-200 bg-slate-50/50 px-4 py-3.5 sm:px-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-black uppercase tracking-wider text-slate-700">
-                  Extra Cutting Transfer - Kahan Kahan Gaya Hai
-                </div>
-                <span className="text-[11px] font-mono font-bold text-slate-600">
-                  Total Extra Transferred: <strong className="text-orange-700">{totalExtraOutQty.toLocaleString()} Pairs</strong> | Total Balance Transferred: <strong className="text-blue-700">{totalBalanceOutQty.toLocaleString()} Pairs</strong> ({distinctTargetOrderIds.size} Orders)
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
-                {outExtraLogs.map(log => {
-                  const qtyNum = Number((log as any).qty ?? (log as any).transferQty ?? 0);
-                  return (
-                    <div
-                      key={`out-ext-${log.id}`}
-                      onClick={() => {
-                        if (log.targetOrderId) {
-                          setSelectedCompanyName(log.targetCustomerName);
-                          setSelectedOrderId(log.targetOrderId);
-                        }
-                      }}
-                      className="rounded-xl border border-orange-300 bg-orange-50/70 hover:bg-orange-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="px-1.5 py-0.5 rounded bg-orange-600 text-white text-[9px] font-black uppercase">
-                          Extra Out
-                        </span>
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            deleteExtraCuttingTransfer?.(log.id);
-                          }}
-                          className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
-                          title="Undo / Reverse this Extra Cutting Transfer"
-                        >
-                          <Trash2 className="w-2.5 h-2.5" />
-                          <span>Undo</span>
-                        </button>
-                      </div>
-                      <div className="font-black text-slate-900 truncate">
-                        {log.article} &bull; Size {log.size}
-                      </div>
-                      <div className="font-mono font-bold text-orange-800 truncate">
-                        {qtyNum.toLocaleString()} Pairs &rarr; #{log.targetOrderNo} ({log.targetCustomerName})
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {formatDate(log.date)}
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {outBalanceLogs.map(bt => (
-                  <div
-                    key={`out-bal-${bt.id}`}
-                    onClick={() => {
-                      if (bt.targetOrderId) {
-                        setSelectedCompanyName(bt.targetCustomerName);
-                        setSelectedOrderId(bt.targetOrderId);
-                      }
-                    }}
-                    className="rounded-xl border border-blue-300 bg-blue-50/70 hover:bg-blue-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-black uppercase">
-                        Balance Out
-                      </span>
-                      {deleteBalanceTransfer && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            deleteBalanceTransfer(bt.id);
-                          }}
-                          className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
-                          title="Undo / Reverse this Balance Transfer"
-                        >
-                          <Trash2 className="w-2.5 h-2.5" />
-                          <span>Undo</span>
-                        </button>
-                      )}
-                    </div>
-                    <div className="font-black text-slate-900 truncate">
-                      {bt.sourceArticle} &bull; Size {bt.sourceSize}{bt.targetSize && bt.targetSize !== bt.sourceSize ? ` -> ${bt.targetSize}` : ''}
-                    </div>
-                    <div className="font-mono font-bold text-blue-800 truncate">
-                      {Number(bt.qty).toLocaleString()} Pairs &rarr; #{bt.targetOrderNo} ({bt.targetCustomerName})
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-500">
-                      {formatDate(bt.date)}
-                    </div>
-                  </div>
-                ))}
-
-                {inExtraLogs.map(log => {
-                  const qtyNum = Number((log as any).qty ?? (log as any).transferQty ?? 0);
-                  return (
-                    <div
-                      key={`in-ext-${log.id}`}
-                      onClick={() => {
-                        if (log.sourceOrderId) {
-                          setSelectedCompanyName(log.sourceCustomerName);
-                          setSelectedOrderId(log.sourceOrderId);
-                        }
-                      }}
-                      className="rounded-xl border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
-                    >
-                      <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
-                        Received Extra
-                      </span>
-                      <div className="font-black text-slate-900 truncate">
-                        {log.article} &bull; Size {log.size}
-                      </div>
-                      <div className="font-mono font-bold text-emerald-800 truncate">
-                        +{qtyNum.toLocaleString()} Pairs &larr; #{log.sourceOrderNo} ({log.sourceCustomerName})
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {formatDate(log.date)}
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {inBalanceLogs.map(bt => (
-                  <div
-                    key={`in-bal-${bt.id}`}
-                    onClick={() => {
-                      if (bt.sourceOrderId) {
-                        setSelectedCompanyName(bt.sourceCustomerName);
-                        setSelectedOrderId(bt.sourceOrderId);
-                      }
-                    }}
-                    className="rounded-xl border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/70 p-2.5 text-xs shadow-2xs space-y-1 transition cursor-pointer"
-                  >
-                    <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
-                      Received Balance
-                    </span>
-                    <div className="font-black text-slate-900 truncate">
-                      {bt.targetArticle || bt.sourceArticle} &bull; Size {bt.targetSize}
-                    </div>
-                    <div className="font-mono font-bold text-emerald-800 truncate">
-                      +{Number(bt.qty).toLocaleString()} Pairs &larr; #{bt.sourceOrderNo} ({bt.sourceCustomerName})
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-500">
-                      {formatDate(bt.date)}
-                    </div>
-                  </div>
-                ))}
-
-                {orderExtraSaleLogs.map(sale => (
-                  <div
-                    key={sale.id}
-                    className="rounded-xl border border-slate-200 bg-white p-2.5 text-xs shadow-2xs space-y-1"
-                  >
-                    <div className="font-black text-slate-900 truncate">
-                      {sale.article} &bull; Size {sale.size}
-                    </div>
-                    <div className="font-mono font-bold text-blue-700 truncate">
-                      Sold {sale.qty.toLocaleString()} Pairs &rarr; {sale.customerName}
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-500">
-                      {formatDate(sale.date)}{sale.price > 0 ? ` • Rs. ${sale.totalAmount.toLocaleString()}` : ''}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })()}
-      </section>
-
       {/* SINGLE CONSOLIDATED GRAND TOTAL BAR — Clean White Design */}
       <div className="border-t border-b border-[#D0D0D0] bg-white px-4 sm:px-5 py-4 text-black">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -5997,12 +5927,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   )
                 </span>
               )}
+              {orderBillSummary.cancelledBills.length > 0 && (
+                <span className="ml-1.5 inline-flex items-center gap-1 text-rose-700 font-bold">
+                  &bull; <span className="line-through">{orderBillSummary.cancelledBills.map(cb => cb.billNo).join(', ')}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black">
+                    DELIVERY CANCELLED - MAL DELIVER NAHI HUA
+                  </span>
+                </span>
+              )}
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>
             <button
               type="button"
               onClick={() => {
                 setBillModalArticleFilter(null);
+                setBillModalStatusFilter('all');
                 setIsOrderBillsModalOpen(true);
               }}
               className="font-bold hover:underline cursor-pointer text-left text-rose-600"
@@ -6015,7 +5954,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </span>
               {orderBillSummary.netBalanceBillPairs === 0 && (
                 <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">
-                  Bill Complete
+                  {orderBillSummary.billedPairs > 0 ? 'Koi Bill Nahi Reh Gaya' : 'Bill Complete'}
                 </span>
               )}
             </button>
@@ -7109,6 +7048,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Order No</span>
                   <span className="font-mono font-black text-blue-800 text-sm mt-0.5 block">#{order.orderNo}</span>
+                  {order.poNo && (
+                    <span className="font-mono font-bold text-indigo-700 text-[11px] mt-0.5 block">
+                      PO No: {order.poNo}
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Company / Customer</span>
@@ -8929,13 +8873,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
       {/* ORDER BILLS LIST MODAL (Clicked from Summary Patti or BILL Column) */}
       {isOrderBillsModalOpen && (() => {
-        const displayedBills = billModalArticleFilter
+        const articleFilteredBills = billModalArticleFilter
           ? orderExportBills.filter(
               b =>
                 !b.items?.length ||
                 b.items.some(i => (i.article || '').trim().toLowerCase() === billModalArticleFilter.trim().toLowerCase())
             )
           : orderExportBills;
+        const activeBillsCount = articleFilteredBills.filter(b => !b.isCancelled).length;
+        const cancelledBillsCount = articleFilteredBills.filter(b => Boolean(b.isCancelled)).length;
+        const displayedBills = articleFilteredBills.filter(b => {
+          if (billModalStatusFilter === 'active') return !b.isCancelled;
+          if (billModalStatusFilter === 'cancelled') return Boolean(b.isCancelled);
+          return true;
+        });
         return (
           <div
             onClick={e => {
@@ -8968,42 +8919,160 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <div className="p-5 max-h-[70vh] overflow-y-auto space-y-3">
+              <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBillModalStatusFilter('all')}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                    billModalStatusFilter === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  All Bills ({articleFilteredBills.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillModalStatusFilter('active')}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                    billModalStatusFilter === 'active'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'
+                  }`}
+                >
+                  Show Active Bills ({activeBillsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillModalStatusFilter('cancelled')}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                    billModalStatusFilter === 'cancelled'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white text-rose-700 border-rose-300 hover:bg-rose-50'
+                  }`}
+                >
+                  Show Cancelled Delivery Bills ({cancelledBillsCount})
+                </button>
+              </div>
+              <div className="p-5 max-h-[65vh] overflow-y-auto space-y-3">
                 {displayedBills.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-500">
-                    Is Order ka koi Bill abhi Ledger me nahi bana. Ledger Page se Bill bana sakte hain.
+                    {billModalStatusFilter === 'cancelled'
+                      ? 'Is Order me koi Cancelled Delivery Bill nahi hai.'
+                      : billModalStatusFilter === 'active'
+                      ? 'Is Order me koi Active Bill abhi nahi hai.'
+                      : 'Is Order ka koi Bill abhi Ledger me nahi bana. Ledger Page se Bill bana sakte hain.'}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
                     {displayedBills.map(bill => {
+                      const isCancelled = Boolean(bill.isCancelled);
                       const paid = bill.status === 'paid' ? bill.billAmount : Number(bill.paidAmount) || 0;
-                      const isPaid = paid >= bill.billAmount && bill.billAmount > 0;
+                      const isPaid = !isCancelled && paid >= bill.billAmount && bill.billAmount > 0;
+                      const latestMove = bill.moveHistory && bill.moveHistory.length > 0
+                        ? bill.moveHistory[bill.moveHistory.length - 1]
+                        : null;
                       return (
-                        <div key={bill.id} className="p-3.5 bg-white hover:bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono font-black text-sm text-blue-800">{bill.billNo}</span>
+                        <div
+                          key={bill.id}
+                          className={`p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                            isCancelled ? 'bg-rose-50/70' : 'bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="space-y-1 flex-1 min-w-[240px]">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                  isPaid
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                className={`font-mono font-black text-sm ${
+                                  isCancelled ? 'line-through text-rose-700' : 'text-blue-800'
                                 }`}
                               >
-                                {isPaid ? 'Paid' : 'Unpaid'}
+                                {bill.billNo}
                               </span>
+                              {isCancelled ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black border bg-rose-600 text-white border-rose-700 uppercase">
+                                  DELIVERY CANCELLED - MAL DELIVER NAHI HUA
+                                </span>
+                              ) : (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                    isPaid
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                                  }`}
+                                >
+                                  {isPaid ? 'Paid' : 'Unpaid'}
+                                </span>
+                              )}
                               <span className="text-[11px] font-mono text-slate-500">{formatDate(bill.date)}</span>
                             </div>
-                            <div className="text-xs font-mono text-slate-700 mt-1">
-                              Qty: <strong>{Number(bill.totalPairs || 0).toLocaleString()} Pairs</strong> &bull; Amount:{' '}
-                              <strong>Rs. {Number(bill.billAmount || 0).toLocaleString()}</strong> &bull; Paid:{' '}
-                              <strong className="text-emerald-700">Rs. {paid.toLocaleString()}</strong>
+                            <div className="text-xs text-slate-700 font-semibold">
+                              Customer: <strong className="text-slate-900">{bill.companyName || order.customerName}</strong>
+                              {isCancelled ? (
+                                <span className="ml-2 text-rose-700 font-black">
+                                  &bull; Ban Gaya: 0 Pairs
+                                </span>
+                              ) : (
+                                <span className="text-slate-500"> &bull; Admin code required to view rate &amp; amount</span>
+                              )}
                             </div>
+                            {isCancelled && (
+                              <div className="text-[11px] font-semibold text-rose-800 bg-rose-100/80 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                                Is Bill ka maal aapne Delete / Cancel kar diya tha. Ye Bill ab valid nahi hai.
+                              </div>
+                            )}
+                            {latestMove && (
+                              <div className="text-[11px] font-bold text-indigo-700">
+                                Bill Moved From {latestMove.fromCustomerName} to {latestMove.toCustomerName} on {formatDate(latestMove.movedAt)}
+                              </div>
+                            )}
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isCancelled && (
+                              <button
+                                type="button"
+                                onClick={() => setCancelReasonPopupBill(bill)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>View Cancel Reason</span>
+                              </button>
+                            )}
+                            {!isCancelled && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    requestBillUnlock(() => {
+                                      setMoveBillTarget(bill);
+                                    });
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                  <span>Move Bill</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    requestBillUnlock(() => {
+                                      setCancelBillReason('Delivery Deleted by User - By Mistake Delivery Ki Thi');
+                                      setCancelBillTarget(bill);
+                                    });
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Ban className="w-3 h-3" />
+                                  <span>Mark Delivery as Cancelled</span>
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
-                              onClick={() => setSelectedOrderBillDetail(bill)}
+                              onClick={() => {
+                                requestBillUnlock(() => {
+                                  setSelectedOrderBillDetail(bill);
+                                });
+                              }}
                               className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
                             >
                               View Detail
@@ -9011,9 +9080,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                setIsOrderBillsModalOpen(false);
-                                setSelectedExportBillId(bill.id);
-                                setActiveModule('khata');
+                                requestBillUnlock(() => {
+                                  setIsOrderBillsModalOpen(false);
+                                  setSelectedExportBillId(bill.id);
+                                  setActiveModule('khata');
+                                });
                               }}
                               className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
                             >
@@ -9042,10 +9113,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
       {/* SINGLE BILL DETAIL POPUP (Opened when clicking Bill No: EXP-003 etc. in BILL column) */}
       {selectedOrderBillDetail && (() => {
-        const b = selectedOrderBillDetail;
+        const b = exportBills.find(x => x.id === selectedOrderBillDetail.id) || selectedOrderBillDetail;
+        const isCancelled = Boolean(b.isCancelled);
         const paid = b.status === 'paid' ? b.billAmount : Number(b.paidAmount) || 0;
         const due = Math.max(0, (Number(b.billAmount) || 0) - paid);
-        const isPaid = paid >= b.billAmount && b.billAmount > 0;
+        const isPaid = !isCancelled && paid >= b.billAmount && b.billAmount > 0;
         return (
           <div
             onClick={e => {
@@ -9055,15 +9127,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           >
             <div
               onClick={e => e.stopPropagation()}
-              className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-blue-200 overflow-hidden my-auto"
+              className={`w-full max-w-2xl rounded-2xl bg-white shadow-2xl border overflow-hidden my-auto ${
+                isCancelled ? 'border-rose-300' : 'border-blue-200'
+              }`}
             >
-              <div className="px-5 py-4 bg-blue-700 text-white flex items-center justify-between gap-2">
+              <div className={`px-5 py-4 text-white flex items-center justify-between gap-2 ${isCancelled ? 'bg-rose-700' : 'bg-blue-700'}`}>
                 <div>
                   <h3 className="font-black text-base flex items-center gap-2">
-                    <Receipt className="w-4 h-4 text-blue-200" />
-                    <span>Bill {b.billNo} — {b.companyName}</span>
+                    <Receipt className="w-4 h-4 text-white/80" />
+                    <span className={isCancelled ? 'line-through' : ''}>Bill {b.billNo}</span>
+                    <span>— {b.companyName}</span>
+                    {isCancelled && (
+                      <span className="px-2 py-0.5 rounded bg-white text-rose-700 text-[10px] font-black uppercase">
+                        DELIVERY CANCELLED
+                      </span>
+                    )}
                   </h3>
-                  <p className="text-[11px] text-blue-100 mt-0.5">
+                  <p className="text-[11px] text-white/85 mt-0.5">
                     Date: {formatDate(b.date)} {b.orderNo ? `• Order #${b.orderNo}` : ''}
                   </p>
                 </div>
@@ -9076,14 +9156,55 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </button>
               </div>
               <div className="p-5 space-y-4 text-xs">
+                {isCancelled && (
+                  <div className="rounded-xl border-2 border-rose-300 bg-rose-50 p-3.5 text-rose-900 space-y-1.5">
+                    <div className="font-black text-xs uppercase flex items-center gap-1.5 text-rose-700">
+                      <Ban className="w-4 h-4 shrink-0" />
+                      <span>DELIVERY CANCELLED - MAL DELIVER NAHI HUA</span>
+                    </div>
+                    <div className="text-xs font-bold text-rose-800">
+                      Is Bill ka maal aapne Delete / Cancel kar diya tha. Ye Bill ab valid nahi hai.
+                    </div>
+                    <div className="text-[11px] font-semibold text-rose-800">
+                      Cancel Date: <strong>{b.cancelledAt ? formatDate(b.cancelledAt.slice(0, 10)) : formatDate(b.date)}</strong> &bull; Reason:{' '}
+                      <strong>{b.cancelReason || 'Delivery Deleted by User - By Mistake Delivery Ki Thi'}</strong>
+                    </div>
+                  </div>
+                )}
+
+                {b.moveHistory && b.moveHistory.length > 0 && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-indigo-900 space-y-1">
+                    {b.moveHistory.map((mh, mIdx) => (
+                      <div key={mIdx} className="text-[11px] font-bold">
+                        Bill Moved From <span className="underline">{mh.fromCustomerName}</span>
+                        {mh.fromOrderNo ? ` (${mh.fromOrderNo})` : ''} to <span className="underline">{mh.toCustomerName}</span>
+                        {mh.toOrderNo ? ` (${mh.toOrderNo})` : ''} on <strong>{formatDate(mh.movedAt)}</strong>
+                        {mh.reason ? ` — Reason: ${mh.reason}` : ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                   <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Pairs</span>
                     <span className="text-sm font-black font-mono text-slate-900">{Number(b.totalPairs || 0).toLocaleString()} Pairs</span>
+                    {isCancelled && Number(b.originalTotalPairs || 0) > 0 && (
+                      <span className="block text-[10px] font-mono line-through text-rose-500">
+                        {Number(b.originalTotalPairs).toLocaleString()} Pairs
+                      </span>
+                    )}
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
-                    <span className="text-sm font-black font-mono text-blue-700">Rs. {Number(b.billAmount || 0).toLocaleString()}</span>
+                    <span className={`text-sm font-black font-mono ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
+                      Rs. {Number(b.billAmount || 0).toLocaleString()}
+                    </span>
+                    {isCancelled && Number(b.originalBillAmount || 0) > 0 && (
+                      <span className="block text-[10px] font-mono line-through text-rose-500">
+                        Rs. {Number(b.originalBillAmount).toLocaleString()}
+                      </span>
+                    )}
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Paid</span>
@@ -9091,9 +9212,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Status</span>
-                    <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                      {isPaid ? 'Paid' : `Due: Rs. ${due.toLocaleString()}`}
-                    </span>
+                    {isCancelled ? (
+                      <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-600 text-white">
+                        Cancelled
+                      </span>
+                    ) : (
+                      <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                        {isPaid ? 'Paid' : `Due: Rs. ${due.toLocaleString()}`}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -9111,7 +9238,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {b.items.map((it, idx) => (
-                          <tr key={it.id || idx}>
+                          <tr key={it.id || idx} className={isCancelled ? 'opacity-60 line-through' : ''}>
                             <td className="py-2 px-3 font-bold text-slate-900">{it.article}</td>
                             <td className="py-2 px-3 font-mono text-slate-600">{it.size || 'Standard'}</td>
                             <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">{Number(it.qty || 0).toLocaleString()}</td>
@@ -9130,26 +9257,53 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </div>
                 )}
               </div>
-              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedOrderBillDetail(null);
-                    setIsOrderBillsModalOpen(false);
-                    setSelectedExportBillId(b.id);
-                    setActiveModule('khata');
-                  }}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                >
-                  Open in Ledger
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrderBillDetail(null)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
-                >
-                  Close
-                </button>
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isCancelled && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setMoveBillTarget(b)}
+                        className="px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                        <span>Move Bill To Another Order</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancelBillReason('Delivery Deleted by User - By Mistake Delivery Ki Thi');
+                          setCancelBillTarget(b);
+                        }}
+                        className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>Mark Delivery as Cancelled</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedOrderBillDetail(null);
+                      setIsOrderBillsModalOpen(false);
+                      setSelectedExportBillId(b.id);
+                      setActiveModule('khata');
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                  >
+                    Open in Ledger
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOrderBillDetail(null)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -9409,6 +9563,178 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             await deleteCuttingEntry(row.id, { reason });
           }
           setPendingDeleteCuttingRow(null);
+        }}
+      />
+
+      {cancelReasonPopupBill && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget) setCancelReasonPopupBill(null);
+          }}
+          className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white border border-rose-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-rose-700 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Ban className="w-5 h-5" />
+                <h3 className="font-black text-sm">
+                  <span className="line-through mr-1.5">{cancelReasonPopupBill.billNo}</span>
+                  Cancel Reason
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelReasonPopupBill(null)}
+                className="p-1 rounded hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 space-y-1">
+                <div className="text-[11px] font-black text-rose-700 uppercase">
+                  DELIVERY CANCELLED - MAL DELIVER NAHI HUA
+                </div>
+                <p className="text-rose-800 font-semibold">
+                  Is Bill ka maal aapne Delete / Cancel kar diya tha. Ye Bill ab valid nahi hai.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 border border-slate-200 p-3">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Ban Gaya</span>
+                  <span className="font-mono font-black text-slate-900">0 Pairs</span>
+                  {Number(cancelReasonPopupBill.originalTotalPairs || 0) > 0 && (
+                    <span className="block text-[10px] font-mono line-through text-rose-500">
+                      Original: {Number(cancelReasonPopupBill.originalTotalPairs).toLocaleString()} Pairs
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Cancel Date</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {cancelReasonPopupBill.cancelledAt
+                      ? formatDate(cancelReasonPopupBill.cancelledAt.slice(0, 10))
+                      : formatDate(cancelReasonPopupBill.date)}
+                  </span>
+                </div>
+              </div>
+              <div>
+                <span className="text-[10px] font-black uppercase text-slate-500 block mb-1">Cancel Reason</span>
+                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold text-slate-900">
+                  {cancelReasonPopupBill.cancelReason || 'Delivery Deleted by User - By Mistake Delivery Ki Thi'}
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = cancelReasonPopupBill;
+                    setCancelReasonPopupBill(null);
+                    openOrderBillById(target.id);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs cursor-pointer"
+                >
+                  View Full Bill
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCancelReasonPopupBill(null)}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cancelBillTarget && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isCancellingBill) setCancelBillTarget(null);
+          }}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white border border-rose-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-rose-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Ban className="w-5 h-5" />
+                <h3 className="font-black text-sm">Mark Delivery as Cancelled ({cancelBillTarget.billNo})</h3>
+              </div>
+              <button
+                type="button"
+                disabled={isCancellingBill}
+                onClick={() => setCancelBillTarget(null)}
+                className="p-1 rounded hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-sm font-black text-slate-900">
+                Kya is Bill ki delivery cancel karni hai? Maal deliver nahi hua?
+              </p>
+              <p className="text-slate-600">
+                Ye Bill record me <strong>DELIVERY CANCELLED - MAL DELIVER NAHI HUA</strong> (Ban Gaya: 0 Pairs, Rs. 0) show hoga aur is Bill ki Delivered Qty bhi Customer Order se cancel/zero ho jayegi.
+              </p>
+              <div>
+                <label className="block text-[11px] font-black uppercase text-slate-600 mb-1">Reason (Optional)</label>
+                <input
+                  type="text"
+                  value={cancelBillReason}
+                  onChange={e => setCancelBillReason(e.target.value)}
+                  placeholder="Delivery Deleted by User - By Mistake Delivery Ki Thi"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-900"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={isCancellingBill}
+                  onClick={() => setCancelBillTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  No
+                </button>
+                <button
+                  type="button"
+                  disabled={isCancellingBill}
+                  onClick={async () => {
+                    if (!cancelBillTarget || isCancellingBill) return;
+                    setIsCancellingBill(true);
+                    try {
+                      const updated = await cancelExportBill(
+                        cancelBillTarget.id,
+                        cancelBillReason.trim() || 'Delivery Deleted by User - By Mistake Delivery Ki Thi'
+                      );
+                      if (selectedOrderBillDetail?.id === updated.id) {
+                        setSelectedOrderBillDetail(updated);
+                      }
+                      setCancelBillTarget(null);
+                    } catch (err: any) {
+                      showToast(err?.message || 'Could not cancel bill.', 'error');
+                    } finally {
+                      setIsCancellingBill(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isCancellingBill ? 'Cancelling...' : 'Yes, Cancel Delivery'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <MoveBillToOrderModal
+        isOpen={Boolean(moveBillTarget)}
+        bill={moveBillTarget}
+        onClose={() => setMoveBillTarget(null)}
+        onMoved={() => {
+          setSelectedOrderBillDetail(null);
+          setMoveBillTarget(null);
         }}
       />
     </div>

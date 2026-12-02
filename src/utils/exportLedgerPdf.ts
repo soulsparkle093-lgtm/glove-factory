@@ -157,8 +157,10 @@ export const downloadExportPartyKhataPdf = (params: {
     createdAt?: string;
     billNo: string;
     description: string;
-    billAmount: number;
-    paymentReceived: number;
+    billAmount?: number;
+    paymentReceived?: number;
+    youGave?: number;
+    youGot?: number;
     balance: number;
   }>;
   settings: FactorySettings;
@@ -196,14 +198,17 @@ export const downloadExportPartyKhataPdf = (params: {
     startY: 48,
     margin: { left: 14, right: 14, bottom: 18 },
     theme: 'grid',
-    head: [['Date & Time', 'Entries', 'You Gave', 'You Got', 'Balance']],
+    head: [['Date & Time', 'Bill No.', 'Description / Comment', 'You Gave', 'You Got', 'Balance']],
     body: chronological.map(r => {
       const cleanDesc = formatGloveItemName(r.description);
+      const gaveAmt = Number(r.youGave ?? r.billAmount ?? 0);
+      const gotAmt = Number(r.youGot ?? r.paymentReceived ?? 0);
       return [
         r.date !== '-' ? formatKhataDateTime(r.date, r.createdAt) : '-',
-        r.billNo !== '-' ? `${r.billNo} — ${cleanDesc}` : cleanDesc,
-        r.billAmount > 0 ? formatRs(r.billAmount, currency) : '-',
-        r.paymentReceived > 0 ? formatRs(r.paymentReceived, currency) : '-',
+        r.billNo && r.billNo !== '-' ? r.billNo : '-',
+        cleanDesc,
+        gaveAmt > 0 ? formatRs(gaveAmt, currency) : '-',
+        gotAmt > 0 ? formatRs(gotAmt, currency) : '-',
         `${formatRs(r.balance, currency)} ${r.balance > 0 ? 'Dr' : r.balance < 0 ? 'Cr' : ''}`
       ];
     }),
@@ -222,9 +227,9 @@ export const downloadExportPartyKhataPdf = (params: {
       fontStyle: 'bold'
     },
     columnStyles: {
-      2: { halign: 'right' },
       3: { halign: 'right' },
-      4: { halign: 'right', fontStyle: 'bold' }
+      4: { halign: 'right' },
+      5: { halign: 'right', fontStyle: 'bold' }
     }
   });
 

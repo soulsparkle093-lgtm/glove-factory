@@ -38,9 +38,10 @@ export interface OrderPdfCuttingBatchRow {
   article: string;
   size: string;
   qty: number;
-  type: 'GIVE' | 'RECEIVE' | 'RETURN';
+  type: 'GIVE' | 'RECEIVE' | 'RETURN' | 'TRANSFER_OUT';
   status: string;
   notes: string;
+  isExtraTransferCredit?: boolean;
 }
 
 export interface OrderPdfCuttingGroup {
@@ -504,11 +505,27 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     const batchBody = cuttingBatches.map((b, idx) => [
       idx + 1,
       formatDate(b.date),
-      b.cutterName,
+      b.type === 'TRANSFER_OUT'
+        ? 'TRANSFER OUT - EXTRA'
+        : b.isExtraTransferCredit
+          ? 'TRANSFER IN - EXTRA'
+          : b.cutterName,
       b.article,
       `Size ${b.size}`,
-      b.type === 'GIVE' ? 'Issued' : b.type === 'RETURN' ? 'Returned' : 'Received',
-      b.qty.toLocaleString(),
+      b.type === 'GIVE'
+        ? 'Issued'
+        : b.type === 'RETURN'
+          ? 'Returned'
+          : b.type === 'TRANSFER_OUT'
+            ? 'TRANSFER OUT - EXTRA'
+            : b.isExtraTransferCredit
+              ? 'TRANSFER IN - EXTRA'
+              : 'Received',
+      b.type === 'TRANSFER_OUT'
+        ? `-${b.qty.toLocaleString()}`
+        : b.isExtraTransferCredit
+          ? `+${b.qty.toLocaleString()}`
+          : b.qty.toLocaleString(),
       b.status,
       b.notes || '-'
     ]);

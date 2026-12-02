@@ -144,6 +144,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
               activeModule === item.id ||
               (item.id === 'orders' &&
                 (activeModule === 'order_detail' ||
+                  activeModule === 'po_orders' ||
                   activeModule === 'order_companies' ||
                   activeModule === 'company_detail'));
             return (

@@ -9,10 +9,12 @@ import { FactorySidebar } from './components/layout/FactorySidebar';
 import { FactoryHeader } from './components/layout/FactoryHeader';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ToastContainer } from './components/common/ToastContainer';
+import { BillUnlockModal } from './components/common/BillUnlockModal';
 
 // Pages
 import { DashboardPage } from './pages/DashboardPage';
 import { OrdersPage } from './pages/OrdersPage';
+import { POOrdersPage } from './pages/POOrdersPage';
 import { CuttingsPage } from './pages/CuttingsPage';
 import { StitchingPage } from './pages/StitchingPage';
 import { StockPage } from './pages/StockPage';
@@ -39,6 +41,9 @@ const FactoryAppContent: React.FC = () => {
     setActiveModule, 
     selectedInvoiceId,
     setSelectedInvoiceId,
+    isBillUnlockOpen,
+    cancelBillUnlock,
+    verifyBillUnlock,
     selectedCompanyName,
     invoices
   } = useFactory();
@@ -120,6 +125,8 @@ const FactoryAppContent: React.FC = () => {
             />
           )}
 
+          {activeModule === 'po_orders' && <POOrdersPage />}
+
           {activeModule === 'cuttings' && (
             <CuttingsPage
               onOpenCreateCutting={() => handleOpenCutting()}
@@ -194,6 +201,13 @@ const FactoryAppContent: React.FC = () => {
           onClose={() => setSelectedInvoiceId(null)}
         />
       )}
+
+      {/* Admin Code Protection Modal for Opening Bills / Invoices */}
+      <BillUnlockModal
+        isOpen={isBillUnlockOpen}
+        onCancel={cancelBillUnlock}
+        onUnlock={verifyBillUnlock}
+      />
 
       {/* Real-time Notifications */}
       <ToastContainer />

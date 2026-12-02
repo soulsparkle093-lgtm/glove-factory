@@ -104,6 +104,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     deletedProductsList = [],
     deletedCuttingIdsList = [],
     createArticleMaster,
+    addCutter,
     saveCuttingTransaction,
     updateCuttingEntry,
     showToast
@@ -149,6 +150,14 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     onSaveNew: () => void;
   } | null>(null);
 
+  const [isAddCutterOpen, setIsAddCutterOpen] = useState(false);
+  const [newCutterName, setNewCutterName] = useState('');
+  const [newCutterPhone, setNewCutterPhone] = useState('');
+  const [newCutterRate, setNewCutterRate] = useState('');
+  const [newCutterAddress, setNewCutterAddress] = useState('');
+  const [newCutterError, setNewCutterError] = useState('');
+  const [isSavingNewCutter, setIsSavingNewCutter] = useState(false);
+
   const articlePickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -177,6 +186,8 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     setConfirmedWrongArticle(null);
     setWrongArticleConfirm(null);
     setIsArticlePickerOpen(false);
+    setIsAddCutterOpen(false);
+    setNewCutterError('');
     void reqArts;
   }, [isOpen, preselectedOrderId]);
 
@@ -195,14 +206,62 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (wrongArticleConfirm) setWrongArticleConfirm(null);
+        if (isAddCutterOpen) setIsAddCutterOpen(false);
+        else if (wrongArticleConfirm) setWrongArticleConfirm(null);
         else if (completedOrderAlert) setCompletedOrderAlert(null);
         else onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, wrongArticleConfirm, completedOrderAlert, onClose]);
+  }, [isOpen, isAddCutterOpen, wrongArticleConfirm, completedOrderAlert, onClose]);
+
+  const handleSaveInlineNewCutter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingNewCutter) return;
+    const trimmedName = newCutterName.trim();
+    if (!trimmedName) {
+      setNewCutterError('Cutter Name is required');
+      return;
+    }
+    const isDuplicate = cutters.some(
+      c => (c.name || '').trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (isDuplicate) {
+      setNewCutterError('This cutter already exists');
+      showToast('This cutter already exists', 'error');
+      return;
+    }
+
+    setNewCutterError('');
+    setIsSavingNewCutter(true);
+    try {
+      const rateNum = Number(newCutterRate) || 0;
+      const created = await addCutter({
+        name: trimmedName,
+        khataName: `${trimmedName} Ledger`,
+        phone: newCutterPhone.trim(),
+        address: newCutterAddress.trim(),
+        perPairRate: rateNum,
+        cutterType: 'cutting_man'
+      });
+      setSelectedCutterId(created.id);
+      setFormFactoryNotes(`${created.name} Unit`);
+      if (rateNum > 0) {
+        setSizeRows(prev => prev.map(r => (r.rate ? r : { ...r, rate: String(rateNum) })));
+      }
+      setIsAddCutterOpen(false);
+      setNewCutterName('');
+      setNewCutterPhone('');
+      setNewCutterRate('');
+      setNewCutterAddress('');
+    } catch (err: any) {
+      setNewCutterError(err?.message || 'Could not save new cutter.');
+      showToast(err?.message || 'Could not save new cutter.', 'error');
+    } finally {
+      setIsSavingNewCutter(false);
+    }
+  };
 
   const selectedCutter = useMemo(
     () => activeCutters.find(c => c.id === selectedCutterId) || cutters.find(c => c.id === selectedCutterId),
@@ -630,6 +689,15 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                     value={selectedCutterId}
                     onChange={e => {
                       const nextId = e.target.value;
+                      if (nextId === '__ADD_NEW_CUTTER__') {
+                        setNewCutterName('');
+                        setNewCutterPhone('');
+                        setNewCutterRate('');
+                        setNewCutterAddress('');
+                        setNewCutterError('');
+                        setIsAddCutterOpen(true);
+                        return;
+                      }
                       setSelectedCutterId(nextId);
                       const c = activeCutters.find(item => item.id === nextId);
                       if (c) {
@@ -641,6 +709,9 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                     }}
                     className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white font-semibold"
                   >
+                    <option value="__ADD_NEW_CUTTER__" className="font-bold text-emerald-700">
+                      + Add New Cutter
+                    </option>
                     <option value="">-- Select Cutter --</option>
                     {activeCutters.map(c => (
                       <option key={c.id} value={c.id}>
@@ -1044,6 +1115,124 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
         onCancelNo={() => setDuplicateCuttingPrompt(null)}
         onConfirmYes={() => duplicateCuttingPrompt?.onUpdateExisting()}
       />
+
+      {/* Inline Add New Cutter Popup */}
+      {isAddCutterOpen && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isSavingNewCutter) setIsAddCutterOpen(false);
+          }}
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={handleSaveInlineNewCutter}
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="px-5 py-3.5 bg-emerald-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Plus className="w-4 h-4" />
+                <h3 className="font-black text-sm sm:text-base">Add New Cutter</h3>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingNewCutter}
+                onClick={() => setIsAddCutterOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/20 text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5">
+              {newCutterError && (
+                <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-black text-rose-700">
+                  {newCutterError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Cutter Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={newCutterName}
+                  onChange={e => {
+                    setNewCutterName(e.target.value);
+                    if (newCutterError) setNewCutterError('');
+                  }}
+                  placeholder="Enter cutter full name"
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Phone Number
+                  </label>
+                  <input
+                    type="tel"
+                    value={newCutterPhone}
+                    onChange={e => setNewCutterPhone(e.target.value)}
+                    placeholder="03XX-XXXXXXX"
+                    className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Rate / Per Pair Rate
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={newCutterRate}
+                    onChange={e => setNewCutterRate(e.target.value)}
+                    placeholder="e.g. 25"
+                    className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:border-emerald-600 focus:outline-none font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Address <span className="text-slate-400 font-normal">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={newCutterAddress}
+                  onChange={e => setNewCutterAddress(e.target.value)}
+                  placeholder="Enter address or unit location"
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSavingNewCutter}
+                onClick={() => setIsAddCutterOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingNewCutter}
+                className="px-5 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                {isSavingNewCutter ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </>
   );
 };

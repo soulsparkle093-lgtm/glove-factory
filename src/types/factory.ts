@@ -56,6 +56,8 @@ export interface CustomSizeQty {
   id?: string;
   size: string;
   quantity: number;
+  rate?: number;
+  amount?: number;
 }
 
 export interface OrderItem {
@@ -94,6 +96,8 @@ export type OrderStatus =
 export interface CustomerOrder {
   id: string;
   orderNo: string; // ORD-001
+  poId?: string;
+  poNo?: string;
   article?: string;
   customerId?: string;
   customerName: string;
@@ -165,6 +169,7 @@ export interface Cutter {
   name: string;
   khataName?: string;
   phone?: string;
+  address?: string;
   perPairRate?: number;
   cutterType: CutterCategory;
   totalGiven: number;
@@ -593,6 +598,25 @@ export interface ExportBill {
   linkedDeliveryIds?: string[];
   stockReturnedOnUnassign?: Array<{ article: string; size: string; qty: number; date: string }>;
   description?: string;
+  isCancelled?: boolean;
+  cancelledAt?: string;
+  cancelReason?: string;
+  cancelledNote?: string;
+  originalBillAmount?: number;
+  originalTotalPairs?: number;
+  originalPaidAmount?: number;
+  moveHistory?: Array<{
+    fromPartyId: string;
+    fromCustomerName: string;
+    fromOrderId: string;
+    fromOrderNo: string;
+    toPartyId: string;
+    toCustomerName: string;
+    toOrderId: string;
+    toOrderNo: string;
+    movedAt: string;
+    reason?: string;
+  }>;
   createdAt: string;
   updatedAt?: string;
 }
@@ -681,6 +705,7 @@ export interface CashbookEntry {
   type: 'in' | 'out'; // in = cash received (green), out = cash spent (red)
   amount: number;
   date: string;
+  billNo?: string;
   category: string;
   paymentMode: 'cash' | 'bank';
   description: string;
@@ -893,7 +918,47 @@ export type RecycleBinItemType =
   | 'expense'
   | 'cashbook'
   | 'purchase'
+  | 'purchase_order'
   | 'product';
+
+export type POStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'In Progress'
+  | 'Completed'
+  | 'Cancelled'
+  | 'Converted to Order';
+
+export interface PurchaseOrderSizeRow {
+  id: string;
+  size: string;
+  quantity: number;
+  rate: number;
+  amount: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  poNo: string;
+  companyName: string;
+  customerId?: string;
+  poDate: string;
+  deliveryDate: string;
+  article: string;
+  sizes: PurchaseOrderSizeRow[];
+  totalPairs: number;
+  totalAmount: number;
+  status: POStatus;
+  remarks?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  convertedOrderId?: string;
+  convertedOrderNo?: string;
+  convertedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
 
 export interface RecycleBinItem {
   id: string;
@@ -935,7 +1000,8 @@ export interface StaffAttendance {
 export type FactoryModule = 
   | 'dashboard' 
   | 'orders' 
-  | 'order_detail'
+  | 'po_orders'
+  | 'order_detail' 
   | 'order_companies'
   | 'company_detail'
   | 'cuttings' 

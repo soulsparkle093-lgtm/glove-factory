@@ -490,7 +490,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 const billRow = billRowLookup.get(row.key);
                 const billedQty = billRow?.billedQty || 0;
                 const billedAmt = billRow?.billedAmount || 0;
-                const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, Math.max(row.totalOrder, row.delivered) - billedQty);
+                const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, row.delivered - billedQty);
                 const pendingBillAmt = billRow?.pendingAmount || 0;
                 const rowBalTransfers = outgoingBalanceTransfers.filter(
                   bt =>
@@ -743,7 +743,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   const billedAmt = billRow?.billedAmount || 0;
                   const pendingBillQty =
                     billRow?.pendingBillQty ??
-                    Math.max(0, Math.max(row.totalOrder, row.delivered) - billedQty);
+                    Math.max(0, row.delivered - billedQty);
                   const pendingBillAmt = billRow?.pendingAmount || 0;
                   const rowBalTransfers = outgoingBalanceTransfers.filter(
                     bt =>
@@ -942,10 +942,18 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </span>
                       {billSummary.netBalanceBillPairs === 0 && (
                         <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                          Bill Complete
+                          {billSummary.billedPairs > 0 ? 'Koi Bill Nahi Reh Gaya' : 'Bill Complete'}
                         </span>
                       )}
                     </div>
+                    {billSummary.cancelledBills.length > 0 && (
+                      <div className="text-[10px] font-bold text-rose-700 mt-0.5">
+                        <span className="line-through">{billSummary.cancelledBills.map(cb => cb.billNo).join(', ')}</span>{' '}
+                        <span className="px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black">
+                          NOT DELIVERED - BILL CANCELLED
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </td>
               </tr>

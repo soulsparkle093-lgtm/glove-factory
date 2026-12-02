@@ -22,7 +22,8 @@ import {
   PackageCheck,
   Lock,
   MoreVertical,
-  Eye
+  Eye,
+  ClipboardList
 } from 'lucide-react';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useFactory } from '../context/FactoryContext';
@@ -492,6 +493,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const isDeliveredDone = live.isDeliveredDone;
     const linkedBills = (exportBills || []).filter(
       b =>
+        !b.isCancelled &&
         b.ledgerScope !== 'local' &&
         (b.orderId === ord.id || (ord.orderNo && b.orderNo === ord.orderNo && normalizeKey(b.companyName) === normalizeKey(ord.customerName)))
     );
@@ -1903,7 +1905,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </button>
             </div>
 
-            {/* Line 2: [ + Add Company ] [ + New Order ] */}
+            {/* Line 2: [ + Add Company ] [ + PO Order ] [ + New Order ] */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1912,6 +1914,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               >
                 <Building2 className="w-4 h-4 text-blue-600 shrink-0" />
                 <span>+ Add Company</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModule('po_orders')}
+                className="inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 transition cursor-pointer"
+              >
+                <ClipboardList className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>+ PO Order</span>
               </button>
               <button
                 type="button"

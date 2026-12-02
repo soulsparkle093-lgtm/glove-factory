@@ -25,17 +25,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const { 
     orders, 
     products, 
-    parties, 
+    parties,
     partyTransactions = [],
-    deliveryHistory = [],
     stitchingHistory = [],
     stitchingOrders = [],
     stockLedger = [],
     cuttingEntries = [],
     cuttingTransactions = [],
     cuttings = [],
-    deletedDeliveryIdsList = [],
     deletedCuttingIdsList = [],
+    exportBills = [],
     invoices, 
     purchases, 
     expenses, 
@@ -84,39 +83,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return bal < 0 ? sum + Math.abs(bal) : sum;
   }, 0);
 
-  // Live Deliveries per Order (single source of truth matching OrdersPage & OrderDetailPage)
-  const deletedDeliveryIdSet = React.useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
   const deletedCuttingIdSet = React.useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
-  const liveDeliveriesByOrderId = React.useMemo(() => {
-    const norm = (v?: string | null) => (v || '').trim().toLowerCase();
-    const map = new Map<string, number>();
-    const seenIds = new Set<string>();
-    deliveryHistory.forEach(d => {
-      if (deletedDeliveryIdSet.has(d.id)) return;
-      if (d.article && d.article.includes(',')) return;
-      const qty = Math.abs(Number(d.quantity) || 0);
-      const rawSize = d.size || '10';
-      const cleanSize =
-        rawSize === '10000' || rawSize === '10,000' || (Number(rawSize) > 50 && Number(rawSize) === qty)
-          ? '10'
-          : rawSize;
-      const signature = `${(d.gatePassNo || d.billNo || d.id)}_${d.article || ''}_${cleanSize}_${qty}_${d.date || d.deliveryDate || ''}`;
-      if (seenIds.has(d.id) || seenIds.has(signature)) return;
-      const delCustNorm = norm(d.customerName || d.partyName);
-      const matchedOrder =
-        (d.orderId ? orders.find(o => o.id === d.orderId) : undefined) ||
-        (d.customerOrderId ? orders.find(o => o.id === d.customerOrderId) : undefined) ||
-        (!d.orderId && !d.customerOrderId && d.orderNo
-          ? orders.find(o => o.orderNo === d.orderNo && (!delCustNorm || norm(o.customerName) === delCustNorm))
-          : undefined);
-      if (!matchedOrder) return;
-      if (matchedOrder.customerName && delCustNorm && norm(matchedOrder.customerName) !== delCustNorm) return;
-      seenIds.add(d.id);
-      seenIds.add(signature);
-      map.set(matchedOrder.id, (map.get(matchedOrder.id) || 0) + qty);
-    });
-    return map;
-  }, [deliveryHistory, orders, deletedDeliveryIdSet]);
 
   // 6. Today Profit = sales - purchase - expenses - cutting payments
   const todaySales = invoices
@@ -364,11 +331,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     })
                     .reduce((s, sl) => s + (Number(sl.qty) || 0), 0);
                   const totalRcvd = (stitchHistRcv > 0 ? stitchHistRcv : stitchOrderRcv) + nonCuttingStockIn;
-                  const deliveredQty = liveDeliveriesByOrderId.get(ord.id) || 0;
+                  const exportBilledQty = exportBills
+                    .filter(b => !b.isCancelled && (b.orderId === ord.id || (ord.orderNo && b.orderNo === ord.orderNo)))
+                    .reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
                   const invoicedQty = invoices
                     .filter(inv => inv.orderId === ord.id)
                     .reduce((s, inv) => s + (inv.items || []).reduce((iSum, itm) => iSum + (Number(itm.qty) || 0), 0), 0);
-                  const totalBilled = deliveredQty > 0 ? deliveredQty : invoicedQty;
+                  const totalBilled = exportBilledQty > 0 ? exportBilledQty : invoicedQty;
                   const totalOrdQty = Number(ord.originalTotalPairs) || Number(ord.totalPairs) || Number(ord.totalQty) || 0;
                   const stockPct = totalOrdQty > 0 ? Math.min(100, Math.round((totalRcvd / totalOrdQty) * 100)) : 0;
 
