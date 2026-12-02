@@ -18,7 +18,7 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
   preselectedOrderId,
   preselectedOrderItemId
 }) => {
-  const { orders, staff, parties, createCutting, settings } = useFactory();
+  const { orders, staff, parties, partyTransactions = [], createCutting, settings } = useFactory();
   const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
 
   // Close on Escape key
@@ -333,11 +333,19 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
                   onChange={e => handlePersonChange(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white"
                 >
-                  {outsideCutterMakers.map(party => (
-                    <option key={party.id} value={party.id}>
-                      {party.name} ({party.phone} &bull; Balance: {settings.currency} {party.currentBalance})
-                    </option>
-                  ))}
+                  {outsideCutterMakers.map(party => {
+                    const liveBal = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values())
+                      .filter(t => t.partyId === party.id)
+                      .reduce(
+                        (bal, tx) => (tx.type === 'debit' ? bal + (Number(tx.amount) || 0) : bal - (Number(tx.amount) || 0)),
+                        Number(party.openingBalance) || 0
+                      );
+                    return (
+                      <option key={party.id} value={party.id}>
+                        {party.name} ({party.phone} &bull; Balance: {settings.currency} {liveBal})
+                      </option>
+                    );
+                  })}
                 </select>
               ) : (
                 <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 text-xs text-purple-800 flex items-center gap-2">

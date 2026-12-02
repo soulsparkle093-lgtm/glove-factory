@@ -10,7 +10,7 @@ interface PrintInvoiceModalProps {
 }
 
 export const PrintInvoiceModal: React.FC<PrintInvoiceModalProps> = ({ invoice, onClose }) => {
-  const { settings, parties } = useFactory();
+  const { settings, parties, partyTransactions = [] } = useFactory();
 
   // Close on Escape key
   useEffect(() => {
@@ -24,6 +24,14 @@ export const PrintInvoiceModal: React.FC<PrintInvoiceModalProps> = ({ invoice, o
   }, [onClose]);
 
   const customerParty = parties.find(p => p.id === invoice.customerId);
+  const customerLiveBalance = customerParty
+    ? Array.from(new Map(partyTransactions.map(t => [t.id, t])).values())
+        .filter(t => t.partyId === customerParty.id)
+        .reduce(
+          (bal, tx) => (tx.type === 'debit' ? bal + (Number(tx.amount) || 0) : bal - (Number(tx.amount) || 0)),
+          Number(customerParty.openingBalance) || 0
+        )
+    : 0;
 
   const handlePrint = () => {
     window.print();
@@ -147,7 +155,7 @@ export const PrintInvoiceModal: React.FC<PrintInvoiceModalProps> = ({ invoice, o
               </p>
               {customerParty && (
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Total Customer Ledger Balance: <strong>{formatCurrency(customerParty.currentBalance, settings.currency)}</strong>
+                  Total Customer Ledger Balance: <strong>{formatCurrency(customerLiveBalance, settings.currency)}</strong>
                 </p>
               )}
             </div>

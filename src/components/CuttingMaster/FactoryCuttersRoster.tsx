@@ -240,8 +240,18 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                 cutterLiveEntries.filter(e => e.type === 'GIVE').reduce((s, e) => s + Math.abs(Number(e.pairs ?? e.totalQty) || 0), 0) +
                 cutterLiveTxs.filter(t => t.type === 'GIVE').reduce((s, t) => s + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0);
               const liveRec =
-                cutterLiveEntries.filter(e => e.type === 'RECEIVE' || e.type === 'RETURN').reduce((s, e) => s + (Number(e.pairs ?? e.totalQty) || 0), 0) +
-                cutterLiveTxs.filter(t => t.type === 'RECEIVE').reduce((s, t) => s + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0);
+                cutterLiveEntries
+                  .filter(e => e.type === 'RECEIVE' || e.type === 'RETURN')
+                  .reduce((s, e) => {
+                    const q = Math.abs(Number(e.pairs ?? e.totalQty) || 0);
+                    return s + (e.type === 'RETURN' ? -q : q);
+                  }, 0) +
+                cutterLiveTxs
+                  .filter(t => t.type === 'RECEIVE' || t.type === 'RETURN')
+                  .reduce((s, t) => {
+                    const q = Math.abs(Number(t.totalQty ?? t.qty) || 0);
+                    return s + (t.type === 'RETURN' ? -q : q);
+                  }, 0);
               const pendingPairs = Math.max(0, liveGiven - liveRec);
               const isActive = cutter.isActive !== false;
 

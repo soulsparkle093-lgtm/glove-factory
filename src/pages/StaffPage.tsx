@@ -69,7 +69,24 @@ export const StaffPage: React.FC = () => {
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank'>('cash');
   const [payNote, setPayNote] = useState('');
 
-  const totalUnpaidWages = staff.reduce((s, st) => s + st.currentBalance, 0);
+  const liveBalanceByStaffId = React.useMemo(() => {
+    const dedupedLedger = Array.from(new Map(staffLedger.map(l => [l.id, l])).values());
+    const map = new Map<string, number>();
+    staff.forEach(st => {
+      const bal = dedupedLedger
+        .filter(l => l.staffId === st.id)
+        .reduce((sum, l) => sum + (l.type === 'credit' ? (Number(l.amount) || 0) : -(Number(l.amount) || 0)), 0);
+      map.set(st.id, Math.max(0, bal));
+    });
+    return map;
+  }, [staff, staffLedger]);
+
+  const getLiveStaffBal = (st: Staff | null | undefined): number => {
+    if (!st) return 0;
+    return liveBalanceByStaffId.get(st.id) ?? 0;
+  };
+
+  const totalUnpaidWages = staff.reduce((s, st) => s + getLiveStaffBal(st), 0);
 
   const filteredStaff = staff.filter(s => {
     if (search.trim()) {
@@ -132,7 +149,8 @@ export const StaffPage: React.FC = () => {
 
   const handleOpenPay = (st: Staff) => {
     setSelectedStaffForPay(st);
-    setPayAmount(st.currentBalance > 0 ? st.currentBalance.toString() : '');
+    const liveBal = getLiveStaffBal(st);
+    setPayAmount(liveBal > 0 ? liveBal.toString() : '');
     setPaymentMode('cash');
     setPayNote(`Weekly cutting wage payment to ${st.name}`);
     setIsPayWageOpen(true);
@@ -286,7 +304,7 @@ export const StaffPage: React.FC = () => {
                       </div>
                       <div className="text-right shrink-0">
                         <div className="text-[15px] font-black text-amber-700">
-                          {formatCurrency(st.currentBalance, settings.currency)}
+                          {formatCurrency(getLiveStaffBal(st), settings.currency)}
                         </div>
                         <div className="text-[10px] text-slate-400">Unpaid wages</div>
                       </div>
@@ -321,9 +339,9 @@ export const StaffPage: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => handleOpenPay(st)}
-                          disabled={st.currentBalance <= 0}
+                          disabled={getLiveStaffBal(st) <= 0}
                           className={`px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
-                            st.currentBalance > 0
+                            getLiveStaffBal(st) > 0
                               ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
                               : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                           }`}
@@ -389,7 +407,7 @@ export const StaffPage: React.FC = () => {
                         </td>
 
                         <td className="py-3.5 px-4 text-right font-black text-amber-700 text-base">
-                          {formatCurrency(st.currentBalance, settings.currency)}
+                          {formatCurrency(getLiveStaffBal(st), settings.currency)}
                         </td>
 
                         <td className="py-3.5 px-4 text-center">
@@ -421,9 +439,9 @@ export const StaffPage: React.FC = () => {
                           <div className="flex items-center justify-center gap-1.5">
                             <button
                               onClick={() => handleOpenPay(st)}
-                              disabled={st.currentBalance <= 0}
+                              disabled={getLiveStaffBal(st) <= 0}
                               className={`px-3 py-1 rounded-xl text-xs font-bold transition flex items-center gap-1 ${
-                                st.currentBalance > 0
+                                getLiveStaffBal(st) > 0
                                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer'
                                   : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                               }`}
@@ -595,7 +613,7 @@ export const StaffPage: React.FC = () => {
               <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-emerald-900">Total Unpaid Accumulated:</span>
                 <span className="text-base font-black text-emerald-700">
-                  {formatCurrency(selectedStaffForPay.currentBalance, settings.currency)}
+                  {formatCurrency(getLiveStaffBal(selectedStaffForPay), settings.currency)}
                 </span>
               </div>
 
@@ -607,7 +625,7 @@ export const StaffPage: React.FC = () => {
                   type="number"
                   required
                   min="1"
-                  max={selectedStaffForPay.currentBalance}
+                  max={getLiveStaffBal(selectedStaffForPay)}
                   placeholder="Amount"
                   value={payAmount}
                   onFocus={e => e.target.select()}

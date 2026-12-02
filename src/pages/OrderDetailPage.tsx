@@ -646,7 +646,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const orderCustLower = (order?.customerName || '').trim().toLowerCase();
   const orderCuttings = cuttings.filter(c => {
     if ((c as any).isDeleted || deletedCuttingIdSet.has(c.id)) return false;
-    return c.orderId ? c.orderId === orderId : Boolean(order?.orderNo && c.orderNo === order.orderNo);
+    if (c.orderId) return c.orderId === orderId;
+    if (!order?.orderNo || c.orderNo !== order.orderNo) return false;
+    const cCust = ((c as any).customerName || '').trim().toLowerCase();
+    return !cCust || !orderCustLower || cCust === orderCustLower;
   });
   const orderCuttingTxs = cuttingTransactions.filter(t => {
     if (t.isDeleted || t.isDirectStock || t.hideInOrder || deletedCuttingIdSet.has(t.id)) return false;
@@ -702,7 +705,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             rate,
             amount: Number(tx.totalBalance) || Number(tx.lotTotal) || qty * rate,
             type: tx.type,
-            status: tx.isExtraCutting ? 'Extra Cutting' : tx.type === 'GIVE' ? 'Cutting Issued' : 'Cutting Received',
+            status: tx.isExtraCutting ? 'Extra Cutting' : tx.type === 'GIVE' ? 'Cutting Issued' : tx.type === 'RETURN' ? 'Cutting Returned' : 'Cutting Received',
             notes: tx.notes || tx.remarks || '',
             isExtraCutting: Boolean(tx.isExtraCutting),
             isMismatch: Boolean(tx.isMismatch),
@@ -1422,9 +1425,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     ? (liveReceive.reduce((sum, e) => sum + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0) -
        liveReturn.reduce((sum, e) => sum + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0))
     : (orderCuttingTxs.filter(t => !t.isDeleted).length > 0
-        ? orderCuttingTxs
+        ? (orderCuttingTxs
             .filter(t => !t.isDeleted && t.type === 'RECEIVE')
-            .reduce((sum, t) => sum + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0)
+            .reduce((sum, t) => sum + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0) -
+           orderCuttingTxs
+            .filter(t => !t.isDeleted && t.type === 'RETURN')
+            .reduce((sum, t) => sum + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0))
         : orderCuttings
             .filter(c => c.status === 'Received')
             .reduce((sum, c) => sum + Math.abs(Number(c.qty) || 0), 0));
@@ -1472,7 +1478,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const nonCuttingStockInPairs = (stockLedger || [])
     .filter(s => {
       if ((s as any).isDeleted) return false;
-      const matchesOrd = s.orderId ? s.orderId === orderId : Boolean(order?.orderNo && s.orderNo === order.orderNo);
+      const sCust = ((s as any).customerName || '').trim().toLowerCase();
+      const matchesOrd = s.orderId
+        ? s.orderId === orderId
+        : (Boolean(order?.orderNo && s.orderNo === order.orderNo) && (!sCust || !orderCustNorm || sCust === orderCustNorm));
       if (!matchesOrd) return false;
       if (s.type !== 'in') return false;
       // Exclude cutting backfill / cutting receipts so Stock Received never mirrors Cutting

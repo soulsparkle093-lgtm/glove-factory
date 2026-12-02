@@ -40,7 +40,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   onOpenCuttingForOrder,
   onOpenInvoiceForOrder
 }) => {
-  const { getCompanyStats, deliveryHistory } = useFactory();
+  const { getCompanyStats, deliveryHistory, deletedDeliveryIdsList = [] } = useFactory();
+  const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
 
   // Find this company's aggregated stats
   const companyStats = useMemo(() => {
@@ -76,6 +77,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   // Helper to get delivery count per article & size for an order
   const getDeliveryInfoForOrder = (order: CustomerOrder) => {
     const orderDeliveries = (deliveryHistory || []).filter(d => 
+      !deletedDeliveryIdSet.has(d.id) &&
       (d.orderId === order.id || d.customerOrderId === order.id) &&
       (!order.orderNo || !d.orderNo || d.orderNo === order.orderNo) &&
       (!d.article || !d.article.includes(','))

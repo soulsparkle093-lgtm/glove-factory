@@ -324,6 +324,28 @@ export const KhataPage: React.FC = () => {
     [parties]
   );
 
+  // Live balances computed strictly from deduplicated partyTransactions (never stale cached currentBalance)
+  const liveBalanceByPartyId = useMemo(() => {
+    const dedupedTx = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
+    const map = new Map<string, number>();
+    parties.forEach(p => {
+      const opening = Number(p.openingBalance) || 0;
+      const bal = dedupedTx
+        .filter(t => t.partyId === p.id)
+        .reduce((acc, tx) => {
+          const amt = Number(tx.amount) || 0;
+          return tx.type === 'debit' ? acc + amt : acc - amt;
+        }, opening);
+      map.set(p.id, bal);
+    });
+    return map;
+  }, [parties, partyTransactions]);
+
+  const getLiveBal = (p: Party | null | undefined): number => {
+    if (!p) return 0;
+    return liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
+  };
+
   // Strict scope separation for Bills & Receive Bills (Local vs Export never mix)
   const scopedExportBills = useMemo(
     () => exportBills.filter(b => b.ledgerScope !== 'local'),
@@ -463,11 +485,11 @@ export const KhataPage: React.FC = () => {
 
   // Local Totals (Strictly Local Only)
   const localReceivable = localParties
-    .filter(p => p.currentBalance > 0)
-    .reduce((s, p) => s + p.currentBalance, 0);
+    .filter(p => getLiveBal(p) > 0)
+    .reduce((s, p) => s + getLiveBal(p), 0);
   const localPayable = localParties
-    .filter(p => p.currentBalance < 0)
-    .reduce((s, p) => s + Math.abs(p.currentBalance), 0);
+    .filter(p => getLiveBal(p) < 0)
+    .reduce((s, p) => s + Math.abs(getLiveBal(p)), 0);
   const localNetBalance = localReceivable - localPayable;
 
   // Export Totals (Strictly Export Only — never mixed with Local)
@@ -487,9 +509,9 @@ export const KhataPage: React.FC = () => {
     const totalReceived = exportTxs
       .filter(t => t.type === 'credit')
       .reduce((s, t) => s + (Number(t.amount) || 0), 0);
-    const balanceDue = exportParties.reduce((s, p) => s + (Number(p.currentBalance) || 0), 0);
+    const balanceDue = exportParties.reduce((s, p) => s + (liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0)), 0);
     return { totalBilled, totalReceived, balanceDue };
-  }, [exportParties, scopedExportBills, partyTransactions]);
+  }, [exportParties, scopedExportBills, partyTransactions, liveBalanceByPartyId]);
 
   const filteredLocalParties = localParties.filter(p => {
     if (activeTab === 'customer' && p.type !== 'customer') return false;
@@ -555,14 +577,14 @@ export const KhataPage: React.FC = () => {
           billNos: compBills.map(b => b.billNo.toLowerCase()),
           totalBill,
           totalReceived,
-          balanceDue: Number(p.currentBalance) || 0,
+          balanceDue: liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0),
           lastActivity: lastSortKey,
           lastActivityDate,
           lastActivityTs
         };
       })
       .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
-  }, [exportParties, scopedExportBills, partyTransactions]);
+  }, [exportParties, scopedExportBills, partyTransactions, liveBalanceByPartyId]);
 
   // Filtered by Page 1 Category Tabs ([Customers] [Suppliers] [Banks] [All]) + Search (Party Name / Phone / Bill No)
   const exportCompanyRows = useMemo(() => {
@@ -995,8 +1017,9 @@ export const KhataPage: React.FC = () => {
 
   const handleOpenReminderModal = (party: Party) => {
     const seller = getExportSellerName(settings.factoryName);
-    const statusText = party.currentBalance >= 0 ? 'You will get' : 'You will give';
-    const defaultMsg = `Dear ${party.name}, Reminder from ${seller}: Your current ledger balance is ${settings.currency} ${Math.abs(party.currentBalance).toLocaleString()} (${statusText}).${party.dueDate ? ` Due Date: ${formatDDMMYYYY(party.dueDate)}.` : ''} Thank you!`;
+    const liveBal = getLiveBal(party);
+    const statusText = liveBal >= 0 ? 'You will get' : 'You will give';
+    const defaultMsg = `Dear ${party.name}, Reminder from ${seller}: Your current ledger balance is ${settings.currency} ${Math.abs(liveBal).toLocaleString()} (${statusText}).${party.dueDate ? ` Due Date: ${formatDDMMYYYY(party.dueDate)}.` : ''} Thank you!`;
     setReminderDateInput(party.reminderDate || party.dueDate || new Date().toISOString().slice(0, 10));
     setReminderMsgInput(defaultMsg);
     setIsReminderModalOpen(true);
@@ -1004,8 +1027,9 @@ export const KhataPage: React.FC = () => {
 
   const handleOpenSmsModal = (party: Party) => {
     const seller = getExportSellerName(settings.factoryName);
-    const statusText = party.currentBalance >= 0 ? 'receivable' : 'payable';
-    const defaultMsg = `Dear ${party.name}, Reminder from ${seller}: Balance is ${settings.currency} ${Math.abs(party.currentBalance).toLocaleString()} (${statusText}).`;
+    const liveBal = getLiveBal(party);
+    const statusText = liveBal >= 0 ? 'receivable' : 'payable';
+    const defaultMsg = `Dear ${party.name}, Reminder from ${seller}: Balance is ${settings.currency} ${Math.abs(liveBal).toLocaleString()} (${statusText}).`;
     setSmsMsgInput(defaultMsg);
     setIsSmsModalOpen(true);
   };
@@ -2618,8 +2642,9 @@ export const KhataPage: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {filteredLocalParties.map(p => {
-                          const isRec = p.currentBalance > 0;
-                          const isPay = p.currentBalance < 0;
+                          const liveBal = getLiveBal(p);
+                          const isRec = liveBal > 0;
+                          const isPay = liveBal < 0;
 
                           return (
                             <tr key={p.id} className="hover:bg-slate-50/70 transition">
@@ -2642,7 +2667,7 @@ export const KhataPage: React.FC = () => {
                                 <span className={`text-base font-black ${
                                   isRec ? 'text-emerald-600' : isPay ? 'text-rose-600' : 'text-slate-500'
                                 }`}>
-                                  {formatCurrency(p.currentBalance, settings.currency)}
+                                  {formatCurrency(liveBal, settings.currency)}
                                 </span>
                                 <span className="text-[10px] text-slate-400 block">
                                   {isRec ? "You'll Receive" : isPay ? "You'll Pay" : 'Cleared'}
@@ -2652,7 +2677,7 @@ export const KhataPage: React.FC = () => {
                                 <div className="flex items-center justify-center gap-1.5">
                                   <button
                                     onClick={() => {
-                                      const msg = `Dear ${p.name},\nReminder from ${settings.factoryName}: Your current balance is ${settings.currency} ${Math.abs(p.currentBalance)}. Thank you!`;
+                                      const msg = `Dear ${p.name},\nReminder from ${settings.factoryName}: Your current balance is ${settings.currency} ${Math.abs(liveBal)}. Thank you!`;
                                       openWhatsApp(p.phone, msg);
                                     }}
                                     className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-50 transition cursor-pointer"
@@ -3536,7 +3561,7 @@ export const KhataPage: React.FC = () => {
                 return true;
               });
 
-              const partyBal = Number(selectedExportParty.currentBalance) || 0;
+              const partyBal = getLiveBal(selectedExportParty);
               const isGet = partyBal > 0;
               const isGive = partyBal < 0;
 
@@ -5781,7 +5806,7 @@ export const KhataPage: React.FC = () => {
                           {p.phone && <div className="text-[11px] text-slate-500 font-mono">{p.phone}</div>}
                         </div>
                         <span className="font-mono text-[11px] font-bold text-slate-600">
-                          {isCurrent ? 'Current' : formatCurrency(Math.abs(p.currentBalance || 0), settings.currency)}
+                          {isCurrent ? 'Current' : formatCurrency(Math.abs(getLiveBal(p)), settings.currency)}
                         </span>
                       </button>
                     );
@@ -5886,7 +5911,7 @@ export const KhataPage: React.FC = () => {
                     <option value="">{payModalScope === 'local' ? 'Select Local Party...' : 'Select Export Party...'}</option>
                     {(payModalScope === 'local' ? localParties : exportParties).map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.name} (Bal: {formatCurrency(p.currentBalance, settings.currency)})
+                        {p.name} (Bal: {formatCurrency(getLiveBal(p), settings.currency)})
                       </option>
                     ))}
                   </select>
@@ -6949,11 +6974,16 @@ export const KhataPage: React.FC = () => {
 
               <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
                 <span className="text-xs font-bold text-slate-700 uppercase">Current Account Balance:</span>
-                <span className={`text-xl font-black ${
-                  selectedPartyForLedger.currentBalance > 0 ? 'text-emerald-600' : selectedPartyForLedger.currentBalance < 0 ? 'text-rose-600' : 'text-slate-600'
-                }`}>
-                  {formatCurrency(selectedPartyForLedger.currentBalance, settings.currency)}
-                </span>
+                {(() => {
+                  const selectedPartyLiveBal = getLiveBal(selectedPartyForLedger);
+                  return (
+                    <span className={`text-xl font-black ${
+                      selectedPartyLiveBal > 0 ? 'text-emerald-600' : selectedPartyLiveBal < 0 ? 'text-rose-600' : 'text-slate-600'
+                    }`}>
+                      {formatCurrency(selectedPartyLiveBal, settings.currency)}
+                    </span>
+                  );
+                })()}
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 sm:p-6">
@@ -7321,8 +7351,8 @@ export const KhataPage: React.FC = () => {
                   <div className="mb-4 flex justify-between font-bold">
                     <span>Party: {p.name} ({p.phone || '-'})</span>
                     <span>
-                      Current Balance: {formatCurrency(Math.abs(p.currentBalance), settings.currency)}{' '}
-                      ({p.currentBalance >= 0 ? 'You will get' : 'You will give'})
+                      Current Balance: {formatCurrency(Math.abs(getLiveBal(p)), settings.currency)}{' '}
+                      ({getLiveBal(p) >= 0 ? 'You will get' : 'You will give'})
                     </span>
                   </div>
                   <table className="w-full border-collapse border border-slate-300">

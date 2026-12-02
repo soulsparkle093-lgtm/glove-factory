@@ -115,6 +115,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     exportBills = [],
     extraCuttingSales = [],
     deletedCuttingIdsList = [],
+    deletedDeliveryIdsList = [],
     getCompanyStats,
     upsertOrderCompany,
     updateCompanyAndSyncOrders,
@@ -255,12 +256,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     return map;
   }, [cuttingEntries, orders, deletedCuttingIdsList]);
 
+  const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
+
   // Helper: Live deduplicated delivery history per order (matching OrderDetailPage signature)
   const liveDeliveriesByOrderId = useMemo(() => {
     const map = new Map<string, number>();
     const seenIds = new Set<string>();
 
     (deliveryHistory || []).forEach(d => {
+      if (deletedDeliveryIdSet.has(d.id)) return;
       if (d.article && d.article.includes(',')) return;
       const qty = Math.abs(Number(d.quantity) || 0);
       const rawSize = d.size || '10';
@@ -290,7 +294,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     });
 
     return map;
-  }, [deliveryHistory, orders]);
+  }, [deliveryHistory, orders, deletedDeliveryIdSet]);
 
   // Compute live summary metrics for a single order (Zero double counting)
   // Exact Formulas:
@@ -305,7 +309,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     let rawGiven = 0;
     let totalReceive = 0;
     let returnedCutting = 0;
-    let flaggedExtraCutting = 0;
     const seen = new Set<string>();
     const cuttingRefIds = new Set<string>();
     entries.forEach(e => {
@@ -316,9 +319,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       if (e.type === 'GIVE') rawGiven += qty;
       else if (e.type === 'RECEIVE') {
         totalReceive += qty;
-        if (e.isExtraCutting) {
-          flaggedExtraCutting += Math.abs(Number(e.extraCuttingQty ?? qty) || qty);
-        }
       } else if (e.type === 'RETURN') {
         returnedCutting += qty;
       }
@@ -332,12 +332,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const cuttingGiven = rawGiven > 0 ? rawGiven : cuttingReceived;
     // Counted Cutting caps at Total Order Quantity; Balance >= 0; Extra Cutting = excess pairs
     const cuttingRemaining = Math.max(0, totalOriginal - cuttingReceived);
-    const rawExtraCutting =
-      rawCuttingReceived <= 0
-        ? 0
-        : rawCuttingReceived > totalOriginal
-          ? (rawCuttingReceived - totalOriginal)
-          : flaggedExtraCutting;
+    const rawExtraCutting = Math.max(0, rawCuttingReceived - totalOriginal);
 
     // Stock Received: strictly from Stitching / non-cutting Stock IN (never copies cutting)
     const custNorm = (order.customerName || '').trim().toLowerCase();
@@ -1245,9 +1240,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   if (entry.type === 'GIVE') existing.given += qty;
                   else if (entry.type === 'RECEIVE') {
                     existing.received += qty;
-                    if (entry.isExtraCutting) {
-                      existing.extraCutting += Math.abs(Number(entry.extraCuttingQty ?? qty) || qty);
-                    }
                   } else if (entry.type === 'RETURN') {
                     existing.received -= qty;
                   }
@@ -1255,6 +1247,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 });
 
                 (deliveryHistory || []).forEach(del => {
+                  if (deletedDeliveryIdSet.has(del.id)) return;
                   if (del.article && del.article.includes(',')) return;
                   const ordCustNorm = (ord.customerName || '').trim().toLowerCase();
                   const delCustNorm = (del.customerName || del.partyName || '').trim().toLowerCase();
@@ -1280,7 +1273,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   summaryMap.set(key, existing);
                 });
 
-                const totalHistoryRows = Array.from(summaryMap.values());
+                const totalHistoryRows = Array.from(summaryMap.values()).map(row => ({
+                  ...row,
+                  extraCutting: Math.max(0, row.received - row.ordered)
+                }));
                 const receivedPct =
                   live.totalOriginal > 0 ? Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100)) : 0;
                 const stockPct =

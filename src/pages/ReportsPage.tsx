@@ -33,8 +33,11 @@ export const ReportsPage: React.FC = () => {
   const totalOrderedPairs = orders.reduce((s, o) => s + o.totalQty, 0);
   const deletedCuttingIdSet = new Set(deletedCuttingIdsList);
   const totalReceivedPairs = cuttingEntries
-    .filter(e => !e.isDeleted && !deletedCuttingIdSet.has(e.id) && e.type === 'RECEIVE')
-    .reduce((s, e) => s + Math.abs(Number(e.pairs ?? e.totalQty) || 0), 0);
+    .filter(e => !e.isDeleted && !deletedCuttingIdSet.has(e.id) && (e.type === 'RECEIVE' || e.type === 'RETURN'))
+    .reduce((s, e) => {
+      const q = Math.abs(Number(e.pairs ?? e.totalQty) || 0);
+      return s + (e.type === 'RETURN' ? -q : q);
+    }, 0);
   const totalBilledPairs = invoices.reduce((s, inv) => s + inv.items.reduce((sum, itm) => sum + itm.qty, 0), 0);
 
   // Stock

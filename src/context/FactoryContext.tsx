@@ -313,6 +313,7 @@ interface FactoryContextType {
   settings: FactorySettings;
   deletedProductsList: DeletedProductItem[];
   deletedCuttingIdsList: string[];
+  deletedDeliveryIdsList: string[];
   extraCuttingTransfers: ExtraCuttingTransfer[];
   extraCuttingSales: ExtraCuttingSale[];
   balanceTransfers: BalanceTransfer[];
@@ -907,6 +908,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const snapshotReadyRef = useRef({
     deletedProducts: false,
+    deletedCuttingIds: false,
+    recycleBin: false,
     cuttingEntries: false,
     cuttingTxs: false,
     stockManagement: false,
@@ -1309,6 +1312,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           setCuttingTransactions(prev => prev.filter(t => !merged.has(t.id)));
           setCuttingEntries(prev => prev.filter(e => !merged.has(e.id)));
         }
+        if (!snapshotReadyRef.current.deletedCuttingIds) {
+          snapshotReadyRef.current.deletedCuttingIds = true;
+          setSnapshotsReadyTick(t => t + 1);
+        }
       }, err => console.error('Firestore onSnapshot error (deleted_cutting_ids):', err)));
 
       // 3d. deleted_order_ids & deleted_delivery_ids blocklists
@@ -1410,34 +1417,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         snap.docs.forEach(d => {
           const data = d.data();
           if (data.isDeleted || deletedCuttingIdsRef.current.has(d.id) || deletedOrderIdsRef.current.has(String(data.orderId || ''))) return;
-          const pairs = Number(data.pairs) || Number(data.quantity) || Number(data.totalQty) || Number(data.qty) || 0;
-          if (data.type !== 'RETURN' && pairs <= 0) return;
+          const rawPairs = Number(data.pairs) || Number(data.quantity) || Number(data.totalQty) || Number(data.qty) || 0;
+          if (data.type !== 'RETURN' && rawPairs <= 0) return;
+          if (data.type === 'RETURN' && Math.abs(rawPairs) <= 0) return;
+          const pairs = data.type === 'RETURN' ? -Math.abs(rawPairs) : Math.abs(rawPairs);
           const rate = Number(data.rate) || Number(data.boxRate) || 0;
-          const totalBalance = Number(data.totalBalance) || Number(data.lotTotal) || pairs * rate;
+          const rawTotal = Number(data.totalBalance) || Number(data.lotTotal) || Math.abs(pairs) * rate;
+          const totalBalance = data.type === 'RETURN' ? -Math.abs(rawTotal) : Math.abs(rawTotal);
 
-          let orderId = data.orderId || '';
-          let orderNo = data.orderNo || '';
-          let customerName = data.customerName || data.customerOrder || '';
-
-          // Auto-link legacy entries without orderNo if matching customer order exists (never re-link company stock / direct stock)
-          const custLower = String(customerName).trim().toLowerCase();
-          if (
-            !orderNo &&
-            !data.isCompanyStockFromCutterDelete &&
-            !data.isDirectStock &&
-            !custLower.includes('company stock') &&
-            !custLower.includes('no order') &&
-            !custLower.includes('direct')
-          ) {
-            const custMatch = orders.find(o => 
-              customerName && o.customerName && 
-              o.customerName.trim().toLowerCase() === custLower
-            );
-            if (custMatch) {
-              orderId = orderId || custMatch.id;
-              orderNo = custMatch.orderNo;
-            }
-          }
+          const orderId = data.orderId || '';
+          const orderNo = data.orderNo || '';
+          const customerName = data.customerName || data.customerOrder || '';
 
           rawList.push({
             ...data,
@@ -1739,6 +1729,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         list.sort((a, b) => safeStringCompare(b.deletedAt, a.deletedAt));
         writeRecycleBinToStorage(list);
         setRecycleBin(list);
+        if (!snapshotReadyRef.current.recycleBin) {
+          snapshotReadyRef.current.recycleBin = true;
+          setSnapshotsReadyTick(t => t + 1);
+        }
       }, err => console.error('Firestore onSnapshot error (recycle_bin):', err)));
 
       unsubs.push(onSnapshot(collection(db, 'export_bills'), snap => {
@@ -1766,8 +1760,39 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     if (!isFirebaseOnline || !db) return;
     const ready = snapshotReadyRef.current;
-    if (!ready.deletedProducts || !ready.cuttingEntries || !ready.cuttingTxs || !ready.stockManagement || !ready.articleStock) return;
+    if (
+      !ready.deletedProducts ||
+      !ready.deletedCuttingIds ||
+      !ready.recycleBin ||
+      !ready.cuttingEntries ||
+      !ready.cuttingTxs ||
+      !ready.stockManagement ||
+      !ready.articleStock
+    ) return;
     if (isBackfillingCuttingStockRef.current) return;
+
+    const recycleDeletedIds = new Set<string>();
+    const recycleDeletedSigs = new Set<string>();
+    (recycleBin || []).forEach(rb => {
+      if (rb.itemType === 'cutting_entry' || rb.itemType === 'cutting_return' || rb.itemType === 'stock_in' || rb.itemType === 'cutter') {
+        if (rb.originalData?.id) recycleDeletedIds.add(String(rb.originalData.id));
+        if (rb.originalData && rb.itemType !== 'cutter') {
+          recycleDeletedSigs.add(getCuttingSignature(rb.originalData));
+        }
+        (rb.relatedRecords?.cuttingEntries || []).forEach((ce: any) => {
+          if (ce?.id) recycleDeletedIds.add(String(ce.id));
+        });
+        (rb.relatedRecords?.cuttingTransactions || []).forEach((ct: any) => {
+          if (ct?.id) recycleDeletedIds.add(String(ct.id));
+        });
+      }
+    });
+
+    const activeCuttingEntryIds = new Set(
+      cuttingEntries
+        .filter(e => !e.isDeleted && !deletedCuttingIdsRef.current.has(e.id) && !recycleDeletedIds.has(e.id))
+        .map(e => e.id)
+    );
 
     const candidatesMap = new Map<string, {
       id: string;
@@ -1782,7 +1807,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }>();
 
     cuttingEntries.forEach(e => {
-      if (e.isDeleted || e.isExtraTransferCredit || deletedCuttingIdsRef.current.has(e.id) || deletedOrderIdsRef.current.has(e.orderId || '')) return;
+      if (
+        e.isDeleted ||
+        e.isExtraTransferCredit ||
+        e.hideInStock ||
+        deletedCuttingIdsRef.current.has(e.id) ||
+        recycleDeletedIds.has(e.id) ||
+        recycleDeletedSigs.has(getCuttingSignature(e)) ||
+        deletedOrderIdsRef.current.has(e.orderId || '')
+      ) return;
       if (e.type !== 'RECEIVE') return;
       const qty = Math.abs(Number(e.pairs ?? e.totalQty ?? 0));
       const article = (e.articleTitle || e.article || '').trim();
@@ -1803,7 +1836,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     cuttingTransactions.forEach(tx => {
-      if (tx.isDeleted || tx.isExtraTransferCredit || deletedCuttingIdsRef.current.has(tx.id) || deletedOrderIdsRef.current.has(tx.orderId || '') || candidatesMap.has(tx.id)) return;
+      if (
+        tx.isDeleted ||
+        tx.isExtraTransferCredit ||
+        tx.hideInStock ||
+        deletedCuttingIdsRef.current.has(tx.id) ||
+        recycleDeletedIds.has(tx.id) ||
+        recycleDeletedSigs.has(getCuttingSignature(tx)) ||
+        deletedOrderIdsRef.current.has(tx.orderId || '') ||
+        candidatesMap.has(tx.id)
+      ) return;
+      // Never resurrect a modern entry that was already deleted from cuttingEntries
+      if (!activeCuttingEntryIds.has(tx.id) && (tx.id.startsWith('CUT-') || tx.id.startsWith('trf-cut-') || tx.id.startsWith('cut-'))) return;
       if (tx.type !== 'RECEIVE') return;
       const qty = Math.abs(Number(tx.qty ?? tx.totalQty ?? 0));
       const article = (tx.articleTitle || tx.article || '').trim();
@@ -1846,7 +1890,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const now = new Date().toISOString();
         for (const item of toBackfill) {
           backfilledCuttingIdsRef.current.add(item.id);
-          if (deletedCuttingIdsRef.current.has(item.id)) continue;
+          if (deletedCuttingIdsRef.current.has(item.id) || recycleDeletedIds.has(item.id)) continue;
 
           const articleId = normalizeStockDocumentId(item.article);
           const stockItemId = `${articleId}__${normalizeStockDocumentId(item.size)}`;
@@ -1934,65 +1978,452 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isBackfillingCuttingStockRef.current = false;
       }
     })();
-  }, [snapshotsReadyTick, cuttingEntries, cuttingTransactions, stockManagement, articleStock, orders]);
+  }, [snapshotsReadyTick, cuttingEntries, cuttingTransactions, stockManagement, articleStock, orders, recycleBin]);
 
-  // Idempotent cleanup: remove any orphaned extra_cutting_transfers / extra_cutting_sales
-  // on orders where live Cutting Received is 0 (e.g. leftover 320 pairs after cutting was deleted)
+  // Idempotent startup cleanup: purge orphaned cutting docs, stale cached totals, and any
+  // leftover extra cutting / order / stock / khata data where Cutting Entries were deleted.
   useEffect(() => {
     if (!isFirebaseOnline || !db) return;
     const ready = snapshotReadyRef.current;
-    if (!ready.orders || !ready.cuttingEntries || !ready.cuttingTxs || !ready.extraTransfers) return;
+    if (
+      !ready.orders ||
+      !ready.cuttingEntries ||
+      !ready.cuttingTxs ||
+      !ready.stockManagement ||
+      !ready.articleStock ||
+      !ready.extraTransfers ||
+      !ready.deletedCuttingIds ||
+      !ready.recycleBin
+    ) return;
     if (isCleaningOrphanExtraRef.current || hasCleanedOrphanExtraRef.current) return;
 
-    const liveCutByOrder = new Map<string, number>();
-    cuttingEntries.forEach(e => {
-      if (e.isDeleted || !e.orderId) return;
-      const q = Math.abs(Number(e.pairs ?? e.totalQty ?? 0));
-      if (e.type === 'RECEIVE') liveCutByOrder.set(e.orderId, (liveCutByOrder.get(e.orderId) || 0) + q);
-      else if (e.type === 'RETURN') liveCutByOrder.set(e.orderId, (liveCutByOrder.get(e.orderId) || 0) - q);
-    });
-
-    const zeroCuttingOrderIds = new Set<string>();
-    orders.forEach(o => {
-      const liveCut = liveCutByOrder.get(o.id) || 0;
-      const hasTxCut = cuttingTransactions.some(t => !t.isDeleted && t.orderId === o.id && t.type === 'RECEIVE' && Math.abs(Number(t.qty ?? t.totalQty ?? 0)) > 0);
-      if (liveCut <= 0 && !hasTxCut) zeroCuttingOrderIds.add(o.id);
-    });
-
-    const orphanTransfers = extraCuttingTransfers.filter(t => zeroCuttingOrderIds.has(t.sourceOrderId));
-    const orphanSales = extraCuttingSales.filter(s => zeroCuttingOrderIds.has(s.sourceOrderId));
-
     hasCleanedOrphanExtraRef.current = true;
-    if (orphanTransfers.length === 0 && orphanSales.length === 0) return;
-
     isCleaningOrphanExtraRef.current = true;
+
     (async () => {
       try {
-        const batch = writeBatch(db!);
-        const creditedIds = new Set<string>();
-        orphanTransfers.forEach(t => {
-          batch.delete(doc(db!, 'extra_cutting_transfers', t.id));
-          if (t.creditedCuttingEntryId) creditedIds.add(t.creditedCuttingEntryId);
+        const now = new Date().toISOString();
+        const norm = (s?: string) => (s || '').trim().toLowerCase();
+        const normSz = (s?: string) => (s || '').trim().toLowerCase().replace(/^size\s*/i, '').trim() || 'standard';
+
+        const [
+          entriesSnap,
+          txSnap,
+          cutSnap,
+          dispatchSnap,
+          ledgerSnap,
+          stockMgmtSnap,
+          articleStockSnap,
+          extraTrfSnap,
+          extraSaleSnap,
+          ptxSnap,
+          slSnap,
+          ordersSnap,
+          nasimSnap,
+          partiesSnap,
+          staffSnap,
+          cuttersSnap
+        ] = await Promise.all([
+          getDocs(collection(db!, 'cuttingEntries')),
+          getDocs(collection(db!, 'cutting_transactions')),
+          getDocs(collection(db!, 'cuttings')),
+          getDocs(collection(db!, 'order_dispatch_history')),
+          getDocs(collection(db!, 'stock_ledger')),
+          getDocs(collection(db!, 'stock_management')),
+          getDocs(collection(db!, 'article_stock')),
+          getDocs(collection(db!, 'extra_cutting_transfers')),
+          getDocs(collection(db!, 'extra_cutting_sales')),
+          getDocs(collection(db!, 'party_transactions')),
+          getDocs(collection(db!, 'staff_ledger')),
+          getDocs(collection(db!, 'customer_orders')),
+          getDocs(collection(db!, 'nasim_ledger_payments')),
+          getDocs(collection(db!, 'parties')),
+          getDocs(collection(db!, 'staff')),
+          getDocs(collection(db!, 'cutters'))
+        ]);
+
+        const deletedIds = new Set<string>(deletedCuttingIdsRef.current);
+        const deletedSigs = new Set<string>();
+        (recycleBin || []).forEach(rb => {
+          if (rb.itemType === 'cutting_entry' || rb.itemType === 'cutting_return' || rb.itemType === 'stock_in' || rb.itemType === 'cutter') {
+            if (rb.originalData?.id) deletedIds.add(String(rb.originalData.id));
+            if (rb.originalData && rb.itemType !== 'cutter') {
+              deletedSigs.add(getCuttingSignature(rb.originalData));
+            }
+            (rb.relatedRecords?.cuttingEntries || []).forEach((ce: any) => { if (ce?.id) deletedIds.add(String(ce.id)); });
+            (rb.relatedRecords?.cuttingTransactions || []).forEach((ct: any) => { if (ct?.id) deletedIds.add(String(ct.id)); });
+          }
         });
-        orphanSales.forEach(s => {
-          batch.delete(doc(db!, 'extra_cutting_sales', s.id));
+
+        const activeCuttingMap = new Map<string, any>();
+        const activeOrderCuttingCounts = new Map<string, number>();
+        entriesSnap.docs.forEach(d => {
+          const data = d.data();
+          const sig = getCuttingSignature(data);
+          if (data.isDeleted || deletedIds.has(d.id) || deletedSigs.has(sig) || deletedOrderIdsRef.current.has(String(data.orderId || ''))) {
+            deletedIds.add(d.id);
+            return;
+          }
+          activeCuttingMap.set(d.id, { ...data, id: d.id });
+          const ordId = String(data.orderId || '').trim();
+          if (ordId && !data.isDirectStock && !data.hideInOrder) {
+            activeOrderCuttingCounts.set(ordId, (activeOrderCuttingCounts.get(ordId) || 0) + 1);
+          }
         });
-        creditedIds.forEach(cid => {
-          batch.delete(doc(db!, 'cuttingEntries', cid));
-          batch.delete(doc(db!, 'cutting_transactions', cid));
-          batch.delete(doc(db!, 'cuttings', cid));
-          batch.delete(doc(db!, 'stock_ledger', `stk-${cid}`));
-          batch.delete(doc(db!, 'order_dispatch_history', cid));
+
+        const orphanCuttingIds = new Set<string>(deletedIds);
+        const isOrphanCuttingDoc = (docId: string, data: any): boolean => {
+          if (orphanCuttingIds.has(docId) || data.isDeleted) return true;
+          const sig = getCuttingSignature(data);
+          if (deletedSigs.has(sig)) return true;
+          if (!activeCuttingMap.has(docId)) {
+            const ordId = String(data.orderId || '').trim();
+            const activeCountForOrder = ordId ? (activeOrderCuttingCounts.get(ordId) || 0) : -1;
+            if (
+              docId.startsWith('CUT-') ||
+              docId.startsWith('trf-cut-') ||
+              docId.startsWith('cut-') ||
+              activeCountForOrder === 0
+            ) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+
+        // 1. Purge orphaned cuttingEntries, cutting_transactions, cuttings
+        entriesSnap.docs.forEach(d => {
+          if (deletedIds.has(d.id) || d.data()?.isDeleted || deletedSigs.has(getCuttingSignature(d.data()))) {
+            orphanCuttingIds.add(d.id);
+            ops.push(b => b.delete(doc(db!, 'cuttingEntries', d.id)));
+          }
         });
-        await batch.commit();
-        if (creditedIds.size > 0) await markCuttingIdsDeleted(creditedIds);
-        const trfIdSet = new Set(orphanTransfers.map(t => t.id));
-        const saleIdSet = new Set(orphanSales.map(s => s.id));
-        setExtraCuttingTransfers(prev => prev.filter(t => !trfIdSet.has(t.id)));
-        setExtraCuttingSales(prev => prev.filter(s => !saleIdSet.has(s.id)));
-        if (creditedIds.size > 0) {
-          setCuttingEntries(prev => prev.filter(e => !creditedIds.has(e.id)));
-          setCuttingTransactions(prev => prev.filter(t => !creditedIds.has(t.id)));
+        txSnap.docs.forEach(d => {
+          if (isOrphanCuttingDoc(d.id, d.data())) {
+            orphanCuttingIds.add(d.id);
+            ops.push(b => b.delete(doc(db!, 'cutting_transactions', d.id)));
+          }
+        });
+        cutSnap.docs.forEach(d => {
+          const data = d.data();
+          if (isOrphanCuttingDoc(d.id, { ...data, article: data.gloveType, pairs: data.qty, type: data.status === 'Received' ? 'RECEIVE' : 'GIVE' })) {
+            orphanCuttingIds.add(d.id);
+            ops.push(b => b.delete(doc(db!, 'cuttings', d.id)));
+          }
+        });
+
+        // 2. Purge orphaned order_dispatch_history, stock_ledger, party_transactions, staff_ledger, nasim_ledger_payments
+        dispatchSnap.docs.forEach(d => {
+          const data = d.data();
+          const cutId = String(data.cuttingId || '');
+          const actType = String(data.actionType || '');
+          const isCuttingAction = actType === 'cutting_given' || actType === 'stock_received' || Boolean(cutId);
+          if (
+            orphanCuttingIds.has(d.id) ||
+            (cutId && orphanCuttingIds.has(cutId)) ||
+            (isCuttingAction && !activeCuttingMap.has(cutId || d.id))
+          ) {
+            ops.push(b => b.delete(doc(db!, 'order_dispatch_history', d.id)));
+          }
+        });
+
+        const nonCuttingLedgerIdsToDelete = new Set<string>();
+        ledgerSnap.docs.forEach(d => {
+          const data = d.data();
+          const refId = String(data.referenceId || '');
+          const strippedId = d.id.replace(/^stk-/, '');
+          const isCuttingLedger = d.id.startsWith('stk-') || refId.startsWith('CUT-') || refId.startsWith('trf-cut-') || refId.startsWith('cut-');
+          if (
+            orphanCuttingIds.has(d.id) ||
+            orphanCuttingIds.has(strippedId) ||
+            (refId && orphanCuttingIds.has(refId)) ||
+            (isCuttingLedger && !activeCuttingMap.has(refId || strippedId))
+          ) {
+            nonCuttingLedgerIdsToDelete.add(d.id);
+            ops.push(b => b.delete(doc(db!, 'stock_ledger', d.id)));
+          }
+        });
+
+        const deletedPtxIds = new Set<string>();
+        const touchedPartyIds = new Set<string>();
+        ptxSnap.docs.forEach(d => {
+          const data = d.data();
+          const refId = String(data.referenceId || '');
+          if (data.referenceType === 'cutting' && (orphanCuttingIds.has(refId) || !activeCuttingMap.has(refId))) {
+            deletedPtxIds.add(d.id);
+            if (data.partyId) touchedPartyIds.add(String(data.partyId));
+            ops.push(b => b.delete(doc(db!, 'party_transactions', d.id)));
+          }
+        });
+
+        const deletedSlIds = new Set<string>();
+        const touchedStaffIds = new Set<string>();
+        slSnap.docs.forEach(d => {
+          const data = d.data();
+          const cutId = String(data.cuttingId || '');
+          if (cutId && (orphanCuttingIds.has(cutId) || !activeCuttingMap.has(cutId))) {
+            deletedSlIds.add(d.id);
+            if (data.staffId) touchedStaffIds.add(String(data.staffId));
+            ops.push(b => b.delete(doc(db!, 'staff_ledger', d.id)));
+          }
+        });
+
+        nasimSnap.docs.forEach(d => {
+          const data = d.data();
+          const lotId = String(data.lotId || '');
+          if (lotId && orphanCuttingIds.has(lotId)) {
+            ops.push(b => b.delete(doc(db!, 'nasim_ledger_payments', d.id)));
+          }
+        });
+
+        // 3. Recompute live cutting per order, clean orphan extra transfers/sales, and sync customer_orders items
+        const activeEntriesList = Array.from(activeCuttingMap.values());
+        const liveNetByOrderArtSz = new Map<string, number>();
+        const liveNetByOrder = new Map<string, number>();
+
+        activeEntriesList.forEach(e => {
+          if (e.isDirectStock || e.hideInOrder) return;
+          const ordId = String(e.orderId || '').trim();
+          const q = Math.abs(Number(e.pairs ?? e.totalQty ?? 0));
+          const signedQ = e.type === 'RECEIVE' ? q : e.type === 'RETURN' ? -q : 0;
+          if (!ordId || signedQ === 0) return;
+          liveNetByOrder.set(ordId, (liveNetByOrder.get(ordId) || 0) + signedQ);
+          const k = `${ordId}__${norm(e.articleTitle || e.article)}__${normSz(e.sizeName || e.size)}`;
+          liveNetByOrderArtSz.set(k, (liveNetByOrderArtSz.get(k) || 0) + signedQ);
+        });
+
+        const orderDocMap = new Map<string, any>();
+        ordersSnap.docs.forEach(d => orderDocMap.set(d.id, d.data()));
+
+        const getOrderedForArtSz = (ordData: any, art: string, sz: string): number => {
+          let tot = 0;
+          (Array.isArray(ordData?.items) ? ordData.items : []).forEach((itm: any) => {
+            if (norm(itm.title || itm.gloveType || itm.article) !== norm(art)) return;
+            if (Array.isArray(itm.customSizes) && itm.customSizes.length > 0) {
+              itm.customSizes.forEach((cs: any) => {
+                if (normSz(cs.size) === normSz(sz)) tot += Number(cs.quantity) || 0;
+              });
+            } else {
+              tot += Number(itm.originalQty || itm.totalPairs || itm.qty) || 0;
+            }
+          });
+          return tot;
+        };
+
+        const deletedExtraTrfIds = new Set<string>();
+        extraTrfSnap.docs.forEach(d => {
+          const data = d.data();
+          const srcOrdId = String(data.sourceOrderId || '');
+          const srcOrd = orderDocMap.get(srcOrdId);
+          const liveTot = liveNetByOrder.get(srcOrdId) || 0;
+          const liveArtSz = liveNetByOrderArtSz.get(`${srcOrdId}__${norm(data.article)}__${normSz(data.size)}`) || 0;
+          const orderedArtSz = srcOrd ? getOrderedForArtSz(srcOrd, data.article, data.size) : 0;
+          if (!srcOrd || liveTot <= 0 || liveArtSz <= orderedArtSz) {
+            deletedExtraTrfIds.add(d.id);
+            ops.push(b => b.delete(doc(db!, 'extra_cutting_transfers', d.id)));
+            if (data.creditedCuttingEntryId) {
+              const cid = String(data.creditedCuttingEntryId);
+              orphanCuttingIds.add(cid);
+              activeCuttingMap.delete(cid);
+              ops.push(b => b.delete(doc(db!, 'cuttingEntries', cid)));
+              ops.push(b => b.delete(doc(db!, 'cutting_transactions', cid)));
+              ops.push(b => b.delete(doc(db!, 'cuttings', cid)));
+              ops.push(b => b.delete(doc(db!, 'stock_ledger', `stk-${cid}`)));
+              ops.push(b => b.delete(doc(db!, 'order_dispatch_history', cid)));
+            }
+          }
+        });
+
+        const deletedExtraSaleIds = new Set<string>();
+        extraSaleSnap.docs.forEach(d => {
+          const data = d.data();
+          const srcOrdId = String(data.sourceOrderId || '');
+          const srcOrd = orderDocMap.get(srcOrdId);
+          const liveTot = liveNetByOrder.get(srcOrdId) || 0;
+          const liveArtSz = liveNetByOrderArtSz.get(`${srcOrdId}__${norm(data.article)}__${normSz(data.size)}`) || 0;
+          const orderedArtSz = srcOrd ? getOrderedForArtSz(srcOrd, data.article, data.size) : 0;
+          if (!srcOrd || liveTot <= 0 || liveArtSz <= orderedArtSz) {
+            deletedExtraSaleIds.add(d.id);
+            ops.push(b => b.delete(doc(db!, 'extra_cutting_sales', d.id)));
+          }
+        });
+
+        // 4. Clean order_history subcollections & recompute customer_orders.items[].cuttingGivenQty / stockReceivedQty
+        const updatedOrdersList: Array<{ id: string; items: OrderItem[]; status: CustomerOrder['status'] }> = [];
+        for (const oDoc of ordersSnap.docs) {
+          const oData = oDoc.data();
+          if (deletedOrderIdsRef.current.has(oDoc.id)) continue;
+          const subHistSnap = await getDocs(collection(db!, 'customer_orders', oDoc.id, 'order_history'));
+          subHistSnap.docs.forEach(sub => {
+            const sData = sub.data();
+            const cutId = String(sData.cuttingId || '');
+            const actType = String(sData.actionType || '');
+            const isCuttingAction = actType === 'cutting_given' || actType === 'stock_received' || Boolean(cutId);
+            if (
+              orphanCuttingIds.has(sub.id) ||
+              (cutId && orphanCuttingIds.has(cutId)) ||
+              (isCuttingAction && !activeCuttingMap.has(cutId || sub.id))
+            ) {
+              ops.push(b => b.delete(doc(db!, 'customer_orders', oDoc.id, 'order_history', sub.id)));
+            }
+          });
+
+          const ordNoNorm = norm(oData.orderNo);
+          const ordCustNorm = norm(oData.customerName);
+          const ordEntries = activeEntriesList.filter(e =>
+            !e.isDirectStock && !e.hideInOrder && !orphanCuttingIds.has(e.id) &&
+            (e.orderId === oDoc.id || (!e.orderId && ordNoNorm && norm(e.orderNo) === ordNoNorm && (!e.customerName || norm(e.customerName) === ordCustNorm)))
+          );
+          const remoteItems: OrderItem[] = Array.isArray(oData.items) ? oData.items : [];
+          let itemsChanged = false;
+          const recomputedItems = remoteItems.map(itm => {
+            const itmArt = norm(itm.title || itm.gloveType || itm.article || '');
+            const liveGiven = ordEntries
+              .filter(r => r.type === 'GIVE' && norm(r.articleTitle || r.article || '') === itmArt)
+              .reduce((s, r) => s + Math.abs(Number(r.pairs ?? r.totalQty) || 0), 0);
+            const liveRec = Math.max(
+              0,
+              ordEntries
+                .filter(r => (r.type === 'RECEIVE' || r.type === 'RETURN') && norm(r.articleTitle || r.article || '') === itmArt)
+                .reduce((s, r) => {
+                  const q = Math.abs(Number(r.pairs ?? r.totalQty) || 0);
+                  return r.type === 'RETURN' ? s - q : s + q;
+                }, 0)
+            );
+            if (Number(itm.cuttingGivenQty || 0) !== liveGiven || Number(itm.stockReceivedQty || 0) !== liveRec) {
+              itemsChanged = true;
+              return { ...itm, cuttingGivenQty: liveGiven, stockReceivedQty: liveRec };
+            }
+            return itm;
+          });
+          const totG = recomputedItems.reduce((s, i) => s + (Number(i.cuttingGivenQty) || 0), 0);
+          const totR = recomputedItems.reduce((s, i) => s + (Number(i.stockReceivedQty) || 0), 0);
+          const totD = Number(oData.totalDelivered) || 0;
+          const curStatus = String(oData.status || 'Pending') as CustomerOrder['status'];
+          const nextStatus: CustomerOrder['status'] =
+            totG === 0 && totR === 0 && totD === 0 && ['Cutting-Given', 'In-Production', 'Stock-Ready', 'Completed'].includes(curStatus)
+              ? 'Pending'
+              : curStatus;
+          if (itemsChanged || nextStatus !== curStatus) {
+            updatedOrdersList.push({ id: oDoc.id, items: recomputedItems, status: nextStatus });
+            ops.push(b => b.update(doc(db!, 'customer_orders', oDoc.id), {
+              items: recomputedItems,
+              status: nextStatus,
+              updatedAt: now
+            }));
+          }
+        }
+
+        // 5. Recompute live parties & staff balances if any orphan ledger rows were purged
+        if (deletedPtxIds.size > 0) {
+          const remainingPtxs = ptxSnap.docs
+            .filter(d => !deletedPtxIds.has(d.id))
+            .map(d => ({ ...d.data(), id: d.id } as PartyTransaction));
+          partiesSnap.docs.forEach(pDoc => {
+            if (!touchedPartyIds.has(pDoc.id)) return;
+            const pObj = { ...pDoc.data(), id: pDoc.id } as Party;
+            const liveBal = computePartyBalanceFromLedger(pObj, remainingPtxs);
+            if (Number(pObj.currentBalance) !== liveBal) {
+              ops.push(b => b.update(doc(db!, 'parties', pDoc.id), { currentBalance: liveBal, updatedAt: now }));
+            }
+          });
+        }
+        if (deletedSlIds.size > 0) {
+          const remainingSl = slSnap.docs.filter(d => !deletedSlIds.has(d.id)).map(d => d.data());
+          staffSnap.docs.forEach(sDoc => {
+            if (!touchedStaffIds.has(sDoc.id)) return;
+            const liveBal = Math.max(0, remainingSl
+              .filter(sl => sl.staffId === sDoc.id)
+              .reduce((sum, sl) => sum + (sl.type === 'credit' ? (Number(sl.amount) || 0) : -(Number(sl.amount) || 0)), 0));
+            if (Number(sDoc.data().currentBalance) !== liveBal) {
+              ops.push(b => b.update(doc(db!, 'staff', sDoc.id), { currentBalance: liveBal, updatedAt: now }));
+            }
+          });
+        }
+
+        // 6. Clean stale cutting-backed entries from article_stock.cuttingHistory & recompute stock_management
+        let stockNeedsResync = false;
+        articleStockSnap.docs.forEach(aDoc => {
+          const aData = aDoc.data();
+          const hist: any[] = Array.isArray(aData.cuttingHistory) ? aData.cuttingHistory : [];
+          const cleanHist = hist.filter(h => {
+            const rid = String(h?.receiveId || '');
+            if (rid && orphanCuttingIds.has(rid)) return false;
+            const isCuttingBacked = rid.startsWith('CUT-') || rid.startsWith('trf-cut-') || rid.startsWith('cut-') || Boolean(h?.orderId || h?.orderNo || h?.returnReferenceId);
+            if (isCuttingBacked && (!rid || !activeCuttingMap.has(rid))) return false;
+            return true;
+          });
+          if (cleanHist.length !== hist.length) {
+            stockNeedsResync = true;
+            ops.push(b => b.update(doc(db!, 'article_stock', aDoc.id), { cuttingHistory: cleanHist, lastUpdated: now }));
+          }
+        });
+        stockMgmtSnap.docs.forEach(sDoc => {
+          const sData = sDoc.data();
+          const rIds: string[] = Array.isArray(sData.receiveIds) ? sData.receiveIds : [];
+          const hasStaleId = rIds.some(rid => orphanCuttingIds.has(rid) || ((rid.startsWith('CUT-') || rid.startsWith('trf-cut-') || rid.startsWith('cut-')) && !activeCuttingMap.has(rid)));
+          if (hasStaleId) stockNeedsResync = true;
+        });
+
+        // 7. Recompute cutters totals from live remaining active cutting entries
+        cuttersSnap.docs.forEach(cDoc => {
+          const cEntries = activeEntriesList.filter(e => e.cutterId === cDoc.id);
+          const liveGiven = cEntries.filter(e => e.type === 'GIVE').reduce((s, e) => s + Math.abs(Number(e.pairs ?? e.totalQty) || 0), 0);
+          const liveRec = cEntries.filter(e => e.type === 'RECEIVE' || e.type === 'RETURN').reduce((s, e) => {
+            const q = Math.abs(Number(e.pairs ?? e.totalQty) || 0);
+            return e.type === 'RETURN' ? s - q : s + q;
+          }, 0);
+          const livePending = Math.max(0, liveGiven - liveRec);
+          const d = cDoc.data();
+          if (Number(d.totalGiven || 0) !== liveGiven || Number(d.totalReceived || 0) !== liveRec || Number(d.pendingBalance || 0) !== livePending) {
+            ops.push(b => b.update(doc(db!, 'cutters', cDoc.id), {
+              totalGiven: liveGiven,
+              totalReceived: liveRec,
+              pendingBalance: livePending,
+              updatedAt: now
+            }));
+          }
+        });
+
+        for (let i = 0; i < ops.length; i += 450) {
+          const batch = writeBatch(db!);
+          ops.slice(i, i + 450).forEach(fn => fn(batch));
+          await batch.commit();
+        }
+
+        if (orphanCuttingIds.size > 0) {
+          await markCuttingIdsDeleted(orphanCuttingIds);
+          setCuttingEntries(prev => prev.filter(e => !orphanCuttingIds.has(e.id)));
+          setCuttingTransactions(prev => prev.filter(t => !orphanCuttingIds.has(t.id)));
+          setCuttings(prev => prev.filter(c => !orphanCuttingIds.has(c.id)));
+          setOrderDispatchHistory(prev => prev.filter(h => !orphanCuttingIds.has(h.id) && !orphanCuttingIds.has((h as any).cuttingId || '')));
+        }
+        if (nonCuttingLedgerIdsToDelete.size > 0) {
+          setStockLedger(prev => prev.filter(l => !nonCuttingLedgerIdsToDelete.has(l.id)));
+        }
+        if (deletedExtraTrfIds.size > 0) {
+          setExtraCuttingTransfers(prev => prev.filter(t => !deletedExtraTrfIds.has(t.id)));
+        }
+        if (deletedExtraSaleIds.size > 0) {
+          setExtraCuttingSales(prev => prev.filter(s => !deletedExtraSaleIds.has(s.id)));
+        }
+        if (deletedPtxIds.size > 0) {
+          setPartyTransactions(prev => prev.filter(pt => !deletedPtxIds.has(pt.id)));
+        }
+        if (deletedSlIds.size > 0) {
+          setStaffLedger(prev => prev.filter(sl => !deletedSlIds.has(sl.id)));
+        }
+        if (updatedOrdersList.length > 0) {
+          const updMap = new Map(updatedOrdersList.map(u => [u.id, u]));
+          setOrders(prev => prev.map(o => {
+            const u = updMap.get(o.id);
+            return u ? { ...o, items: u.items, status: u.status, updatedAt: now } : o;
+          }));
+        }
+        if (stockNeedsResync || orphanCuttingIds.size > 0 || ops.length > 0) {
+          await resyncStockFromHistory(undefined, { silent: true });
         }
       } catch (err) {
         console.warn('Orphan extra cutting cleanup notice:', err);
@@ -2000,7 +2431,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isCleaningOrphanExtraRef.current = false;
       }
     })();
-  }, [snapshotsReadyTick, orders, cuttingEntries, cuttingTransactions, extraCuttingTransfers, extraCuttingSales]);
+  }, [snapshotsReadyTick, orders, cuttingEntries, cuttingTransactions, extraCuttingTransfers, extraCuttingSales, recycleBin]);
 
   // --- Recalculate Product Stock from Stock Ledger (sum(in) - sum(out)) ---
   const recalculateStockForProduct = (prodId: string, currentLedger: StockLedgerEntry[]): number => {
@@ -7196,13 +7627,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         safeStringCompare(a.createdAt, b.createdAt) || safeStringCompare(a.id, b.id));
     let runningBalance = 0;
     const balancedEntries = balanced.map(entry => {
-      runningBalance += entry.lotTotal;
+      const absLot = Math.abs(Number(entry.lotTotal ?? entry.totalBalance ?? ((Math.abs(Number(entry.pairs ?? entry.totalQty) || 0)) * (Number(entry.rate) || 0))) || 0);
+      runningBalance += entry.type === 'RETURN' ? -absLot : absLot;
       return { ...entry, runningBalance };
     });
-    const totalGiven = balancedEntries.filter(entry => entry.type === 'GIVE').reduce((sum, entry) => sum + entry.pairs, 0);
+    const totalGiven = balancedEntries.filter(entry => entry.type === 'GIVE').reduce((sum, entry) => sum + Math.abs(Number(entry.pairs) || 0), 0);
     const totalReceived = balancedEntries
       .filter(entry => entry.type === 'RECEIVE' || entry.type === 'RETURN')
-      .reduce((sum, entry) => sum + entry.pairs, 0);
+      .reduce((sum, entry) => {
+        const q = Math.abs(Number(entry.pairs) || 0);
+        return entry.type === 'RETURN' ? sum - q : sum + q;
+      }, 0);
 
     await runTransaction(db, async transaction => {
       const [returnSnapshot, totalsSnapshot, stockSnapshot, articleSnapshot] = await Promise.all([
@@ -7255,24 +7690,90 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     await markCuttingIdsDeleted([id]);
 
-    // Also clean order_dispatch_history, customer_orders order_history, cutting_transactions, and recompute linked order
+    // Also clean order_dispatch_history, customer_orders order_history, cutting_transactions, khata/staff ledger, and recompute linked order
     const now = new Date().toISOString();
     const normArt = (s: string) => (s || '').trim().toLowerCase();
     const linkedOrderId = (current.orderId || '').trim();
     const linkedOrder = linkedOrderId
       ? orders.find(o => o.id === linkedOrderId)
-      : (current.orderNo ? orders.find(o => o.orderNo === current.orderNo) : undefined);
+      : (current.orderNo ? orders.find(o => o.orderNo === current.orderNo && (!current.customerName || normArt(o.customerName) === normArt(current.customerName))) : undefined);
+
+    const removedPtxIds = new Set<string>();
+    const removedSlIds = new Set<string>();
+    const updatedPartyBalances = new Map<string, number>();
+    const updatedStaffBalances = new Map<string, number>();
 
     try {
+      const [txSnap, ptxSnap, slSnap, nasimSnap, partiesSnap, staffSnap] = await Promise.all([
+        getDocs(collection(db, 'cutting_transactions')),
+        getDocs(collection(db, 'party_transactions')),
+        getDocs(collection(db, 'staff_ledger')),
+        getDocs(collection(db, 'nasim_ledger_payments')),
+        getDocs(collection(db, 'parties')),
+        getDocs(collection(db, 'staff'))
+      ]);
+      const existingTxIds = new Set(txSnap.docs.map(d => d.id));
       const cleanupBatch = writeBatch(db);
       cleanupBatch.delete(doc(db, 'cutting_transactions', id));
       cleanupBatch.delete(doc(db, 'cuttings', id));
       cleanupBatch.delete(doc(db, 'order_dispatch_history', id));
+      balancedEntries.forEach(entry => {
+        if (existingTxIds.has(entry.id)) {
+          cleanupBatch.update(doc(db, 'cutting_transactions', entry.id), { runningBalance: entry.runningBalance });
+        }
+      });
+
+      const touchedPartyIds = new Set<string>();
+      ptxSnap.docs.forEach(d => {
+        const data = d.data();
+        if (data.referenceType === 'cutting' && String(data.referenceId || '') === id) {
+          removedPtxIds.add(d.id);
+          if (data.partyId) touchedPartyIds.add(String(data.partyId));
+          cleanupBatch.delete(doc(db, 'party_transactions', d.id));
+        }
+      });
+      if (touchedPartyIds.size > 0) {
+        const remPtxs = ptxSnap.docs.filter(d => !removedPtxIds.has(d.id)).map(d => ({ ...d.data(), id: d.id } as PartyTransaction));
+        partiesSnap.docs.forEach(pDoc => {
+          if (!touchedPartyIds.has(pDoc.id)) return;
+          const liveBal = computePartyBalanceFromLedger({ ...pDoc.data(), id: pDoc.id } as Party, remPtxs);
+          updatedPartyBalances.set(pDoc.id, liveBal);
+          cleanupBatch.update(doc(db, 'parties', pDoc.id), { currentBalance: liveBal, updatedAt: now });
+        });
+      }
+
+      const touchedStaffIds = new Set<string>();
+      slSnap.docs.forEach(d => {
+        const data = d.data();
+        if (String(data.cuttingId || '') === id) {
+          removedSlIds.add(d.id);
+          if (data.staffId) touchedStaffIds.add(String(data.staffId));
+          cleanupBatch.delete(doc(db, 'staff_ledger', d.id));
+        }
+      });
+      if (touchedStaffIds.size > 0) {
+        const remSl = slSnap.docs.filter(d => !removedSlIds.has(d.id)).map(d => d.data());
+        staffSnap.docs.forEach(sDoc => {
+          if (!touchedStaffIds.has(sDoc.id)) return;
+          const liveBal = Math.max(0, remSl
+            .filter(sl => sl.staffId === sDoc.id)
+            .reduce((sum, sl) => sum + (sl.type === 'credit' ? (Number(sl.amount) || 0) : -(Number(sl.amount) || 0)), 0));
+          updatedStaffBalances.set(sDoc.id, liveBal);
+          cleanupBatch.update(doc(db, 'staff', sDoc.id), { currentBalance: liveBal, updatedAt: now });
+        });
+      }
+
+      nasimSnap.docs.forEach(d => {
+        if (String(d.data()?.lotId || '') === id) {
+          cleanupBatch.delete(doc(db, 'nasim_ledger_payments', d.id));
+        }
+      });
+
       if (linkedOrder) {
         cleanupBatch.delete(doc(db, 'customer_orders', linkedOrder.id, 'order_history', id));
         const allForOrder = nextEntries.filter(
           e => !e.isDirectStock && !e.hideInOrder &&
-            (e.orderId === linkedOrder.id || (!e.orderId && linkedOrder.orderNo && e.orderNo === linkedOrder.orderNo))
+            (e.orderId === linkedOrder.id || (!e.orderId && linkedOrder.orderNo && e.orderNo === linkedOrder.orderNo && (!e.customerName || normArt(e.customerName) === normArt(linkedOrder.customerName))))
         );
         const updatedItems = (linkedOrder.items || []).map(itm => {
           const itmArt = normArt(itm.title || itm.gloveType || itm.article || '');
@@ -7299,9 +7800,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...previous.filter(entry => entry.cutterId !== current.cutterId && entry.id !== id),
       ...balancedEntries
     ].sort((a, b) => safeStringCompare(b.date, a.date)));
-    setCuttingTransactions(previous => previous.filter(t => t.id !== id));
+    setCuttingTransactions(previous => previous
+      .filter(t => t.id !== id)
+      .map(t => {
+        const b = balancedEntries.find(e => e.id === t.id);
+        return b ? { ...t, runningBalance: b.runningBalance } : t;
+      })
+    );
     setCuttings(previous => previous.filter(c => c.id !== id));
     setOrderDispatchHistory(previous => previous.filter(h => h.id !== id && (h as any).cuttingId !== id));
+    if (removedPtxIds.size > 0) setPartyTransactions(prev => prev.filter(pt => !removedPtxIds.has(pt.id)));
+    if (removedSlIds.size > 0) setStaffLedger(prev => prev.filter(sl => !removedSlIds.has(sl.id)));
+    if (updatedPartyBalances.size > 0) {
+      setParties(prev => prev.map(p => updatedPartyBalances.has(p.id) ? { ...p, currentBalance: updatedPartyBalances.get(p.id)!, updatedAt: now } : p));
+    }
+    if (updatedStaffBalances.size > 0) {
+      setStaff(prev => prev.map(s => updatedStaffBalances.has(s.id) ? { ...s, currentBalance: updatedStaffBalances.get(s.id)!, updatedAt: now } : s));
+    }
     setCutters(previous => previous.map(cutter => cutter.id === current.cutterId ? {
       ...cutter,
       totalGiven,
@@ -7420,14 +7935,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       editedBy: 'User'
     };
 
-    const [allEntriesSnap, allTxSnap, stockSnap, articleSnap, ledgerSnap, extraTrfSnap, extraSaleSnap] = await Promise.all([
+    const [allEntriesSnap, allTxSnap, stockSnap, articleSnap, ledgerSnap, extraTrfSnap, extraSaleSnap, deliverySnap, ptxSnap, slSnap, partiesSnap, staffSnap] = await Promise.all([
       getDocs(collection(db, 'cuttingEntries')),
       getDocs(collection(db, 'cutting_transactions')),
       getDocs(collection(db, 'stock_management')),
       getDocs(collection(db, 'article_stock')),
       getDocs(collection(db, 'stock_ledger')),
       getDocs(collection(db, 'extra_cutting_transfers')),
-      getDocs(collection(db, 'extra_cutting_sales'))
+      getDocs(collection(db, 'extra_cutting_sales')),
+      getDocs(collection(db, 'stock_delivery_history')),
+      getDocs(collection(db, 'party_transactions')),
+      getDocs(collection(db, 'staff_ledger')),
+      getDocs(collection(db, 'parties')),
+      getDocs(collection(db, 'staff'))
     ]);
 
     const batch = writeBatch(db);
@@ -7461,7 +7981,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     const unifiedActiveEntries = Array.from(activeEntriesMap.values());
 
-    // Extra Cutting cleanup if edited qty drops below ordered qty on oldOrderId
+    // Extra Cutting cleanup if edited qty drops below ordered qty (or below transferred+sold excess) on oldOrderId
     const deletedExtraTransferIds = new Set<string>();
     const deletedExtraSaleIds = new Set<string>();
     const creditedCuttingIdsToDelete = new Set<string>();
@@ -7491,11 +8011,31 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           orderedForArtSz += Number(itm.originalQty || itm.totalPairs || itm.qty) || 0;
         }
       });
-      extraTrfSnap.docs.forEach(d => {
-        const data = d.data();
-        if (data.sourceOrderId !== oldOrderId) return;
-        const sameArtSz = normArt(data.article || '') === normArt(oldArticle) && normSz(data.size || 'Standard') === normSz(oldSize);
-        if (sameArtSz && remForOldArtSz <= orderedForArtSz) {
+      const maxAllowedExtra = Math.max(0, remForOldArtSz - orderedForArtSz);
+      const matchesOldOrder = (data: any) =>
+        data.sourceOrderId === oldOrderId ||
+        (!data.sourceOrderId && oldOrdObj?.orderNo && normArt(data.sourceOrderNo || '') === normArt(oldOrdObj.orderNo));
+      const matchingTrfs = extraTrfSnap.docs
+        .filter(d => {
+          const data = d.data();
+          return matchesOldOrder(data) && normArt(data.article || '') === normArt(oldArticle) && normSz(data.size || 'Standard') === normSz(oldSize);
+        })
+        .sort((a, b) => safeStringCompare(b.data().date || b.data().createdAt, a.data().date || a.data().createdAt));
+      const matchingSales = extraSaleSnap.docs
+        .filter(d => {
+          const data = d.data();
+          return matchesOldOrder(data) && normArt(data.article || '') === normArt(oldArticle) && normSz(data.size || 'Standard') === normSz(oldSize);
+        })
+        .sort((a, b) => safeStringCompare(b.data().date || b.data().createdAt, a.data().date || a.data().createdAt));
+
+      let usedExtra =
+        matchingTrfs.reduce((s, d) => s + Math.abs(Number(d.data().qty) || 0), 0) +
+        matchingSales.reduce((s, d) => s + Math.abs(Number(d.data().qty) || 0), 0);
+
+      for (const d of matchingTrfs) {
+        if (maxAllowedExtra <= 0 || usedExtra > maxAllowedExtra) {
+          const data = d.data();
+          usedExtra -= Math.abs(Number(data.qty) || 0);
           deletedExtraTransferIds.add(d.id);
           batch.delete(doc(db, 'extra_cutting_transfers', d.id));
           if (data.creditedCuttingEntryId) {
@@ -7510,16 +8050,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           if (data.targetOrderId) extraAffectedOrderIds.add(String(data.targetOrderId));
         }
-      });
-      extraSaleSnap.docs.forEach(d => {
-        const data = d.data();
-        if (data.sourceOrderId !== oldOrderId) return;
-        const sameArtSz = normArt(data.article || '') === normArt(oldArticle) && normSz(data.size || 'Standard') === normSz(oldSize);
-        if (sameArtSz && remForOldArtSz <= orderedForArtSz) {
+      }
+      for (const d of matchingSales) {
+        if (maxAllowedExtra <= 0 || usedExtra > maxAllowedExtra) {
+          const data = d.data();
+          usedExtra -= Math.abs(Number(data.qty) || 0);
           deletedExtraSaleIds.add(d.id);
           batch.delete(doc(db, 'extra_cutting_sales', d.id));
         }
-      });
+      }
     }
     if (creditedCuttingIdsToDelete.size > 0) {
       await markCuttingIdsDeleted(creditedCuttingIdsToDelete);
@@ -7653,8 +8192,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }));
       });
 
-      deliveryHistory.forEach(del => {
+      deliverySnap.docs.forEach(dDoc => {
+        const del = { ...dDoc.data(), id: dDoc.id } as DeliveryHistoryEntry;
         if (deletedDeliveryIdsRef.current.has(del.id)) return;
+        if (del.orderId && deletedOrderIdsRef.current.has(del.orderId)) return;
+        if (del.customerOrderId && deletedOrderIdsRef.current.has(del.customerOrderId)) return;
+        if (del.article && del.article.includes(',')) return;
         const aName = (del.article || '').trim();
         if (!aName || !affectedNormArts.has(normArt(aName))) return;
         const q = Math.abs(Number(del.quantity) || 0);
@@ -7918,7 +8461,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       let cBal = 0;
       cutterEntriesList.forEach(e => {
-        cBal += Number(e.lotTotal) || 0;
+        const absLot = Math.abs(Number(e.lotTotal ?? e.totalBalance ?? ((Math.abs(Number(e.pairs ?? e.totalQty) || 0)) * (Number(e.rate) || 0))) || 0);
+        cBal += e.type === 'RETURN' ? -absLot : absLot;
         if (e.id === id) finalUpdatedRunningBalance = cBal;
         if (e.id !== id) {
           if (existingEntryIdsInDb.has(e.id)) {
@@ -7931,7 +8475,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
 
       const totalGiven = cutterEntriesList.filter(e => e.type === 'GIVE').reduce((s, e) => s + Math.abs(Number(e.pairs ?? e.totalQty) || 0), 0);
-      const totalReceived = cutterEntriesList.filter(e => e.type === 'RECEIVE' || e.type === 'RETURN').reduce((s, e) => s + (Number(e.pairs ?? e.totalQty) || 0), 0);
+      const totalReceived = cutterEntriesList
+        .filter(e => e.type === 'RECEIVE' || e.type === 'RETURN')
+        .reduce((s, e) => {
+          const q = Math.abs(Number(e.pairs ?? e.totalQty) || 0);
+          return e.type === 'RETURN' ? s - q : s + q;
+        }, 0);
       const pendingBalance = Math.max(0, totalGiven - totalReceived);
       cutterTotalsMap.set(cId, { totalGiven, totalReceived, pendingBalance });
       batch.set(doc(db, 'cutters', cId), {
@@ -7947,7 +8496,64 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       runningBalance: finalUpdatedRunningBalance
     };
 
-    // 4. Update cuttingEntries and cutting_transactions
+    // 4. Sync linked party_transactions & staff_ledger and recompute Khata / Staff balances live
+    const updatedPartyTxsMap = new Map<string, Partial<PartyTransaction>>();
+    const updatedStaffLedgerMap = new Map<string, Partial<StaffLedgerEntry>>();
+    const updatedPartyBalancesMap = new Map<string, number>();
+    const updatedStaffBalancesMap = new Map<string, number>();
+
+    const nextAmount = newPairs * newRate;
+    const nextDesc = `Cutting Job: ${newPairs} pairs ${newArticle}${newOrderNo ? ` for ${newOrderNo}` : ''}`;
+    const touchedPartyIds = new Set<string>();
+    const patchedPtxList = ptxSnap.docs.map(d => {
+      const data = d.data() as PartyTransaction;
+      if (data.referenceType === 'cutting' && String(data.referenceId || '') === id) {
+        if (data.partyId) touchedPartyIds.add(String(data.partyId));
+        const patch: Partial<PartyTransaction> = { amount: nextAmount, date: updated.date, description: nextDesc };
+        updatedPartyTxsMap.set(d.id, patch);
+        batch.update(doc(db, 'party_transactions', d.id), patch);
+        return { ...data, ...patch, id: d.id } as PartyTransaction;
+      }
+      return { ...data, id: d.id } as PartyTransaction;
+    });
+    if (touchedPartyIds.size > 0) {
+      partiesSnap.docs.forEach(pDoc => {
+        if (!touchedPartyIds.has(pDoc.id)) return;
+        const liveBal = computePartyBalanceFromLedger({ ...pDoc.data(), id: pDoc.id } as Party, patchedPtxList);
+        updatedPartyBalancesMap.set(pDoc.id, liveBal);
+        batch.update(doc(db, 'parties', pDoc.id), { currentBalance: liveBal, updatedAt: now });
+      });
+    }
+
+    const touchedStaffIds = new Set<string>();
+    const patchedSlList = slSnap.docs.map(d => {
+      const data = d.data() as StaffLedgerEntry;
+      if (String(data.cuttingId || '') === id) {
+        if (data.staffId) touchedStaffIds.add(String(data.staffId));
+        const patch: Partial<StaffLedgerEntry> = {
+          amount: nextAmount,
+          qty: newPairs,
+          date: updated.date,
+          description: `Cutting ${current.type === 'GIVE' ? 'assigned' : 'received'}: ${newPairs} pairs ${newArticle}${newOrderNo ? ` (${newOrderNo})` : ''}`
+        };
+        updatedStaffLedgerMap.set(d.id, patch);
+        batch.update(doc(db, 'staff_ledger', d.id), patch);
+        return { ...data, ...patch, id: d.id } as StaffLedgerEntry;
+      }
+      return { ...data, id: d.id } as StaffLedgerEntry;
+    });
+    if (touchedStaffIds.size > 0) {
+      staffSnap.docs.forEach(sDoc => {
+        if (!touchedStaffIds.has(sDoc.id)) return;
+        const liveBal = Math.max(0, patchedSlList
+          .filter(sl => sl.staffId === sDoc.id)
+          .reduce((sum, sl) => sum + (sl.type === 'credit' ? (Number(sl.amount) || 0) : -(Number(sl.amount) || 0)), 0));
+        updatedStaffBalancesMap.set(sDoc.id, liveBal);
+        batch.update(doc(db, 'staff', sDoc.id), { currentBalance: liveBal, updatedAt: now });
+      });
+    }
+
+    // 5. Update cuttingEntries and cutting_transactions
     batch.set(doc(db, 'cuttingEntries', id), stripUndefined(finalUpdated), { merge: true });
     batch.set(doc(db, 'cutting_transactions', id), stripUndefined({
       ...finalUpdated,
@@ -7958,6 +8564,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await batch.commit();
 
     // Immediate local React state updates across ALL screens (Cutting, Order, Stock, Khata)
+    if (updatedPartyTxsMap.size > 0) {
+      setPartyTransactions(prev => prev.map(pt => updatedPartyTxsMap.has(pt.id) ? { ...pt, ...updatedPartyTxsMap.get(pt.id)! } : pt));
+    }
+    if (updatedPartyBalancesMap.size > 0) {
+      setParties(prev => prev.map(p => updatedPartyBalancesMap.has(p.id) ? { ...p, currentBalance: updatedPartyBalancesMap.get(p.id)!, updatedAt: now } : p));
+    }
+    if (updatedStaffLedgerMap.size > 0) {
+      setStaffLedger(prev => prev.map(sl => updatedStaffLedgerMap.has(sl.id) ? { ...sl, ...updatedStaffLedgerMap.get(sl.id)! } : sl));
+    }
+    if (updatedStaffBalancesMap.size > 0) {
+      setStaff(prev => prev.map(s => updatedStaffBalancesMap.has(s.id) ? { ...s, currentBalance: updatedStaffBalancesMap.get(s.id)!, updatedAt: now } : s));
+    }
     setCuttingEntries(prev => {
       const filtered = prev.filter(e => e.id !== id && !creditedCuttingIdsToDelete.has(e.id));
       return [finalUpdated, ...filtered];
@@ -8336,11 +8954,33 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
 
-      extraTrfSnap.docs.forEach(d => {
+      const maxAllowedExtra = Math.max(0, remCutForArtSz - orderedForArtSz);
+      const matchesOrdRef = (data: any) =>
+        data.sourceOrderId === ordId ||
+        (!data.sourceOrderId && ordNoNorm && normArt(data.sourceOrderNo || '') === ordNoNorm);
+
+      const matchingTrfs = extraTrfSnap.docs
+        .filter(d => {
+          const data = d.data();
+          return matchesOrdRef(data) && (remCutTotal <= 0 || (normArt(data.article || '') === normArt(articleName) && normSz(data.size || 'Standard') === normSz(sizeName)));
+        })
+        .sort((a, b) => safeStringCompare(b.data().date || b.data().createdAt, a.data().date || a.data().createdAt));
+
+      const matchingSales = extraSaleSnap.docs
+        .filter(d => {
+          const data = d.data();
+          return matchesOrdRef(data) && (remCutTotal <= 0 || (normArt(data.article || '') === normArt(articleName) && normSz(data.size || 'Standard') === normSz(sizeName)));
+        })
+        .sort((a, b) => safeStringCompare(b.data().date || b.data().createdAt, a.data().date || a.data().createdAt));
+
+      let usedExtra =
+        matchingTrfs.reduce((s, d) => s + Math.abs(Number(d.data().qty) || 0), 0) +
+        matchingSales.reduce((s, d) => s + Math.abs(Number(d.data().qty) || 0), 0);
+
+      matchingTrfs.forEach(d => {
         const data = d.data();
-        if (data.sourceOrderId !== ordId) return;
-        const sameArtSz = normArt(data.article || '') === normArt(articleName) && normSz(data.size || 'Standard') === normSz(sizeName);
-        if (remCutTotal <= 0 || (sameArtSz && remCutForArtSz <= orderedForArtSz)) {
+        if (remCutTotal <= 0 || maxAllowedExtra <= 0 || usedExtra > maxAllowedExtra) {
+          usedExtra -= Math.abs(Number(data.qty) || 0);
           deletedExtraTransferIds.add(d.id);
           if (data.creditedCuttingEntryId) {
             const cid = String(data.creditedCuttingEntryId);
@@ -8361,11 +9001,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
 
-      extraSaleSnap.docs.forEach(d => {
+      matchingSales.forEach(d => {
         const data = d.data();
-        if (data.sourceOrderId !== ordId) return;
-        const sameArtSz = normArt(data.article || '') === normArt(articleName) && normSz(data.size || 'Standard') === normSz(sizeName);
-        if (remCutTotal <= 0 || (sameArtSz && remCutForArtSz <= orderedForArtSz)) {
+        if (remCutTotal <= 0 || maxAllowedExtra <= 0 || usedExtra > maxAllowedExtra) {
+          usedExtra -= Math.abs(Number(data.qty) || 0);
           deletedExtraSaleIds.add(d.id);
         }
       });
@@ -8657,22 +9296,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       batch.delete(doc(db, 'order_dispatch_history', delId));
     }
 
-    // Also remove any staff_ledger / party_transactions rows tied to deleted cutting IDs
+    // Also remove any staff_ledger / party_transactions / nasim_ledger_payments rows tied to deleted cutting IDs
     const removedStaffLedgerIds = new Set<string>();
     const removedPartyTxIds = new Set<string>();
-    const staffReversals = new Map<string, number>();
-    const partyReversals = new Map<string, number>();
-    const [slSnap, ptxSnap] = await Promise.all([
+    const touchedStaffIds = new Set<string>();
+    const touchedPartyIds = new Set<string>();
+    const [slSnap, ptxSnap, nasimSnap, staffSnap, partiesSnap] = await Promise.all([
       getDocs(collection(db, 'staff_ledger')),
-      getDocs(collection(db, 'party_transactions'))
+      getDocs(collection(db, 'party_transactions')),
+      getDocs(collection(db, 'nasim_ledger_payments')),
+      getDocs(collection(db, 'staff')),
+      getDocs(collection(db, 'parties'))
     ]);
     slSnap.docs.forEach(d => {
       const data = d.data();
       if (data.cuttingId && allIdsToDelete.has(String(data.cuttingId))) {
         removedStaffLedgerIds.add(d.id);
-        if (data.staffId && data.type === 'credit') {
-          staffReversals.set(data.staffId, (staffReversals.get(data.staffId) || 0) + (Number(data.amount) || 0));
-        }
+        if (data.staffId) touchedStaffIds.add(String(data.staffId));
         batch.delete(doc(db, 'staff_ledger', d.id));
       }
     });
@@ -8680,30 +9320,40 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const data = d.data();
       if (data.referenceType === 'cutting' && data.referenceId && allIdsToDelete.has(String(data.referenceId))) {
         removedPartyTxIds.add(d.id);
-        if (data.partyId && data.type === 'credit') {
-          partyReversals.set(data.partyId, (partyReversals.get(data.partyId) || 0) + (Number(data.amount) || 0));
-        }
+        if (data.partyId) touchedPartyIds.add(String(data.partyId));
         batch.delete(doc(db, 'party_transactions', d.id));
       }
     });
-    staffReversals.forEach((amt, sId) => {
-      const st = staff.find(s => s.id === sId);
-      if (st) {
-        batch.set(doc(db, 'staff', sId), stripUndefined({
-          currentBalance: Math.max(0, st.currentBalance - amt),
-          updatedAt: now
-        }), { merge: true });
+    nasimSnap.docs.forEach(d => {
+      const data = d.data();
+      if (data.lotId && allIdsToDelete.has(String(data.lotId))) {
+        batch.delete(doc(db, 'nasim_ledger_payments', d.id));
       }
     });
-    partyReversals.forEach((amt, pId) => {
-      const p = parties.find(pt => pt.id === pId);
-      if (p) {
-        batch.set(doc(db, 'parties', pId), stripUndefined({
-          currentBalance: p.currentBalance + amt,
-          updatedAt: now
-        }), { merge: true });
-      }
-    });
+
+    const liveStaffBalanceMap = new Map<string, number>();
+    if (touchedStaffIds.size > 0) {
+      const remSlDocs = slSnap.docs.filter(d => !removedStaffLedgerIds.has(d.id)).map(d => d.data());
+      staffSnap.docs.forEach(sDoc => {
+        if (!touchedStaffIds.has(sDoc.id)) return;
+        const liveBal = Math.max(0, remSlDocs
+          .filter(sl => sl.staffId === sDoc.id)
+          .reduce((sum, sl) => sum + (sl.type === 'credit' ? (Number(sl.amount) || 0) : -(Number(sl.amount) || 0)), 0));
+        liveStaffBalanceMap.set(sDoc.id, liveBal);
+        batch.set(doc(db, 'staff', sDoc.id), stripUndefined({ currentBalance: liveBal, updatedAt: now }), { merge: true });
+      });
+    }
+
+    const livePartyBalanceMap = new Map<string, number>();
+    if (touchedPartyIds.size > 0) {
+      const remPtxDocs = ptxSnap.docs.filter(d => !removedPartyTxIds.has(d.id)).map(d => ({ ...d.data(), id: d.id } as PartyTransaction));
+      partiesSnap.docs.forEach(pDoc => {
+        if (!touchedPartyIds.has(pDoc.id)) return;
+        const liveBal = computePartyBalanceFromLedger({ ...pDoc.data(), id: pDoc.id } as Party, remPtxDocs);
+        livePartyBalanceMap.set(pDoc.id, liveBal);
+        batch.set(doc(db, 'parties', pDoc.id), stripUndefined({ currentBalance: liveBal, updatedAt: now }), { merge: true });
+      });
+    }
 
     // 4. Recalculate cutter ledger running balances safely across all affected cutters from live Firestore docs
     const cutterTotalsMap = new Map<string, { totalGiven: number; totalReceived: number; pendingBalance: number }>();
@@ -8716,10 +9366,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         .slice()
         .sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.createdAt, b.createdAt) || safeStringCompare(a.id, b.id))
         .map(entry => {
-          const pairsVal = Number(entry.pairs ?? entry.totalQty ?? 0);
+          const isRet = entry.type === 'RETURN';
+          const absPairs = Math.abs(Number(entry.pairs ?? entry.totalQty ?? 0));
+          const pairsVal = isRet ? -absPairs : absPairs;
           const rateVal = Number(entry.rate) || 0;
-          const lot = Number(entry.lotTotal ?? entry.totalBalance ?? (pairsVal * rateVal)) || 0;
-          balance += lot;
+          const absLot = Math.abs(Number(entry.lotTotal ?? entry.totalBalance ?? (absPairs * rateVal)) || 0);
+          balance += isRet ? -absLot : absLot;
           return { ...entry, pairs: pairsVal, runningBalance: balance };
         });
       balanced.forEach(entry => {
@@ -8733,7 +9385,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
 
       const totalGiven = balanced.filter(entry => entry.type === 'GIVE').reduce((sum, entry) => sum + Math.abs(Number(entry.pairs) || 0), 0);
-      const totalReceived = balanced.filter(entry => entry.type === 'RECEIVE' || entry.type === 'RETURN').reduce((sum, entry) => sum + (Number(entry.pairs) || 0), 0);
+      const totalReceived = balanced
+        .filter(entry => entry.type === 'RECEIVE' || entry.type === 'RETURN')
+        .reduce((sum, entry) => {
+          const q = Math.abs(Number(entry.pairs) || 0);
+          return entry.type === 'RETURN' ? sum - q : sum + q;
+        }, 0);
       const pendingBalance = Math.max(0, totalGiven - totalReceived);
       cutterTotalsMap.set(cId, { totalGiven, totalReceived, pendingBalance });
       const cutterSnap = await getDoc(doc(db, 'cutters', cId));
@@ -8800,14 +9457,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (removedPartyTxIds.size > 0) {
       setPartyTransactions(prev => prev.filter(pt => !removedPartyTxIds.has(pt.id)));
     }
-    if (staffReversals.size > 0) {
-      setStaff(prev => prev.map(s => staffReversals.has(s.id)
-        ? { ...s, currentBalance: Math.max(0, s.currentBalance - (staffReversals.get(s.id) || 0)), updatedAt: now }
+    if (liveStaffBalanceMap.size > 0) {
+      setStaff(prev => prev.map(s => liveStaffBalanceMap.has(s.id)
+        ? { ...s, currentBalance: liveStaffBalanceMap.get(s.id)!, updatedAt: now }
         : s));
     }
-    if (partyReversals.size > 0) {
-      setParties(prev => prev.map(p => partyReversals.has(p.id)
-        ? { ...p, currentBalance: p.currentBalance + (partyReversals.get(p.id) || 0), updatedAt: now }
+    if (livePartyBalanceMap.size > 0) {
+      setParties(prev => prev.map(p => livePartyBalanceMap.has(p.id)
+        ? { ...p, currentBalance: livePartyBalanceMap.get(p.id)!, updatedAt: now }
         : p));
     }
   };
@@ -10459,6 +11116,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     deliveryHistory.forEach(del => {
+      if (deletedDeliveryIdsRef.current.has(del.id)) return;
+      if (del.orderId && deletedOrderIdsRef.current.has(del.orderId)) return;
+      if (del.customerOrderId && deletedOrderIdsRef.current.has(del.customerOrderId)) return;
       const art = (del.article || '').trim();
       if (!art) return;
       const norm = art.toLowerCase();
@@ -10535,6 +11195,46 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       targetNorms.forEach(n => touchedNorms.add(n));
     }
 
+    const activeCuttingEntriesList = Array.from(activeCuttingMap.values());
+    const recomputeOrderFromLive = (ord: CustomerOrder) => {
+      const ordNormCust = (ord.customerName || '').trim().toLowerCase();
+      const ordNoNorm = (ord.orderNo || '').trim().toLowerCase();
+      const ordCutList = activeCuttingEntriesList.filter(c =>
+        (c.orderId && c.orderId === ord.id) ||
+        (!c.orderId && ordNoNorm && (c.orderNo || '').trim().toLowerCase() === ordNoNorm && (!c.customerName || !ordNormCust || c.customerName.trim().toLowerCase() === ordNormCust))
+      );
+      const updatedItems = (ord.items || []).map(itm => {
+        const itmArt = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
+        const givenSum = ordCutList
+          .filter(r => r.type === 'GIVE' && r.article.trim().toLowerCase() === itmArt)
+          .reduce((s, r) => s + r.pairs, 0);
+        const recSum = Math.max(
+          0,
+          ordCutList
+            .filter(r => (r.type === 'RECEIVE' || r.type === 'RETURN') && r.article.trim().toLowerCase() === itmArt)
+            .reduce((s, r) => (r.type === 'RETURN' ? s - r.pairs : s + r.pairs), 0)
+        );
+        return { ...itm, cuttingGivenQty: givenSum, stockReceivedQty: recSum };
+      });
+      const deliveredSum = deliveryHistory
+        .filter(d =>
+          !deletedDeliveryIdsRef.current.has(d.id) &&
+          (d.orderId === ord.id ||
+          d.customerOrderId === ord.id ||
+          (!d.orderId && !d.customerOrderId && ord.orderNo && d.orderNo === ord.orderNo && (d.customerName || d.partyName || '').trim().toLowerCase() === ordNormCust))
+        )
+        .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
+      const totalOrdPairs = ord.totalPairs || ord.totalQty || 0;
+      const nextRem = Math.max(0, totalOrdPairs - deliveredSum);
+      const totG = updatedItems.reduce((s, it) => s + (Number(it.cuttingGivenQty) || 0), 0);
+      const totR = updatedItems.reduce((s, it) => s + (Number(it.stockReceivedQty) || 0), 0);
+      const nextStatus: CustomerOrder['status'] =
+        totG === 0 && totR === 0 && deliveredSum === 0 && ['Cutting-Given', 'In-Production', 'Stock-Ready', 'Completed'].includes(ord.status)
+          ? 'Pending'
+          : ord.status;
+      return { updatedItems, deliveredSum, nextRem, nextStatus };
+    };
+
     if (db) {
       const existingStockSnap = await getDocs(collection(db, 'stock_management'));
       const rebuiltStockIdSet = new Set(rebuiltStockItems.map(s => s.id));
@@ -10553,28 +11253,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       rebuiltArticleStock.forEach(item => {
         ops.push(b => b.set(doc(db!, 'article_stock', item.id), stripUndefined(item)));
       });
-      // Reconcile customer_orders delivered totals from deliveryHistory
+      // Reconcile customer_orders totals & items from live cutting/deliveries
       orders.forEach(ord => {
+        if (deletedOrderIdsRef.current.has(ord.id)) return;
         const orderHasTargetArticle = !hasFilter || (ord.items || []).some(itm => {
           const t = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
           return touchedNorms.has(t);
         });
         if (!orderHasTargetArticle) return;
-        const ordNormCust = (ord.customerName || '').trim().toLowerCase();
-        const deliveredSum = deliveryHistory
-          .filter(d =>
-            d.orderId === ord.id ||
-            d.customerOrderId === ord.id ||
-            (!d.orderId && !d.customerOrderId && ord.orderNo && d.orderNo === ord.orderNo && (d.customerName || d.partyName || '').trim().toLowerCase() === ordNormCust)
-          )
-          .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
-        const totalOrdPairs = ord.totalPairs || ord.totalQty || 0;
-        const nextRem = Math.max(0, totalOrdPairs - deliveredSum);
-        ops.push(b => b.set(doc(db!, 'customer_orders', ord.id), {
+        const { updatedItems, deliveredSum, nextRem, nextStatus } = recomputeOrderFromLive(ord);
+        ops.push(b => b.set(doc(db!, 'customer_orders', ord.id), stripUndefined({
+          items: updatedItems,
           totalDelivered: deliveredSum,
           remaining: nextRem,
+          status: nextStatus,
           updatedAt: now
-        }, { merge: true }));
+        }), { merge: true }));
       });
 
       for (let i = 0; i < ops.length; i += 450) {
@@ -10593,19 +11287,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return [...kept, ...rebuiltArticleStock];
     });
     setOrders(prev => prev.map(ord => {
-      const ordNormCust = (ord.customerName || '').trim().toLowerCase();
-      const deliveredSum = deliveryHistory
-        .filter(d =>
-          d.orderId === ord.id ||
-          d.customerOrderId === ord.id ||
-          (!d.orderId && !d.customerOrderId && ord.orderNo && d.orderNo === ord.orderNo && (d.customerName || d.partyName || '').trim().toLowerCase() === ordNormCust)
-        )
-        .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
-      const totalOrdPairs = ord.totalPairs || ord.totalQty || 0;
+      if (deletedOrderIdsRef.current.has(ord.id)) return ord;
+      const { updatedItems, deliveredSum, nextRem, nextStatus } = recomputeOrderFromLive(ord);
       return {
         ...ord,
+        items: updatedItems,
         totalDelivered: deliveredSum,
-        remaining: Math.max(0, totalOrdPairs - deliveredSum)
+        remaining: nextRem,
+        status: nextStatus
       };
     }));
 
@@ -11001,9 +11690,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       let runningBalance = 0;
       const result = combined.map(entry => {
-        const pairs = Number(entry.pairs ?? entry.totalQty) || 0;
+        const isRet = entry.type === 'RETURN';
+        const absPairs = Math.abs(Number(entry.pairs ?? entry.totalQty) || 0);
+        const pairs = isRet ? -absPairs : absPairs;
         const rate = Number(entry.rate) || 0;
-        const lotTotal = Number(entry.totalBalance) || Number(entry.lotTotal) || pairs * rate;
+        const absLot = Math.abs(Number(entry.totalBalance) || Number(entry.lotTotal) || absPairs * rate);
+        const lotTotal = isRet ? -absLot : absLot;
         runningBalance += lotTotal;
         return { ...entry, pairs, rate, lotTotal, totalBalance: lotTotal, runningBalance };
       });
@@ -11036,14 +11728,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // 1. From cuttingEntries (Single Source of Truth - deduplicated by cuttingId)
     (cuttingEntries || []).forEach(entry => {
       if (entry.isDeleted || entry.isExtraTransferCredit || entry.hideInStock || deletedCuttingIdSet.has(entry.id)) return;
+      if (entry.orderId && deletedOrderIdSet.has(entry.orderId)) return;
       const art = (entry.article || entry.articleTitle || '').trim().toLowerCase();
-      const pairsVal = Number(entry.pairs ?? entry.totalQty ?? 0);
-      if (art === target && pairsVal > 0 && (entry.type === 'RECEIVE' || !entry.type)) {
+      const rawPairs = Number(entry.pairs ?? entry.totalQty ?? 0);
+      const isReturn = entry.type === 'RETURN';
+      if (art === target && (isReturn ? Math.abs(rawPairs) > 0 : rawPairs > 0) && (entry.type === 'RECEIVE' || entry.type === 'RETURN' || !entry.type)) {
         if (!seenIds.has(entry.id)) {
           seenIds.add(entry.id);
           const { timeFormatted, fullFormatted } = formatStockInDateTime(entry.date, entry.createdAt);
           const displayCutter = entry.deletedCutterDisplay || entry.cutterName || 'Cutting Master';
-          const cutter = `From Cutting Master (${displayCutter})`;
+          const cutter = isReturn ? `Return to Cutting Master (${displayCutter})` : `From Cutting Master (${displayCutter})`;
           const linkedOrder = entry.orderId ? orders.find(o => o.id === entry.orderId) : undefined;
           const resolvedOrderNo = entry.isCompanyStockFromCutterDelete ? '-' : (entry.orderNo?.trim() || linkedOrder?.orderNo || '-');
           const resolvedCustomer = formatCustomerLabel(
@@ -11062,7 +11756,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             orderNo: resolvedOrderNo,
             orderId: entry.isCompanyStockFromCutterDelete ? '' : (entry.orderId || ''),
             article: entry.articleTitle || entry.article || articleName,
-            quantity: Math.abs(pairsVal),
+            quantity: isReturn ? -Math.abs(rawPairs) : Math.abs(rawPairs),
             rate: Number(entry.rate) || 0,
             size: entry.sizeName || entry.size || 'Standard',
             billNo: entry.billNo || '',
@@ -11080,14 +11774,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // 2. From legacy cutting transactions (only if id not already seen)
     (cuttingTransactions || []).forEach(tx => {
       if (tx.isDeleted || tx.isExtraTransferCredit || tx.hideInStock || deletedCuttingIdSet.has(tx.id)) return;
+      if (tx.orderId && deletedOrderIdSet.has(tx.orderId)) return;
       const art = (tx.article || tx.articleTitle || '').trim().toLowerCase();
       const qtyVal = Number(tx.qty ?? tx.totalQty ?? 0);
-      if (art === target && tx.type === 'RECEIVE' && qtyVal > 0) {
+      const isReturn = tx.type === 'RETURN';
+      if (art === target && (tx.type === 'RECEIVE' || tx.type === 'RETURN') && (isReturn ? Math.abs(qtyVal) > 0 : qtyVal > 0)) {
         if (!seenIds.has(tx.id)) {
           seenIds.add(tx.id);
           const { timeFormatted, fullFormatted } = formatStockInDateTime(tx.date, tx.createdAt);
           const displayCutter = tx.deletedCutterDisplay || tx.cutterName || 'Cutting Master';
-          const cutter = `From Cutting Master (${displayCutter})`;
+          const cutter = isReturn ? `Return to Cutting Master (${displayCutter})` : `From Cutting Master (${displayCutter})`;
           const linkedOrder = tx.orderId ? orders.find(o => o.id === tx.orderId) : undefined;
           const resolvedOrderNo = tx.isCompanyStockFromCutterDelete ? '-' : (tx.orderNo?.trim() || linkedOrder?.orderNo || '-');
           const resolvedCustomer = formatCustomerLabel(
@@ -11106,7 +11802,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             orderNo: resolvedOrderNo,
             orderId: tx.isCompanyStockFromCutterDelete ? '' : (tx.orderId || ''),
             article: tx.articleTitle || tx.article || articleName,
-            quantity: Math.abs(qtyVal),
+            quantity: isReturn ? -Math.abs(qtyVal) : Math.abs(qtyVal),
             rate: Number(tx.rate) || 0,
             size: tx.sizeName || tx.size || 'Standard',
             billNo: tx.billNo || '',
@@ -11121,12 +11817,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    // 3. From articleStock.cuttingHistory (only if receiveId not already seen)
+    // 3. From articleStock.cuttingHistory ONLY for genuine direct manual stock receipts (never resurrect deleted cutting entries)
     (articleStock || []).forEach(stock => {
       if ((stock.articleName || '').trim().toLowerCase() === target) {
         (stock.cuttingHistory || []).forEach((hist, index) => {
           const recId = hist.receiveId || `art-hist-${index}-${hist.date}`;
           if (deletedCuttingIdSet.has(recId)) return;
+          const isCuttingBacked =
+            recId.startsWith('CUT-') ||
+            recId.startsWith('trf-cut-') ||
+            recId.startsWith('cut-') ||
+            Boolean(hist.orderId || hist.orderNo || hist.returnReferenceId);
+          if (isCuttingBacked) return;
           const hiddenInEntries = cuttingEntries.some(e => e.id === recId && e.hideInStock);
           if (hiddenInEntries) return;
           if (!seenIds.has(recId) && Number(hist.pairs || 0) > 0) {
@@ -11491,8 +12193,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const inHistory = getStockInHistory(displayName);
       const outHistory = getStockOutHistory(displayName);
 
-      const totalIn = inHistory.reduce((sum, item) => sum + item.quantity, 0);
-      const totalOut = outHistory.reduce((sum, item) => sum + item.quantity, 0);
+      const totalIn = Math.max(0, inHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0));
+      const totalOut = outHistory.reduce((sum, item) => sum + Math.abs(Number(item.quantity) || 0), 0);
       const availableStock = totalIn - totalOut;
 
       let unitRate = sampleRate || 0;
@@ -11625,7 +12327,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // 3. Accumulate IN & OUT strictly from history (Single Source of Truth)
     inHistory.forEach(item => {
       const rec = ensureSize(item.size);
-      rec.totalIn += Math.abs(Number(item.quantity) || 0);
+      rec.totalIn += Number(item.quantity) || 0;
     });
     outHistory.forEach(item => {
       const rec = ensureSize(item.size);
@@ -11633,13 +12335,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     return Array.from(sizeMap.values())
-      .map(v => ({
-        articleName: articleName.trim(),
-        size: v.display,
-        totalIn: v.totalIn,
-        totalOut: v.totalOut,
-        balance: v.totalIn - v.totalOut
-      }))
+      .map(v => {
+        const safeIn = Math.max(0, v.totalIn);
+        return {
+          articleName: articleName.trim(),
+          size: v.display,
+          totalIn: safeIn,
+          totalOut: v.totalOut,
+          balance: safeIn - v.totalOut
+        };
+      })
       .sort((a, b) => a.size.localeCompare(b.size, undefined, { numeric: true, sensitivity: 'base' }));
   };
 
@@ -11663,22 +12368,26 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     inItems.forEach(i => {
       const hasOrder = Boolean(i.orderNo && i.orderNo !== '-');
       const isDirectNoOrder = !hasOrder && !i.isCompanyStockFromCutterDelete;
-      const qtyVal = Math.abs(Number(i.quantity) || 0);
+      const rawQty = Number(i.quantity) || 0;
+      const isReturn = rawQty < 0 || (i.rawEntry as any)?.type === 'RETURN';
+      const qtyVal = Math.abs(rawQty);
       chronological.push({
         id: i.id,
-        direction: 'IN',
-        entryCategory: hasOrder ? 'RECEIVE' : 'STOCK_IN',
+        direction: isReturn ? 'OUT' : 'IN',
+        entryCategory: isReturn ? 'STOCK_OUT' : (hasOrder ? 'RECEIVE' : 'STOCK_IN'),
         date: i.date || '',
-        typeLabel: i.isCompanyStockFromCutterDelete
-          ? 'Company Stock'
-          : (hasOrder ? 'RECEIVE' : 'STOCK IN'),
+        typeLabel: isReturn
+          ? 'CUTTING RETURN'
+          : i.isCompanyStockFromCutterDelete
+            ? 'Company Stock'
+            : (hasOrder ? 'RECEIVE' : 'STOCK IN'),
         orderNo: i.orderNo || '-',
         orderId: i.orderId,
         customerName: i.customerName || 'Direct Stock IN - No Order',
         cutterOrSender: i.deletedCutterDisplay || i.cutterName || i.source || 'Cutting Master',
         qty: qtyVal,
         balanceAfter: 0,
-        balanceDelta: qtyVal,
+        balanceDelta: isReturn ? -qtyVal : qtyVal,
         notes: i.notes,
         isDirectNoOrder,
         isCompanyStockFromCutterDelete: i.isCompanyStockFromCutterDelete,
@@ -11743,7 +12452,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       row.balanceAfter = running;
     });
 
-    const totalIn = inItems.reduce((s, i) => s + Math.abs(Number(i.quantity) || 0), 0);
+    const totalIn = Math.max(0, inItems.reduce((s, i) => s + (Number(i.quantity) || 0), 0));
     const totalOut = outItems.reduce((s, o) => s + Math.abs(Number(o.quantity) || 0), 0);
 
     const reversed = [...chronological].reverse();
@@ -12210,7 +12919,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
 
       const allOrders = orders
-        .filter(o => (o.customerName || '').trim().toLowerCase() === norm)
+        .filter(o => !deletedOrderIdSet.has(o.id) && (o.customerName || '').trim().toLowerCase() === norm)
         .sort((a, b) => safeStringCompare(b.orderDate || b.createdAt, a.orderDate || a.createdAt));
 
       const activeOrders = allOrders.filter(o => o.status !== 'Completed');
@@ -12221,9 +12930,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }, 0);
 
       const compDeliveries = (deliveryHistory || []).filter(d => {
+        if (deletedDeliveryIdSet.has(d.id)) return false;
+        if (d.orderId && deletedOrderIdSet.has(d.orderId)) return false;
+        if (d.customerOrderId && deletedOrderIdSet.has(d.customerOrderId)) return false;
         if (d.article && d.article.includes(',')) return false;
-        const custMatch = (d.customerName || '').trim().toLowerCase() === norm;
-        const ordMatch = allOrders.some(o => o.id === d.orderId || o.id === d.customerOrderId || (o.orderNo && o.orderNo === d.orderNo));
+        const delCust = (d.customerName || d.partyName || '').trim().toLowerCase();
+        const custMatch = delCust === norm;
+        const ordMatch = allOrders.some(o =>
+          o.id === d.orderId ||
+          o.id === d.customerOrderId ||
+          (!d.orderId && !d.customerOrderId && o.orderNo && o.orderNo === d.orderNo && (!delCust || delCust === norm))
+        );
         return custMatch || ordMatch;
       });
 
@@ -12645,33 +13362,34 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
       const article = data.article.trim().toLocaleLowerCase();
       const selectedSize = normalize(data.size);
-      const cuttingRows = new Map<string, { type: 'GIVE' | 'RECEIVE'; qty: number }>();
+      const cuttingRows = new Map<string, { type: 'GIVE' | 'RECEIVE' | 'RETURN'; qty: number }>();
       cuttingTransactions
-        .filter(entry => entry.orderId === order.id)
+        .filter(entry => !entry.isDeleted && !deletedCuttingIdsRef.current.has(entry.id) && entry.orderId === order.id)
         .forEach(entry => cuttingRows.set(entry.id, {
           type: entry.type,
-          qty: Number(entry.totalQty) || Number(entry.qty) || 0
+          qty: Math.abs(Number(entry.totalQty) || Number(entry.qty) || 0)
         }));
       cuttingEntries
-        .filter(entry => entry.orderId === order.id)
+        .filter(entry => !entry.isDeleted && !deletedCuttingIdsRef.current.has(entry.id) && entry.orderId === order.id)
         .forEach(entry => cuttingRows.set(entry.id, {
-          type: entry.type === 'GIVE' ? 'GIVE' : 'RECEIVE',
-          qty: Number(entry.totalQty) || Number(entry.quantity) || Number(entry.pairs) || 0
+          type: entry.type,
+          qty: Math.abs(Number(entry.totalQty) || Number(entry.quantity) || Number(entry.pairs) || 0)
         }));
       cuttings
-        .filter(entry => entry.orderId === order.id)
+        .filter(entry => !(entry as any).isDeleted && !deletedCuttingIdsRef.current.has(entry.id) && entry.orderId === order.id)
         .forEach(entry => {
           if (cuttingRows.has(entry.id)) return;
           cuttingRows.set(entry.id, {
             type: entry.status === 'Received' ? 'RECEIVE' : 'GIVE',
-            qty: Number(entry.qty) || 0
+            qty: Math.abs(Number(entry.qty) || 0)
           });
         });
       const cuttingById = new Map<string, CuttingTransaction | CuttingEntry | Cutting>();
       [...cuttingTransactions, ...cuttingEntries, ...cuttings].forEach(entry => {
         if (entry.orderId === order.id) cuttingById.set(entry.id, entry);
       });
-      const receivedPairs = [...cuttingRows.entries()].reduce((total, [id, row]) => {
+      const receivedPairs = Math.max(0, [...cuttingRows.entries()].reduce((total, [id, row]) => {
+        if (row.type !== 'RECEIVE' && row.type !== 'RETURN') return total;
         const entry = cuttingById.get(id);
         const rowArticle = entry && 'article' in entry
           ? (('articleTitle' in entry && entry.articleTitle) || entry.article)
@@ -12681,12 +13399,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const rowSize = entry && ('sizeName' in entry || 'size' in entry)
           ? (('sizeName' in entry && entry.sizeName) || ('size' in entry ? entry.size : ''))
           : '';
-        return row.type === 'RECEIVE' &&
+        if (
           (rowArticle || '').trim().toLocaleLowerCase() === article &&
           normalize(rowSize) === selectedSize
-          ? total + row.qty
-          : total;
-      }, 0);
+        ) {
+          return total + (row.type === 'RETURN' ? -row.qty : row.qty);
+        }
+        return total;
+      }, 0));
       const alreadyStitched = stitchingOrders
         .filter(existing =>
           existing.orderId === order.id &&
@@ -13437,8 +14157,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const now = new Date().toISOString();
     const removedLedgerIds = new Set<string>();
-    const staffReversals = new Map<string, number>();
-    const partyReversals = new Map<string, number>();
+    const liveStaffBalances = new Map<string, number>();
+    const livePartyBalances = new Map<string, number>();
     const removedStaffLedgerIds = new Set<string>();
     const removedPartyTxIds = new Set<string>();
     const removedStockIds = new Set<string>();
@@ -13449,7 +14169,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (db) {
       try {
-        const [slSnap, ptxSnap, ledgerSnap, orderSnap, extraTrfSnap, extraSaleSnap, stockSnap, articleSnap, dispatchSnap] = await Promise.all([
+        const [slSnap, ptxSnap, ledgerSnap, orderSnap, extraTrfSnap, extraSaleSnap, stockSnap, articleSnap, dispatchSnap, staffSnap, partiesSnap, nasimSnap] = await Promise.all([
           getDocs(collection(db, 'staff_ledger')),
           getDocs(collection(db, 'party_transactions')),
           getDocs(collection(db, 'stock_ledger')),
@@ -13458,7 +14178,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           cut.orderId ? getDocs(collection(db, 'extra_cutting_sales')) : Promise.resolve(null),
           getDocs(collection(db, 'stock_management')),
           getDocs(collection(db, 'article_stock')),
-          getDocs(collection(db, 'order_dispatch_history'))
+          getDocs(collection(db, 'order_dispatch_history')),
+          getDocs(collection(db, 'staff')),
+          getDocs(collection(db, 'parties')),
+          getDocs(collection(db, 'nasim_ledger_payments'))
         ]);
 
         const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
@@ -13537,47 +14260,53 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         });
 
+        nasimSnap.docs.forEach(d => {
+          if (String(d.data()?.lotId || '') === cuttingId) {
+            ops.push(b => b.delete(doc(db!, 'nasim_ledger_payments', d.id)));
+          }
+        });
+
+        const touchedStaffIds = new Set<string>();
         slSnap.docs.forEach(d => {
           const data = d.data();
           if (data.cuttingId === cuttingId) {
             removedStaffLedgerIds.add(d.id);
-            if (data.staffId && data.type === 'credit') {
-              staffReversals.set(data.staffId, (staffReversals.get(data.staffId) || 0) + (Number(data.amount) || 0));
-            }
+            if (data.staffId) touchedStaffIds.add(String(data.staffId));
             ops.push(b => b.delete(doc(db!, 'staff_ledger', d.id)));
           }
         });
 
+        const touchedPartyIds = new Set<string>();
         ptxSnap.docs.forEach(d => {
           const data = d.data();
           if (data.referenceType === 'cutting' && data.referenceId === cuttingId) {
             removedPartyTxIds.add(d.id);
-            if (data.partyId && data.type === 'credit') {
-              partyReversals.set(data.partyId, (partyReversals.get(data.partyId) || 0) + (Number(data.amount) || 0));
-            }
+            if (data.partyId) touchedPartyIds.add(String(data.partyId));
             ops.push(b => b.delete(doc(db!, 'party_transactions', d.id)));
           }
         });
 
-        staffReversals.forEach((amt, sId) => {
-          const st = staff.find(s => s.id === sId);
-          if (st) {
-            ops.push(b => b.set(doc(db!, 'staff', sId), stripUndefined({
-              currentBalance: Math.max(0, st.currentBalance - amt),
-              updatedAt: now
-            }), { merge: true }));
-          }
-        });
+        if (touchedStaffIds.size > 0) {
+          const remSl = slSnap.docs.filter(d => !removedStaffLedgerIds.has(d.id)).map(d => d.data());
+          staffSnap.docs.forEach(sDoc => {
+            if (!touchedStaffIds.has(sDoc.id)) return;
+            const liveBal = Math.max(0, remSl
+              .filter(sl => sl.staffId === sDoc.id)
+              .reduce((sum, sl) => sum + (sl.type === 'credit' ? (Number(sl.amount) || 0) : -(Number(sl.amount) || 0)), 0));
+            liveStaffBalances.set(sDoc.id, liveBal);
+            ops.push(b => b.set(doc(db!, 'staff', sDoc.id), stripUndefined({ currentBalance: liveBal, updatedAt: now }), { merge: true }));
+          });
+        }
 
-        partyReversals.forEach((amt, pId) => {
-          const p = parties.find(pt => pt.id === pId);
-          if (p) {
-            ops.push(b => b.set(doc(db!, 'parties', pId), stripUndefined({
-              currentBalance: p.currentBalance + amt,
-              updatedAt: now
-            }), { merge: true }));
-          }
-        });
+        if (touchedPartyIds.size > 0) {
+          const remPtx = ptxSnap.docs.filter(d => !removedPartyTxIds.has(d.id)).map(d => ({ ...d.data(), id: d.id } as PartyTransaction));
+          partiesSnap.docs.forEach(pDoc => {
+            if (!touchedPartyIds.has(pDoc.id)) return;
+            const liveBal = computePartyBalanceFromLedger({ ...pDoc.data(), id: pDoc.id } as Party, remPtx);
+            livePartyBalances.set(pDoc.id, liveBal);
+            ops.push(b => b.set(doc(db!, 'parties', pDoc.id), stripUndefined({ currentBalance: liveBal, updatedAt: now }), { merge: true }));
+          });
+        }
 
         if (orderSnap && orderSnap.exists()) {
           const ordData = orderSnap.data();
@@ -13667,15 +14396,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setStockLedger(prev => prev.filter(s => !removedLedgerIds.has(s.id) && s.referenceId !== cuttingId));
     setStaffLedger(prev => prev.filter(sl => !removedStaffLedgerIds.has(sl.id) && sl.cuttingId !== cuttingId));
     setPartyTransactions(prev => prev.filter(pt => !removedPartyTxIds.has(pt.id) && !(pt.referenceType === 'cutting' && pt.referenceId === cuttingId)));
-    if (staffReversals.size > 0) {
-      setStaff(prev => prev.map(s => staffReversals.has(s.id)
-        ? { ...s, currentBalance: Math.max(0, s.currentBalance - (staffReversals.get(s.id) || 0)), updatedAt: now }
+    if (liveStaffBalances.size > 0) {
+      setStaff(prev => prev.map(s => liveStaffBalances.has(s.id)
+        ? { ...s, currentBalance: liveStaffBalances.get(s.id)!, updatedAt: now }
         : s));
     }
-    if (partyReversals.size > 0) {
-      setParties(prev => prev.map(p => partyReversals.has(p.id)
-        ? { ...p, currentBalance: p.currentBalance + (partyReversals.get(p.id) || 0), updatedAt: now }
+    if (livePartyBalances.size > 0) {
+      setParties(prev => prev.map(p => livePartyBalances.has(p.id)
+        ? { ...p, currentBalance: livePartyBalances.get(p.id)!, updatedAt: now }
         : p));
+    }
+    if (cut.gloveType) {
+      void resyncStockFromHistory([cut.gloveType], { silent: true });
     }
     showToast('Cutting entry permanently deleted everywhere', 'info');
   };
@@ -15052,6 +15784,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         settings,
         deletedProductsList,
         deletedCuttingIdsList,
+        deletedDeliveryIdsList,
         extraCuttingTransfers,
         extraCuttingSales,
         balanceTransfers,

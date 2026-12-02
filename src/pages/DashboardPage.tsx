@@ -26,6 +26,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     orders, 
     products, 
     parties, 
+    partyTransactions = [],
+    deliveryHistory = [],
+    stitchingHistory = [],
+    stitchingOrders = [],
+    stockLedger = [],
+    cuttingEntries = [],
+    cuttingTransactions = [],
+    cuttings = [],
+    deletedDeliveryIdsList = [],
+    deletedCuttingIdsList = [],
     invoices, 
     purchases, 
     expenses, 
@@ -45,15 +55,68 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   // 2. Low Stock: filter products where currentStock < lowStockLimit
   const lowStockProducts = products.filter(p => p.currentStock < p.lowStockLimit);
 
+  // Live Party Balances from deduplicated partyTransactions (never cached currentBalance)
+  const liveBalanceByPartyId = React.useMemo(() => {
+    const dedupedTx = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
+    const map = new Map<string, number>();
+    parties.forEach(p => {
+      const opening = Number(p.openingBalance) || 0;
+      const bal = dedupedTx
+        .filter(t => t.partyId === p.id)
+        .reduce((acc, tx) => {
+          const amt = Number(tx.amount) || 0;
+          return tx.type === 'debit' ? acc + amt : acc - amt;
+        }, opening);
+      map.set(p.id, bal);
+    });
+    return map;
+  }, [parties, partyTransactions]);
+
   // 4. Total Receivable (customers owe us)
-  const totalReceivable = parties
-    .filter(p => p.currentBalance > 0)
-    .reduce((sum, p) => sum + p.currentBalance, 0);
+  const totalReceivable = parties.reduce((sum, p) => {
+    const bal = liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
+    return bal > 0 ? sum + bal : sum;
+  }, 0);
 
   // 5. Total Payable (we owe leather suppliers & cutter makers)
-  const totalPayable = parties
-    .filter(p => p.currentBalance < 0)
-    .reduce((sum, p) => sum + Math.abs(p.currentBalance), 0);
+  const totalPayable = parties.reduce((sum, p) => {
+    const bal = liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
+    return bal < 0 ? sum + Math.abs(bal) : sum;
+  }, 0);
+
+  // Live Deliveries per Order (single source of truth matching OrdersPage & OrderDetailPage)
+  const deletedDeliveryIdSet = React.useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
+  const deletedCuttingIdSet = React.useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
+  const liveDeliveriesByOrderId = React.useMemo(() => {
+    const norm = (v?: string | null) => (v || '').trim().toLowerCase();
+    const map = new Map<string, number>();
+    const seenIds = new Set<string>();
+    deliveryHistory.forEach(d => {
+      if (deletedDeliveryIdSet.has(d.id)) return;
+      if (d.article && d.article.includes(',')) return;
+      const qty = Math.abs(Number(d.quantity) || 0);
+      const rawSize = d.size || '10';
+      const cleanSize =
+        rawSize === '10000' || rawSize === '10,000' || (Number(rawSize) > 50 && Number(rawSize) === qty)
+          ? '10'
+          : rawSize;
+      const signature = `${(d.gatePassNo || d.billNo || d.id)}_${d.article || ''}_${cleanSize}_${qty}_${d.date || d.deliveryDate || ''}`;
+      if (seenIds.has(d.id) || seenIds.has(signature)) return;
+      const delCustNorm = norm(d.customerName || d.partyName);
+      const matchedOrder =
+        (d.orderId ? orders.find(o => o.id === d.orderId) : undefined) ||
+        (d.customerOrderId ? orders.find(o => o.id === d.customerOrderId) : undefined) ||
+        (!d.orderId && !d.customerOrderId && d.orderNo
+          ? orders.find(o => o.orderNo === d.orderNo && (!delCustNorm || norm(o.customerName) === delCustNorm))
+          : undefined);
+      if (!matchedOrder) return;
+      if (matchedOrder.customerName && delCustNorm && norm(matchedOrder.customerName) !== delCustNorm) return;
+      seenIds.add(d.id);
+      seenIds.add(signature);
+      map.set(matchedOrder.id, (map.get(matchedOrder.id) || 0) + qty);
+    });
+    return map;
+  }, [deliveryHistory, orders, deletedDeliveryIdSet]);
 
   // 6. Today Profit = sales - purchase - expenses - cutting payments
   const todaySales = invoices
@@ -272,9 +335,42 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               ) : (
                 activeOrders.slice(0, 4).map(ord => {
                   const badge = getOrderStatusBadge(ord.status);
-                  const totalRcvd = ord.items.reduce((s, i) => s + i.stockReceivedQty, 0);
-                  const totalBilled = ord.items.reduce((s, i) => s + i.billedQty, 0);
-                  const stockPct = ord.totalQty > 0 ? Math.min(100, Math.round((totalRcvd / ord.totalQty) * 100)) : 0;
+                  const custNorm = (ord.customerName || '').trim().toLowerCase();
+                  const matchesOrdLoose = (rec: { orderId?: string; customerOrderId?: string; orderNo?: string; customerName?: string }) => {
+                    if (rec.orderId) return rec.orderId === ord.id;
+                    if (rec.customerOrderId) return rec.customerOrderId === ord.id;
+                    if (!ord.orderNo || rec.orderNo !== ord.orderNo) return false;
+                    if (rec.customerName && custNorm && rec.customerName.trim().toLowerCase() !== custNorm) return false;
+                    return true;
+                  };
+                  const ordCuttingRefIds = new Set<string>([
+                    ...cuttingEntries.filter(e => !e.isDeleted && !deletedCuttingIdSet.has(e.id) && matchesOrdLoose(e)).map(e => e.id),
+                    ...cuttingTransactions.filter(t => !t.isDeleted && !deletedCuttingIdSet.has(t.id) && matchesOrdLoose(t)).map(t => t.id),
+                    ...cuttings.filter(c => !(c as any).isDeleted && !deletedCuttingIdSet.has(c.id) && matchesOrdLoose(c)).map(c => c.id)
+                  ]);
+                  const stitchHistRcv = stitchingHistory
+                    .filter(h => matchesOrdLoose(h) && h.type === 'RECEIVE')
+                    .reduce((s, h) => s + (Number(h.quantity) || 0), 0);
+                  const stitchOrderRcv = stitchingOrders
+                    .filter(so => matchesOrdLoose(so))
+                    .reduce((s, so) => s + (Number(so.receivedQuantity) || 0), 0);
+                  const nonCuttingStockIn = stockLedger
+                    .filter(s => {
+                      if ((s as any).isDeleted) return false;
+                      if (!matchesOrdLoose(s) || s.type !== 'in') return false;
+                      if (s.id.startsWith('stk-') || (s.referenceId && ordCuttingRefIds.has(s.referenceId))) return false;
+                      if ((s.notes || '').toLowerCase().includes('cutting')) return false;
+                      return true;
+                    })
+                    .reduce((s, sl) => s + (Number(sl.qty) || 0), 0);
+                  const totalRcvd = (stitchHistRcv > 0 ? stitchHistRcv : stitchOrderRcv) + nonCuttingStockIn;
+                  const deliveredQty = liveDeliveriesByOrderId.get(ord.id) || 0;
+                  const invoicedQty = invoices
+                    .filter(inv => inv.orderId === ord.id)
+                    .reduce((s, inv) => s + (inv.items || []).reduce((iSum, itm) => iSum + (Number(itm.qty) || 0), 0), 0);
+                  const totalBilled = deliveredQty > 0 ? deliveredQty : invoicedQty;
+                  const totalOrdQty = Number(ord.originalTotalPairs) || Number(ord.totalPairs) || Number(ord.totalQty) || 0;
+                  const stockPct = totalOrdQty > 0 ? Math.min(100, Math.round((totalRcvd / totalOrdQty) * 100)) : 0;
 
                   return (
                     <div

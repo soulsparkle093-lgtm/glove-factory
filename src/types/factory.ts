@@ -184,7 +184,7 @@ export interface CuttingTransaction {
   cutterId: string;
   cutterName: string;
   cutterType: CutterCategory;
-  type: 'GIVE' | 'RECEIVE';
+  type: 'GIVE' | 'RECEIVE' | 'RETURN';
   date: string;
   qty: number;
   totalQty?: number;

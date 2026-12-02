@@ -98,16 +98,20 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
   const totalReceivedPairs = useMemo(() => {
     return ledgerData
       .filter(entry => entry.type === 'RECEIVE' || entry.type === 'RETURN')
-      .reduce((sum, entry) => sum + (Number(entry.pairs ?? entry.totalQty) || 0), 0);
+      .reduce((sum, entry) => {
+        const q = Math.abs(Number(entry.pairs ?? entry.totalQty) || 0);
+        return sum + (entry.type === 'RETURN' ? -q : q);
+      }, 0);
   }, [ledgerData]);
 
   const pendingPairs = Math.max(0, totalGivenPairs - totalReceivedPairs);
 
   const totalCuttingAmount = useMemo(() => {
     return ledgerData.reduce((sum, entry) => {
-      const p = Number(entry.pairs ?? entry.totalQty) || 0;
+      const p = Math.abs(Number(entry.pairs ?? entry.totalQty) || 0);
       const r = Number(entry.rate) || 0;
-      return sum + (Number(entry.totalBalance) || Number(entry.lotTotal) || p * r);
+      const amt = Math.abs(Number(entry.totalBalance) || Number(entry.lotTotal) || p * r);
+      return sum + (entry.type === 'RETURN' ? -amt : amt);
     }, 0);
   }, [ledgerData]);
 

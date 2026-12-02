@@ -179,14 +179,14 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
           ? tx.orderId === orderId
           : (Boolean(order?.orderNo && tx.orderNo === order.orderNo) && (!txCustNorm || !orderCustNorm || txCustNorm === orderCustNorm));
       if (!matchesOrder) return;
-      if (tx.type !== 'RECEIVE') return;
+      if (tx.type !== 'RECEIVE' && tx.type !== 'RETURN') return;
       const art = (tx.articleTitle || tx.article || '').trim();
       if (!art || art.includes(',')) return;
       const qtyVal = Math.abs(Number(tx.totalQty ?? tx.qty ?? 0));
       if (qtyVal <= 0) return;
       dedupedCuttingById.set(tx.id, {
         id: tx.id,
-        type: 'RECEIVE',
+        type: tx.type,
         article: art,
         size: tx.sizeName || tx.size || '-',
         qty: qtyVal,
@@ -197,13 +197,13 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     if (dedupedCuttingById.size === 0) {
       cuttings
         .filter(
-          cutting =>
-            !(cutting as any).isDeleted &&
-            (cutting.orderId
-              ? cutting.orderId === orderId
-              : Boolean(order?.orderNo && cutting.orderNo === order.orderNo)) &&
-            cutting.status === 'Received' &&
-            !deletedEntryIds.has(cutting.id)
+          cutting => {
+            if ((cutting as any).isDeleted || cutting.status !== 'Received' || deletedEntryIds.has(cutting.id)) return false;
+            if (cutting.orderId) return cutting.orderId === orderId;
+            if (!order?.orderNo || cutting.orderNo !== order.orderNo) return false;
+            const cCustNorm = normalize((cutting as any).customerName || '');
+            return !cCustNorm || !orderCustNorm || cCustNorm === orderCustNorm;
+          }
         )
         .forEach(cutting => {
           const art = (cutting.gloveType || (cutting as any).article || '').trim();

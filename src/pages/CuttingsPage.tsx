@@ -2608,12 +2608,28 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   cutterLiveEntries.filter(e => e.type === 'GIVE').reduce((s, e) => s + Math.abs(Number(e.pairs ?? e.totalQty) || 0), 0) +
                   cutterLiveTxs.filter(t => t.type === 'GIVE').reduce((s, t) => s + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0);
                 const liveRec =
-                  cutterLiveEntries.filter(e => e.type === 'RECEIVE' || e.type === 'RETURN').reduce((s, e) => s + (Number(e.pairs ?? e.totalQty) || 0), 0) +
-                  cutterLiveTxs.filter(t => t.type === 'RECEIVE').reduce((s, t) => s + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0);
+                  cutterLiveEntries
+                    .filter(e => e.type === 'RECEIVE' || e.type === 'RETURN')
+                    .reduce((s, e) => {
+                      const q = Math.abs(Number(e.pairs ?? e.totalQty) || 0);
+                      return s + (e.type === 'RETURN' ? -q : q);
+                    }, 0) +
+                  cutterLiveTxs
+                    .filter(t => t.type === 'RECEIVE' || t.type === 'RETURN')
+                    .reduce((s, t) => {
+                      const q = Math.abs(Number(t.totalQty ?? t.qty) || 0);
+                      return s + (t.type === 'RETURN' ? -q : q);
+                    }, 0);
                 const pendingPairs = Math.max(0, liveGiven - liveRec);
                 const pendingAmount =
-                  cutterLiveEntries.reduce((sum, entry) => sum + (entry.totalBalance ?? entry.lotTotal ?? 0), 0) +
-                  cutterLiveTxs.reduce((sum, tx) => sum + (tx.totalBalance ?? tx.lotTotal ?? tx.qty * (tx.rate || 0)), 0);
+                  cutterLiveEntries.reduce((sum, entry) => {
+                    const amt = Math.abs(Number(entry.totalBalance ?? entry.lotTotal ?? 0));
+                    return sum + (entry.type === 'RETURN' ? -amt : amt);
+                  }, 0) +
+                  cutterLiveTxs.reduce((sum, tx) => {
+                    const amt = Math.abs(Number(tx.totalBalance ?? tx.lotTotal ?? (Number(tx.qty) || 0) * (Number(tx.rate) || 0)));
+                    return sum + (tx.type === 'RETURN' ? -amt : amt);
+                  }, 0);
                 const isActive = cutter.isActive !== false;
                 return (
                   <div
