@@ -9,6 +9,7 @@ interface PrivateKeyDeleteModalProps {
   description?: string;
   requireReason?: boolean;
   confirmButtonLabel?: string;
+  wrongKeyMessage?: string;
   onClose: () => void;
   onConfirm: (reason?: string) => Promise<void> | void;
 }
@@ -20,6 +21,7 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   description,
   requireReason = false,
   confirmButtonLabel = 'OK - Delete',
+  wrongKeyMessage = 'Incorrect Private Key. Deletion cancelled.',
   onClose,
   onConfirm
 }) => {
@@ -57,7 +59,7 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (enteredKey.trim() !== expectedKey) {
-      setErrorMsg('Incorrect Private Key. Deletion cancelled.');
+      setErrorMsg(wrongKeyMessage);
       return;
     }
     setErrorMsg('');

@@ -67,12 +67,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
   const visibleNavItems = navItems.filter(item => {
     if (item.id === 'stitching' && settings.moduleVisibility?.stitching === false) return false;
     if (item.id === 'cuttings' && settings.moduleVisibility?.cutting === false) return false;
-    if (isManager) {
-      if (item.id === 'settings' || item.id === 'recycle_bin') return false;
-      if (item.id === 'orders' && perms?.canViewOrders === false) return false;
-      if (item.id === 'khata' && perms?.canViewBills === false) return false;
-      if (item.id === 'staff' && perms?.canViewStaff === false) return false;
-    }
+    if (isManager && item.id === 'settings') return false;
     return true;
   });
 

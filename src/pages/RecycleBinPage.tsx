@@ -15,6 +15,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { RecycleBinItem } from '../types/factory';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 
 export const RecycleBinPage: React.FC = () => {
@@ -24,15 +25,19 @@ export const RecycleBinPage: React.FC = () => {
     deleteForeverFromRecycleBin,
     emptyRecycleBin,
     settings,
-    currentUser,
-    setActiveModule,
     showToast
   } = useFactory();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [moduleFilter, setModuleFilter] = useState<string>('ALL');
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [itemToRestore, setItemToRestore] = useState<RecycleBinItem | null>(null);
+  const [restoreKeyInput, setRestoreKeyInput] = useState('');
+  const [showRestoreKey, setShowRestoreKey] = useState(false);
+  const [restoreKeyError, setRestoreKeyError] = useState('');
   const [itemToDeleteForever, setItemToDeleteForever] = useState<RecycleBinItem | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
   const [isEmptyModalOpen, setIsEmptyModalOpen] = useState(false);
   const [emptyAdminKeyInput, setEmptyAdminKeyInput] = useState('');
   const [showEmptyKey, setShowEmptyKey] = useState(false);
@@ -58,11 +63,49 @@ export const RecycleBinPage: React.FC = () => {
     });
   }, [recycleBin, searchQuery, moduleFilter]);
 
-  const handleRestore = async (item: RecycleBinItem) => {
-    if (restoringId) return;
-    setRestoringId(item.id);
+  const visibleIds = useMemo(() => filteredItems.map(i => i.id), [filteredItems]);
+  const selectedVisibleIds = useMemo(
+    () => selectedIds.filter(id => visibleIds.includes(id)),
+    [selectedIds, visibleIds]
+  );
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (visibleIds.length === 0) return;
+    if (selectedVisibleIds.length === visibleIds.length) {
+      setSelectedIds(prev => prev.filter(id => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const openRestorePrompt = (item: RecycleBinItem) => {
+    setItemToRestore(item);
+    setRestoreKeyInput('');
+    setShowRestoreKey(false);
+    setRestoreKeyError('');
+  };
+
+  const handleConfirmRestore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!itemToRestore || restoringId) return;
+    const trimmed = restoreKeyInput.trim();
+    const rawDeleteKey = (settings.deleteKey || 'junnaid34').trim();
+    const normalizedDeleteKey = rawDeleteKey === 'JUNAID34' ? 'junnaid34' : rawDeleteKey;
+    const expectedAdminKey = (settings.settingsAdminKey || '1234').trim();
+    if (trimmed !== normalizedDeleteKey && trimmed !== expectedAdminKey) {
+      setRestoreKeyError('Wrong Key');
+      return;
+    }
+    setRestoreKeyError('');
+    setRestoringId(itemToRestore.id);
     try {
-      await restoreFromRecycleBin(item.id);
+      await restoreFromRecycleBin(itemToRestore.id);
+      setItemToRestore(null);
+      setRestoreKeyInput('');
     } finally {
       setRestoringId(null);
     }
@@ -85,33 +128,15 @@ export const RecycleBinPage: React.FC = () => {
     }
   };
 
-  if (currentUser && currentUser.role !== 'admin') {
-    return (
-      <div className="max-w-xl mx-auto mt-10 rounded-2xl border-2 border-rose-200 bg-white p-8 text-center shadow-sm space-y-3">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 border border-rose-200">
-          <Lock className="h-7 w-7" />
-        </div>
-        <h2 className="text-xl font-black text-rose-700">Access Denied - Admin Only</h2>
-        <p className="text-xs text-slate-600">
-          Only the Factory Admin can access or empty the Recycle Bin.
-        </p>
-        <button
-          type="button"
-          onClick={() => setActiveModule('dashboard')}
-          className="mt-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-        >
-          Back to Dashboard
-        </button>
-      </div>
-    );
-  }
-
   const handleConfirmEmptyRecycleBin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isEmptyingBin) return;
-    const expectedKey = (settings.settingsAdminKey || '1234').trim();
-    if (emptyAdminKeyInput.trim() !== expectedKey) {
-      setEmptyKeyError('Incorrect Key. Access Denied.');
+    const trimmed = emptyAdminKeyInput.trim();
+    const rawDeleteKey = (settings.deleteKey || 'junnaid34').trim();
+    const normalizedDeleteKey = rawDeleteKey === 'JUNAID34' ? 'junnaid34' : rawDeleteKey;
+    const expectedAdminKey = (settings.settingsAdminKey || '1234').trim();
+    if (trimmed !== expectedAdminKey && trimmed !== normalizedDeleteKey) {
+      setEmptyKeyError('Wrong Key');
       return;
     }
     setEmptyKeyError('');
@@ -120,6 +145,7 @@ export const RecycleBinPage: React.FC = () => {
       await emptyRecycleBin();
       setIsEmptyModalOpen(false);
       setEmptyAdminKeyInput('');
+      setSelectedIds([]);
       showToast('Recycle Bin Emptied Successfully - All Items Deleted Permanently.', 'success');
     } catch (err: any) {
       setEmptyKeyError(err?.message || 'Failed to empty Recycle Bin.');
@@ -202,6 +228,19 @@ export const RecycleBinPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Bulk Selection Bar */}
+      {filteredItems.length > 0 && (
+        <BulkDeleteBar
+          selectedCount={selectedVisibleIds.length}
+          totalCount={filteredItems.length}
+          onToggleSelectAll={toggleSelectAllVisible}
+          onClearSelection={() => setSelectedIds([])}
+          onDeleteSelected={() => setIsBulkDeleteOpen(true)}
+          deleteButtonLabel={`Delete Forever (${selectedVisibleIds.length})`}
+          itemLabel="items"
+        />
+      )}
+
       {/* Table */}
       <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
         {filteredItems.length === 0 ? (
@@ -225,10 +264,19 @@ export const RecycleBinPage: React.FC = () => {
               {filteredItems.map(item => (
                 <div key={`${item.id}-mob`} className="p-3.5 bg-white space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">{item.whatWasDeleted}</div>
-                      <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                        {formatDeletedDate(item.deletedAt)}
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(item.id)}
+                        onChange={() => toggleSelectItem(item.id)}
+                        className="mt-1 h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer shrink-0"
+                        aria-label={`Select ${item.whatWasDeleted}`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">{item.whatWasDeleted}</div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          {formatDeletedDate(item.deletedAt)}
+                        </div>
                       </div>
                     </div>
                     <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-800 shrink-0">
@@ -243,7 +291,7 @@ export const RecycleBinPage: React.FC = () => {
                     <button
                       type="button"
                       disabled={restoringId === item.id}
-                      onClick={() => void handleRestore(item)}
+                      onClick={() => openRestorePrompt(item)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-black text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
@@ -268,6 +316,15 @@ export const RecycleBinPage: React.FC = () => {
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600">
                   <tr>
+                    <th className="px-3 py-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        checked={filteredItems.length > 0 && selectedVisibleIds.length === filteredItems.length}
+                        onChange={toggleSelectAllVisible}
+                        className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                        aria-label="Select All"
+                      />
+                    </th>
                     <th className="px-4 py-3 whitespace-nowrap">Deleted Date</th>
                     <th className="px-4 py-3">What Was Deleted</th>
                     <th className="px-4 py-3 whitespace-nowrap">Deleted By</th>
@@ -279,6 +336,15 @@ export const RecycleBinPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {filteredItems.map(item => (
                     <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(item.id)}
+                          onChange={() => toggleSelectItem(item.id)}
+                          className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          aria-label={`Select ${item.whatWasDeleted}`}
+                        />
+                      </td>
                       <td className="px-4 py-3 whitespace-nowrap text-slate-600 font-mono">
                         <span className="inline-flex items-center gap-1.5">
                           <Clock className="h-3.5 w-3.5 text-slate-400" />
@@ -314,7 +380,7 @@ export const RecycleBinPage: React.FC = () => {
                           <button
                             type="button"
                             disabled={restoringId === item.id}
-                            onClick={() => void handleRestore(item)}
+                            onClick={() => openRestorePrompt(item)}
                             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-black text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
@@ -340,19 +406,123 @@ export const RecycleBinPage: React.FC = () => {
         )}
       </div>
 
-      {/* Private Key Confirmation for Delete Forever */}
+      {/* Private Key Confirmation for Single Delete Forever */}
       <PrivateKeyDeleteModal
         isOpen={Boolean(itemToDeleteForever)}
         title="Permanently Delete Forever?"
         itemLabel={itemToDeleteForever?.whatWasDeleted}
         description="Once deleted forever, this record will be permanently removed from the Recycle Bin and cannot be restored."
         confirmButtonLabel="Delete Forever"
+        wrongKeyMessage="Wrong Key"
         onClose={() => setItemToDeleteForever(null)}
         onConfirm={async () => {
           if (!itemToDeleteForever) return;
           await deleteForeverFromRecycleBin(itemToDeleteForever.id);
+          setSelectedIds(prev => prev.filter(id => id !== itemToDeleteForever.id));
         }}
       />
+
+      {/* Private Key Confirmation for Bulk Delete Forever */}
+      <PrivateKeyDeleteModal
+        isOpen={isBulkDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedVisibleIds.length} Recycle Bin item(s)`}
+        description={`You have selected ${selectedVisibleIds.length} items. Are you sure you want to permanently delete them forever? (Enter Delete Key)`}
+        confirmButtonLabel="Delete Forever"
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkDeleteOpen(false)}
+        onConfirm={async () => {
+          const count = selectedVisibleIds.length;
+          for (const id of selectedVisibleIds) {
+            await deleteForeverFromRecycleBin(id);
+          }
+          setSelectedIds([]);
+          showToast(`${count} Items Deleted Successfully`, 'success');
+        }}
+      />
+
+      {/* Restore Key Confirmation Modal */}
+      {itemToRestore && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !restoringId) setItemToRestore(null);
+          }}
+          className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={handleConfirmRestore}
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-emerald-200 bg-white shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between bg-emerald-600 px-5 py-4 text-white">
+              <div className="flex items-center gap-2">
+                <RotateCcw className="h-5 w-5" />
+                <h3 className="text-sm font-black">Enter Restore Key</h3>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(restoringId)}
+                onClick={() => setItemToRestore(null)}
+                className="rounded-lg p-1 hover:bg-white/20 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-700 font-semibold leading-relaxed">
+                Restore <strong>{itemToRestore.whatWasDeleted}</strong> back to <strong>{itemToRestore.module}</strong>.
+              </p>
+              <div>
+                <label className="block font-black uppercase text-[11px] text-slate-700 mb-1.5">
+                  Restore / Security Key *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showRestoreKey ? 'text' : 'password'}
+                    autoFocus
+                    value={restoreKeyInput}
+                    onChange={e => {
+                      setRestoreKeyInput(e.target.value);
+                      if (restoreKeyError) setRestoreKeyError('');
+                    }}
+                    placeholder="Enter Restore Key"
+                    className="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-bold text-slate-900 focus:border-emerald-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRestoreKey(prev => !prev)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showRestoreKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {restoreKeyError && (
+                  <p className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 font-black text-rose-700">
+                    {restoreKeyError}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(restoringId)}
+                onClick={() => setItemToRestore(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(restoringId)}
+                className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {restoringId ? 'Restoring...' : 'Confirm Restore'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Admin Key Confirmation Modal for Empty Recycle Bin */}
       {isEmptyModalOpen && (

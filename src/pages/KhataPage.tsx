@@ -39,6 +39,7 @@ import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../utils/fa
 import { ExportBill, ExportPartyCategory, Party, PartyTransaction, PartyType, ReceiveBill } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import {
@@ -122,20 +123,16 @@ export const KhataPage: React.FC = () => {
     selectedExportBillId,
     setSelectedExportBillId,
     requestBillUnlock,
+    verifyLocalManagerKey,
+    isManagerKeyValue,
     settings,
     showToast
   } = useFactory();
 
-  // Top-level Ledger Mode: Home (2 cards) -> Local Ledger -> Export Ledger (Protected)
+  // Top-level Ledger Mode: Home (2 cards) -> Local Ledger -> Export Ledger (Direct Open)
   const [ledgerMode, setLedgerMode] = useState<'home' | 'local' | 'export'>('home');
-
-  // Export Privacy Lock State
-  const [isExportUnlocked, setIsExportUnlocked] = useState(false);
-  const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
-  const [adminKeyInput, setAdminKeyInput] = useState('');
-  const [showAdminKey, setShowAdminKey] = useState(false);
-  const [keyError, setKeyError] = useState('');
-  const lastActivityRef = useRef<number>(Date.now());
+  const [isLocalUnlocked] = useState(true);
+  const [isExportUnlocked] = useState(true);
 
   // Local Ledger State
   const [localMainTab, setLocalMainTab] = useState<'party' | 'bill'>('party');
@@ -190,6 +187,24 @@ export const KhataPage: React.FC = () => {
   const [exportLedgerDateFrom, setExportLedgerDateFrom] = useState('');
   const [exportLedgerDateTo, setExportLedgerDateTo] = useState('');
   const [isExportDateFilterOpen, setIsExportDateFilterOpen] = useState(false);
+
+  // Bulk delete selection states (Private Delete Key Protected)
+  const [selectedLocalPartyIds, setSelectedLocalPartyIds] = useState<string[]>([]);
+  const [isBulkLocalPartyDeleteOpen, setIsBulkLocalPartyDeleteOpen] = useState(false);
+  const [selectedExportPartyIds, setSelectedExportPartyIds] = useState<string[]>([]);
+  const [isBulkExportPartyDeleteOpen, setIsBulkExportPartyDeleteOpen] = useState(false);
+  const [selectedLocalBillIds, setSelectedLocalBillIds] = useState<string[]>([]);
+  const [isBulkLocalBillDeleteOpen, setIsBulkLocalBillDeleteOpen] = useState(false);
+  const [selectedLocalReceiveBillIds, setSelectedLocalReceiveBillIds] = useState<string[]>([]);
+  const [isBulkLocalReceiveBillDeleteOpen, setIsBulkLocalReceiveBillDeleteOpen] = useState(false);
+  const [selectedExportBillIds, setSelectedExportBillIds] = useState<string[]>([]);
+  const [isBulkExportBillDeleteOpen, setIsBulkExportBillDeleteOpen] = useState(false);
+  const [selectedExportReceiveBillIds, setSelectedExportReceiveBillIds] = useState<string[]>([]);
+  const [isBulkExportReceiveBillDeleteOpen, setIsBulkExportReceiveBillDeleteOpen] = useState(false);
+  const [selectedLocalLedgerRowIds, setSelectedLocalLedgerRowIds] = useState<string[]>([]);
+  const [isBulkLocalLedgerDeleteOpen, setIsBulkLocalLedgerDeleteOpen] = useState(false);
+  const [selectedExportLedgerRowIds, setSelectedExportLedgerRowIds] = useState<string[]>([]);
+  const [isBulkExportLedgerDeleteOpen, setIsBulkExportLedgerDeleteOpen] = useState(false);
 
   // Page 2 & Page 3 Supporting Modals
   const [isPartySettingsOpen, setIsPartySettingsOpen] = useState(false);
@@ -413,72 +428,27 @@ export const KhataPage: React.FC = () => {
     [receiveBills]
   );
 
-  // Auto-lock Export Ledger after 10 minutes of inactivity
-  useEffect(() => {
-    if (!isExportUnlocked) return;
-
-    lastActivityRef.current = Date.now();
-    const touch = () => {
-      lastActivityRef.current = Date.now();
-    };
-
-    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
-    events.forEach(ev => window.addEventListener(ev, touch, { passive: true }));
-
-    const timer = window.setInterval(() => {
-      if (Date.now() - lastActivityRef.current >= EXPORT_INACTIVITY_MS) {
-        setIsExportUnlocked(false);
-        setExportView('list');
-        setSelectedExportPartyId(null);
-        setSelectedBillDetail(null);
-        setPreviewBill(null);
-        setIsAddExportCompanyOpen(false);
-        setIsAddExportBillOpen(false);
-        setIsAddExportPaymentOpen(false);
-        setIsPartySettingsOpen(false);
-        setIsReminderModalOpen(false);
-        setIsSmsModalOpen(false);
-        setSelectedKhataTx(null);
-        setLedgerMode(prev => (prev === 'export' ? 'home' : prev));
-        showToast('Export Ledger auto-locked after 10 minutes of inactivity', 'error');
-      }
-    }, 10000);
-
-    return () => {
-      events.forEach(ev => window.removeEventListener(ev, touch));
-      window.clearInterval(timer);
-    };
-  }, [isExportUnlocked, showToast]);
-
   // Deep link to specific Export Bill (e.g. from Order Detail header badge)
   useEffect(() => {
     if (!selectedExportBillId) return;
     const matched = exportBills.find(b => b.id === selectedExportBillId);
-    if (isExportUnlocked) {
-      setLedgerMode('export');
-      setExportTab('bill');
-      if (matched) {
-        setSelectedBillDetail(matched);
-        setSelectedExportPartyId(matched.partyId);
-        setBillBackTarget('all_bills');
-        setExportView('bill_detail');
-      } else {
-        setExportView('list');
-      }
-      setSelectedExportBillId(null);
+    setLedgerMode('export');
+    setExportTab('bill');
+    if (matched) {
+      setSelectedBillDetail(matched);
+      setSelectedExportPartyId(matched.partyId);
+      setBillBackTarget('all_bills');
+      setExportView('bill_detail');
     } else {
-      setAdminKeyInput('');
-      setShowAdminKey(false);
-      setKeyError('');
-      setIsKeyModalOpen(true);
+      setExportView('list');
     }
-  }, [selectedExportBillId, isExportUnlocked, exportBills, setSelectedExportBillId]);
+    setSelectedExportBillId(null);
+  }, [selectedExportBillId, exportBills, setSelectedExportBillId]);
 
   // Close open modals on Escape key
   useEffect(() => {
     const hasModal =
       isAddOpen ||
-      isKeyModalOpen ||
       isAddExportCompanyOpen ||
       isAddExportBillOpen ||
       isAddExportPaymentOpen ||
@@ -502,7 +472,6 @@ export const KhataPage: React.FC = () => {
         else if (localEntryModalKind) setLocalEntryModalKind(null);
         else {
           setIsAddOpen(false);
-          setIsKeyModalOpen(false);
           setIsAddExportCompanyOpen(false);
           setIsAddExportBillOpen(false);
           setIsAddExportPaymentOpen(false);
@@ -519,7 +488,6 @@ export const KhataPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     isAddOpen,
-    isKeyModalOpen,
     isAddExportCompanyOpen,
     isAddExportBillOpen,
     isAddExportPaymentOpen,
@@ -1124,58 +1092,29 @@ export const KhataPage: React.FC = () => {
       );
   }, [scopedLocalBills, localBillFilterPartyId, localBillFilterStatus, localBillDateFrom, localBillDateTo, localBillSearch]);
 
-  // Export Card Click Handler (Enforces Admin Key Privacy Lock)
-  const handleOpenExportLedger = () => {
-    if (isExportUnlocked) {
-      lastActivityRef.current = Date.now();
-      setLedgerMode('export');
-      return;
-    }
-    setAdminKeyInput('');
-    setShowAdminKey(false);
-    setKeyError('');
-    setIsKeyModalOpen(true);
+  // Local Card Click Handler (Opens directly without key popup)
+  const handleOpenLocalLedger = () => {
+    setLedgerMode('local');
   };
 
-  const handleVerifyExportKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    const expectedKey = (settings.exportLedgerKey || '1234').trim();
-    if (adminKeyInput.trim() === expectedKey) {
-      setKeyError('');
-      setAdminKeyInput('');
-      setIsKeyModalOpen(false);
-      setIsExportUnlocked(true);
-      lastActivityRef.current = Date.now();
-      setLedgerMode('export');
-      if (selectedExportBillId) {
-        const matched = exportBills.find(b => b.id === selectedExportBillId);
-        setExportTab('bill');
-        if (matched) {
-          setSelectedBillDetail(matched);
-          setSelectedExportPartyId(matched.partyId);
-          setBillBackTarget('all_bills');
-          setExportView('bill_detail');
-        } else {
-          setExportView('list');
-        }
-        setSelectedExportBillId(null);
+  // Export Card Click Handler (Opens directly without key popup)
+  const handleOpenExportLedger = () => {
+    setLedgerMode('export');
+    if (selectedExportBillId) {
+      const matched = exportBills.find(b => b.id === selectedExportBillId);
+      setExportTab('bill');
+      if (matched) {
+        setSelectedBillDetail(matched);
+        setSelectedExportPartyId(matched.partyId);
+        setBillBackTarget('all_bills');
+        setExportView('bill_detail');
       } else {
         setExportView('list');
       }
-      showToast('Export Ledger Unlocked');
+      setSelectedExportBillId(null);
     } else {
-      setKeyError('Incorrect Key - Access to Export Ledger Denied.');
+      setExportView('list');
     }
-  };
-
-  const handleLockExportLedger = () => {
-    setIsExportUnlocked(false);
-    setExportView('list');
-    setSelectedExportPartyId(null);
-    setSelectedBillDetail(null);
-    setPreviewBill(null);
-    setLedgerMode('home');
-    showToast('Export Ledger Locked');
   };
 
   // Local Party Handlers
@@ -2834,19 +2773,16 @@ export const KhataPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full max-w-4xl">
-              {/* Card 1: LOCAL LEDGER */}
+              {/* Card 1: LOCAL LEDGER (Direct Open) */}
               <button
                 type="button"
-                onClick={() => setLedgerMode('local')}
+                onClick={handleOpenLocalLedger}
                 className="group text-left bg-white hover:bg-blue-50/40 rounded-3xl border-2 border-slate-200 hover:border-blue-500 p-7 sm:p-8 shadow-sm hover:shadow-xl transition-all cursor-pointer flex flex-col justify-between gap-6"
               >
                 <div className="flex items-start justify-between gap-4">
                   <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors">
                     <Building2 className="w-7 h-7" />
                   </div>
-                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-black text-emerald-700">
-                    Open Access
-                  </span>
                 </div>
 
                 <div>
@@ -2858,11 +2794,12 @@ export const KhataPage: React.FC = () => {
                   </p>
                 </div>
 
-                {/* Separate Local Summary Strip (Never mixed with Export) */}
                 <div className="grid grid-cols-2 gap-3 pt-4 border-t border-slate-100">
                   <div className="rounded-xl bg-slate-50 px-3 py-2 border border-slate-200/70">
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Local Parties</span>
-                    <span className="text-sm font-black font-mono text-slate-900">{localParties.length}</span>
+                    <span className="text-sm font-black font-mono text-slate-900">
+                      {localParties.length}
+                    </span>
                   </div>
                   <div className="rounded-xl bg-blue-50/70 px-3 py-2 border border-blue-200/70">
                     <span className="text-[10px] font-bold uppercase text-blue-700 block">Local Net Position</span>
@@ -2873,7 +2810,7 @@ export const KhataPage: React.FC = () => {
                 </div>
               </button>
 
-              {/* Card 2: EXPORT LEDGER (Light Blue/White Theme • Admin Key Protected) */}
+              {/* Card 2: EXPORT LEDGER (Direct Open) */}
               <button
                 type="button"
                 onClick={handleOpenExportLedger}
@@ -2883,38 +2820,28 @@ export const KhataPage: React.FC = () => {
                   <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors">
                     <Globe2 className="w-7 h-7" />
                   </div>
-                  <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-black border ${
-                    isExportUnlocked
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-blue-50 text-blue-700 border-blue-200'
-                  }`}>
-                    {isExportUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                    <span>{isExportUnlocked ? 'Unlocked' : 'Private • Admin Key'}</span>
-                  </span>
                 </div>
 
                 <div>
-                  <h3 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2.5 text-slate-900 group-hover:text-blue-700 transition-colors">
-                    <span>EXPORT LEDGER</span>
-                    <Lock className="w-5 h-5 text-blue-600 shrink-0" />
+                  <h3 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 group-hover:text-blue-700 transition-colors">
+                    EXPORT LEDGER
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-500 mt-1.5">
                     For Export Parties / Export Bills &bull; Confidential Buyer Accounts
                   </p>
                 </div>
 
-                {/* Protected Export Footer (Never exposes confidential amounts while locked) */}
                 <div className="grid grid-cols-2 gap-3 pt-4 border-t border-slate-100">
                   <div className="rounded-xl bg-slate-50 px-3 py-2 border border-slate-200/70">
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Export Companies</span>
                     <span className="text-sm font-black font-mono text-slate-900">
-                      {isExportUnlocked ? exportParties.length : 'Locked'}
+                      {exportParties.length}
                     </span>
                   </div>
                   <div className="rounded-xl bg-blue-50/70 px-3 py-2 border border-blue-200/70">
                     <span className="text-[10px] font-bold uppercase text-blue-700 block">Export Balance Due</span>
                     <span className="text-sm font-black font-mono text-blue-900">
-                      {isExportUnlocked ? formatCurrency(exportMetrics.balanceDue, settings.currency) : '••••••'}
+                      {formatCurrency(exportMetrics.balanceDue, settings.currency)}
                     </span>
                   </div>
                 </div>
@@ -3228,6 +3155,28 @@ export const KhataPage: React.FC = () => {
                   </div>
 
                   {/* ENTRIES Table: DATE | BILL NO. | DESCRIPTION / COMMENT | YOU GAVE | YOU GOT | BALANCE */}
+                  {(() => {
+                    const selectableIds = filteredLocalRows
+                      .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
+                      .map(r => r.id);
+                    const activeSelected = selectedLocalLedgerRowIds.filter(id => selectableIds.includes(id));
+                    return selectableIds.length > 0 ? (
+                      <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200 bg-white">
+                        <BulkDeleteBar
+                          selectedCount={activeSelected.length}
+                          totalCount={selectableIds.length}
+                          itemLabel="ledger entries"
+                          onToggleSelectAll={() =>
+                            setSelectedLocalLedgerRowIds(
+                              activeSelected.length === selectableIds.length && selectableIds.length > 0 ? [] : selectableIds
+                            )
+                          }
+                          onClearSelection={() => setSelectedLocalLedgerRowIds([])}
+                          onDeleteSelected={() => setIsBulkLocalLedgerDeleteOpen(true)}
+                        />
+                      </div>
+                    ) : null;
+                  })()}
                   <DragScrollDiv className="overflow-x-auto">
                     {filteredLocalRows.length === 0 ? (
                       <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
@@ -3238,6 +3187,24 @@ export const KhataPage: React.FC = () => {
                       <table className="w-full text-left text-xs sm:text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
                           <tr>
+                            <th className="py-3 px-3 text-center w-9">
+                              {(() => {
+                                const selectableIds = filteredLocalRows
+                                  .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
+                                  .map(r => r.id);
+                                const allSel = selectableIds.length > 0 && selectableIds.every(id => selectedLocalLedgerRowIds.includes(id));
+                                return (
+                                  <input
+                                    type="checkbox"
+                                    checked={allSel}
+                                    disabled={selectableIds.length === 0}
+                                    onChange={() => setSelectedLocalLedgerRowIds(allSel ? [] : selectableIds)}
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    aria-label="Select all local ledger entries"
+                                  />
+                                );
+                              })()}
+                            </th>
                             <th className="py-3 px-4">DATE</th>
                             <th className="py-3 px-4">BILL NO.</th>
                             <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
@@ -3249,16 +3216,16 @@ export const KhataPage: React.FC = () => {
                         <tbody className="divide-y divide-slate-100">
                           {filteredLocalRows.map(row => {
                             const clickable = Boolean(row.linkedBill || row.rawTx);
+                            const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
                             return (
                               <tr
                                 key={row.id}
                                 onClick={() => {
                                   if (row.linkedBill) {
-                                    const lb = row.linkedBill;
-                                    requestBillUnlock(() => setSelectedLocalBillDetail(lb));
+                                    setSelectedLocalBillDetail(row.linkedBill);
                                   } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
                                     const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
-                                    if (rb) requestBillUnlock(() => setSelectedReceiveBillDetail(rb));
+                                    if (rb) setSelectedReceiveBillDetail(rb);
                                   } else if (row.rawTx && !row.isReceiveBill) {
                                     handleOpenEditKhataTx(row.rawTx);
                                   }
@@ -3275,6 +3242,21 @@ export const KhataPage: React.FC = () => {
                                           : ''
                                 } ${clickable ? 'cursor-pointer' : ''} transition`}
                               >
+                                <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                  {isSelectable && (
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedLocalLedgerRowIds.includes(row.id)}
+                                      onChange={() =>
+                                        setSelectedLocalLedgerRowIds(prev =>
+                                          prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                        )
+                                      }
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label={`Select entry ${row.billNo || row.date}`}
+                                    />
+                                  )}
+                                </td>
                                 <td className="py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap">
                                   {row.date && row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening'}
                                 </td>
@@ -3622,6 +3604,26 @@ export const KhataPage: React.FC = () => {
                 {/* PARTY LIST ROWS (DATE SORTED: NEWEST AT TOP - Exact Match with Export Ledger) */}
                 {localMainTab === 'party' && (
                   <div>
+                    {localCompanyRows.length > 0 && (() => {
+                      const allIds = localCompanyRows.map(r => r.party.id);
+                      const activeSelected = selectedLocalPartyIds.filter(id => allIds.includes(id));
+                      return (
+                        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-100 bg-white">
+                          <BulkDeleteBar
+                            selectedCount={activeSelected.length}
+                            totalCount={allIds.length}
+                            itemLabel="parties"
+                            onToggleSelectAll={() =>
+                              setSelectedLocalPartyIds(
+                                activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                              )
+                            }
+                            onClearSelection={() => setSelectedLocalPartyIds([])}
+                            onDeleteSelected={() => setIsBulkLocalPartyDeleteOpen(true)}
+                          />
+                        </div>
+                      );
+                    })()}
                     {localCompanyRows.length === 0 ? (
                       <div className="py-16 text-center text-slate-400 text-sm">
                         <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
@@ -3653,6 +3655,20 @@ export const KhataPage: React.FC = () => {
                               }}
                               className="px-4 sm:px-6 py-4 hover:bg-blue-50/50 transition cursor-pointer flex items-center justify-between gap-4"
                             >
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedLocalPartyIds.includes(party.id)}
+                                  onChange={e => {
+                                    e.stopPropagation();
+                                    setSelectedLocalPartyIds(prev =>
+                                      prev.includes(party.id) ? prev.filter(id => id !== party.id) : [...prev, party.id]
+                                    );
+                                  }}
+                                  onClick={e => e.stopPropagation()}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                  aria-label={`Select party ${party.name}`}
+                                />
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-black text-sm sm:text-base text-slate-900 truncate">
@@ -3672,6 +3688,7 @@ export const KhataPage: React.FC = () => {
                                 <div className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
                                   {formatKhataDateTime(lastActivityDate, lastActivityTs)}
                                 </div>
+                              </div>
                               </div>
 
                               <div className="text-right shrink-0">
@@ -3701,6 +3718,26 @@ export const KhataPage: React.FC = () => {
               {/* BILL TAB TABLE */}
               {localMainTab === 'bill' && (
                 <div className="space-y-4">
+                  {filteredLocalBills.length > 0 && (() => {
+                    const allIds = filteredLocalBills.map(b => b.id);
+                    const activeSelected = selectedLocalBillIds.filter(id => allIds.includes(id));
+                    return (
+                      <div className="px-4 sm:px-6 pt-3">
+                        <BulkDeleteBar
+                          selectedCount={activeSelected.length}
+                          totalCount={allIds.length}
+                          itemLabel="local bills"
+                          onToggleSelectAll={() =>
+                            setSelectedLocalBillIds(
+                              activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                            )
+                          }
+                          onClearSelection={() => setSelectedLocalBillIds([])}
+                          onDeleteSelected={() => setIsBulkLocalBillDeleteOpen(true)}
+                        />
+                      </div>
+                    );
+                  })()}
                   <DragScrollDiv className="overflow-x-auto">
                     {filteredLocalBills.length === 0 ? (
                       <div className="py-14 text-center text-slate-400 text-sm">
@@ -3718,6 +3755,22 @@ export const KhataPage: React.FC = () => {
                       <table className="w-full text-left text-xs sm:text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                           <tr>
+                            <th className="py-3 px-3 text-center w-9">
+                              <input
+                                type="checkbox"
+                                checked={
+                                  filteredLocalBills.length > 0 &&
+                                  filteredLocalBills.every(b => selectedLocalBillIds.includes(b.id))
+                                }
+                                onChange={() => {
+                                  const allIds = filteredLocalBills.map(b => b.id);
+                                  const allSel = allIds.length > 0 && allIds.every(id => selectedLocalBillIds.includes(id));
+                                  setSelectedLocalBillIds(allSel ? [] : allIds);
+                                }}
+                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                aria-label="Select all local bills"
+                              />
+                            </th>
                             <th className="py-3 px-4">Bill No</th>
                             <th className="py-3 px-4">Date</th>
                             <th className="py-3 px-4">Party / Company</th>
@@ -3740,11 +3793,24 @@ export const KhataPage: React.FC = () => {
                             return (
                               <tr
                                 key={bill.id}
-                                onClick={() => requestBillUnlock(() => setSelectedLocalBillDetail(bill))}
+                                onClick={() => setSelectedLocalBillDetail(bill)}
                                 className={`${
                                   isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
                                 } transition cursor-pointer`}
                               >
+                                <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedLocalBillIds.includes(bill.id)}
+                                    onChange={() =>
+                                      setSelectedLocalBillIds(prev =>
+                                        prev.includes(bill.id) ? prev.filter(id => id !== bill.id) : [...prev, bill.id]
+                                      )
+                                    }
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    aria-label={`Select local bill ${bill.billNo}`}
+                                  />
+                                </td>
                                 <td className="py-3.5 px-4 font-mono font-black">
                                   <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
                                     {bill.billNo}
@@ -3818,7 +3884,7 @@ export const KhataPage: React.FC = () => {
                                   <div className="flex items-center justify-center gap-1.5">
                                     <button
                                       type="button"
-                                      onClick={() => requestBillUnlock(() => setSelectedLocalBillDetail(bill))}
+                                      onClick={() => setSelectedLocalBillDetail(bill)}
                                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
                                       title="View Bill"
                                     >
@@ -3828,7 +3894,7 @@ export const KhataPage: React.FC = () => {
                                     {!isCancelled && (
                                       <button
                                         type="button"
-                                        onClick={() => requestBillUnlock(() => handleOpenEditExportBill(bill))}
+                                        onClick={() => handleOpenEditExportBill(bill)}
                                         className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
                                         title="Edit Bill"
                                       >
@@ -3885,10 +3951,44 @@ export const KhataPage: React.FC = () => {
                             Receive Bills ({filteredRcv.length}) — Bill Receive Kiye Hain
                           </h5>
                         </div>
+                        {(() => {
+                          const allIds = filteredRcv.map(r => r.id);
+                          const activeSelected = selectedLocalReceiveBillIds.filter(id => allIds.includes(id));
+                          return (
+                            <BulkDeleteBar
+                              selectedCount={activeSelected.length}
+                              totalCount={allIds.length}
+                              itemLabel="receive bills"
+                              onToggleSelectAll={() =>
+                                setSelectedLocalReceiveBillIds(
+                                  activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                                )
+                              }
+                              onClearSelection={() => setSelectedLocalReceiveBillIds([])}
+                              onDeleteSelected={() => setIsBulkLocalReceiveBillDeleteOpen(true)}
+                            />
+                          );
+                        })()}
                         <DragScrollDiv className="overflow-x-auto">
                           <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
                             <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
                               <tr>
+                                <th className="py-2.5 px-3 text-center w-9">
+                                  <input
+                                    type="checkbox"
+                                    checked={
+                                      filteredRcv.length > 0 &&
+                                      filteredRcv.every(r => selectedLocalReceiveBillIds.includes(r.id))
+                                    }
+                                    onChange={() => {
+                                      const allIds = filteredRcv.map(r => r.id);
+                                      const allSel = allIds.length > 0 && allIds.every(id => selectedLocalReceiveBillIds.includes(id));
+                                      setSelectedLocalReceiveBillIds(allSel ? [] : allIds);
+                                    }}
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    aria-label="Select all local receive bills"
+                                  />
+                                </th>
                                 <th className="py-2.5 px-3">Bill No.</th>
                                 <th className="py-2.5 px-3">Date</th>
                                 <th className="py-2.5 px-3">Company / Party</th>
@@ -3906,9 +4006,22 @@ export const KhataPage: React.FC = () => {
                                 return (
                                   <tr
                                     key={rb.id}
-                                    onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
+                                    onClick={() => setSelectedReceiveBillDetail(rb)}
                                     className="hover:bg-orange-50/50 cursor-pointer"
                                   >
+                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedLocalReceiveBillIds.includes(rb.id)}
+                                        onChange={() =>
+                                          setSelectedLocalReceiveBillIds(prev =>
+                                            prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
+                                          )
+                                        }
+                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        aria-label={`Select receive bill ${rb.billNo}`}
+                                      />
+                                    </td>
                                     <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
                                     <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.date || rb.receiveDate)}</td>
                                     <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName || 'Unassigned'}</td>
@@ -3932,7 +4045,7 @@ export const KhataPage: React.FC = () => {
                                       <div className="flex items-center justify-center gap-1.5">
                                         <button
                                           type="button"
-                                          onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
+                                          onClick={() => setSelectedReceiveBillDetail(rb)}
                                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
                                           title="View Bill"
                                         >
@@ -3941,7 +4054,7 @@ export const KhataPage: React.FC = () => {
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => requestBillUnlock(() => handleOpenEditReceiveBill(rb))}
+                                          onClick={() => handleOpenEditReceiveBill(rb)}
                                           className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
                                           title="Edit Bill"
                                         >
@@ -3976,7 +4089,7 @@ export const KhataPage: React.FC = () => {
         {/* =====================================================================
             EXPORT LEDGER VIEW (LIGHT / BLUE / WHITE THEME • 4-PAGE FLOW)
             ===================================================================== */}
-        {ledgerMode === 'export' && isExportUnlocked && (
+        {ledgerMode === 'export' && (
           <div className="space-y-4">
             {/* Persistent Top Ready Buttons Bar */}
             <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
@@ -3989,14 +4102,10 @@ export const KhataPage: React.FC = () => {
                   <ArrowLeft className="w-4 h-4" />
                   <span>Ledger Home</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleLockExportLedger}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-700 border border-blue-200 transition cursor-pointer whitespace-nowrap"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Lock</span>
-                </button>
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 text-xs font-bold text-blue-700 border border-blue-200 whitespace-nowrap">
+                  <Globe2 className="w-3.5 h-3.5" />
+                  <span>Export</span>
+                </span>
               </div>
 
               {/* Ready Buttons + ALL PDF - PDF Centre */}
@@ -4307,6 +4416,26 @@ export const KhataPage: React.FC = () => {
                 {/* PAGE 1 LIST: PARTY ROWS (DATE SORTED: NEWEST AT TOP) */}
                 {exportTab === 'party' && (
                   <div>
+                    {exportCompanyRows.length > 0 && (() => {
+                      const allIds = exportCompanyRows.map(r => r.party.id);
+                      const activeSelected = selectedExportPartyIds.filter(id => allIds.includes(id));
+                      return (
+                        <div className="px-4 sm:px-6 py-2.5 border-b border-slate-100 bg-white">
+                          <BulkDeleteBar
+                            selectedCount={activeSelected.length}
+                            totalCount={allIds.length}
+                            itemLabel="parties"
+                            onToggleSelectAll={() =>
+                              setSelectedExportPartyIds(
+                                activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                              )
+                            }
+                            onClearSelection={() => setSelectedExportPartyIds([])}
+                            onDeleteSelected={() => setIsBulkExportPartyDeleteOpen(true)}
+                          />
+                        </div>
+                      );
+                    })()}
                     {exportCompanyRows.length === 0 ? (
                       <div className="py-16 text-center text-slate-400 text-sm">
                         <Globe2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
@@ -4339,6 +4468,20 @@ export const KhataPage: React.FC = () => {
                               }}
                               className="px-4 sm:px-6 py-4 hover:bg-blue-50/50 transition cursor-pointer flex items-center justify-between gap-4"
                             >
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedExportPartyIds.includes(party.id)}
+                                  onChange={e => {
+                                    e.stopPropagation();
+                                    setSelectedExportPartyIds(prev =>
+                                      prev.includes(party.id) ? prev.filter(id => id !== party.id) : [...prev, party.id]
+                                    );
+                                  }}
+                                  onClick={e => e.stopPropagation()}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                  aria-label={`Select party ${party.name}`}
+                                />
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-black text-sm sm:text-base text-slate-900 truncate">
@@ -4358,6 +4501,7 @@ export const KhataPage: React.FC = () => {
                                 <div className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
                                   {formatKhataDateTime(lastActivityDate, lastActivityTs)}
                                 </div>
+                              </div>
                               </div>
 
                               <div className="text-right shrink-0">
@@ -4387,6 +4531,26 @@ export const KhataPage: React.FC = () => {
                 {/* ALL BILLS TABLE */}
                 {exportTab === 'bill' && (
                   <div className="space-y-4">
+                    {filteredExportBills.length > 0 && (() => {
+                      const allIds = filteredExportBills.map(b => b.id);
+                      const activeSelected = selectedExportBillIds.filter(id => allIds.includes(id));
+                      return (
+                        <div className="px-4 sm:px-6 pt-3">
+                          <BulkDeleteBar
+                            selectedCount={activeSelected.length}
+                            totalCount={allIds.length}
+                            itemLabel="export bills"
+                            onToggleSelectAll={() =>
+                              setSelectedExportBillIds(
+                                activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                              )
+                            }
+                            onClearSelection={() => setSelectedExportBillIds([])}
+                            onDeleteSelected={() => setIsBulkExportBillDeleteOpen(true)}
+                          />
+                        </div>
+                      );
+                    })()}
                     <DragScrollDiv className="overflow-x-auto">
                       {filteredExportBills.length === 0 ? (
                         <div className="py-16 text-center text-slate-400 text-sm">
@@ -4404,6 +4568,22 @@ export const KhataPage: React.FC = () => {
                         <table className="w-full text-left text-xs sm:text-sm">
                           <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                             <tr>
+                              <th className="py-3 px-3 text-center w-9">
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    filteredExportBills.length > 0 &&
+                                    filteredExportBills.every(b => selectedExportBillIds.includes(b.id))
+                                  }
+                                  onChange={() => {
+                                    const allIds = filteredExportBills.map(b => b.id);
+                                    const allSel = allIds.length > 0 && allIds.every(id => selectedExportBillIds.includes(id));
+                                    setSelectedExportBillIds(allSel ? [] : allIds);
+                                  }}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                  aria-label="Select all export bills"
+                                />
+                              </th>
                               <th className="py-3 px-4">Bill No.</th>
                               <th className="py-3 px-4">Date</th>
                               <th className="py-3 px-4">Company</th>
@@ -4434,6 +4614,19 @@ export const KhataPage: React.FC = () => {
                                     isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
                                   } transition cursor-pointer`}
                                 >
+                                  <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedExportBillIds.includes(bill.id)}
+                                      onChange={() =>
+                                        setSelectedExportBillIds(prev =>
+                                          prev.includes(bill.id) ? prev.filter(id => id !== bill.id) : [...prev, bill.id]
+                                        )
+                                      }
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label={`Select export bill ${bill.billNo}`}
+                                    />
+                                  </td>
                                   <td className="py-3.5 px-4 font-mono font-black">
                                     <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
                                       {bill.billNo}
@@ -4550,10 +4743,44 @@ export const KhataPage: React.FC = () => {
                             Receive Bills ({filteredExportReceiveBills.length}) — Received Bills
                           </h5>
                         </div>
+                        {(() => {
+                          const allIds = filteredExportReceiveBills.map(r => r.id);
+                          const activeSelected = selectedExportReceiveBillIds.filter(id => allIds.includes(id));
+                          return (
+                            <BulkDeleteBar
+                              selectedCount={activeSelected.length}
+                              totalCount={allIds.length}
+                              itemLabel="receive bills"
+                              onToggleSelectAll={() =>
+                                setSelectedExportReceiveBillIds(
+                                  activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                                )
+                              }
+                              onClearSelection={() => setSelectedExportReceiveBillIds([])}
+                              onDeleteSelected={() => setIsBulkExportReceiveBillDeleteOpen(true)}
+                            />
+                          );
+                        })()}
                         <DragScrollDiv className="overflow-x-auto">
                           <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
                             <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
                               <tr>
+                                <th className="py-2.5 px-3 text-center w-9">
+                                  <input
+                                    type="checkbox"
+                                    checked={
+                                      filteredExportReceiveBills.length > 0 &&
+                                      filteredExportReceiveBills.every(r => selectedExportReceiveBillIds.includes(r.id))
+                                    }
+                                    onChange={() => {
+                                      const allIds = filteredExportReceiveBills.map(r => r.id);
+                                      const allSel = allIds.length > 0 && allIds.every(id => selectedExportReceiveBillIds.includes(id));
+                                      setSelectedExportReceiveBillIds(allSel ? [] : allIds);
+                                    }}
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    aria-label="Select all export receive bills"
+                                  />
+                                </th>
                                 <th className="py-2.5 px-3">Bill No.</th>
                                 <th className="py-2.5 px-3">Date</th>
                                 <th className="py-2.5 px-3">Company</th>
@@ -4574,6 +4801,19 @@ export const KhataPage: React.FC = () => {
                                     onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
                                     className="hover:bg-orange-50/50 cursor-pointer"
                                   >
+                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedExportReceiveBillIds.includes(rb.id)}
+                                        onChange={() =>
+                                          setSelectedExportReceiveBillIds(prev =>
+                                            prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
+                                          )
+                                        }
+                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        aria-label={`Select export receive bill ${rb.billNo}`}
+                                      />
+                                    </td>
                                     <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
                                     <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.date || rb.receiveDate)}</td>
                                     <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName || 'Unassigned'}</td>
@@ -4835,6 +5075,28 @@ export const KhataPage: React.FC = () => {
                   </div>
 
                   {/* 6-Column Table: DATE | BILL NO. | DESCRIPTION / COMMENT | YOU GAVE | YOU GOT | BALANCE */}
+                  {(() => {
+                    const selectableIds = filteredLedgerRows
+                      .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
+                      .map(r => r.id);
+                    const activeSelected = selectedExportLedgerRowIds.filter(id => selectableIds.includes(id));
+                    return selectableIds.length > 0 ? (
+                      <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200 bg-white">
+                        <BulkDeleteBar
+                          selectedCount={activeSelected.length}
+                          totalCount={selectableIds.length}
+                          itemLabel="ledger entries"
+                          onToggleSelectAll={() =>
+                            setSelectedExportLedgerRowIds(
+                              activeSelected.length === selectableIds.length && selectableIds.length > 0 ? [] : selectableIds
+                            )
+                          }
+                          onClearSelection={() => setSelectedExportLedgerRowIds([])}
+                          onDeleteSelected={() => setIsBulkExportLedgerDeleteOpen(true)}
+                        />
+                      </div>
+                    ) : null;
+                  })()}
                   <DragScrollDiv className="overflow-x-auto">
                     {filteredLedgerRows.length === 0 ? (
                       <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
@@ -4845,6 +5107,24 @@ export const KhataPage: React.FC = () => {
                       <table className="w-full text-left text-xs sm:text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
                           <tr>
+                            <th className="py-3 px-3 text-center w-9">
+                              {(() => {
+                                const selectableIds = filteredLedgerRows
+                                  .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
+                                  .map(r => r.id);
+                                const allSel = selectableIds.length > 0 && selectableIds.every(id => selectedExportLedgerRowIds.includes(id));
+                                return (
+                                  <input
+                                    type="checkbox"
+                                    checked={allSel}
+                                    disabled={selectableIds.length === 0}
+                                    onChange={() => setSelectedExportLedgerRowIds(allSel ? [] : selectableIds)}
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    aria-label="Select all export ledger entries"
+                                  />
+                                );
+                              })()}
+                            </th>
                             <th className="py-3 px-4">DATE</th>
                             <th className="py-3 px-4">BILL NO.</th>
                             <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
@@ -4856,6 +5136,7 @@ export const KhataPage: React.FC = () => {
                         <tbody className="divide-y divide-slate-100">
                           {filteredLedgerRows.map(row => {
                             const isClickable = Boolean(row.linkedBill || row.rawTx);
+                            const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
                             return (
                               <tr
                                 key={row.id}
@@ -4887,6 +5168,21 @@ export const KhataPage: React.FC = () => {
                                           : ''
                                 } transition`}
                               >
+                                <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                  {isSelectable && (
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedExportLedgerRowIds.includes(row.id)}
+                                      onChange={() =>
+                                        setSelectedExportLedgerRowIds(prev =>
+                                          prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                        )
+                                      }
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label={`Select entry ${row.billNo || row.date}`}
+                                    />
+                                  )}
+                                </td>
                                 <td className="py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap">
                                   {row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening Entry'}
                                 </td>
@@ -5597,100 +5893,7 @@ export const KhataPage: React.FC = () => {
           </div>
         )}
 
-        {/* =====================================================================
-            EXPORT LEDGER PRIVACY LOCK MODAL (LIGHT / BLUE / WHITE THEME)
-            ===================================================================== */}
-        {isKeyModalOpen && (
-          <div
-            onClick={e => {
-              if (e.target === e.currentTarget) setIsKeyModalOpen(false);
-            }}
-            className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
-          >
-            <form
-              onSubmit={handleVerifyExportKey}
-              onClick={e => e.stopPropagation()}
-              className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
-            >
-              <div className="px-6 py-4 bg-blue-600 text-white flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <Lock className="w-5 h-5 text-blue-100" />
-                  <h3 className="font-black text-sm sm:text-base">
-                    Export Ledger is Private - Enter Admin Key
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsKeyModalOpen(false)}
-                  className="p-1 rounded-lg hover:bg-white/15 text-white cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
 
-              <div className="p-6 space-y-4">
-                <div>
-                  <label className="block text-xs font-black text-slate-800 mb-1.5">
-                    Admin Key / Password *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showAdminKey ? 'text' : 'password'}
-                      autoFocus
-                      autoComplete="off"
-                      value={adminKeyInput}
-                      onChange={e => {
-                        setAdminKeyInput(e.target.value);
-                        if (keyError) setKeyError('');
-                      }}
-                      placeholder="Enter Admin Key"
-                      className={`w-full px-3.5 py-2.5 pr-10 rounded-xl border text-sm font-mono font-bold tracking-widest focus:outline-none ${
-                        keyError
-                          ? 'border-rose-500 bg-rose-50 text-rose-700'
-                          : 'border-slate-300 bg-white text-slate-900 focus:border-blue-600'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminKey(prev => !prev)}
-                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      aria-label={showAdminKey ? 'Hide key' : 'Show key'}
-                    >
-                      {showAdminKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  {keyError && (
-                    <p className="mt-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-black text-rose-700">
-                      {keyError}
-                    </p>
-                  )}
-                </div>
-
-                <p className="text-xs text-slate-500 flex items-center gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span>Forgot Key? Contact Admin (Manage key in Settings &gt; Export Ledger Key)</span>
-                </p>
-              </div>
-
-              <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsKeyModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer flex items-center gap-1.5"
-                >
-                  <Unlock className="w-3.5 h-3.5" />
-                  <span>Unlock</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
 
         {/* =====================================================================
             PARTY SETTINGS MODAL ("Click here to view settings")
@@ -9146,6 +9349,194 @@ export const KhataPage: React.FC = () => {
             }
             showToast(`Receive Bill ${receiveBillToDelete.billNo} deleted.`);
             setReceiveBillToDelete(null);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkLocalPartyDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedLocalPartyIds.length} Local Party(s)`}
+          description="Selected local parties and their ledger transactions will be archived safely in Recycle Bin."
+          confirmButtonLabel={`Delete Selected (${selectedLocalPartyIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkLocalPartyDeleteOpen(false)}
+          onConfirm={async reason => {
+            let count = 0;
+            for (const id of [...selectedLocalPartyIds]) {
+              await deleteParty(id, { reason });
+              if (selectedLocalPartyId === id) setSelectedLocalPartyId(null);
+              count++;
+            }
+            setSelectedLocalPartyIds([]);
+            setIsBulkLocalPartyDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkExportPartyDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedExportPartyIds.length} Export Party(s)`}
+          description="Selected export parties and their ledger transactions will be archived safely in Recycle Bin."
+          confirmButtonLabel={`Delete Selected (${selectedExportPartyIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkExportPartyDeleteOpen(false)}
+          onConfirm={async reason => {
+            let count = 0;
+            for (const id of [...selectedExportPartyIds]) {
+              await deleteParty(id, { reason });
+              if (selectedExportPartyId === id) setSelectedExportPartyId(null);
+              count++;
+            }
+            setSelectedExportPartyIds([]);
+            setIsBulkExportPartyDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkLocalBillDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedLocalBillIds.length} Local Bill(s)`}
+          description="Selected local bills will be deleted and party balances recalculated."
+          confirmButtonLabel={`Delete Selected (${selectedLocalBillIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkLocalBillDeleteOpen(false)}
+          onConfirm={async () => {
+            let count = 0;
+            for (const id of [...selectedLocalBillIds]) {
+              await deleteExportBill(id);
+              if (selectedLocalBillDetail?.id === id) setSelectedLocalBillDetail(null);
+              if (previewBill?.id === id) setPreviewBill(null);
+              count++;
+            }
+            setSelectedLocalBillIds([]);
+            setIsBulkLocalBillDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkLocalReceiveBillDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedLocalReceiveBillIds.length} Local Receive Bill(s)`}
+          description="Selected receive bills will be deleted and party balances recalculated."
+          confirmButtonLabel={`Delete Selected (${selectedLocalReceiveBillIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkLocalReceiveBillDeleteOpen(false)}
+          onConfirm={async () => {
+            let count = 0;
+            for (const id of [...selectedLocalReceiveBillIds]) {
+              await deleteReceiveBill(id);
+              if (selectedReceiveBillDetail?.id === id) setSelectedReceiveBillDetail(null);
+              count++;
+            }
+            setSelectedLocalReceiveBillIds([]);
+            setIsBulkLocalReceiveBillDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkExportBillDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedExportBillIds.length} Export Bill(s)`}
+          description="Selected export bills will be deleted and party balances recalculated."
+          confirmButtonLabel={`Delete Selected (${selectedExportBillIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkExportBillDeleteOpen(false)}
+          onConfirm={async () => {
+            let count = 0;
+            for (const id of [...selectedExportBillIds]) {
+              await deleteExportBill(id);
+              if (selectedBillDetail?.id === id) setSelectedBillDetail(null);
+              if (previewBill?.id === id) setPreviewBill(null);
+              count++;
+            }
+            setSelectedExportBillIds([]);
+            setIsBulkExportBillDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkExportReceiveBillDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedExportReceiveBillIds.length} Export Receive Bill(s)`}
+          description="Selected export receive bills will be deleted and party balances recalculated."
+          confirmButtonLabel={`Delete Selected (${selectedExportReceiveBillIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkExportReceiveBillDeleteOpen(false)}
+          onConfirm={async () => {
+            let count = 0;
+            for (const id of [...selectedExportReceiveBillIds]) {
+              await deleteReceiveBill(id);
+              if (selectedReceiveBillDetail?.id === id) setSelectedReceiveBillDetail(null);
+              count++;
+            }
+            setSelectedExportReceiveBillIds([]);
+            setIsBulkExportReceiveBillDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkLocalLedgerDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedLocalLedgerRowIds.length} Local Ledger Entry(s)`}
+          description="Selected ledger entries will be deleted and party balances recalculated."
+          confirmButtonLabel={`Delete Selected (${selectedLocalLedgerRowIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkLocalLedgerDeleteOpen(false)}
+          onConfirm={async () => {
+            const targets = selectedLocalLedgerRows.filter(
+              r => !r.isOpening && selectedLocalLedgerRowIds.includes(r.id)
+            );
+            let count = 0;
+            for (const row of targets) {
+              if (row.linkedBill) {
+                await deleteExportBill(row.linkedBill.id);
+                if (selectedLocalBillDetail?.id === row.linkedBill.id) setSelectedLocalBillDetail(null);
+              } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
+                await deleteReceiveBill(row.rawTx.receiveBillId);
+              } else if (row.rawTx) {
+                await deleteExportTransaction(row.rawTx.id);
+              }
+              count++;
+            }
+            setSelectedLocalLedgerRowIds([]);
+            setIsBulkLocalLedgerDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
+          }}
+        />
+
+        <PrivateKeyDeleteModal
+          isOpen={isBulkExportLedgerDeleteOpen}
+          title="Delete Selected Items?"
+          itemLabel={`${selectedExportLedgerRowIds.length} Export Ledger Entry(s)`}
+          description="Selected ledger entries will be deleted and party balances recalculated."
+          confirmButtonLabel={`Delete Selected (${selectedExportLedgerRowIds.length})`}
+          wrongKeyMessage="Wrong Delete Key"
+          onClose={() => setIsBulkExportLedgerDeleteOpen(false)}
+          onConfirm={async () => {
+            const targets = selectedExportLedgerRows.filter(
+              r => !r.isOpening && selectedExportLedgerRowIds.includes(r.id)
+            );
+            let count = 0;
+            for (const row of targets) {
+              if (row.linkedBill) {
+                await deleteExportBill(row.linkedBill.id);
+                if (selectedBillDetail?.id === row.linkedBill.id) setSelectedBillDetail(null);
+              } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
+                await deleteReceiveBill(row.rawTx.receiveBillId);
+              } else if (row.rawTx) {
+                await deleteExportTransaction(row.rawTx.id);
+              }
+              count++;
+            }
+            setSelectedExportLedgerRowIds([]);
+            setIsBulkExportLedgerDeleteOpen(false);
+            showToast(`${count} Items Deleted Successfully`);
           }}
         />
 

@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { CustomerOrder, StitchingHistoryEntry, StitchingOrder } from '../types/factory';
+import { CustomerOrder, ExportBill, StitchingHistoryEntry, StitchingOrder } from '../types/factory';
 import { formatDate } from './factoryFormatters';
 
 export type OrderPdfSectionKey =
@@ -233,7 +233,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
         ]);
       });
       tableBody.push([
-        `ARTICLE TOTAL — ${artName}`,
+        `TOTAL - ${artName}`,
         `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
         artOrdered.toLocaleString(),
         artDelivered.toLocaleString(),
@@ -270,7 +270,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       },
       didParseCell: data => {
         const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
-        if (firstVal.startsWith('ARTICLE TOTAL')) {
+        if (firstVal.startsWith('TOTAL - ')) {
           data.cell.styles.fillColor = [239, 246, 255];
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.textColor = [30, 64, 175];
@@ -309,7 +309,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
         ]);
       });
       tableBody.push([
-        `ARTICLE TOTAL — ${artName}`,
+        `TOTAL - ${artName}`,
         `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
         artOrdered.toLocaleString()
       ]);
@@ -340,7 +340,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       },
       didParseCell: data => {
         const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
-        if (firstVal.startsWith('ARTICLE TOTAL')) {
+        if (firstVal.startsWith('TOTAL - ')) {
           data.cell.styles.fillColor = [239, 246, 255];
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.textColor = [30, 64, 175];
@@ -389,7 +389,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       const artCutBal = Math.max(0, artOrd - artCut);
       const artExtra = Math.max(0, artCut - artOrd);
       body.push([
-        `ARTICLE TOTAL — ${artName}`,
+        `TOTAL - ${artName}`,
         `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
         artOrd.toLocaleString(),
         artCut.toLocaleString(),
@@ -432,7 +432,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       },
       didParseCell: data => {
         const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
-        if (firstVal.startsWith('ARTICLE TOTAL')) {
+        if (firstVal.startsWith('TOTAL - ')) {
           data.cell.styles.fillColor = [239, 246, 255];
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.textColor = [30, 64, 175];
@@ -647,7 +647,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       });
       const artRem = artOrd - artDel;
       statusBody.push([
-        `ARTICLE TOTAL — ${artName}`,
+        `TOTAL - ${artName}`,
         `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
         artOrd.toLocaleString(),
         artCut.toLocaleString(),
@@ -695,7 +695,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       },
       didParseCell: data => {
         const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
-        if (firstVal.startsWith('ARTICLE TOTAL')) {
+        if (firstVal.startsWith('TOTAL - ')) {
           data.cell.styles.fillColor = [239, 246, 255];
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.textColor = [30, 64, 175];
@@ -1012,3 +1012,148 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
 
   return { doc, blob, blobUrl, fileName };
 };
+
+export const generateOrderBillsPdfDocument = (input: {
+  order: CustomerOrder;
+  factoryName?: string;
+  bills: ExportBill[];
+  currency?: string;
+}): GeneratedOrderPdfResult => {
+  const { order, factoryName, bills, currency = 'Rs.' } = input;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentTopY = 56;
+  const marginBottom = 24;
+
+  const billRows = bills.map(b => {
+    const isCancelled = Boolean(b.isCancelled);
+    const totalPairs = isCancelled ? 0 : Number(b.totalPairs) || 0;
+    const amt = isCancelled ? 0 : Number(b.billAmount) || 0;
+    const paid = isCancelled ? 0 : b.status === 'paid' ? amt : Number(b.paidAmount) || 0;
+    const due = Math.max(0, amt - paid);
+    return [
+      b.billNo || '-',
+      formatDate(b.date),
+      b.companyName || order.customerName,
+      totalPairs.toLocaleString(),
+      `${currency} ${amt.toLocaleString()}`,
+      `${currency} ${paid.toLocaleString()}`,
+      `${currency} ${due.toLocaleString()}`,
+      isCancelled ? 'CANCELLED' : due <= 0 && amt > 0 ? 'PAID' : 'UNPAID'
+    ];
+  });
+
+  if (billRows.length === 0) {
+    billRows.push(['-', '-', 'No bills created for this order yet', '0', `${currency} 0`, `${currency} 0`, `${currency} 0`, '-']);
+  }
+
+  const activeBills = bills.filter(b => !b.isCancelled);
+  const sumPairs = activeBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
+  const sumAmt = activeBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
+  const sumPaid = activeBills.reduce((s, b) => s + (b.status === 'paid' ? Number(b.billAmount) || 0 : Number(b.paidAmount) || 0), 0);
+  const sumDue = Math.max(0, sumAmt - sumPaid);
+
+  billRows.push([
+    'TOTAL',
+    `${activeBills.length} Active`,
+    order.customerName,
+    sumPairs.toLocaleString(),
+    `${currency} ${sumAmt.toLocaleString()}`,
+    `${currency} ${sumPaid.toLocaleString()}`,
+    `${currency} ${sumDue.toLocaleString()}`,
+    sumDue <= 0 && sumAmt > 0 ? 'SETTLED' : 'OPEN'
+  ]);
+
+  autoTable(doc, {
+    startY: contentTopY,
+    margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+    theme: 'grid',
+    head: [['Bill No', 'Date', 'Customer', 'Pairs', 'Bill Amount', 'Paid', 'Balance Due', 'Status']],
+    body: billRows,
+    styles: { fontSize: 8, cellPadding: 2.3, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 8 },
+    columnStyles: {
+      0: { fontStyle: 'bold' },
+      3: { halign: 'right' },
+      4: { halign: 'right', fontStyle: 'bold' },
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+      if (firstVal === 'TOTAL') {
+        data.cell.styles.fillColor = [239, 246, 255];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.textColor = [30, 64, 175];
+      }
+    }
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  const printedAt = formatPrintDateTime(new Date());
+  const customSub =
+    factoryName && factoryName.trim() && factoryName.trim().toLowerCase() !== 'glove factory erp'
+      ? factoryName.trim()
+      : '';
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    doc.setPage(pageNum);
+    doc.setFillColor(15, 23, 42);
+    doc.rect(marginX, 10, pageWidth - marginX * 2, 13, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Glove Factory ERP', marginX + 4, 17.5);
+    if (customSub) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(203, 213, 225);
+      doc.text(customSub, marginX + 52, 17.5);
+    }
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(marginX, 23, pageWidth - marginX * 2, 17, 'FD');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Order No:', marginX + 3, 29);
+    doc.text('Customer Name:', marginX + 60, 29);
+    doc.text('Order Date:', marginX + 3, 36);
+    doc.text('Bills Count:', marginX + 60, 36);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`#${order.orderNo}`, marginX + 20, 29);
+    doc.text(String(order.customerName || '-').slice(0, 34), marginX + 87, 29);
+    doc.setFont('helvetica', 'normal');
+    doc.text(formatDate(order.orderDate), marginX + 22, 36);
+    doc.text(`${bills.length} Bill(s)`, marginX + 84, 36);
+
+    doc.setFillColor(30, 58, 138);
+    doc.rect(marginX, 42, pageWidth - marginX * 2, 9, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(255, 255, 255);
+    doc.text('ORDER BILLS & INVOICES SUMMARY', marginX + 3, 47.8);
+
+    const footerLineY = pageHeight - 17;
+    doc.setDrawColor(148, 163, 184);
+    doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Page ${pageNum} of ${totalPages}`, marginX, pageHeight - 11);
+    doc.text(`Generated On ${printedAt} - Glove Factory ERP`, pageWidth / 2, pageHeight - 11, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text('Signature: _______________________', pageWidth - marginX, pageHeight - 11, { align: 'right' });
+  }
+
+  const safeOrderSlug = (order.orderNo || order.id || 'order').replace(/[^a-z0-9_-]+/gi, '-');
+  const fileName = `${safeOrderSlug}-bills.pdf`;
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+  return { doc, blob, blobUrl, fileName };
+};
+

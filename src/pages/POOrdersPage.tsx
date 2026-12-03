@@ -1455,11 +1455,21 @@ export const POOrdersPage: React.FC = () => {
                       </a>
                     </div>
                     {viewingPo.attachmentType === 'application/pdf' ? (
-                      <iframe
-                        src={viewingPo.attachmentUrl}
-                        title={viewingPo.attachmentName || 'PO PDF Preview'}
-                        className="w-full h-72 rounded-lg border border-slate-200 bg-white"
-                      />
+                      <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="text-xs text-slate-600">
+                          <p className="font-bold text-slate-900">PDF Document Ready</p>
+                          <p className="text-[11px] text-slate-500">Open in a new browser tab or download to view this PO PDF safely.</p>
+                        </div>
+                        <a
+                          href={viewingPo.attachmentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Open PDF in New Tab</span>
+                        </a>
+                      </div>
                     ) : (
                       <img
                         src={viewingPo.attachmentUrl}

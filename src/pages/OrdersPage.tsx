@@ -31,6 +31,7 @@ import { formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/fac
 import { CustomerOrder, CompanyOrderStats, OrderCompany, CuttingEntry } from '../types/factory';
 import { OrderDetailPage } from './OrderDetailPage';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { useSubmitLock } from '../utils/formHelpers';
 import { getOrderDeliveryBreakdown, normalizeSizeKey } from '../utils/deliveryCalculations';
 
@@ -149,6 +150,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<CustomerOrder | null>(null);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [isBulkOrderDeleteOpen, setIsBulkOrderDeleteOpen] = useState(false);
   const [pendingCloseOrder, setPendingCloseOrder] = useState<CustomerOrder | null>(null);
   const { isLocked: isClosingOrder, runWithLock: runWithCloseLock } = useSubmitLock(2000);
   const [openOrderMenu, setOpenOrderMenu] = useState<{
@@ -482,7 +485,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       )
     ).join(', ');
 
-    const canClose = isCuttingDone && isDeliveredDone && isBillDone && isStockTransferDone;
+    const canClose = isCuttingDone && isDeliveredDone && isBillDone;
     return {
       isCuttingDone,
       isDeliveredDone,
@@ -499,7 +502,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const live = getOrderLiveMetrics(ord);
     const wf = getOrderWorkflowStatus(ord, live);
     if (!wf.canClose) {
-      showToast('Please complete all 4 workflow steps first: Cutting, Delivery, Bill, and Stock Transfer.', 'error');
+      showToast('Complete all 3 steps first: Cutting, Delivery, and Bill.', 'error');
       return;
     }
     setPendingCloseOrder(ord);
@@ -823,6 +826,28 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         onConfirm={handleConfirmDeleteCompany}
       />
 
+      <PrivateKeyDeleteModal
+        isOpen={isBulkOrderDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedOrderIds.length} Selected Order${selectedOrderIds.length === 1 ? '' : 's'}`}
+        description={`You have selected ${selectedOrderIds.length} items. Are you sure you want to delete them? (Enter Delete Key)`}
+        confirmButtonLabel={`Delete Selected (${selectedOrderIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkOrderDeleteOpen(false)}
+        onConfirm={async reason => {
+          const toDelete = [...selectedOrderIds];
+          for (const id of toDelete) {
+            await deleteCustomerOrder(id, { reason });
+          }
+          if (expandedOrderId && toDelete.includes(expandedOrderId)) {
+            setExpandedOrderId(null);
+          }
+          setSelectedOrderIds([]);
+          setIsBulkOrderDeleteOpen(false);
+          showToast(`${toDelete.length} Items Deleted Successfully`);
+        }}
+      />
+
       {pendingCloseOrder && (
         <div
           onClick={e => {
@@ -1118,6 +1143,30 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
         {/* Step 2 Orders List (Collapsed initially; Step 3 expands directly below clicked row) */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          {filteredCompanyOrders.length > 0 && (
+            <div className="p-3 sm:px-6 border-b border-slate-200 bg-slate-50/70">
+              <BulkDeleteBar
+                selectedCount={filteredCompanyOrders.filter(o => selectedOrderIds.includes(o.id)).length}
+                totalCount={filteredCompanyOrders.length}
+                allSelected={
+                  filteredCompanyOrders.length > 0 &&
+                  filteredCompanyOrders.every(o => selectedOrderIds.includes(o.id))
+                }
+                onToggleSelectAll={() => {
+                  const visibleIds = filteredCompanyOrders.map(o => o.id);
+                  const allSelected = visibleIds.every(id => selectedOrderIds.includes(id));
+                  if (allSelected) {
+                    setSelectedOrderIds(prev => prev.filter(id => !visibleIds.includes(id)));
+                  } else {
+                    setSelectedOrderIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+                  }
+                }}
+                onClearSelection={() => setSelectedOrderIds([])}
+                onDeleteSelected={() => setIsBulkOrderDeleteOpen(true)}
+                itemLabel="orders"
+              />
+            </div>
+          )}
           {filteredCompanyOrders.length === 0 ? (
             <div className="py-16 text-center text-slate-400 text-sm">
               <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
@@ -1271,6 +1320,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       className={`px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer transition ${rowHoverBg}`}
                     >
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={selectedOrderIds.includes(ord.id)}
+                          onClick={e => e.stopPropagation()}
+                          onChange={() =>
+                            setSelectedOrderIds(prev =>
+                              prev.includes(ord.id) ? prev.filter(x => x !== ord.id) : [...prev, ord.id]
+                            )
+                          }
+                          aria-label={`Select order ${ord.orderNo}`}
+                          className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer shrink-0"
+                        />
                         <span className="inline-flex items-center gap-2 shrink-0">
                           <span className={`w-3 h-3 rounded-full border ${dotColorClass}`} />
                           <span className={`font-mono font-black text-sm sm:text-base ${isOrdClosed ? 'text-white' : 'text-blue-700'}`}>
@@ -1471,7 +1532,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                               Calculated live from cutting &amp; dispatch entries
                             </span>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                             {[
                               {
                                 label: '1. Cutting Received',
@@ -1480,19 +1541,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                 barClass: 'bg-amber-500'
                               },
                               {
-                                label: '2. Stock Received',
-                                qty: live.stockReceived,
-                                pct: stockPct,
-                                barClass: 'bg-blue-600'
-                              },
-                              {
-                                label: '3. Billed / Dispatched',
+                                label: '2. Billed / Dispatched',
                                 qty: live.dispatched,
                                 pct: dispatchedPct,
                                 barClass: 'bg-emerald-600'
                               },
                               {
-                                label: '4. Pending',
+                                label: '3. Pending',
                                 qty: live.remaining,
                                 pct: pendingPct,
                                 barClass: 'bg-slate-600'
@@ -2009,6 +2064,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     </div>
                   ) : (
                     <>
+                      <BulkDeleteBar
+                        selectedCount={visibleAllOrders.filter(o => selectedOrderIds.includes(o.id)).length}
+                        totalCount={visibleAllOrders.length}
+                        allSelected={
+                          visibleAllOrders.length > 0 &&
+                          visibleAllOrders.every(o => selectedOrderIds.includes(o.id))
+                        }
+                        onToggleSelectAll={() => {
+                          const visibleIds = visibleAllOrders.map(o => o.id);
+                          const allSelected = visibleIds.every(id => selectedOrderIds.includes(id));
+                          if (allSelected) {
+                            setSelectedOrderIds(prev => prev.filter(id => !visibleIds.includes(id)));
+                          } else {
+                            setSelectedOrderIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+                          }
+                        }}
+                        onClearSelection={() => setSelectedOrderIds([])}
+                        onDeleteSelected={() => setIsBulkOrderDeleteOpen(true)}
+                        itemLabel="orders"
+                      />
                       {/* MOBILE CARD LIST (<= 768px) — Zero Horizontal Scroll */}
                       <div className="erp-mobile-only space-y-2.5">
                         {visibleAllOrders.map(ord => {
@@ -2054,6 +2129,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedOrderIds.includes(ord.id)}
+                                      onClick={e => e.stopPropagation()}
+                                      onChange={() =>
+                                        setSelectedOrderIds(prev =>
+                                          prev.includes(ord.id) ? prev.filter(x => x !== ord.id) : [...prev, ord.id]
+                                        )
+                                      }
+                                      aria-label={`Select order ${ord.orderNo}`}
+                                      className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer shrink-0"
+                                    />
                                     <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${dotColorClass}`} />
                                     <h3 className={`text-[14px] font-bold erp-wrap-text ${isClosed ? 'text-white' : 'text-slate-900'}`}>
                                       {ord.customerName}
@@ -2163,8 +2250,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
                       {/* DESKTOP TABLE (>= 769px) — Non-Sticky Clean Scroll */}
                       <DragScrollDiv className="erp-desktop-only border border-slate-200 rounded-xl overflow-x-auto bg-white">
-                        <table className="w-full min-w-[1060px] table-fixed border-collapse text-left">
+                        <table className="w-full min-w-[1098px] table-fixed border-collapse text-left">
                           <colgroup>
+                            <col className="w-[38px]" />
                             <col className="w-[115px]" />
                             <col className="w-[195px]" />
                             <col className="w-[105px]" />
@@ -2175,6 +2263,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           </colgroup>
                           <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
                             <tr className="h-11 bg-slate-50">
+                              <th className="px-2.5 py-2.5 bg-slate-50 border-b border-slate-200 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    visibleAllOrders.length > 0 &&
+                                    visibleAllOrders.every(o => selectedOrderIds.includes(o.id))
+                                  }
+                                  onChange={() => {
+                                    const visibleIds = visibleAllOrders.map(o => o.id);
+                                    const allSelected = visibleIds.every(id => selectedOrderIds.includes(id));
+                                    if (allSelected) {
+                                      setSelectedOrderIds(prev => prev.filter(id => !visibleIds.includes(id)));
+                                    } else {
+                                      setSelectedOrderIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+                                    }
+                                  }}
+                                  aria-label="Select all orders"
+                                  className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                                />
+                              </th>
                               <th className="px-3 py-2.5 bg-slate-50 border-b border-slate-200 whitespace-nowrap overflow-hidden">Order No</th>
                               <th className="px-3 py-2.5 bg-slate-50 border-b border-slate-200 whitespace-nowrap overflow-hidden">Company Name</th>
                               <th className="px-3 py-2.5 bg-slate-50 border-b border-slate-200 whitespace-nowrap overflow-hidden">Order Date</th>
@@ -2215,9 +2323,27 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                   className={`relative z-0 cursor-pointer transition group ${
                                     isClosed
                                       ? 'bg-slate-900 text-slate-100 hover:bg-slate-800 border-b border-slate-800'
-                                      : 'bg-white hover:bg-blue-50/40'
+                                      : selectedOrderIds.includes(ord.id)
+                                        ? 'bg-rose-50/50 hover:bg-rose-50/70'
+                                        : 'bg-white hover:bg-blue-50/40'
                                   }`}
                                 >
+                                  <td
+                                    className="px-2.5 py-2.5 text-center align-middle"
+                                    onClick={e => e.stopPropagation()}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedOrderIds.includes(ord.id)}
+                                      onChange={() =>
+                                        setSelectedOrderIds(prev =>
+                                          prev.includes(ord.id) ? prev.filter(x => x !== ord.id) : [...prev, ord.id]
+                                        )
+                                      }
+                                      aria-label={`Select order ${ord.orderNo}`}
+                                      className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                                    />
+                                  </td>
                                   {/* Order No */}
                                   <td className="px-3 py-2.5 overflow-hidden whitespace-nowrap align-middle">
                                     <div className="flex items-center gap-2 min-w-0">

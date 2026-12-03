@@ -5,6 +5,8 @@ import { formatCurrency, formatDate } from '../utils/factoryFormatters';
 import { SaleInvoice } from '../types/factory';
 import { PrintInvoiceModal } from '../components/sales/PrintInvoiceModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 interface SalesPageProps {
   onOpenCreateInvoice: () => void;
@@ -17,11 +19,14 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
     selectedInvoiceId, 
     setSelectedInvoiceId, 
     requestBillUnlock,
-    settings 
+    settings,
+    showToast
   } = useFactory();
 
   const [search, setSearch] = useState('');
   const [invoiceToDelete, setInvoiceToDelete] = useState<SaleInvoice | null>(null);
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
 
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -146,6 +151,24 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
           </div>
         ) : (
           <>
+            <div className="p-3 sm:px-5 border-b border-slate-100">
+              <BulkDeleteBar
+                selectedCount={filteredInvoices.filter(i => selectedInvoiceIds.includes(i.id)).length}
+                totalCount={filteredInvoices.length}
+                allSelected={
+                  filteredInvoices.length > 0 &&
+                  filteredInvoices.every(i => selectedInvoiceIds.includes(i.id))
+                }
+                onToggleSelectAll={() => {
+                  const ids = filteredInvoices.map(i => i.id);
+                  const allSel = ids.every(id => selectedInvoiceIds.includes(id));
+                  setSelectedInvoiceIds(allSel ? [] : ids);
+                }}
+                onClearSelection={() => setSelectedInvoiceIds([])}
+                onDeleteSelected={() => setIsBulkDeleteOpen(true)}
+                itemLabel="invoices"
+              />
+            </div>
             {/* Mobile Card List (<= 768px) */}
             <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
               {filteredInvoices.map(inv => {
@@ -155,6 +178,17 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={selectedInvoiceIds.includes(inv.id)}
+                            onChange={() =>
+                              setSelectedInvoiceIds(prev =>
+                                prev.includes(inv.id) ? prev.filter(x => x !== inv.id) : [...prev, inv.id]
+                              )
+                            }
+                            aria-label={`Select invoice ${inv.invoiceNo}`}
+                            className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          />
                           <span className="font-mono font-bold text-blue-700 text-xs">{inv.invoiceNo}</span>
                           <span className="text-[11px] font-mono text-slate-500">&bull; #{inv.orderNo}</span>
                         </div>
@@ -211,6 +245,22 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
+                    <th className="py-3 px-3 text-center w-10">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filteredInvoices.length > 0 &&
+                          filteredInvoices.every(i => selectedInvoiceIds.includes(i.id))
+                        }
+                        onChange={() => {
+                          const ids = filteredInvoices.map(i => i.id);
+                          const allSel = ids.every(id => selectedInvoiceIds.includes(id));
+                          setSelectedInvoiceIds(allSel ? [] : ids);
+                        }}
+                        aria-label="Select all invoices"
+                        className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                      />
+                    </th>
                     <th className="py-3 px-4">Invoice #</th>
                     <th className="py-3 px-4">Date</th>
                     <th className="py-3 px-4">Customer</th>
@@ -225,6 +275,19 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                 <tbody className="divide-y divide-slate-100">
                   {filteredInvoices.map(inv => (
                     <tr key={inv.id} className="hover:bg-slate-50/70 transition">
+                      <td className="py-3.5 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedInvoiceIds.includes(inv.id)}
+                          onChange={() =>
+                            setSelectedInvoiceIds(prev =>
+                              prev.includes(inv.id) ? prev.filter(x => x !== inv.id) : [...prev, inv.id]
+                            )
+                          }
+                          aria-label={`Select invoice ${inv.invoiceNo}`}
+                          className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3.5 px-4 font-mono font-bold text-blue-700">
                         {inv.invoiceNo}
                       </td>
@@ -295,6 +358,25 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
           onClose={() => setSelectedInvoiceId(null)}
         />
       )}
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedInvoiceIds.length} Selected Invoice${selectedInvoiceIds.length === 1 ? '' : 's'}`}
+        description={`You have selected ${selectedInvoiceIds.length} items. Are you sure you want to delete them? (Enter Delete Key)`}
+        confirmButtonLabel={`Delete Selected (${selectedInvoiceIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkDeleteOpen(false)}
+        onConfirm={async () => {
+          const toDelete = [...selectedInvoiceIds];
+          for (const id of toDelete) {
+            await deleteSaleInvoice(id);
+          }
+          setSelectedInvoiceIds([]);
+          setIsBulkDeleteOpen(false);
+          showToast(`${toDelete.length} Items Deleted Successfully`);
+        }}
+      />
     </div>
   );
 };

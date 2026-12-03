@@ -37,12 +37,13 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getOrderStatusBadge, safeStringCompare, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { db, collection, doc, onSnapshot, updateDoc } from '../firebase';
 import { CustomerOrder, ExportBill, OrderItem, SizeMatrix } from '../types/factory';
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
 import { useDragToScroll, DragScrollDiv } from '../hooks/useDragToScroll';
 import {
+  generateOrderBillsPdfDocument,
   generateOrderPdfDocument,
   GeneratedOrderPdfResult,
   OrderPdfCuttingGroup,
@@ -53,6 +54,7 @@ import {
 } from '../utils/orderPdfExport';
 
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../components/common/ExtraDeliveryConfirmModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { useSubmitLock } from '../utils/formHelpers';
@@ -324,6 +326,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [transferOrderNoError, setTransferOrderNoError] = useState('');
   const [selectedCutterHistory, setSelectedCutterHistory] = useState<{ article: string; size: string; cutterName: string; rows: CuttingHistoryRow[] } | null>(null);
   const [pendingDeleteCuttingRow, setPendingDeleteCuttingRow] = useState<CuttingHistoryRow | null>(null);
+  const [selectedCuttingRowIds, setSelectedCuttingRowIds] = useState<string[]>([]);
+  const [isBulkCuttingDeleteOpen, setIsBulkCuttingDeleteOpen] = useState(false);
   const [isAddArticleSizeOpen, setIsAddArticleSizeOpen] = useState(false);
   const [newCuttingArticle, setNewCuttingArticle] = useState('');
   const [newCuttingSize, setNewCuttingSize] = useState('');
@@ -336,7 +340,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [isPdfSelectModalOpen, setIsPdfSelectModalOpen] = useState(false);
   const [selectedPdfSections, setSelectedPdfSections] = useState<OrderPdfSectionKey[]>([]);
   const [pdfPreviewResult, setPdfPreviewResult] = useState<GeneratedOrderPdfResult | null>(null);
-  const pdfIframeRef = useRef<HTMLIFrameElement | null>(null);
 
   // Split / Fix Size Breakdown Modal state
   const [splitItemIndex, setSplitItemIndex] = useState<number | null>(null);
@@ -419,6 +422,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     totalQty: number;
     summaryLabel: string;
   } | null>(null);
+  const [selectedDeliveryPassKeys, setSelectedDeliveryPassKeys] = useState<string[]>([]);
+  const [isBulkDeliveryDeleteOpen, setIsBulkDeliveryDeleteOpen] = useState(false);
   const [isResyncingOrderStock, setIsResyncingOrderStock] = useState(false);
   const [isSyncCheckModalOpen, setIsSyncCheckModalOpen] = useState(false);
 
@@ -612,7 +617,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         setEditingSizeRow(null);
         setIsEditOrderNoOpen(false);
         if (pdfPreviewResult) {
-          URL.revokeObjectURL(pdfPreviewResult.blobUrl);
           setPdfPreviewResult(null);
         }
       }
@@ -634,15 +638,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     editingSizeRow,
     isEditOrderNoOpen
   ]);
-
-  // Revoke generated PDF blob URL on unmount or replacement
-  useEffect(() => {
-    return () => {
-      if (pdfPreviewResult?.blobUrl) {
-        URL.revokeObjectURL(pdfPreviewResult.blobUrl);
-      }
-    };
-  }, [pdfPreviewResult]);
 
   const order = orders.find(o => o.id === orderId);
 
@@ -1697,12 +1692,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     const isCuttingDone = isFulfilledByCutting;
     const isDeliveredDone = totalOriginalPairs > 0 && dispatchedPairs >= totalOriginalPairs;
     const isBillDone = orderExportBills.some(b => !b.isCancelled);
-    const isStockTransferDone =
-      extraCuttingTransfers.some(t => t.sourceOrderId === order.id) ||
-      balanceTransfers.some(t => t.sourceOrderId === order.id);
 
-    if (!isCuttingDone || !isDeliveredDone || !isBillDone || !isStockTransferDone) {
-      showToast('Complete all 4 steps first: Cutting, Delivery, Billing, and Stock Transfer', 'error');
+    if (!isCuttingDone || !isDeliveredDone || !isBillDone) {
+      showToast('Complete all 3 steps first: Cutting, Delivery, and Bill.', 'error');
       return;
     }
     setIsCloseConfirmOpen(true);
@@ -3287,10 +3279,25 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   };
 
   const handleClosePdfPreview = () => {
-    if (pdfPreviewResult?.blobUrl) {
-      URL.revokeObjectURL(pdfPreviewResult.blobUrl);
-    }
     setPdfPreviewResult(null);
+  };
+
+  const handleGenerateBillsPdf = (billsSubset?: ExportBill[]) => {
+    if (!order) return;
+    const billsToExport = billsSubset && billsSubset.length > 0 ? billsSubset : orderExportBills;
+    const result = generateOrderBillsPdfDocument({
+      order,
+      factoryName: settings.factoryName || 'Glove Factory ERP',
+      bills: billsToExport,
+      currency: settings.currency
+    });
+    try {
+      window.open(result.blobUrl, '_blank', 'noopener,noreferrer');
+    } catch {
+      // Fallback: user can open/download in the PDF modal below
+    }
+    setPdfPreviewResult(result);
+    showToast('Bills PDF generated successfully.');
   };
 
   const handleGenerateOrderPdf = (overrideSections?: OrderPdfSectionKey[]) => {
@@ -3496,10 +3503,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           ['full_order', 'order_status', 'original_order', 'summary', 'cutting_detail', 'order_history'] as OrderPdfSectionKey[]
         ).filter(k => sectionsToExport.includes(k));
 
-    if (pdfPreviewResult?.blobUrl) {
-      URL.revokeObjectURL(pdfPreviewResult.blobUrl);
-    }
-
     const pdfDeliveryRows = orderDeliveryRecords.map(d => {
       const szKey = `${normalizeTextKey(d.article)}___${normalizeSizeKey(d.size)}`;
       const matchedBillSz = orderBillSummary.sizeRows.find(b => b.key === szKey);
@@ -3546,17 +3549,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       }
     });
 
-    // Trigger opening in a new tab via anchor element + show in-app PDF Preview modal with Download & Print buttons
     try {
-      const link = document.createElement('a');
-      link.href = result.blobUrl;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      window.open(result.blobUrl, '_blank', 'noopener,noreferrer');
     } catch {
-      // Fallback: user can still view, download, and print in the preview modal below
+      // Fallback: user can still open/download in the PDF modal below
     }
 
     setPdfPreviewResult(result);
@@ -3825,19 +3821,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleGenerateOrderPdf(['order_status'])}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-orange-600 hover:bg-orange-700 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">PDF - Order Status</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => handleGenerateOrderPdf(['full_order'])}
                   className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-700 hover:bg-blue-800 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Full Order PDF</span>
+                  <span className="truncate">PDF - Full Order</span>
                 </button>
                 <button
                   type="button"
@@ -4135,25 +4123,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => handleGenerateOrderPdf(['order_status'])}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 px-3 py-1.5 text-xs font-bold text-orange-800 shadow-2xs cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5 text-orange-600" />
-              <span>PDF - Order Status</span>
-            </button>
-            <button
-              type="button"
               onClick={() => handleGenerateOrderPdf(['live_progress'])}
               className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5 text-blue-600" />
-              <span>PDF</span>
+              <span>PDF - Live Progress</span>
             </button>
           </div>
         </div>
 
-        {/* 4 Progress Cards - 2x2 on Mobile, 4 in 1 Row on Laptop - Thin Clean Borders */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        {/* 3 Progress Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4">
           {/* Card 1: Cutting Received */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
             <div className="flex items-center justify-between gap-1.5">
@@ -4197,35 +4177,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </div>
           </div>
 
-          {/* Card 2: Stock Received (Strictly from Stitching / Stock - NEVER copied from Cutting) */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-emerald-700 erp-wrap-text">
-                2. Stock Received
-              </span>
-              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-emerald-600 flex items-center justify-center shrink-0">
-                <Boxes className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              </div>
-            </div>
-            <div className="mt-2.5 sm:mt-3">
-              <div className="text-lg sm:text-2xl font-black text-emerald-600 font-mono">
-                {stockReceivedPairs.toLocaleString()} <span className="text-[11px] sm:text-xs font-medium text-slate-500">pairs</span>
-              </div>
-              <div className="mt-2 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1">
-                <span>{stockPct}% ready</span>
-                <span className="font-semibold text-emerald-800">From Stitching / Stock</span>
-              </div>
-              <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
-                <div style={{ width: `${stockPct}%` }} className="h-full bg-emerald-500 rounded-full" />
-              </div>
-            </div>
-          </div>
-
-          {/* Card 3: Billed / Dispatched */}
+          {/* Card 2: Billed / Dispatched */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
             <div className="flex items-center justify-between gap-1.5">
               <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-blue-700 erp-wrap-text">
-                3. Billed / Dispatched
+                2. Billed / Dispatched
               </span>
               <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-blue-600 flex items-center justify-center shrink-0">
                 <Receipt className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -4245,11 +4201,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </div>
           </div>
 
-          {/* Card 4: Pending Balance */}
+          {/* Card 3: Pending Balance */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
             <div className="flex items-center justify-between gap-1.5">
               <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-indigo-700 erp-wrap-text">
-                {pendingPairs < 0 ? '4. Extra Delivered' : '4. Pending to Dispatch'}
+                {pendingPairs < 0 ? '3. Extra Delivered' : '3. Pending to Dispatch'}
               </span>
               <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-indigo-600 flex items-center justify-center shrink-0">
                 <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -4313,7 +4269,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 px-3 py-1.5 text-xs font-bold text-white transition cursor-pointer shrink-0"
             >
               <FileText className="w-3.5 h-3.5 text-blue-300" />
-              <span>PDF</span>
+              <span>PDF - Original Contract</span>
             </button>
           </div>
         </div>
@@ -5205,6 +5161,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         onTransferExtraRow={(row) => {
           handleOpenDirectExtraTransfer(row.article, row.size, row.availableExtra);
         }}
+        onExportBillsPdf={() => handleGenerateBillsPdf()}
       />
 
       {/* =========================================================================
@@ -5281,9 +5238,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   Original Contract Specification
                 </h3>
               </div>
-              <span className="text-xs font-mono font-bold text-slate-800 bg-white px-2.5 py-1 rounded-md border border-slate-200">
-                Date: {formatDate(order.orderDate)} &bull; Total: {totalOriginalPairs.toLocaleString()} Pairs
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-mono font-bold text-slate-800 bg-white px-2.5 py-1 rounded-md border border-slate-200">
+                  Date: {formatDate(order.orderDate)} &bull; Total: {totalOriginalPairs.toLocaleString()} Pairs
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateOrderPdf(['original_order'])}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-blue-600" />
+                  <span>PDF - Original Contract</span>
+                </button>
+              </div>
             </div>
             {/* Mobile Cards */}
             <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
@@ -5449,7 +5416,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
                 >
                   <FileText className="h-3.5 w-3.5 text-blue-600" />
-                  <span>PDF</span>
+                  <span>PDF - Cutting History</span>
                 </button>
               </div>
             </div>
@@ -5503,8 +5470,28 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   );
                 }
 
+                const allSelectableCuttingIds = visibleGroups.flatMap(g =>
+                  g.filteredRows.filter(r => r.type !== 'TRANSFER_OUT').map(r => r.id)
+                );
+                const visibleCuttingIdSet = new Set(allSelectableCuttingIds);
+                const activeSelectedCuttingIds = selectedCuttingRowIds.filter(id => visibleCuttingIdSet.has(id));
+
                 return (
                   <div className="space-y-3">
+                    <BulkDeleteBar
+                      selectedCount={activeSelectedCuttingIds.length}
+                      totalCount={allSelectableCuttingIds.length}
+                      itemLabel="cutting entries"
+                      onToggleSelectAll={() =>
+                        setSelectedCuttingRowIds(
+                          activeSelectedCuttingIds.length === allSelectableCuttingIds.length && allSelectableCuttingIds.length > 0
+                            ? []
+                            : allSelectableCuttingIds
+                        )
+                      }
+                      onClearSelection={() => setSelectedCuttingRowIds([])}
+                      onDeleteSelected={() => setIsBulkCuttingDeleteOpen(true)}
+                    />
                     {visibleGroups.map(group => {
                       const rawGroupReceived = group.rows.reduce((sum, row) => {
                         if (row.type === 'TRANSFER_OUT') return sum;
@@ -5621,9 +5608,26 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   return (
                                     <div key={`${row.id}-mob`} className="p-3 bg-white space-y-1">
                                       <div className="flex items-start justify-between gap-2">
-                                        <span className={`text-[14px] font-bold erp-wrap-text ${isTransferOut ? 'text-rose-700' : isTransferIn ? 'text-emerald-700' : 'text-slate-900'}`}>
-                                          {rIdx + 1}. {isTransferOut ? 'TRANSFER OUT - EXTRA' : isTransferIn ? 'TRANSFER IN - EXTRA' : (row.deletedCutterDisplay || row.cutterName)}
-                                        </span>
+                                        <div className="flex items-start gap-2 min-w-0">
+                                          {!isTransferOut && (
+                                            <input
+                                              type="checkbox"
+                                              checked={selectedCuttingRowIds.includes(row.id)}
+                                              onChange={e => {
+                                                e.stopPropagation();
+                                                setSelectedCuttingRowIds(prev =>
+                                                  prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                                );
+                                              }}
+                                              onClick={e => e.stopPropagation()}
+                                              className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                              aria-label={`Select cutting entry ${row.article} ${row.size}`}
+                                            />
+                                          )}
+                                          <span className={`text-[14px] font-bold erp-wrap-text ${isTransferOut ? 'text-rose-700' : isTransferIn ? 'text-emerald-700' : 'text-slate-900'}`}>
+                                            {rIdx + 1}. {isTransferOut ? 'TRANSFER OUT - EXTRA' : isTransferIn ? 'TRANSFER IN - EXTRA' : (row.deletedCutterDisplay || row.cutterName)}
+                                          </span>
+                                        </div>
                                         <span className={`text-[15px] font-mono font-bold shrink-0 ${
                                           isTransferOut
                                             ? 'text-rose-600'
@@ -5704,9 +5708,33 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                               {/* Desktop Table */}
                               <div className="erp-desktop-only overflow-x-auto rounded-lg border border-slate-200 bg-white" ref={cuttingTableScrollRef}>
-                                <table className="w-full min-w-[680px] border-collapse text-left text-xs bg-white">
+                                {(() => {
+                                  const groupDeletableIds = group.filteredRows
+                                    .filter(r => r.type !== 'TRANSFER_OUT')
+                                    .map(r => r.id);
+                                  const groupAllSelected =
+                                    groupDeletableIds.length > 0 &&
+                                    groupDeletableIds.every(id => selectedCuttingRowIds.includes(id));
+                                  return (
+                                <table className="w-full min-w-[700px] border-collapse text-left text-xs bg-white">
                                   <thead>
                                     <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0]">
+                                      <th className="border border-slate-200 px-2.5 py-2 text-center bg-[#F2F2F2] w-9">
+                                        <input
+                                          type="checkbox"
+                                          checked={groupAllSelected}
+                                          disabled={groupDeletableIds.length === 0}
+                                          onChange={() => {
+                                            if (groupAllSelected) {
+                                              setSelectedCuttingRowIds(prev => prev.filter(id => !groupDeletableIds.includes(id)));
+                                            } else {
+                                              setSelectedCuttingRowIds(prev => Array.from(new Set([...prev, ...groupDeletableIds])));
+                                            }
+                                          }}
+                                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                          aria-label={`Select all cutting entries in ${group.article} ${group.size}`}
+                                        />
+                                      </th>
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Sr #</th>
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Date</th>
                                       <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter / Type</th>
@@ -5729,6 +5757,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         key={row.id}
                                         className="bg-white hover:bg-[#F8F9FA] text-black"
                                       >
+                                        <td className="border border-slate-200 px-2.5 py-2 text-center">
+                                          {!isTransferOut && (
+                                            <input
+                                              type="checkbox"
+                                              checked={selectedCuttingRowIds.includes(row.id)}
+                                              onChange={() =>
+                                                setSelectedCuttingRowIds(prev =>
+                                                  prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                                )
+                                              }
+                                              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                              aria-label={`Select cutting entry ${row.article} ${row.size}`}
+                                            />
+                                          )}
+                                        </td>
                                         <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600">{rIdx + 1}</td>
                                         <td className="border border-slate-200 px-3 py-2 font-mono text-black">{formatDate(row.date)}</td>
                                         <td className={`border border-slate-200 px-3 py-2 font-bold ${
@@ -5856,7 +5899,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       );
                                     })}
                                     <tr className="bg-white font-bold text-[14px] text-black border-t border-b border-[#D0D0D0]">
-                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-black" colSpan={5}>TOTAL CUTTING RECEIVED</td>
+                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-black" colSpan={6}>TOTAL CUTTING RECEIVED</td>
                                       <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-right font-mono text-black">
                                         <span>{receivedPairs.toLocaleString()} Pairs</span>
                                         {extraCutting > 0 && (
@@ -5870,6 +5913,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     </tr>
                                   </tbody>
                                 </table>
+                                  );
+                                })()}
                               </div>
                             </div>
                           )}
@@ -5942,19 +5987,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => handleGenerateOrderPdf(['order_status'])}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 px-3 py-1.5 text-xs font-bold text-orange-800 shadow-2xs cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-orange-600" />
-                    <span>PDF - Order Status</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => handleGenerateOrderPdf(['delivery_detail'])}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5 text-blue-600" />
-                    <span>PDF</span>
+                    <span>PDF - Delivery / Gate Pass</span>
                   </button>
                 </div>
               </div>
@@ -6004,6 +6041,27 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </div>
             </div>
 
+            {deliveryPassGroups.length > 0 && (() => {
+              const allKeys = deliveryPassGroups.map(g => g.key);
+              const activeSelectedKeys = selectedDeliveryPassKeys.filter(k => allKeys.includes(k));
+              return (
+                <div className="px-4 py-2.5 bg-white border-b border-slate-200">
+                  <BulkDeleteBar
+                    selectedCount={activeSelectedKeys.length}
+                    totalCount={allKeys.length}
+                    itemLabel="delivery passes"
+                    onToggleSelectAll={() =>
+                      setSelectedDeliveryPassKeys(
+                        activeSelectedKeys.length === allKeys.length && allKeys.length > 0 ? [] : allKeys
+                      )
+                    }
+                    onClearSelection={() => setSelectedDeliveryPassKeys([])}
+                    onDeleteSelected={() => setIsBulkDeliveryDeleteOpen(true)}
+                  />
+                </div>
+              );
+            })()}
+
             {/* Delivery History: Mobile Cards (<= 768px) */}
             <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
               {deliveryPassGroups.length === 0 ? (
@@ -6034,6 +6092,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       className={`p-3.5 space-y-2 ${isReturn ? 'bg-orange-50/75 border-l-4 border-l-orange-500' : 'bg-white'}`}
                     >
                       <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={selectedDeliveryPassKeys.includes(grp.key)}
+                            onChange={e => {
+                              e.stopPropagation();
+                              setSelectedDeliveryPassKeys(prev =>
+                                prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
+                              );
+                            }}
+                            onClick={e => e.stopPropagation()}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                            aria-label={`Select pass ${grp.gatePassNo}`}
+                          />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             {isReturn && (
@@ -6062,6 +6134,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             Bal: {grp.balanceRemaining.toLocaleString()}
                           </div>
                         </div>
+                      </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
                         <button
@@ -6128,9 +6201,26 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </button>
                 </div>
               ) : (
-                <table className="w-full min-w-[1120px] text-left text-xs border-collapse bg-white">
+                <table className="w-full min-w-[1140px] text-left text-xs border-collapse bg-white">
                   <thead>
                     <tr className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
+                      <th className="py-3 px-2.5 text-center w-9">
+                        <input
+                          type="checkbox"
+                          checked={
+                            deliveryPassGroups.length > 0 &&
+                            deliveryPassGroups.every(g => selectedDeliveryPassKeys.includes(g.key))
+                          }
+                          onChange={() => {
+                            const allKeys = deliveryPassGroups.map(g => g.key);
+                            const allSelected =
+                              allKeys.length > 0 && allKeys.every(k => selectedDeliveryPassKeys.includes(k));
+                            setSelectedDeliveryPassKeys(allSelected ? [] : allKeys);
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                          aria-label="Select all delivery passes"
+                        />
+                      </th>
                       <th className="py-3 px-3">Date</th>
                       <th className="py-3 px-3">Delivery / Bill No.</th>
                       <th className="py-3 px-3">GP / Return No.</th>
@@ -6159,6 +6249,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 : 'hover:bg-slate-50/80'
                             }`}
                           >
+                            <td className="py-3 px-2.5 text-center" onClick={e => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={selectedDeliveryPassKeys.includes(grp.key)}
+                                onChange={() =>
+                                  setSelectedDeliveryPassKeys(prev =>
+                                    prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
+                                  )
+                                }
+                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                aria-label={`Select pass ${row.gatePassNo}`}
+                              />
+                            </td>
                             <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
                               {formatDate(row.date)}
                             </td>
@@ -6298,6 +6401,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 : 'bg-emerald-50/40 hover:bg-emerald-50/80'
                             }`}
                           >
+                            <td className="py-3 px-2.5 text-center" onClick={e => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={selectedDeliveryPassKeys.includes(grp.key)}
+                                onChange={() =>
+                                  setSelectedDeliveryPassKeys(prev =>
+                                    prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
+                                  )
+                                }
+                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                aria-label={`Select bulk pass ${grp.gatePassNo}`}
+                              />
+                            </td>
                             <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 {isExpanded ? (
@@ -6422,7 +6538,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </tr>
                           {isExpanded && (
                             <tr className="bg-slate-50/90">
-                              <td colSpan={11} className="p-3 sm:p-4 border-b border-emerald-200">
+                              <td colSpan={12} className="p-3 sm:p-4 border-b border-emerald-200">
                                 <div className={`rounded-xl border bg-white overflow-hidden max-w-3xl ${isReturn ? 'border-orange-200' : 'border-emerald-200'}`}>
                                   <div className={`px-3.5 py-2 border-b flex items-center justify-between text-xs font-black ${isReturn ? 'bg-orange-50 border-orange-200 text-orange-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'}`}>
                                     <span>{isReturn ? `Return Slip ${grp.gatePassNo}` : `Gate Pass ${grp.gatePassNo}`} — Articles &amp; Sizes Breakdown</span>
@@ -7870,78 +7986,113 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       )}
 
       {/* =========================================================================
-          GENERATED PDF PREVIEW / DOWNLOAD / PRINT / NEW TAB MODAL
+          GENERATED PDF READY / DOWNLOAD / PRINT / NEW TAB MODAL (NO IFRAME)
           ========================================================================= */}
       {pdfPreviewResult && (
         <div
           onClick={e => {
             if (e.target === e.currentTarget) handleClosePdfPreview();
           }}
-          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/75 p-3 sm:p-5 backdrop-blur-xs"
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/75 p-4 backdrop-blur-xs"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-5xl h-[90vh] rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col border border-slate-200"
+            className="w-full max-w-xl rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col border border-slate-200"
           >
-            <div className="px-4 sm:px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-indigo-400" />
-                <span className="font-mono font-bold text-xs sm:text-sm">
-                  #{order.orderNo} &mdash; {order.customerName} (A4 PDF)
-                </span>
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4 text-indigo-300" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+                    {settings.factoryName || 'Glove Factory ERP'}
+                  </div>
+                  <h3 className="font-mono font-bold text-sm truncate">
+                    #{order.orderNo} &mdash; {order.customerName}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleClosePdfPreview}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+                title="Back to Order (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex items-start gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="text-xs text-slate-700 space-y-1">
+                  <div className="font-black text-slate-900 text-sm">PDF Report Ready</div>
+                  <div>
+                    File: <span className="font-mono font-bold text-slate-900">{pdfPreviewResult.fileName}</span>
+                  </div>
+                  <div>
+                    Order Date: <span className="font-semibold text-slate-900">{formatDate(order.orderDate)}</span>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Order Qty</div>
+                  <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{totalOriginalPairs.toLocaleString()}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Cutting</div>
+                  <div className="text-sm font-black font-mono text-amber-700 mt-0.5">{cuttingReceivedPairs.toLocaleString()}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Delivered</div>
+                  <div className="text-sm font-black font-mono text-emerald-700 mt-0.5">{totalDeliveredPairs.toLocaleString()}</div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Remaining</div>
+                  <div className="text-sm font-black font-mono text-indigo-700 mt-0.5">{Math.max(0, totalOriginalPairs - totalDeliveredPairs).toLocaleString()}</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={handleClosePdfPreview}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Order</span>
+                </button>
                 <a
                   href={pdfPreviewResult.blobUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold transition"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open in New Tab</span>
+                  <span>Open PDF in New Tab</span>
                 </a>
                 <button
                   type="button"
                   onClick={() => pdfPreviewResult.doc.save(pdfPreviewResult.fileName)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Download</span>
+                  <span>Download PDF</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    try {
-                      pdfIframeRef.current?.contentWindow?.focus();
-                      pdfIframeRef.current?.contentWindow?.print();
-                    } catch {
-                      window.print();
-                    }
+                    window.open(pdfPreviewResult.blobUrl, '_blank', 'noopener,noreferrer');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>Print</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleClosePdfPreview}
-                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
-                  title="Close (Esc)"
-                >
-                  <X className="w-4 h-4" />
-                </button>
               </div>
-            </div>
-
-            <div className="flex-1 bg-slate-200">
-              <iframe
-                ref={pdfIframeRef}
-                src={pdfPreviewResult.blobUrl}
-                title={`Order ${order.orderNo} PDF Preview`}
-                className="w-full h-full border-0"
-              />
             </div>
           </div>
         </div>
@@ -8248,6 +8399,38 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         requireReason={true}
         onClose={() => setPendingDeletePass(null)}
         onConfirm={handleConfirmDeletePassWithKey}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkDeliveryDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedDeliveryPassKeys.length} Delivery / Return Pass(es)`}
+        description={`Deleting ${selectedDeliveryPassKeys.length} selected pass(es) will move them to the Recycle Bin and restore stock & order balance automatically.`}
+        confirmButtonLabel={`Delete Selected (${selectedDeliveryPassKeys.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkDeliveryDeleteOpen(false)}
+        onConfirm={async reason => {
+          const targets = deliveryPassGroups.filter(g => selectedDeliveryPassKeys.includes(g.key));
+          let count = 0;
+          for (const grp of targets) {
+            const ids = grp.isBulk ? grp.items.map(i => i.id) : [grp.primaryRow.id];
+            if (grp.entryType === 'return_inward' && deleteReturnInward) {
+              await deleteReturnInward(ids, { reason });
+            } else if (grp.isBulk || ids.length > 1) {
+              await deleteBulkDeliveryPass(ids, order.id, { reason });
+            } else if (ids[0]) {
+              await deleteStockDelivery(
+                ids[0],
+                { orderId: order.id, quantity: grp.totalQty },
+                { reason }
+              );
+            }
+            count++;
+          }
+          setSelectedDeliveryPassKeys([]);
+          setIsBulkDeliveryDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
+        }}
       />
 
       {/* =========================================================================
@@ -9866,13 +10049,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     </button>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsOrderBillsModalOpen(false)}
-                  className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateBillsPdf(displayedBills)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>PDF - Bill</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsOrderBillsModalOpen(false)}
+                    className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
               <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2">
                 <button
@@ -10286,6 +10479,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => handleGenerateBillsPdf([b])}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>PDF - Bill</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setSelectedOrderBillDetail(null);
                       setIsOrderBillsModalOpen(false);
@@ -10563,6 +10764,36 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             await deleteCuttingEntry(row.id, { reason });
           }
           setPendingDeleteCuttingRow(null);
+        }}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkCuttingDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedCuttingRowIds.length} Cutting Entries`}
+        description="Are you sure you want to delete the selected cutting entries? They will be deleted from Stock, Order and Khata also."
+        confirmButtonLabel={`Delete Selected (${selectedCuttingRowIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkCuttingDeleteOpen(false)}
+        onConfirm={async reason => {
+          const allRows = cuttingArticleGroups.flatMap(g => g.rows);
+          const targets = allRows.filter(
+            r => selectedCuttingRowIds.includes(r.id) && r.type !== 'TRANSFER_OUT'
+          );
+          let count = 0;
+          for (const row of targets) {
+            if (row.type === 'RETURN') {
+              await deleteCuttingReturn(row.id, { reason });
+            } else if (row.isLegacyCut) {
+              await deleteCutting(row.id, { reason });
+            } else {
+              await deleteCuttingEntry(row.id, { reason });
+            }
+            count++;
+          }
+          setSelectedCuttingRowIds([]);
+          setIsBulkCuttingDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
         }}
       />
 

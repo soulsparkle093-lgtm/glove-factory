@@ -38,7 +38,8 @@ export const SettingsPage: React.FC = () => {
     blockManagerUser,
     updateManagerPermissions,
     backupFactoryDataNow,
-    lastCloudBackupAt
+    lastCloudBackupAt,
+    isManagerKeyValue
   } = useFactory();
 
   const [factoryName, setFactoryName] = useState(settings.factoryName);
@@ -111,8 +112,18 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedExportKey = exportLedgerKey.trim() || '1234';
+    const trimmedSettingsKey = settingsAdminKey.trim() || '1234';
+    if (await isManagerKeyValue(trimmedExportKey)) {
+      showToast('Export Ledger Admin Key must be different from the Manager Key.', 'error');
+      return;
+    }
+    if (await isManagerKeyValue(trimmedSettingsKey)) {
+      showToast('Admin Key must be different from the Manager Key.', 'error');
+      return;
+    }
     updateSettings({
       factoryName,
       tagline,
@@ -125,15 +136,15 @@ export const SettingsPage: React.FC = () => {
       orderPrefix,
       invoicePrefix,
       deletePin: deletePin.trim() || '1234',
-      exportLedgerKey: exportLedgerKey.trim() || '1234',
+      exportLedgerKey: trimmedExportKey,
       deleteKey: deleteKey.trim() || 'junnaid34',
-      settingsAdminKey: settingsAdminKey.trim() || '1234',
+      settingsAdminKey: trimmedSettingsKey,
       moduleVisibility
     });
     showToast('Factory profile & system settings saved successfully');
   };
 
-  const handleSaveNewAdminKey = (e: React.FormEvent) => {
+  const handleSaveNewAdminKey = async (e: React.FormEvent) => {
     e.preventDefault();
     const expected = (settings.settingsAdminKey || '1234').trim();
     if (currAdminKeyInput.trim() !== expected) {
@@ -142,6 +153,10 @@ export const SettingsPage: React.FC = () => {
     }
     if (!newAdminKeyInput.trim() || newAdminKeyInput.trim().length < 4) {
       setChangeKeyError('New Admin Key must be at least 4 characters.');
+      return;
+    }
+    if (await isManagerKeyValue(newAdminKeyInput.trim())) {
+      setChangeKeyError('Admin Key must be different from the Manager Key.');
       return;
     }
     if (newAdminKeyInput.trim() !== confirmAdminKeyInput.trim()) {
@@ -337,7 +352,7 @@ export const SettingsPage: React.FC = () => {
                     type={showDeletePin ? 'text' : 'password'}
                     value={deletePin}
                     onChange={e => setDeletePin(e.target.value)}
-                    placeholder="1234"
+                    placeholder="••••"
                     className="w-full pl-3 pr-9 py-2 text-sm font-mono rounded-xl border border-slate-300"
                   />
                   <button
@@ -349,7 +364,7 @@ export const SettingsPage: React.FC = () => {
                     {showDeletePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[10px] text-slate-500 mt-1">Required before deleting any delivery entry (default: 1234)</p>
+                <p className="text-[10px] text-slate-500 mt-1">Required before deleting any delivery entry</p>
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -360,7 +375,7 @@ export const SettingsPage: React.FC = () => {
                     type={showExportLedgerKey ? 'text' : 'password'}
                     value={exportLedgerKey}
                     onChange={e => setExportLedgerKey(e.target.value)}
-                    placeholder="1234"
+                    placeholder="••••"
                     className="w-full pl-3 pr-9 py-2 text-sm font-mono rounded-xl border border-slate-300"
                   />
                   <button
@@ -372,7 +387,7 @@ export const SettingsPage: React.FC = () => {
                     {showExportLedgerKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <p className="text-[10px] text-slate-500 mt-1">Admin key required to unlock Export Ledger (default: 1234)</p>
+                <p className="text-[10px] text-slate-500 mt-1">Admin key required to unlock Export Ledger (kept separate from Local Manager Key)</p>
               </div>
             </div>
 
@@ -386,7 +401,7 @@ export const SettingsPage: React.FC = () => {
                     type={showDeleteKey ? 'text' : 'password'}
                     value={deleteKey}
                     onChange={e => setDeleteKey(e.target.value)}
-                    placeholder="junnaid34"
+                    placeholder="••••••••"
                     className="w-full pl-3 pr-9 py-2 text-sm font-mono font-bold rounded-xl border border-rose-300 bg-rose-50/40"
                   />
                   <button
@@ -399,7 +414,7 @@ export const SettingsPage: React.FC = () => {
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-500 mt-1">
-                  Required key for all permanent deletions and Recycle Bin Delete Forever actions (default: junnaid34).
+                  Required key for all permanent deletions and Recycle Bin Delete Forever actions.
                 </p>
               </div>
               <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
@@ -409,7 +424,7 @@ export const SettingsPage: React.FC = () => {
                     <span>System Settings &amp; Empty Recycle Bin Admin Key</span>
                   </div>
                   <p className="text-[10px] text-slate-500 mt-0.5">
-                    Required whenever opening System Settings or emptying the Recycle Bin (default: 1234).
+                    Required whenever opening System Settings or emptying the Recycle Bin.
                   </p>
                 </div>
                 <button

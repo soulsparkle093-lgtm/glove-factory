@@ -71,10 +71,9 @@ import {
 } from '../utils/deliveryCalculations';
 import {
   emailToDocKey,
-  generateSixDigitOtp,
-  hashOtpSha256,
   hashPasswordPBKDF2,
   normalizeEmail,
+  sha256Hex,
   validateStrongPassword,
   verifyPasswordPBKDF2
 } from '../utils/authCrypto';
@@ -136,20 +135,17 @@ const DEMO_SEEDED_STORAGE_KEY = 'demoSeeded';
 const AUTH_SESSION_STORAGE_KEY = 'gferp_auth_session_v1';
 const LAST_ACTIVE_AT_KEY = 'gferp_last_active_v1';
 const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
-const OTP_EXPIRY_MS = 5 * 60 * 1000;
-const OTP_RESEND_MS = 60 * 1000;
-const OTP_LOCKOUT_MS = 10 * 60 * 1000;
+const REMEMBER_ME_SESSION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const DEFAULT_SESSION_MS = 24 * 60 * 60 * 1000; // 1 day
+const DEFAULT_MANAGER_KEY_SHA256 =
+  '5d8d5f6cc2bf90e2c3d5f683b5f84284c2b03bef0eedb884ba14e15bebaccbbb';
 
 interface PendingOtpChallenge {
   kind: 'signup_admin' | 'signup_manager' | 'reset_password';
   email: string;
   normalizedEmail: string;
-  otpHash: string;
-  nonce: string;
   expiresAt: number;
   resendAvailableAt: number;
-  wrongAttempts: number;
-  lockedUntil: number;
   payload?: any;
 }
 
@@ -326,9 +322,12 @@ interface FactoryContextType {
   selectedExportBillId: string | null;
   setSelectedExportBillId: (id: string | null) => void;
   isBillUnlockOpen: boolean;
-  requestBillUnlock: (onSuccess: () => void) => void;
+  billUnlockScope: 'local' | 'export';
+  requestBillUnlock: (onSuccess: () => void, scope?: 'local' | 'export') => void;
   cancelBillUnlock: () => void;
-  verifyBillUnlock: (enteredCode: string) => boolean;
+  verifyBillUnlock: (enteredCode: string) => Promise<boolean>;
+  verifyLocalManagerKey: (enteredKey: string) => Promise<boolean>;
+  isManagerKeyValue: (enteredKey: string) => Promise<boolean>;
 
   // Collections
   parties: Party[];
@@ -387,13 +386,26 @@ interface FactoryContextType {
   isAuthLoading: boolean;
   isRestoringCloudBackup: boolean;
   lastCloudBackupAt: string | null;
+  requestAdminLoginOtp: (
+    email: string,
+    opts?: { requireExistingAdmin?: boolean }
+  ) => Promise<{ email: string; expiresAt: number; resendAvailableAt: number; message: string }>;
+  verifyAdminLoginOtp: (params: {
+    email: string;
+    code: string;
+    rememberMe: boolean;
+  }) => Promise<ErpUserAccount>;
+  loginWithManagerKey: (params: {
+    managerKey: string;
+    rememberMe: boolean;
+  }) => Promise<ErpUserAccount>;
   signupAdminWithOtpCheck: (params: {
     fullName: string;
     email: string;
     phone: string;
     factoryName: string;
     password: string;
-  }) => Promise<{ email: string; otpCodeNotice: string; expiresAt: number }>;
+  }) => Promise<{ email: string; expiresAt: number; resendAvailableAt: number; message: string }>;
   signupManagerWithOtpCheck: (params: {
     fullName: string;
     role: Exclude<ErpUserRole, 'admin'>;
@@ -402,19 +414,32 @@ interface FactoryContextType {
     address: string;
     email: string;
     password: string;
-  }) => Promise<{ email: string; otpCodeNotice: string; expiresAt: number }>;
+  }) => Promise<{ email: string; expiresAt: number; resendAvailableAt: number; message: string }>;
   verifySignupOtpAndCreateAccount: (email: string, enteredOtp: string) => Promise<ErpUserAccount>;
-  resendSignupOtp: (email: string) => Promise<{ otpCodeNotice: string; expiresAt: number }>;
+  resendSignupOtp: (email: string) => Promise<{ expiresAt: number; resendAvailableAt: number; message: string }>;
+  createAccountDirect: (params: {
+    accountType: 'admin' | 'manager';
+    fullName: string;
+    email: string;
+    phone: string;
+    password: string;
+  }) => Promise<ErpUserAccount>;
   loginUserAccount: (params: {
     email: string;
     password: string;
     expectedTab: 'admin' | 'manager';
     rememberMe: boolean;
   }) => Promise<ErpUserAccount>;
-  requestPasswordResetOtp: (email: string) => Promise<{ email: string; otpCodeNotice: string; expiresAt: number }>;
+  requestPasswordResetOtp: (email: string) => Promise<{ email: string; expiresAt: number; resendAvailableAt: number; message: string }>;
   verifyResetOtpAndChangePassword: (params: {
     email: string;
     enteredOtp: string;
+    newPassword: string;
+  }) => Promise<void>;
+  resetPasswordDirect: (params: {
+    expectedTab: 'admin' | 'manager';
+    email: string;
+    phone: string;
     newPassword: string;
   }) => Promise<void>;
   changeCurrentUserPassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -1155,6 +1180,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [receiveBills, setReceiveBills] = useState<ReceiveBill[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [billUnlockCallback, setBillUnlockCallback] = useState<(() => void) | null>(null);
+  const [billUnlockScope, setBillUnlockScope] = useState<'local' | 'export'>('export');
 
   const [erpUsers, setErpUsers] = useState<ErpUserAccount[]>([]);
   const [erpNotifications, setErpNotifications] = useState<ErpNotification[]>([]);
@@ -1164,16 +1190,77 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [lastCloudBackupAt, setLastCloudBackupAt] = useState<string | null>(null);
   const pendingOtpMapRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
 
+  const isManagerKeyValue = async (enteredKey: string): Promise<boolean> => {
+    const trimmed = (enteredKey || '').trim();
+    if (!trimmed) return false;
+    try {
+      const resp = await fetch('/api/ledger/is-manager-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: trimmed })
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        return Boolean(data?.isManagerKey);
+      }
+    } catch {
+      // fallback to SHA-256 hash comparison if API route is offline
+    }
+    const candidateHash = await sha256Hex(trimmed);
+    return candidateHash === DEFAULT_MANAGER_KEY_SHA256;
+  };
+
+  const verifyLocalManagerKey = async (enteredKey: string): Promise<boolean> => {
+    const trimmed = (enteredKey || '').trim();
+    if (!trimmed) return false;
+    const adminKeys = [
+      (settings.exportLedgerKey || '1234').trim(),
+      (settings.settingsAdminKey || '1234').trim()
+    ].filter(Boolean);
+
+    try {
+      const resp = await fetch('/api/ledger/verify-local-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: trimmed, adminKeys })
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.valid) return true;
+      if (resp.status === 400 || resp.status === 401) return false;
+    } catch {
+      // fallback to SHA-256 hash comparison if API route is offline
+    }
+    const candidateHash = await sha256Hex(trimmed);
+    const matchesManager = candidateHash === DEFAULT_MANAGER_KEY_SHA256;
+    if (!matchesManager) return false;
+    if (adminKeys.includes(trimmed) && candidateHash !== DEFAULT_MANAGER_KEY_SHA256) return false;
+    return true;
+  };
+
   const isBillUnlockOpen = Boolean(billUnlockCallback);
-  const requestBillUnlock = (onSuccess: () => void) => {
+  const requestBillUnlock = (onSuccess: () => void, scope: 'local' | 'export' = 'export') => {
+    if (scope === 'local') {
+      onSuccess();
+      return;
+    }
+    setBillUnlockScope(scope);
     setBillUnlockCallback(() => onSuccess);
   };
   const cancelBillUnlock = () => {
     setBillUnlockCallback(null);
   };
-  const verifyBillUnlock = (enteredCode: string): boolean => {
-    const expectedKey = (settings.exportLedgerKey || '1234').trim();
-    if (enteredCode.trim() === expectedKey) {
+  const verifyBillUnlock = async (enteredCode: string): Promise<boolean> => {
+    const trimmed = (enteredCode || '').trim();
+    if (!trimmed) return false;
+    let ok = false;
+    if (billUnlockScope === 'local') {
+      ok = await verifyLocalManagerKey(trimmed);
+    } else {
+      const expectedAdminKey = (settings.exportLedgerKey || '1234').trim();
+      const isMgr = await isManagerKeyValue(trimmed);
+      ok = !isMgr && trimmed === expectedAdminKey;
+    }
+    if (ok) {
       const cb = billUnlockCallback;
       setBillUnlockCallback(null);
       cb?.();
@@ -19094,21 +19181,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         window.localStorage.removeItem(LAST_ACTIVE_AT_KEY);
         return;
       }
-      const payload = JSON.stringify({ userId: user.id, normalizedEmail: user.normalizedEmail, rememberMe });
-      if (rememberMe) {
-        window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, payload);
-        window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-      } else {
-        window.sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, payload);
-        window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-      }
+      const ttl = rememberMe ? REMEMBER_ME_SESSION_MS : DEFAULT_SESSION_MS;
+      const payload = JSON.stringify({
+        userId: user.id,
+        normalizedEmail: user.normalizedEmail,
+        rememberMe,
+        expiresAt: Date.now() + ttl,
+        isManagerKeySession: user.id === 'mgr-local-key',
+        managerUser: user.id === 'mgr-local-key' ? user : undefined
+      });
+      window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, payload);
+      window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
       window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
     } catch {
       // ignore storage quota errors
     }
   };
 
-  // Restore active session cleanly from localStorage / sessionStorage
+  // Restore active session cleanly from localStorage
   useEffect(() => {
     const restoreSession = async () => {
       try {
@@ -19118,17 +19208,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         const rawLocal = window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
         const rawSession = window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
-        const raw = rawSession || rawLocal;
+        const raw = rawLocal || rawSession;
         if (!raw) {
           setIsAuthLoading(false);
           return;
         }
         const parsed = JSON.parse(raw);
-        const lastActive = Number(window.localStorage.getItem(LAST_ACTIVE_AT_KEY) || 0);
-        if (lastActive > 0 && Date.now() - lastActive > INACTIVITY_TIMEOUT_MS) {
+        if (parsed?.expiresAt && Date.now() > Number(parsed.expiresAt)) {
           window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
           window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
           window.localStorage.removeItem(LAST_ACTIVE_AT_KEY);
+          setIsAuthLoading(false);
+          return;
+        }
+        if (parsed?.isManagerKeySession && parsed?.managerUser) {
+          setCurrentUser(parsed.managerUser as ErpUserAccount);
+          window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
           setIsAuthLoading(false);
           return;
         }
@@ -19254,6 +19349,266 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => window.clearInterval(interval);
   }, [currentUser?.id, currentUser?.role, settings.lastAutoBackupAt, lastCloudBackupAt]);
 
+  const getOccupiedAdminEmailsFromCloud = async (): Promise<string[]> => {
+    const slotSet = new Set<string>();
+    const addEmail = (raw?: string) => {
+      const norm = normalizeEmail(raw || '');
+      if (norm && slotSet.size < 2) {
+        slotSet.add(norm);
+      }
+    };
+
+    if (db) {
+      const [slotsSnap, adminSnap] = await Promise.all([
+        getDoc(doc(db, 'settings', 'admin_slots')).catch(() => null),
+        getDocs(query(collection(db, 'erp_users'), where('role', '==', 'admin'))).catch(() => null)
+      ]);
+
+      const slotOrder: string[] = [];
+      if (slotsSnap && slotsSnap.exists()) {
+        const list = slotsSnap.data()?.adminEmails;
+        if (Array.isArray(list)) {
+          list.forEach((em: unknown) => {
+            if (typeof em === 'string') {
+              const norm = normalizeEmail(em);
+              if (norm) slotOrder.push(norm);
+            }
+          });
+        }
+      }
+
+      if (adminSnap) {
+        const approvedCloud = new Set<string>();
+        adminSnap.docs.forEach(d => {
+          const data = d.data() as ErpUserAccount;
+          if (data.status === 'approved') {
+            const norm = normalizeEmail(data.normalizedEmail || data.email || '');
+            if (norm) approvedCloud.add(norm);
+          }
+        });
+
+        // Keep existing slot order only for Admins that still exist & remain approved
+        slotOrder.forEach(em => {
+          if (approvedCloud.has(em)) addEmail(em);
+        });
+        approvedCloud.forEach(em => addEmail(em));
+        return Array.from(slotSet).slice(0, 2);
+      }
+
+      slotOrder.forEach(em => addEmail(em));
+    }
+
+    erpUsers
+      .filter(u => u.role === 'admin' && u.status === 'approved')
+      .forEach(u => addEmail(u.normalizedEmail || u.email));
+
+    return Array.from(slotSet).slice(0, 2);
+  };
+
+  const sendServerOtp = async (
+    email: string,
+    purpose: 'admin_login' | 'admin_signup' | 'manager_signup' | 'forgot_code' | 'reset_password'
+  ): Promise<{ email: string; expiresAt: number; resendAvailableAt: number; message: string }> => {
+    const resp = await fetch('/api/auth/send-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.trim(), purpose })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error || 'Unable to send verification code.');
+    }
+    return {
+      email: data.email || email.trim(),
+      expiresAt: Number(data.expiresAt || Date.now() + 5 * 60 * 1000),
+      resendAvailableAt: Number(data.resendAvailableAt || Date.now() + 60 * 1000),
+      message:
+        data.message ||
+        'We have sent a 6-digit code to your Email. Check Inbox and Spam folder. Code will expire in 5 minutes.'
+    };
+  };
+
+  const verifyServerOtp = async (email: string, code: string): Promise<void> => {
+    const resp = await fetch('/api/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.trim(), code: code.trim() })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.verified) {
+      throw new Error(data?.error || 'Wrong Verification Code');
+    }
+  };
+
+  const requestAdminLoginOtp = async (
+    email: string,
+    opts?: { requireExistingAdmin?: boolean }
+  ) => {
+    const cleanEmail = email.trim();
+    const normEmail = normalizeEmail(cleanEmail);
+    if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+      throw new Error('Please enter a valid Email address.');
+    }
+
+    const occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
+    const isExistingAdmin = occupiedAdmins.includes(normEmail);
+
+    if (opts?.requireExistingAdmin) {
+      if (!isExistingAdmin) {
+        if (occupiedAdmins.length >= 2) {
+          throw new Error('Admin Slots Full - Only 2 Admins Allowed');
+        }
+        throw new Error('Only existing verified Admin emails can request a recovery code.');
+      }
+    } else if (!isExistingAdmin && occupiedAdmins.length >= 2) {
+      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
+    }
+
+    return sendServerOtp(cleanEmail, opts?.requireExistingAdmin ? 'forgot_code' : 'admin_login');
+  };
+
+  const verifyAdminLoginOtp = async (params: {
+    email: string;
+    code: string;
+    rememberMe: boolean;
+  }): Promise<ErpUserAccount> => {
+    const cleanEmail = params.email.trim();
+    const normEmail = normalizeEmail(cleanEmail);
+    if (!normEmail) {
+      throw new Error('Email address is required.');
+    }
+
+    await verifyServerOtp(cleanEmail, params.code);
+
+    const occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
+    const isExistingAdmin = occupiedAdmins.includes(normEmail);
+    if (!isExistingAdmin && occupiedAdmins.length >= 2) {
+      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
+    }
+
+    const now = new Date().toISOString();
+    const userId = `usr-${emailToDocKey(normEmail)}`;
+    let userRecord = erpUsers.find(u => u.normalizedEmail === normEmail);
+    if (!userRecord && db) {
+      const snap = await getDoc(doc(db, 'erp_users', userId)).catch(() => null);
+      if (snap && snap.exists()) {
+        userRecord = { ...snap.data(), id: snap.id } as ErpUserAccount;
+      }
+    }
+
+    if (userRecord) {
+      if (userRecord.role !== 'admin') {
+        throw new Error('This email is registered as Manager / Staff. Please use Manager / Staff Login.');
+      }
+      userRecord = {
+        ...userRecord,
+        status: 'approved',
+        permissions: {
+          canViewOrders: true,
+          canAddDelivery: true,
+          canViewBills: true,
+          canViewStaff: true,
+          canOpenSystemSettings: true,
+          canEmptyRecycleBin: true
+        },
+        lastLoginAt: now,
+        updatedAt: now
+      };
+    } else {
+      const derivedName = cleanEmail.split('@')[0]?.replace(/[._-]+/g, ' ').trim() || 'Factory Admin';
+      userRecord = {
+        id: userId,
+        fullName: derivedName.charAt(0).toUpperCase() + derivedName.slice(1),
+        email: cleanEmail,
+        normalizedEmail: normEmail,
+        phone: settings.phone || '',
+        factoryName: settings.factoryName || 'Glove Factory ERP',
+        role: 'admin',
+        passwordHash: '',
+        passwordSalt: '',
+        status: 'approved',
+        permissions: {
+          canViewOrders: true,
+          canAddDelivery: true,
+          canViewBills: true,
+          canViewStaff: true,
+          canOpenSystemSettings: true,
+          canEmptyRecycleBin: true
+        },
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now
+      };
+    }
+
+    const updatedSlots = isExistingAdmin
+      ? occupiedAdmins
+      : [...occupiedAdmins, normEmail].slice(0, 2);
+
+    setIsRestoringCloudBackup(true);
+    try {
+      if (db) {
+        await setDoc(doc(db, 'erp_users', userId), stripUndefined(userRecord), { merge: true });
+        await setDoc(
+          doc(db, 'settings', 'admin_slots'),
+          { adminEmails: updatedSlots, updatedAt: now },
+          { merge: true }
+        );
+        const backupDocId = emailToDocKey(normEmail);
+        const backupSnap = await getDoc(doc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
+        if (backupSnap && backupSnap.exists()) {
+          const bData = backupSnap.data() as ErpCloudBackup;
+          if (bData?.createdAt) setLastCloudBackupAt(bData.createdAt);
+        }
+      }
+      setErpUsers(prev => upsertById(prev, userRecord!));
+      setCurrentUser(userRecord);
+      persistSessionToStorage(userRecord, params.rememberMe);
+      showToast('Admin verified & logged in!', 'success');
+      return userRecord;
+    } finally {
+      window.setTimeout(() => setIsRestoringCloudBackup(false), 600);
+    }
+  };
+
+  const loginWithManagerKey = async (params: {
+    managerKey: string;
+    rememberMe: boolean;
+  }): Promise<ErpUserAccount> => {
+    const ok = await verifyLocalManagerKey(params.managerKey);
+    if (!ok) {
+      throw new Error('Wrong Manager Key');
+    }
+    const now = new Date().toISOString();
+    const managerUser: ErpUserAccount = {
+      id: 'mgr-local-key',
+      fullName: 'Factory Manager',
+      email: 'manager@factory.local',
+      normalizedEmail: 'manager@factory.local',
+      phone: '',
+      factoryName: settings.factoryName || 'Glove Factory ERP',
+      role: 'manager',
+      passwordHash: '',
+      passwordSalt: '',
+      status: 'approved',
+      permissions: {
+        canViewOrders: true,
+        canAddDelivery: true,
+        canViewBills: true,
+        canViewStaff: true,
+        canOpenSystemSettings: false,
+        canEmptyRecycleBin: false
+      },
+      createdAt: now,
+      updatedAt: now,
+      lastLoginAt: now
+    };
+    setCurrentUser(managerUser);
+    persistSessionToStorage(managerUser, params.rememberMe);
+    showToast('Logged in as Factory Manager.', 'success');
+    return managerUser;
+  };
+
   const signupAdminWithOtpCheck = async (params: {
     fullName: string;
     email: string;
@@ -19270,31 +19625,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const pwdErr = validateStrongPassword(params.password);
     if (pwdErr) throw new Error(pwdErr);
 
+    const occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
+    const isExistingAdmin = occupiedAdmins.includes(normEmail);
+    if (!isExistingAdmin && occupiedAdmins.length >= 2) {
+      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
+    }
+
     const existing = erpUsers.find(u => u.normalizedEmail === normEmail);
     if (existing) throw new Error('An account with this email already exists.');
 
-    const existingChallenge = pendingOtpMapRef.current.get(normEmail);
-    if (existingChallenge && existingChallenge.lockedUntil > Date.now()) {
-      const mins = Math.ceil((existingChallenge.lockedUntil - Date.now()) / 60000);
-      throw new Error(`Too many wrong OTP attempts. Try again in ${mins} minute(s).`);
-    }
-
-    const otp = generateSixDigitOtp();
-    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const otpHash = await hashOtpSha256(normEmail, otp, nonce);
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
-    const expiresAt = Date.now() + OTP_EXPIRY_MS;
+    const otpResult = await sendServerOtp(cleanEmail, 'admin_signup');
 
     pendingOtpMapRef.current.set(normEmail, {
       kind: 'signup_admin',
       email: cleanEmail,
       normalizedEmail: normEmail,
-      otpHash,
-      nonce,
-      expiresAt,
-      resendAvailableAt: Date.now() + OTP_RESEND_MS,
-      wrongAttempts: 0,
-      lockedUntil: 0,
+      expiresAt: otpResult.expiresAt,
+      resendAvailableAt: otpResult.resendAvailableAt,
       payload: {
         fullName: cleanName,
         email: cleanEmail,
@@ -19306,7 +19654,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    return { email: cleanEmail, otpCodeNotice: otp, expiresAt };
+    return otpResult;
   };
 
   const signupManagerWithOtpCheck = async (params: {
@@ -19330,22 +19678,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const existing = erpUsers.find(u => u.normalizedEmail === normEmail);
     if (existing) throw new Error('An account with this email already exists.');
 
-    const otp = generateSixDigitOtp();
-    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const otpHash = await hashOtpSha256(normEmail, otp, nonce);
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
-    const expiresAt = Date.now() + OTP_EXPIRY_MS;
+    const otpResult = await sendServerOtp(cleanEmail, 'manager_signup');
 
     pendingOtpMapRef.current.set(normEmail, {
       kind: 'signup_manager',
       email: cleanEmail,
       normalizedEmail: normEmail,
-      otpHash,
-      nonce,
-      expiresAt,
-      resendAvailableAt: Date.now() + OTP_RESEND_MS,
-      wrongAttempts: 0,
-      lockedUntil: 0,
+      expiresAt: otpResult.expiresAt,
+      resendAvailableAt: otpResult.resendAvailableAt,
       payload: {
         fullName: cleanName,
         email: cleanEmail,
@@ -19359,7 +19700,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    return { email: cleanEmail, otpCodeNotice: otp, expiresAt };
+    return otpResult;
   };
 
   const resendSignupOtp = async (email: string) => {
@@ -19368,23 +19709,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!challenge) {
       throw new Error('Verification session expired. Please submit the form again.');
     }
-    if (challenge.lockedUntil > Date.now()) {
-      const mins = Math.ceil((challenge.lockedUntil - Date.now()) / 60000);
-      throw new Error(`Locked due to wrong attempts. Try again in ${mins} minute(s).`);
-    }
-    if (challenge.resendAvailableAt > Date.now()) {
-      const secs = Math.ceil((challenge.resendAvailableAt - Date.now()) / 1000);
-      throw new Error(`Please wait ${secs}s before requesting another code.`);
-    }
-    const otp = generateSixDigitOtp();
-    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    challenge.otpHash = await hashOtpSha256(normEmail, otp, nonce);
-    challenge.nonce = nonce;
-    challenge.expiresAt = Date.now() + OTP_EXPIRY_MS;
-    challenge.resendAvailableAt = Date.now() + OTP_RESEND_MS;
-    challenge.wrongAttempts = 0;
+    const otpPurpose =
+      challenge.kind === 'signup_admin'
+        ? 'admin_signup'
+        : challenge.kind === 'signup_manager'
+          ? 'manager_signup'
+          : 'reset_password';
+    const otpResult = await sendServerOtp(challenge.email, otpPurpose);
+    challenge.expiresAt = otpResult.expiresAt;
+    challenge.resendAvailableAt = otpResult.resendAvailableAt;
     pendingOtpMapRef.current.set(normEmail, challenge);
-    return { otpCodeNotice: otp, expiresAt: challenge.expiresAt };
+    return {
+      expiresAt: otpResult.expiresAt,
+      resendAvailableAt: otpResult.resendAvailableAt,
+      message: otpResult.message
+    };
   };
 
   const verifySignupOtpAndCreateAccount = async (email: string, enteredOtp: string): Promise<ErpUserAccount> => {
@@ -19393,29 +19732,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!challenge) {
       throw new Error('Verification session expired. Please request a new code.');
     }
-    if (challenge.lockedUntil > Date.now()) {
-      const mins = Math.ceil((challenge.lockedUntil - Date.now()) / 60000);
-      throw new Error(`Verification locked for ${mins} minute(s) due to 3 incorrect attempts.`);
-    }
-    if (Date.now() > challenge.expiresAt) {
-      throw new Error('Verification code expired (5 minute limit). Click Resend Code.');
-    }
 
-    const candidateHash = await hashOtpSha256(normEmail, enteredOtp.trim(), challenge.nonce);
-    if (candidateHash !== challenge.otpHash) {
-      challenge.wrongAttempts += 1;
-      if (challenge.wrongAttempts >= 3) {
-        challenge.lockedUntil = Date.now() + OTP_LOCKOUT_MS;
-        pendingOtpMapRef.current.set(normEmail, challenge);
-        throw new Error('3 wrong attempts entered. Locked for 10 minutes.');
+    await verifyServerOtp(challenge.email, enteredOtp);
+
+    const isAdmin = challenge.kind === 'signup_admin';
+    let occupiedAdmins: string[] = [];
+    if (isAdmin) {
+      occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
+      if (!occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
+        throw new Error('Admin Slots Full - Only 2 Admins Allowed');
       }
-      pendingOtpMapRef.current.set(normEmail, challenge);
-      throw new Error(`Incorrect OTP code. ${3 - challenge.wrongAttempts} attempt(s) remaining.`);
     }
 
     const now = new Date().toISOString();
     const userId = `usr-${emailToDocKey(normEmail)}`;
-    const isAdmin = challenge.kind === 'signup_admin';
     const userRecord: ErpUserAccount = {
       id: userId,
       fullName: challenge.payload.fullName,
@@ -19453,6 +19783,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (db) {
       await setDoc(doc(db, 'erp_users', userId), stripUndefined(userRecord));
+      if (isAdmin) {
+        const updatedSlots = occupiedAdmins.includes(normEmail)
+          ? occupiedAdmins
+          : [...occupiedAdmins, normEmail].slice(0, 2);
+        await setDoc(
+          doc(db, 'settings', 'admin_slots'),
+          { adminEmails: updatedSlots, updatedAt: now },
+          { merge: true }
+        );
+      }
       if (!isAdmin) {
         const notifId = uniqueId('notif');
         const notif: ErpNotification = {
@@ -19476,9 +19816,127 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setErpUsers(prev => upsertById(prev, userRecord));
 
     if (isAdmin) {
-      setCurrentUser(userRecord);
-      persistSessionToStorage(userRecord, true);
-      showToast('Admin account verified & logged in!', 'success');
+      showToast('Admin account verified & saved! You can now log in.', 'success');
+    }
+    return userRecord;
+  };
+
+  const createAccountDirect = async (params: {
+    accountType: 'admin' | 'manager';
+    fullName: string;
+    email: string;
+    phone: string;
+    password: string;
+  }): Promise<ErpUserAccount> => {
+    const cleanName = params.fullName.trim();
+    const cleanEmail = params.email.trim();
+    const normEmail = normalizeEmail(cleanEmail);
+    const cleanPhone = params.phone.trim();
+
+    if (!cleanName || !normEmail || !cleanPhone || !params.password) {
+      throw new Error('All fields are required.');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+      throw new Error('Please enter a valid Email address.');
+    }
+    if (params.password.length < 6) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+
+    const isAdmin = params.accountType === 'admin';
+    let occupiedAdmins: string[] = [];
+    if (isAdmin) {
+      occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
+      if (!occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
+        throw new Error('Admin Slots Full - Only 2 Admins Allowed');
+      }
+    }
+
+    const userId = `usr-${emailToDocKey(normEmail)}`;
+    let existing = erpUsers.find(u => u.normalizedEmail === normEmail);
+    if (!existing && db) {
+      const snap = await getDoc(doc(db, 'erp_users', userId)).catch(() => null);
+      if (snap && snap.exists()) {
+        existing = { ...snap.data(), id: snap.id } as ErpUserAccount;
+      }
+    }
+
+    // Allow setting a password only if an Admin slot already exists without a password hash
+    if (existing && !(isAdmin && existing.role === 'admin' && !existing.passwordHash)) {
+      throw new Error('An account with this email already exists.');
+    }
+
+    const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
+    const now = new Date().toISOString();
+
+    const userRecord: ErpUserAccount = {
+      id: userId,
+      fullName: cleanName,
+      email: cleanEmail,
+      normalizedEmail: normEmail,
+      phone: cleanPhone,
+      address: '',
+      factoryName: settings.factoryName || 'Gloves Factory ERP',
+      role: isAdmin ? 'admin' : 'manager',
+      profession: '',
+      passwordHash,
+      passwordSalt,
+      status: isAdmin ? 'approved' : 'pending',
+      permissions: isAdmin
+        ? {
+            canViewOrders: true,
+            canAddDelivery: true,
+            canViewBills: true,
+            canViewStaff: true,
+            canOpenSystemSettings: true,
+            canEmptyRecycleBin: true
+          }
+        : {
+            canViewOrders: true,
+            canAddDelivery: true,
+            canViewBills: false,
+            canViewStaff: false,
+            canOpenSystemSettings: false,
+            canEmptyRecycleBin: false
+          },
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      lastLoginAt: existing?.lastLoginAt
+    };
+
+    if (db) {
+      await setDoc(doc(db, 'erp_users', userId), stripUndefined(userRecord));
+      if (isAdmin) {
+        const updatedSlots = occupiedAdmins.includes(normEmail)
+          ? occupiedAdmins
+          : [...occupiedAdmins, normEmail].slice(0, 2);
+        await setDoc(
+          doc(db, 'settings', 'admin_slots'),
+          { adminEmails: updatedSlots, updatedAt: now },
+          { merge: true }
+        );
+      } else {
+        const notifId = uniqueId('notif');
+        const notif: ErpNotification = {
+          id: notifId,
+          recipientRole: 'admin',
+          title: 'New Staff Approval Request',
+          message: `${userRecord.fullName} requested Manager / Staff access to Gloves Factory ERP.`,
+          type: 'approval_request',
+          relatedUserId: userRecord.id,
+          isRead: false,
+          createdAt: now
+        };
+        await setDoc(doc(db, 'erp_notifications', notifId), stripUndefined(notif));
+        setErpNotifications(prev => [notif, ...prev]);
+      }
+    }
+
+    setErpUsers(prev => upsertById(prev, userRecord));
+    if (isAdmin) {
+      showToast('Admin account created! You can now log in.', 'success');
+    } else {
+      showToast('Account created and sent for Admin approval.', 'info');
     }
     return userRecord;
   };
@@ -19494,6 +19952,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Email and password are required.');
     }
 
+    let occupiedAdmins: string[] = [];
+    if (params.expectedTab === 'admin') {
+      occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
+      if (!occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
+        throw new Error('Admin Slots Full - Only 2 Admins Allowed');
+      }
+    }
+
     let user = erpUsers.find(u => u.normalizedEmail === normEmail);
     if (!user && db) {
       const directSnap = await getDoc(doc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
@@ -19502,7 +19968,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
     if (!user) {
-      throw new Error('No account found with this email.');
+      throw new Error('No account found with this email. Please create an account first.');
     }
 
     if (params.expectedTab === 'admin' && user.role !== 'admin') {
@@ -19510,6 +19976,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (params.expectedTab === 'manager' && user.role === 'admin') {
       throw new Error('This is an Admin account. Use the Admin Login tab.');
+    }
+
+    if (params.expectedTab === 'admin' && !occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
+      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
+    }
+
+    if (!user.passwordHash || !user.passwordSalt) {
+      throw new Error('No password set for this account yet. Use Create Account to set your password.');
     }
 
     const ok = await verifyPasswordPBKDF2(params.password, user.passwordHash, user.passwordSalt);
@@ -19533,6 +20007,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const updatedUser: ErpUserAccount = { ...user, lastLoginAt: now, updatedAt: now };
       if (db) {
         await setDoc(doc(db, 'erp_users', user.id), { lastLoginAt: now, updatedAt: now }, { merge: true }).catch(() => {});
+        if (user.role === 'admin') {
+          const updatedSlots = occupiedAdmins.includes(normEmail)
+            ? occupiedAdmins
+            : [...occupiedAdmins, normEmail].slice(0, 2);
+          await setDoc(
+            doc(db, 'settings', 'admin_slots'),
+            { adminEmails: updatedSlots, updatedAt: now },
+            { merge: true }
+          ).catch(() => {});
+        }
         const backupDocId = emailToDocKey(user.role === 'admin' ? normEmail : (erpUsers.find(u => u.role === 'admin')?.normalizedEmail || 'factory-admin'));
         const backupSnap = await getDoc(doc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
         if (backupSnap && backupSnap.exists()) {
@@ -19558,24 +20042,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (!user) throw new Error('No account registered with this email address.');
 
-    const otp = generateSixDigitOtp();
-    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const otpHash = await hashOtpSha256(normEmail, otp, nonce);
-    const expiresAt = Date.now() + OTP_EXPIRY_MS;
+    const otpResult = await sendServerOtp(user.email, 'reset_password');
 
     pendingOtpMapRef.current.set(normEmail, {
       kind: 'reset_password',
       email: user.email,
       normalizedEmail: normEmail,
-      otpHash,
-      nonce,
-      expiresAt,
-      resendAvailableAt: Date.now() + OTP_RESEND_MS,
-      wrongAttempts: 0,
-      lockedUntil: 0,
+      expiresAt: otpResult.expiresAt,
+      resendAvailableAt: otpResult.resendAvailableAt,
       payload: { userId: user.id }
     });
-    return { email: user.email, otpCodeNotice: otp, expiresAt };
+    return otpResult;
   };
 
   const verifyResetOtpAndChangePassword = async (params: {
@@ -19591,25 +20068,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!challenge || challenge.kind !== 'reset_password') {
       throw new Error('Verification session expired. Request a new code.');
     }
-    if (challenge.lockedUntil > Date.now()) {
-      const mins = Math.ceil((challenge.lockedUntil - Date.now()) / 60000);
-      throw new Error(`Locked for ${mins} minute(s) due to 3 wrong attempts.`);
-    }
-    if (Date.now() > challenge.expiresAt) {
-      throw new Error('Verification code expired. Click Resend Code.');
-    }
 
-    const candidateHash = await hashOtpSha256(normEmail, params.enteredOtp.trim(), challenge.nonce);
-    if (candidateHash !== challenge.otpHash) {
-      challenge.wrongAttempts += 1;
-      if (challenge.wrongAttempts >= 3) {
-        challenge.lockedUntil = Date.now() + OTP_LOCKOUT_MS;
-        pendingOtpMapRef.current.set(normEmail, challenge);
-        throw new Error('3 wrong attempts entered. Locked for 10 minutes.');
-      }
-      pendingOtpMapRef.current.set(normEmail, challenge);
-      throw new Error(`Incorrect OTP code. ${3 - challenge.wrongAttempts} attempt(s) remaining.`);
-    }
+    await verifyServerOtp(challenge.email, params.enteredOtp);
 
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.newPassword);
     const now = new Date().toISOString();
@@ -19624,6 +20084,61 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       prev.map(u => (u.normalizedEmail === normEmail ? { ...u, passwordHash, passwordSalt, updatedAt: now } : u))
     );
     pendingOtpMapRef.current.delete(normEmail);
+    showToast('Password updated successfully. You can now log in.', 'success');
+  };
+
+  const resetPasswordDirect = async (params: {
+    expectedTab: 'admin' | 'manager';
+    email: string;
+    phone: string;
+    newPassword: string;
+  }) => {
+    const normEmail = normalizeEmail(params.email);
+    const inputPhoneDigits = (params.phone || '').replace(/\D/g, '');
+    if (!normEmail || !inputPhoneDigits || !params.newPassword) {
+      throw new Error('Email Address, Registered Phone Number, and New Password are required.');
+    }
+    if (params.newPassword.length < 6) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+
+    let user = erpUsers.find(u => u.normalizedEmail === normEmail);
+    if (!user && db) {
+      const snap = await getDoc(doc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
+      if (snap && snap.exists()) {
+        user = { ...snap.data(), id: snap.id } as ErpUserAccount;
+      }
+    }
+    if (!user) {
+      throw new Error('No account registered with this email address.');
+    }
+    if (params.expectedTab === 'admin' && user.role !== 'admin') {
+      throw new Error('This account is a Manager / Staff account. Use the Manager / Staff Login tab.');
+    }
+    if (params.expectedTab === 'manager' && user.role === 'admin') {
+      throw new Error('This is an Admin account. Use the Admin Login tab.');
+    }
+
+    const storedPhoneDigits = (user.phone || '').replace(/\D/g, '');
+    if (!storedPhoneDigits) {
+      throw new Error('No phone number is registered for this account. Please contact your Factory Admin.');
+    }
+    if (inputPhoneDigits !== storedPhoneDigits) {
+      throw new Error('Email Address and registered Phone Number do not match.');
+    }
+
+    const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.newPassword);
+    const now = new Date().toISOString();
+    if (db) {
+      await setDoc(
+        doc(db, 'erp_users', user.id),
+        { passwordHash, passwordSalt, updatedAt: now },
+        { merge: true }
+      );
+    }
+    setErpUsers(prev =>
+      prev.map(u => (u.id === user!.id ? { ...u, passwordHash, passwordSalt, updatedAt: now } : u))
+    );
     showToast('Password updated successfully. You can now log in.', 'success');
   };
 
@@ -19773,9 +20288,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         selectedExportBillId,
         setSelectedExportBillId,
         isBillUnlockOpen,
+        billUnlockScope,
         requestBillUnlock,
         cancelBillUnlock,
         verifyBillUnlock,
+        verifyLocalManagerKey,
+        isManagerKeyValue,
         parties,
         staff,
         products: products.filter(p => !deletedProductNames.has((p.gloveName || '').trim().toLowerCase())),
@@ -19831,13 +20349,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isAuthLoading,
         isRestoringCloudBackup,
         lastCloudBackupAt,
+        requestAdminLoginOtp,
+        verifyAdminLoginOtp,
+        loginWithManagerKey,
         signupAdminWithOtpCheck,
         signupManagerWithOtpCheck,
         verifySignupOtpAndCreateAccount,
         resendSignupOtp,
+        createAccountDirect,
         loginUserAccount,
         requestPasswordResetOtp,
         verifyResetOtpAndChangePassword,
+        resetPasswordDirect,
         changeCurrentUserPassword,
         logoutUserAccount,
         approveManagerUser,

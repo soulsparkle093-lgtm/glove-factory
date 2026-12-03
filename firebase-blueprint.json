@@ -410,6 +410,16 @@
         "snapshot": { "type": "object" }
       },
       "required": ["id", "adminEmail", "createdAt"]
+    },
+    "FactorySettingsDoc": {
+      "title": "Factory Settings Document",
+      "description": "Factory configuration and Admin 2-slot reservation metadata",
+      "type": "object",
+      "properties": {
+        "adminEmails": { "type": "array" },
+        "factoryName": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -496,6 +506,10 @@
     "/erp_cloud_backups/{backupId}": {
       "schema": "ErpCloudBackup",
       "description": "Daily automated and manual cloud backups"
+    },
+    "/settings/{settingId}": {
+      "schema": "FactorySettingsDoc",
+      "description": "Factory settings and Admin 2-slot email reservation state"
     }
   }
 }

@@ -4,13 +4,14 @@
  * React + Vite + Firebase Firestore + Tailwind CSS
  */
 import React, { useEffect, useState } from 'react';
-import { Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { FactoryProvider, useFactory } from './context/FactoryContext';
 import { FactorySidebar } from './components/layout/FactorySidebar';
 import { FactoryHeader } from './components/layout/FactoryHeader';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ToastContainer } from './components/common/ToastContainer';
 import { BillUnlockModal } from './components/common/BillUnlockModal';
+import { SplashScreen } from './components/common/SplashScreen';
 import { AuthFlow } from './components/auth/AuthFlow';
 
 // Active Pages (4 unused modules removed from navigation & routing)
@@ -61,14 +62,25 @@ const FactoryAppContent: React.FC = () => {
     selectedInvoiceId,
     setSelectedInvoiceId,
     isBillUnlockOpen,
+    billUnlockScope,
     cancelBillUnlock,
     verifyBillUnlock,
     selectedCompanyName,
     invoices,
     settings,
     currentUser,
+    isAuthLoading,
     isRestoringCloudBackup
   } = useFactory();
+
+  const [splashDone, setSplashDone] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSplashDone(true);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
@@ -86,12 +98,14 @@ const FactoryAppContent: React.FC = () => {
   // System Settings Admin Key Lock (always re-locks whenever leaving Settings)
   const [isSettingsUnlocked, setIsSettingsUnlocked] = useState(false);
   const [settingsKeyInput, setSettingsKeyInput] = useState('');
+  const [showSettingsKey, setShowSettingsKey] = useState(false);
   const [settingsKeyError, setSettingsKeyError] = useState('');
 
   useEffect(() => {
     if (activeModule !== 'settings') {
       setIsSettingsUnlocked(false);
       setSettingsKeyInput('');
+      setShowSettingsKey(false);
       setSettingsKeyError('');
     }
   }, [activeModule]);
@@ -135,6 +149,10 @@ const FactoryAppContent: React.FC = () => {
     setInvoiceOrderId(orderId || null);
     setIsInvoiceModalOpen(true);
   };
+
+  if (!splashDone || isAuthLoading) {
+    return <SplashScreen />;
+  }
 
   if (!currentUser) {
     return (
@@ -202,32 +220,16 @@ const FactoryAppContent: React.FC = () => {
           )}
 
           {isOrdersRoute && (
-            isManager && perms?.canViewOrders === false ? (
-              <AccessDeniedView
-                message="Your account does not have permission to view Customer Orders."
-                onBack={() => setActiveModule('dashboard')}
-              />
-            ) : (
-              <OrdersPage
-                initialCompanyName={activeModule === 'company_detail' ? (selectedCompanyName || undefined) : undefined}
-                onOpenCreateOrder={handleOpenNewOrder}
-                onEditOrder={handleEditOrder}
-                onOpenCuttingForOrder={(orderId) => handleOpenReceiveCutting(orderId)}
-                onOpenInvoiceForOrder={(orderId) => handleOpenSaleInvoice(orderId)}
-              />
-            )
+            <OrdersPage
+              initialCompanyName={activeModule === 'company_detail' ? (selectedCompanyName || undefined) : undefined}
+              onOpenCreateOrder={handleOpenNewOrder}
+              onEditOrder={handleEditOrder}
+              onOpenCuttingForOrder={(orderId) => handleOpenReceiveCutting(orderId)}
+              onOpenInvoiceForOrder={(orderId) => handleOpenSaleInvoice(orderId)}
+            />
           )}
 
-          {activeModule === 'po_orders' && (
-            isManager && perms?.canViewOrders === false ? (
-              <AccessDeniedView
-                message="Your account does not have permission to view Purchase Orders."
-                onBack={() => setActiveModule('dashboard')}
-              />
-            ) : (
-              <POOrdersPage />
-            )
-          )}
+          {activeModule === 'po_orders' && <POOrdersPage />}
 
           {activeModule === 'cuttings' && (
             <CuttingsPage
@@ -241,41 +243,13 @@ const FactoryAppContent: React.FC = () => {
 
           {activeModule === 'purchase' && <PurchasePage />}
 
-          {activeModule === 'khata' && (
-            isManager && perms?.canViewBills === false ? (
-              <AccessDeniedView
-                message="Your account does not have permission to view Ledger Book or Bills."
-                onBack={() => setActiveModule('dashboard')}
-              />
-            ) : (
-              <KhataPage />
-            )
-          )}
+          {activeModule === 'khata' && <KhataPage />}
 
-          {activeModule === 'staff' && (
-            isManager && perms?.canViewStaff === false ? (
-              <AccessDeniedView
-                message="Your account does not have permission to view Factory Staff."
-                onBack={() => setActiveModule('dashboard')}
-              />
-            ) : (
-              <StaffPage />
-            )
-          )}
+          {activeModule === 'staff' && <StaffPage />}
 
           {activeModule === 'expense' && <ExpensePage />}
 
-          {activeModule === 'recycle_bin' && (
-            isManager ? (
-              <AccessDeniedView
-                title="Access Denied - Admin Only"
-                message="Only the Factory Admin can access Recycle Bin management."
-                onBack={() => setActiveModule('dashboard')}
-              />
-            ) : (
-              <RecycleBinPage />
-            )
-          )}
+          {activeModule === 'recycle_bin' && <RecycleBinPage />}
 
           {activeModule === 'settings' && (
             isManager ? (
@@ -296,18 +270,28 @@ const FactoryAppContent: React.FC = () => {
                   </div>
                 </div>
                 <form onSubmit={handleUnlockSettings} className="space-y-3">
-                  <input
-                    type="password"
-                    autoFocus
-                    required
-                    value={settingsKeyInput}
-                    onChange={e => {
-                      setSettingsKeyInput(e.target.value);
-                      if (settingsKeyError) setSettingsKeyError('');
-                    }}
-                    placeholder="Enter Admin Key"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showSettingsKey ? 'text' : 'password'}
+                      autoFocus
+                      required
+                      value={settingsKeyInput}
+                      onChange={e => {
+                        setSettingsKeyInput(e.target.value);
+                        if (settingsKeyError) setSettingsKeyError('');
+                      }}
+                      placeholder="Enter Admin Key"
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSettingsKey(prev => !prev)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title={showSettingsKey ? 'Hide Key' : 'Show Key'}
+                    >
+                      {showSettingsKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                   {settingsKeyError && (
                     <p className="text-xs font-bold text-rose-700">{settingsKeyError}</p>
                   )}
@@ -381,9 +365,10 @@ const FactoryAppContent: React.FC = () => {
         />
       )}
 
-      {/* Admin Code Protection Modal for Opening Bills / Invoices */}
+      {/* Admin / Manager Key Protection Modal for Opening Bills / Invoices */}
       <BillUnlockModal
         isOpen={isBillUnlockOpen}
+        scope={billUnlockScope}
         onCancel={cancelBillUnlock}
         onUnlock={verifyBillUnlock}
       />

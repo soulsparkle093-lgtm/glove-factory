@@ -35,6 +35,7 @@ import { useFactory } from '../../context/FactoryContext';
 import { DistinctArticleStock, StockInHistoryItem, StockOutHistoryItem } from '../../types/factory';
 import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../common/PrivateKeyDeleteModal';
+import { BulkDeleteBar } from '../common/BulkDeleteControls';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../common/ExtraDeliveryConfirmModal';
@@ -325,6 +326,18 @@ export const StockManagement: React.FC = () => {
   const [editReturnQty, setEditReturnQty] = useState('');
   const [editReturnRemarks, setEditReturnRemarks] = useState('');
   const [isSavingReturnEdit, setIsSavingReturnEdit] = useState(false);
+
+  // Bulk delete selection states (Private Delete Key Protected)
+  const [selectedArticleNames, setSelectedArticleNames] = useState<string[]>([]);
+  const [isBulkArticleDeleteOpen, setIsBulkArticleDeleteOpen] = useState(false);
+  const [selectedDeliveryGroupIds, setSelectedDeliveryGroupIds] = useState<string[]>([]);
+  const [isBulkDeliveryGroupDeleteOpen, setIsBulkDeliveryGroupDeleteOpen] = useState(false);
+  const [selectedLedgerRowIds, setSelectedLedgerRowIds] = useState<string[]>([]);
+  const [isBulkLedgerRowDeleteOpen, setIsBulkLedgerRowDeleteOpen] = useState(false);
+  const [selectedSizeInIds, setSelectedSizeInIds] = useState<string[]>([]);
+  const [isBulkSizeInDeleteOpen, setIsBulkSizeInDeleteOpen] = useState(false);
+  const [selectedSizeOutIds, setSelectedSizeOutIds] = useState<string[]>([]);
+  const [isBulkSizeOutDeleteOpen, setIsBulkSizeOutDeleteOpen] = useState(false);
 
   // Global ESC key listener to dismiss any active modal and prevent screen freeze
   useEffect(() => {
@@ -2445,6 +2458,152 @@ export const StockManagement: React.FC = () => {
         onConfirm={handleConfirmClearAllStockOut}
       />
 
+      <PrivateKeyDeleteModal
+        isOpen={isBulkArticleDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedArticleNames.length} Article(s)`}
+        description="Selected articles and their stock balances will be moved to the Recycle Bin."
+        confirmButtonLabel={`Delete Selected (${selectedArticleNames.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkArticleDeleteOpen(false)}
+        onConfirm={async reason => {
+          const targets = [...selectedArticleNames];
+          let count = 0;
+          for (const name of targets) {
+            if (deleteWholeArticle) {
+              await deleteWholeArticle(name, { reason });
+            }
+            if (selectedArticleName && selectedArticleName.trim().toLowerCase() === name.trim().toLowerCase()) {
+              setSelectedSizeName(null);
+              setSelectedArticleName(null);
+            }
+            count++;
+          }
+          setSelectedArticleNames([]);
+          setIsBulkArticleDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
+        }}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkDeliveryGroupDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedDeliveryGroupIds.length} Stock Out Delivery Pass(es)`}
+        description="Deleting selected deliveries returns dispatched pairs back to Stock and moves them to Recycle Bin."
+        confirmButtonLabel={`Delete Selected (${selectedDeliveryGroupIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkDeliveryGroupDeleteOpen(false)}
+        onConfirm={async reason => {
+          const targets = filteredGroupedDeliveries.filter(d => selectedDeliveryGroupIds.includes(d.id));
+          let count = 0;
+          for (const grp of targets) {
+            const itemIds = grp.items.map((i: any) => i.id).filter(Boolean);
+            const firstRaw = itemIds[0] ? deliveryHistory.find(d => d.id === itemIds[0]) : undefined;
+            if (deleteBulkDeliveryPass && itemIds.length > 0) {
+              await deleteBulkDeliveryPass(itemIds, firstRaw?.orderId, { reason });
+            } else if (deleteStockDelivery) {
+              for (const itm of grp.items) {
+                if (itm.id) {
+                  await deleteStockDelivery(
+                    itm.id,
+                    { article: itm.article, quantity: Number(itm.quantity) || 0, orderId: itm.orderId || firstRaw?.orderId },
+                    { reason }
+                  );
+                }
+              }
+            }
+            count++;
+          }
+          setSelectedDeliveryGroupIds([]);
+          setIsBulkDeliveryGroupDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
+        }}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkLedgerRowDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedLedgerRowIds.length} Stock Ledger Entry(s)`}
+        description="Selected Stock IN, Return, and Stock OUT entries will be moved to Recycle Bin and Stock / Order / Khata balances will update automatically."
+        confirmButtonLabel={`Delete Selected (${selectedLedgerRowIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkLedgerRowDeleteOpen(false)}
+        onConfirm={async reason => {
+          const seen = new Set<string>();
+          const targets = combinedArticleHistory.filter(r => {
+            if (r.type === 'EXTRA_TRANSFER' || !selectedLedgerRowIds.includes(r.id) || seen.has(r.id)) return false;
+            seen.add(r.id);
+            return true;
+          });
+          let count = 0;
+          for (const row of targets) {
+            if (row.type === 'RETURN') {
+              await deleteCuttingReturn?.(row.id, { reason });
+            } else if (row.type === 'IN') {
+              if (deleteStockInEntry) await deleteStockInEntry(row.id, { reason });
+              else await deleteCuttingEntry?.(row.id, { reason });
+            } else {
+              await deleteStockDelivery?.(
+                row.id,
+                { article: row.article || selectedArticleSummary?.articleName, quantity: Number(row.qtyOut || 0) },
+                { reason }
+              );
+            }
+            count++;
+          }
+          setSelectedLedgerRowIds([]);
+          setIsBulkLedgerRowDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
+        }}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkSizeInDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedSizeInIds.length} Stock IN Entry(s)`}
+        description="Selected Stock IN entries will be moved to Recycle Bin and Stock / Order / Khata balances will update."
+        confirmButtonLabel={`Delete Selected (${selectedSizeInIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkSizeInDeleteOpen(false)}
+        onConfirm={async reason => {
+          const targets = (sizeDetailData?.inEntries || []).filter(e => selectedSizeInIds.includes(e.id));
+          let count = 0;
+          for (const entry of targets) {
+            if (deleteStockInEntry) await deleteStockInEntry(entry.id, { reason });
+            else await deleteCuttingEntry?.(entry.id, { reason });
+            count++;
+          }
+          setSelectedSizeInIds([]);
+          setIsBulkSizeInDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
+        }}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkSizeOutDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedSizeOutIds.length} Stock OUT Entry(s)`}
+        description="Selected Stock OUT deliveries will be moved to Recycle Bin and pairs returned to Stock."
+        confirmButtonLabel={`Delete Selected (${selectedSizeOutIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkSizeOutDeleteOpen(false)}
+        onConfirm={async reason => {
+          const targets = (sizeDetailData?.outEntries || []).filter(e => selectedSizeOutIds.includes(e.id));
+          let count = 0;
+          for (const entry of targets) {
+            await deleteStockDelivery?.(
+              entry.id,
+              { article: selectedArticleName || undefined, quantity: entry.qty },
+              { reason }
+            );
+            count++;
+          }
+          setSelectedSizeOutIds([]);
+          setIsBulkSizeOutDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
+        }}
+      />
+
       <ExtraDeliveryConfirmModal
         isOpen={Boolean(pendingExtraDeliveryConfirm)}
         orderedQty={pendingExtraDeliveryConfirm?.orderedQty || 0}
@@ -2948,21 +3107,55 @@ export const StockManagement: React.FC = () => {
 
         {/* SECTION IN */}
         <div className="rounded-2xl border border-emerald-200 bg-white shadow-xs overflow-hidden">
-          <div className="border-b border-emerald-200 bg-emerald-50/70 p-4 sm:px-6 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ArrowDownLeft className="h-4 w-4 text-emerald-700" />
-              <h3 className="text-sm font-black text-emerald-900 uppercase tracking-wider">
-                SECTION IN &mdash; Received &amp; Added ({sizeDetailData.inEntries.length})
-              </h3>
+          <div className="border-b border-emerald-200 bg-emerald-50/70 p-4 sm:px-6 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ArrowDownLeft className="h-4 w-4 text-emerald-700" />
+                <h3 className="text-sm font-black text-emerald-900 uppercase tracking-wider">
+                  SECTION IN &mdash; Received &amp; Added ({sizeDetailData.inEntries.length})
+                </h3>
+              </div>
+              <span className="font-mono text-xs font-black text-emerald-800">
+                +{sizeDetailData.totalIn.toLocaleString()} Pairs
+              </span>
             </div>
-            <span className="font-mono text-xs font-black text-emerald-800">
-              +{sizeDetailData.totalIn.toLocaleString()} Pairs
-            </span>
+            {sizeDetailData.inEntries.length > 0 && (() => {
+              const allIds = sizeDetailData.inEntries.map(e => e.id);
+              const activeSelected = selectedSizeInIds.filter(id => allIds.includes(id));
+              return (
+                <BulkDeleteBar
+                  selectedCount={activeSelected.length}
+                  totalCount={allIds.length}
+                  itemLabel="Stock IN entries"
+                  onToggleSelectAll={() =>
+                    setSelectedSizeInIds(activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds)
+                  }
+                  onClearSelection={() => setSelectedSizeInIds([])}
+                  onDeleteSelected={() => setIsBulkSizeInDeleteOpen(true)}
+                />
+              );
+            })()}
           </div>
           <DragScrollDiv className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left text-xs">
+            <table className="w-full min-w-[840px] text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                 <tr>
+                  <th className="px-3 py-3 text-center w-9">
+                    <input
+                      type="checkbox"
+                      checked={
+                        sizeDetailData.inEntries.length > 0 &&
+                        sizeDetailData.inEntries.every(e => selectedSizeInIds.includes(e.id))
+                      }
+                      onChange={() => {
+                        const allIds = sizeDetailData.inEntries.map(e => e.id);
+                        const allSel = allIds.length > 0 && allIds.every(id => selectedSizeInIds.includes(id));
+                        setSelectedSizeInIds(allSel ? [] : allIds);
+                      }}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      aria-label="Select all Stock IN entries"
+                    />
+                  </th>
                   <th className="px-4 py-3">Date</th>
                   <th className="px-4 py-3">Type IN</th>
                   <th className="px-4 py-3">Order No.</th>
@@ -2976,11 +3169,24 @@ export const StockManagement: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {sizeDetailData.inEntries.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-8 text-center text-slate-400">No Stock IN entries for Size {selectedSizeName} yet.</td>
+                    <td colSpan={9} className="py-8 text-center text-slate-400">No Stock IN entries for Size {selectedSizeName} yet.</td>
                   </tr>
                 ) : (
                   sizeDetailData.inEntries.map(entry => (
                     <tr key={entry.id} className="hover:bg-emerald-50/30">
+                      <td className="px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedSizeInIds.includes(entry.id)}
+                          onChange={() =>
+                            setSelectedSizeInIds(prev =>
+                              prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
+                            )
+                          }
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                          aria-label={`Select IN entry ${entry.date}`}
+                        />
+                      </td>
                       <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span className="inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
@@ -3055,21 +3261,55 @@ export const StockManagement: React.FC = () => {
 
         {/* SECTION OUT */}
         <div className="rounded-2xl border border-purple-200 bg-white shadow-xs overflow-hidden">
-          <div className="border-b border-purple-200 bg-purple-50/70 p-4 sm:px-6 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ArrowUpRight className="h-4 w-4 text-purple-700" />
-              <h3 className="text-sm font-black text-purple-900 uppercase tracking-wider">
-                SECTION OUT &mdash; Delivered &amp; Sold ({sizeDetailData.outEntries.length})
-              </h3>
+          <div className="border-b border-purple-200 bg-purple-50/70 p-4 sm:px-6 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ArrowUpRight className="h-4 w-4 text-purple-700" />
+                <h3 className="text-sm font-black text-purple-900 uppercase tracking-wider">
+                  SECTION OUT &mdash; Delivered &amp; Sold ({sizeDetailData.outEntries.length})
+                </h3>
+              </div>
+              <span className="font-mono text-xs font-black text-purple-900">
+                -{sizeDetailData.totalOut.toLocaleString()} Pairs
+              </span>
             </div>
-            <span className="font-mono text-xs font-black text-purple-900">
-              -{sizeDetailData.totalOut.toLocaleString()} Pairs
-            </span>
+            {sizeDetailData.outEntries.length > 0 && (() => {
+              const allIds = sizeDetailData.outEntries.map(e => e.id);
+              const activeSelected = selectedSizeOutIds.filter(id => allIds.includes(id));
+              return (
+                <BulkDeleteBar
+                  selectedCount={activeSelected.length}
+                  totalCount={allIds.length}
+                  itemLabel="Stock OUT entries"
+                  onToggleSelectAll={() =>
+                    setSelectedSizeOutIds(activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds)
+                  }
+                  onClearSelection={() => setSelectedSizeOutIds([])}
+                  onDeleteSelected={() => setIsBulkSizeOutDeleteOpen(true)}
+                />
+              );
+            })()}
           </div>
           <DragScrollDiv className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left text-xs">
+            <table className="w-full min-w-[840px] text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                 <tr>
+                  <th className="px-3 py-3 text-center w-9">
+                    <input
+                      type="checkbox"
+                      checked={
+                        sizeDetailData.outEntries.length > 0 &&
+                        sizeDetailData.outEntries.every(e => selectedSizeOutIds.includes(e.id))
+                      }
+                      onChange={() => {
+                        const allIds = sizeDetailData.outEntries.map(e => e.id);
+                        const allSel = allIds.length > 0 && allIds.every(id => selectedSizeOutIds.includes(id));
+                        setSelectedSizeOutIds(allSel ? [] : allIds);
+                      }}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      aria-label="Select all Stock OUT entries"
+                    />
+                  </th>
                   <th className="px-4 py-3">Date</th>
                   <th className="px-4 py-3">Type OUT</th>
                   <th className="px-4 py-3">Order No.</th>
@@ -3083,11 +3323,24 @@ export const StockManagement: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {sizeDetailData.outEntries.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-8 text-center text-slate-400">No Stock OUT entries for Size {selectedSizeName} yet.</td>
+                    <td colSpan={9} className="py-8 text-center text-slate-400">No Stock OUT entries for Size {selectedSizeName} yet.</td>
                   </tr>
                 ) : (
                   sizeDetailData.outEntries.map(entry => (
                     <tr key={entry.id} className="hover:bg-purple-50/30">
+                      <td className="px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedSizeOutIds.includes(entry.id)}
+                          onChange={() =>
+                            setSelectedSizeOutIds(prev =>
+                              prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
+                            )
+                          }
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                          aria-label={`Select OUT entry ${entry.date}`}
+                        />
+                      </td>
                       <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span className="inline-flex rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
@@ -3801,10 +4054,47 @@ export const StockManagement: React.FC = () => {
                 </div>
               </div>
 
+              {(() => {
+                const selectableIds = visibleSizeRows.filter(r => r.type !== 'EXTRA_TRANSFER').map(r => r.id);
+                const activeSelected = selectedLedgerRowIds.filter(id => selectableIds.includes(id));
+                return selectableIds.length > 0 ? (
+                  <div className="px-4 py-2 border-b border-slate-200 bg-white">
+                    <BulkDeleteBar
+                      selectedCount={activeSelected.length}
+                      totalCount={selectableIds.length}
+                      itemLabel="ledger entries"
+                      onToggleSelectAll={() =>
+                        setSelectedLedgerRowIds(
+                          activeSelected.length === selectableIds.length && selectableIds.length > 0 ? [] : selectableIds
+                        )
+                      }
+                      onClearSelection={() => setSelectedLedgerRowIds([])}
+                      onDeleteSelected={() => setIsBulkLedgerRowDeleteOpen(true)}
+                    />
+                  </div>
+                ) : null;
+              })()}
+
               <DragScrollDiv className="overflow-x-auto">
-                <table className="w-full min-w-[920px] text-left text-xs">
+                <table className="w-full min-w-[940px] text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                     <tr>
+                      <th className="px-3 py-2.5 text-center w-9">
+                        {(() => {
+                          const selectableIds = visibleSizeRows.filter(r => r.type !== 'EXTRA_TRANSFER').map(r => r.id);
+                          const allSel = selectableIds.length > 0 && selectableIds.every(id => selectedLedgerRowIds.includes(id));
+                          return (
+                            <input
+                              type="checkbox"
+                              checked={allSel}
+                              disabled={selectableIds.length === 0}
+                              onChange={() => setSelectedLedgerRowIds(allSel ? [] : selectableIds)}
+                              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                              aria-label="Select all ledger rows"
+                            />
+                          );
+                        })()}
+                      </th>
                       <th className="px-3.5 py-2.5">Date</th>
                       <th className="px-3.5 py-2.5">Type</th>
                       <th className="px-3.5 py-2.5">Cutter / Customer</th>
@@ -3819,13 +4109,28 @@ export const StockManagement: React.FC = () => {
                   <tbody className="divide-y divide-slate-100">
                     {visibleSizeRows.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-8 text-center text-slate-400">
+                        <td colSpan={10} className="py-8 text-center text-slate-400">
                           No {historyFilter !== 'ALL' ? historyFilter : ''} movement records for Size {expandedSizeLedgerKey}.
                         </td>
                       </tr>
                     ) : (
                       visibleSizeRows.map(row => (
                         <tr key={row.id} className="hover:bg-slate-50 transition">
+                          <td className="px-3 py-2.5 text-center">
+                            {row.type !== 'EXTRA_TRANSFER' && (
+                              <input
+                                type="checkbox"
+                                checked={selectedLedgerRowIds.includes(row.id)}
+                                onChange={() =>
+                                  setSelectedLedgerRowIds(prev =>
+                                    prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                  )
+                                }
+                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                aria-label={`Select row ${row.date}`}
+                              />
+                            )}
+                          </td>
                           <td className="px-3.5 py-2.5 font-mono text-slate-800 whitespace-nowrap">
                             <div>{formatDate(row.date)}</div>
                             {row.transferDate && (
@@ -4671,16 +4976,36 @@ export const StockManagement: React.FC = () => {
       {activeTab === 'IN' ? (
         /* ================= STOCK IN ARTICLES DIRECTORY ================= */
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-          <div className="border-b border-slate-200 bg-slate-50/70 p-4 sm:px-6 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
-              <h2 className="text-sm font-black text-slate-800 uppercase tracking-wider">
-                Stock IN Articles Directory
-              </h2>
+          <div className="border-b border-slate-200 bg-slate-50/70 p-4 sm:px-6 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
+                <h2 className="text-sm font-black text-slate-800 uppercase tracking-wider">
+                  Stock IN Articles Directory
+                </h2>
+              </div>
+              <span className="rounded-full bg-white border border-slate-200 px-3 py-1 font-mono text-xs font-bold text-slate-600">
+                {filteredArticles.length} Distinct Articles
+              </span>
             </div>
-            <span className="rounded-full bg-white border border-slate-200 px-3 py-1 font-mono text-xs font-bold text-slate-600">
-              {filteredArticles.length} Distinct Articles
-            </span>
+            {filteredArticles.length > 0 && (() => {
+              const allNames = filteredArticles.map(a => a.articleName);
+              const activeSelected = selectedArticleNames.filter(n => allNames.includes(n));
+              return (
+                <BulkDeleteBar
+                  selectedCount={activeSelected.length}
+                  totalCount={allNames.length}
+                  itemLabel="articles"
+                  onToggleSelectAll={() =>
+                    setSelectedArticleNames(
+                      activeSelected.length === allNames.length && allNames.length > 0 ? [] : allNames
+                    )
+                  }
+                  onClearSelection={() => setSelectedArticleNames([])}
+                  onDeleteSelected={() => setIsBulkArticleDeleteOpen(true)}
+                />
+              );
+            })()}
           </div>
 
           <div className="divide-y divide-slate-100">
@@ -4703,6 +5028,21 @@ export const StockManagement: React.FC = () => {
                 >
                   {/* Left Side: Article Name */}
                   <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={selectedArticleNames.includes(article.articleName)}
+                      onChange={e => {
+                        e.stopPropagation();
+                        setSelectedArticleNames(prev =>
+                          prev.includes(article.articleName)
+                            ? prev.filter(n => n !== article.articleName)
+                            : [...prev, article.articleName]
+                        );
+                      }}
+                      onClick={e => e.stopPropagation()}
+                      className="mt-2 sm:mt-0 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                      aria-label={`Select article ${article.articleName}`}
+                    />
                     <div className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-black transition-colors ${
                       article.availableStock <= 0
                         ? 'border-slate-200 bg-slate-100 text-slate-500 group-hover:bg-blue-600 group-hover:text-white'
@@ -5172,6 +5512,26 @@ export const StockManagement: React.FC = () => {
             )
           ) : (
           <div className="divide-y divide-slate-100">
+            {filteredGroupedDeliveries.length > 0 && (() => {
+              const allIds = filteredGroupedDeliveries.map(d => d.id);
+              const activeSelected = selectedDeliveryGroupIds.filter(id => allIds.includes(id));
+              return (
+                <div className="px-4 sm:px-6 py-2.5 bg-white">
+                  <BulkDeleteBar
+                    selectedCount={activeSelected.length}
+                    totalCount={allIds.length}
+                    itemLabel="deliveries"
+                    onToggleSelectAll={() =>
+                      setSelectedDeliveryGroupIds(
+                        activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                      )
+                    }
+                    onClearSelection={() => setSelectedDeliveryGroupIds([])}
+                    onDeleteSelected={() => setIsBulkDeliveryGroupDeleteOpen(true)}
+                  />
+                </div>
+              );
+            })()}
             {filteredGroupedDeliveries.length === 0 ? (
               <div className="p-12 text-center text-slate-400">
                 <Truck className="mx-auto mb-2 h-10 w-10 opacity-30 text-purple-600" />
@@ -5193,6 +5553,19 @@ export const StockManagement: React.FC = () => {
                       className="flex flex-col sm:flex-row sm:items-center justify-between p-4 sm:px-6 gap-3 cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={selectedDeliveryGroupIds.includes(delivery.id)}
+                          onChange={e => {
+                            e.stopPropagation();
+                            setSelectedDeliveryGroupIds(prev =>
+                              prev.includes(delivery.id) ? prev.filter(id => id !== delivery.id) : [...prev, delivery.id]
+                            );
+                          }}
+                          onClick={e => e.stopPropagation()}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                          aria-label={`Select delivery ${delivery.customerName}`}
+                        />
                         <button
                           type="button"
                           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-200 transition"

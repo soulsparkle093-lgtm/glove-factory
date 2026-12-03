@@ -3,24 +3,30 @@ import { Eye, EyeOff, Lock, Unlock, X } from 'lucide-react';
 
 interface BillUnlockModalProps {
   isOpen: boolean;
+  scope?: 'local' | 'export';
   onCancel: () => void;
-  onUnlock: (enteredCode: string) => boolean;
+  onUnlock: (enteredCode: string) => Promise<boolean> | boolean;
 }
 
 export const BillUnlockModal: React.FC<BillUnlockModalProps> = ({
   isOpen,
+  scope = 'export',
   onCancel,
   onUnlock
 }) => {
   const [codeInput, setCodeInput] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [isVerifying, setIsVerifying] = useState(false);
+
+  const isLocal = scope === 'local';
 
   useEffect(() => {
     if (isOpen) {
       setCodeInput('');
       setShowCode(false);
       setErrorMsg('');
+      setIsVerifying(false);
     }
   }, [isOpen]);
 
@@ -37,14 +43,20 @@ export const BillUnlockModal: React.FC<BillUnlockModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const ok = onUnlock(codeInput);
-    if (!ok) {
-      setErrorMsg('Wrong Code');
-    } else {
-      setErrorMsg('');
-      setCodeInput('');
+    if (isVerifying) return;
+    setIsVerifying(true);
+    try {
+      const ok = await onUnlock(codeInput);
+      if (!ok) {
+        setErrorMsg(isLocal ? 'Wrong Manager Key' : 'Wrong Admin Key');
+      } else {
+        setErrorMsg('');
+        setCodeInput('');
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
@@ -64,7 +76,7 @@ export const BillUnlockModal: React.FC<BillUnlockModalProps> = ({
           <div className="flex items-center gap-2.5">
             <Lock className="w-5 h-5 text-blue-100 shrink-0" />
             <h3 className="font-black text-sm sm:text-base">
-              Enter Admin Code To Open Bill
+              {isLocal ? 'Enter Manager Key to Open Local Bill' : 'Enter Admin Key to Open Export Bill'}
             </h3>
           </div>
           <button
@@ -80,7 +92,7 @@ export const BillUnlockModal: React.FC<BillUnlockModalProps> = ({
         <div className="p-6 space-y-4">
           <div>
             <label className="block text-xs font-black text-slate-800 mb-1.5">
-              Admin Code / Password *
+              {isLocal ? 'Manager Key *' : 'Admin Key *'}
             </label>
             <div className="relative">
               <input
@@ -92,7 +104,7 @@ export const BillUnlockModal: React.FC<BillUnlockModalProps> = ({
                   setCodeInput(e.target.value);
                   if (errorMsg) setErrorMsg('');
                 }}
-                placeholder="Enter Admin Code"
+                placeholder={isLocal ? 'Enter Manager Key' : 'Enter Admin Key'}
                 className={`w-full px-3.5 py-2.5 pr-10 rounded-xl border text-sm font-mono font-bold tracking-widest focus:outline-none ${
                   errorMsg
                     ? 'border-rose-500 bg-rose-50 text-rose-700'
@@ -103,7 +115,7 @@ export const BillUnlockModal: React.FC<BillUnlockModalProps> = ({
                 type="button"
                 onClick={() => setShowCode(prev => !prev)}
                 className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                aria-label={showCode ? 'Hide code' : 'Show code'}
+                aria-label={showCode ? 'Hide key' : 'Show key'}
               >
                 {showCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -126,10 +138,11 @@ export const BillUnlockModal: React.FC<BillUnlockModalProps> = ({
           </button>
           <button
             type="submit"
-            className="px-5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer flex items-center gap-1.5"
+            disabled={isVerifying}
+            className="px-5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
           >
             <Unlock className="w-3.5 h-3.5" />
-            <span>Unlock</span>
+            <span>{isVerifying ? 'Checking...' : 'Unlock'}</span>
           </button>
         </div>
       </form>

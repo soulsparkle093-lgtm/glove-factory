@@ -286,18 +286,20 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                       </div>
                     </div>
                     <div className="p-1.5 space-y-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsProfileOpen(false);
-                          setPwdError('');
-                          setIsChangePwdOpen(true);
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-slate-100 font-bold text-slate-700 cursor-pointer"
-                      >
-                        <KeyRound className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Change Password</span>
-                      </button>
+                      {currentUser.passwordHash && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsProfileOpen(false);
+                            setPwdError('');
+                            setIsChangePwdOpen(true);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-slate-100 font-bold text-slate-700 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-blue-600" />
+                          <span>Change Password</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

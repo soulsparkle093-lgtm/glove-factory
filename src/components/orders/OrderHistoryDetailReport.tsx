@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { ArrowRightLeft } from 'lucide-react';
+import { ArrowRightLeft, FileText } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { computeOrderBillSummary } from '../../utils/orderBillCalculations';
@@ -34,6 +34,7 @@ interface OrderHistoryDetailReportProps {
     size: string;
     availableExtra: number;
   }) => void;
+  onExportBillsPdf?: () => void;
 }
 
 const normalize = (value: string): string => value.trim().toLocaleLowerCase();
@@ -51,7 +52,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
   onOpenBillsModal,
   onOpenBillDetail,
   onTransferBalanceRow,
-  onTransferExtraRow
+  onTransferExtraRow,
+  onExportBillsPdf
 }) => {
   const {
     orders,
@@ -465,6 +467,16 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
               Article-wise &amp; size-wise cutting, delivery, and billing status. Click BILL column to view linked invoices.
             </p>
           </div>
+          {onExportBillsPdf && (
+            <button
+              type="button"
+              onClick={onExportBillsPdf}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer self-start sm:self-center shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-600" />
+              <span>PDF - Bill</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -476,154 +488,192 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
           </div>
         ) : (
           <>
-            {groupedArticles.map(group =>
-              group.sizeRows.map(row => {
-                const extraCutting = computeDisplayExtraCutting(row);
-                const transferableExtra = computeTransferableExtra(row);
-                const orderBalance = row.totalOrder - row.delivered;
-                const billRow = billRowLookup.get(row.key);
-                const billedQty = billRow?.billedQty || 0;
-                const billedAmt = billRow?.billedAmount || 0;
-                const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, row.delivered - billedQty);
-                const pendingBillAmt = billRow?.pendingAmount || 0;
-                const rowBalTransfers = outgoingBalanceTransfers.filter(
-                  bt =>
-                    normalize(bt.sourceArticle) === normalize(row.article) &&
-                    normalizeSize(bt.sourceSize) === normalizeSize(row.size)
-                );
+            {groupedArticles.map(group => {
+              const groupBilled = group.sizeRows.reduce((s, r) => s + (billRowLookup.get(r.key)?.billedQty || 0), 0);
+              const groupRemainingBill = group.sizeRows.reduce((s, r) => {
+                const br = billRowLookup.get(r.key);
+                return s + (br?.pendingBillQty ?? Math.max(0, r.delivered - (br?.billedQty || 0)));
+              }, 0);
+              return (
+                <React.Fragment key={group.article}>
+                  {group.sizeRows.map(row => {
+                    const extraCutting = computeDisplayExtraCutting(row);
+                    const transferableExtra = computeTransferableExtra(row);
+                    const orderBalance = row.totalOrder - row.delivered;
+                    const billRow = billRowLookup.get(row.key);
+                    const billedQty = billRow?.billedQty || 0;
+                    const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, row.delivered - billedQty);
+                    const rowBalTransfers = outgoingBalanceTransfers.filter(
+                      bt =>
+                        normalize(bt.sourceArticle) === normalize(row.article) &&
+                        normalizeSize(bt.sourceSize) === normalizeSize(row.size)
+                    );
 
-                return (
-                  <div key={row.key} className="p-3.5 bg-white space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">
-                          {row.article}
-                        </div>
-                        <div className="text-[11px] font-mono font-semibold text-slate-500 mt-0.5">
-                          Size {row.size}
-                        </div>
-                        {rowBalTransfers.map(bt => (
-                          <div
-                            key={bt.id}
-                            className="mt-1 text-[10px] font-bold text-blue-700 font-mono"
-                          >
-                            Transferred: {bt.qty.toLocaleString()} Pairs &rarr; #{bt.targetOrderNo} - {bt.targetCustomerName}
-                          </div>
-                        ))}
-                        {row.transferredFromSources.length > 0 && (
-                          <div className="flex flex-wrap gap-1 mt-1">
-                            {row.transferredFromSources.map(src => (
-                              <span
-                                key={src}
-                                className="inline-flex items-center rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700"
-                              >
-                                {src.startsWith('From Extra Cutting') ? src : `From Extra Cutting - ${src}`}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="text-[11px] text-slate-500">Ordered</div>
-                        <div className="text-[15px] font-bold font-mono tabular-nums text-black">
-                          {row.totalOrder.toLocaleString()}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
-                      <div>
-                        <span className="text-[11px] text-slate-500 block">Cutting Rec.</span>
-                        <span className="font-mono font-bold text-amber-800">{row.cutting.toLocaleString()}</span>
-                        {extraCutting > 0 && (
-                          <span className="text-[10px] font-bold text-emerald-700 block">
-                            Extra Cut: {extraCutting.toLocaleString()}
-                          </span>
-                        )}
-                        {transferableExtra > 0 && onTransferExtraRow && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onTransferExtraRow({
-                                article: row.article,
-                                size: row.size,
-                                availableExtra: transferableExtra
-                              })
-                            }
-                            className="mt-1 inline-flex items-center gap-1 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
-                          >
-                            <ArrowRightLeft className="w-2.5 h-2.5" />
-                            <span>Transfer Extra ({transferableExtra})</span>
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="text-center">
-                        <span className="text-[11px] text-slate-500 block">Delivered</span>
-                        <span className="font-mono font-bold text-slate-900 block">
-                          {row.delivered.toLocaleString()}
-                        </span>
-                        {orderBalance < 0 && (
-                          <span className="text-[10px] font-mono font-bold text-rose-600 block">
-                            -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="text-right">
-                        <span className="text-[11px] text-slate-500 block">BILL</span>
-                        <div className="text-right font-mono space-y-0.5">
-                          {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
-                            billRow.billEntries.map((be, biIdx) => (
-                              <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
-                                Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenBillDetail ? onOpenBillDetail(be.billId) : onOpenBillsModal?.(row.article)}
-                                  className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
-                                >
-                                  (Bill No: {be.billNo})
-                                </button>
-                              </div>
-                            ))
-                          ) : (
-                            <div className="text-[11px] font-bold text-emerald-700 leading-snug">
-                              Billed: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                    return (
+                      <div key={row.key} className="p-3.5 bg-white space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">
+                              {row.article}
                             </div>
-                          )}
-                          <div className="text-[11px] font-bold text-rose-600 leading-snug">
-                            Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
-                            {pendingBillQty === 0 && (
-                              <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                                Fully Billed
+                            <div className="text-[11px] font-mono font-semibold text-slate-500 mt-0.5">
+                              Size {row.size}
+                            </div>
+                            {rowBalTransfers.map(bt => (
+                              <div
+                                key={bt.id}
+                                className="mt-1 text-[10px] font-bold text-blue-700 font-mono"
+                              >
+                                Transferred: {bt.qty.toLocaleString()} Pairs &rarr; #{bt.targetOrderNo} - {bt.targetCustomerName}
+                              </div>
+                            ))}
+                            {row.transferredFromSources.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {row.transferredFromSources.map(src => (
+                                  <span
+                                    key={src}
+                                    className="inline-flex items-center rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700"
+                                  >
+                                    {src.startsWith('From Extra Cutting') ? src : `From Extra Cutting - ${src}`}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-[11px] text-slate-500">Ordered</div>
+                            <div className="text-[15px] font-bold font-mono tabular-nums text-black">
+                              {row.totalOrder.toLocaleString()}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                          <div>
+                            <span className="text-[11px] text-slate-500 block">Cutting Rec.</span>
+                            <span className="font-mono font-bold text-amber-800">{row.cutting.toLocaleString()}</span>
+                            {extraCutting > 0 && (
+                              <span className="text-[10px] font-bold text-emerald-700 block">
+                                Extra Cut: {extraCutting.toLocaleString()}
+                              </span>
+                            )}
+                            {transferableExtra > 0 && onTransferExtraRow && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onTransferExtraRow({
+                                    article: row.article,
+                                    size: row.size,
+                                    availableExtra: transferableExtra
+                                  })
+                                }
+                                className="mt-1 inline-flex items-center gap-1 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                              >
+                                <ArrowRightLeft className="w-2.5 h-2.5" />
+                                <span>Transfer Extra ({transferableExtra})</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="text-center">
+                            <span className="text-[11px] text-slate-500 block">Delivered</span>
+                            <span className="font-mono font-bold text-slate-900 block">
+                              {row.delivered.toLocaleString()}
+                            </span>
+                            {orderBalance < 0 && (
+                              <span className="text-[10px] font-mono font-bold text-rose-600 block">
+                                -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
                               </span>
                             )}
                           </div>
+
+                          <div className="text-right">
+                            <span className="text-[11px] text-slate-500 block">BILL</span>
+                            <div className="text-right font-mono space-y-0.5">
+                              {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
+                                billRow.billEntries.map((be, biIdx) => (
+                                  <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
+                                    Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenBillDetail ? onOpenBillDetail(be.billId) : onOpenBillsModal?.(row.article)}
+                                      className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
+                                    >
+                                      (Bill No: {be.billNo})
+                                    </button>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="text-[11px] font-bold text-emerald-700 leading-snug">
+                                  Billed: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                                </div>
+                              )}
+                              <div className="text-[11px] font-bold text-rose-600 leading-snug">
+                                Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                                {pendingBillQty === 0 && (
+                                  <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
+                                    Fully Billed
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {orderBalance > 0 && onTransferBalanceRow && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onTransferBalanceRow({
+                                    article: row.article,
+                                    size: row.size,
+                                    ordered: row.totalOrder,
+                                    delivered: row.delivered,
+                                    availableBalance: orderBalance
+                                  })
+                                }
+                                className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                              >
+                                <ArrowRightLeft className="w-2.5 h-2.5" />
+                                <span>Transfer</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        {orderBalance > 0 && onTransferBalanceRow && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onTransferBalanceRow({
-                                article: row.article,
-                                size: row.size,
-                                ordered: row.totalOrder,
-                                delivered: row.delivered,
-                                availableBalance: orderBalance
-                              })
-                            }
-                            className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
-                          >
-                            <ArrowRightLeft className="w-2.5 h-2.5" />
-                            <span>Transfer</span>
-                          </button>
-                        )}
+                      </div>
+                    );
+                  })}
+                  {/* Highlighted Article Subtotal Card on Mobile */}
+                  <div className="bg-blue-50/90 border-t border-b border-blue-200 px-3.5 py-2.5 text-blue-950">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="text-xs font-black uppercase tracking-wide text-blue-900">
+                        TOTAL - {group.article}
+                      </span>
+                      <span className="text-[10px] font-bold text-blue-700">
+                        {group.sizeRows.length} Size{group.sizeRows.length > 1 ? 's' : ''}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
+                      <div>
+                        <span className="text-[10px] text-blue-700 block font-sans">Ordered</span>
+                        <strong className="text-blue-950">{group.totalOrder.toLocaleString()}</strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-blue-700 block font-sans">Cutting</span>
+                        <strong className="text-blue-950">{group.cutting.toLocaleString()}</strong>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-blue-700 block font-sans">Delivered</span>
+                        <strong className="text-blue-950">{group.delivered.toLocaleString()}</strong>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] text-blue-700 block font-sans">Billed / Rem</span>
+                        <strong className="text-blue-950">
+                          {groupBilled.toLocaleString()} / {groupRemainingBill.toLocaleString()}
+                        </strong>
                       </div>
                     </div>
                   </div>
-                );
-              })
-            )}
+                </React.Fragment>
+              );
+            })}
 
             {/* Clean White GRAND TOTAL Card on Mobile */}
             <div className="bg-white border-t border-b border-[#D0D0D0] p-3.5 text-black">
@@ -726,7 +776,13 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 bg-white">
-            {groupedArticles.map(group => (
+            {groupedArticles.map(group => {
+              const groupBilled = group.sizeRows.reduce((s, r) => s + (billRowLookup.get(r.key)?.billedQty || 0), 0);
+              const groupRemainingBill = group.sizeRows.reduce((s, r) => {
+                const br = billRowLookup.get(r.key);
+                return s + (br?.pendingBillQty ?? Math.max(0, r.delivered - (br?.billedQty || 0)));
+              }, 0);
+              return (
               <React.Fragment key={group.article}>
                 {group.sizeRows.map(row => {
                   const extraCutting = computeDisplayExtraCutting(row);
@@ -734,11 +790,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   const orderBalance = row.totalOrder - row.delivered;
                   const billRow = billRowLookup.get(row.key);
                   const billedQty = billRow?.billedQty || 0;
-                  const billedAmt = billRow?.billedAmount || 0;
                   const pendingBillQty =
                     billRow?.pendingBillQty ??
                     Math.max(0, row.delivered - billedQty);
-                  const pendingBillAmt = billRow?.pendingAmount || 0;
                   const rowBalTransfers = outgoingBalanceTransfers.filter(
                     bt =>
                       normalize(bt.sourceArticle) === normalize(row.article) &&
@@ -866,8 +920,44 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     </tr>
                   );
                 })}
+                {/* Article Subtotal Row */}
+                <tr className="bg-blue-50/90 text-blue-950 font-black border-t border-b border-blue-200">
+                  <td className="border border-blue-200 px-3 py-2 text-xs font-black uppercase tracking-wide text-blue-900">
+                    TOTAL - {group.article}
+                  </td>
+                  <td className="border border-blue-200 px-3 py-2 font-mono text-[11px] font-bold text-blue-800">
+                    {group.sizeRows.length} Size{group.sizeRows.length > 1 ? 's' : ''}
+                  </td>
+                  <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black text-blue-950">
+                    {group.totalOrder.toLocaleString()}
+                  </td>
+                  <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black text-blue-950">
+                    <span>{group.cutting.toLocaleString()}</span>
+                    {group.extraCutting > 0 && (
+                      <span className="block text-[10px] font-bold text-emerald-700">
+                        Extra Cut: {group.extraCutting.toLocaleString()}
+                      </span>
+                    )}
+                  </td>
+                  <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black text-blue-950">
+                    <span>{group.delivered.toLocaleString()}</span>
+                    {group.balance < 0 && (
+                      <span className="block text-[10px] font-bold text-rose-600">
+                        -{Math.abs(group.balance).toLocaleString()} (Extra)
+                      </span>
+                    )}
+                  </td>
+                  <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-[11px] font-bold text-blue-950">
+                    <div>
+                      <span className="text-emerald-700">Billed: {groupBilled.toLocaleString()}</span>
+                      <span className="mx-1 text-slate-400">|</span>
+                      <span className="text-rose-700">Rem: {groupRemainingBill.toLocaleString()}</span>
+                    </div>
+                  </td>
+                </tr>
               </React.Fragment>
-            ))}
+              );
+            })}
             {groupedArticles.length === 0 && (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-slate-500 bg-white">
