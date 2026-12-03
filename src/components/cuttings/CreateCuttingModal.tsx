@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Scissors, User, Building, AlertCircle, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { CuttingType } from '../../types/factory';
-import { formatCurrency } from '../../utils/factoryFormatters';
+import { formatCurrency, getTodayKarachiDate } from '../../utils/factoryFormatters';
 import { useSubmitLock } from '../../utils/formHelpers';
 
 interface CreateCuttingModalProps {
@@ -40,7 +40,7 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
   const [personId, setPersonId] = useState('');
   const [qty, setQty] = useState<string>('');
   const [rate, setRate] = useState<string>('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getTodayKarachiDate);
   const [notes, setNotes] = useState('');
 
   // Cutters list
@@ -50,7 +50,7 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
   // Sync when modal opens
   useEffect(() => {
     if (isOpen) {
-      setDate(new Date().toISOString().split('T')[0]);
+      setDate(getTodayKarachiDate());
       setNotes('');
 
       // Choose order

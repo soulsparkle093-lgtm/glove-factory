@@ -512,6 +512,7 @@ export interface PartyTransaction {
   receiptNo?: string;
   itemCategory?: string;
   receiveDate?: string;
+  billAdjustmentType?: 'advance' | 'expense' | 'cash_expense';
   createdAt: string;
 }
 
@@ -572,8 +573,12 @@ export interface ExportBillItem {
   id: string;
   article: string;
   size: string;
+  unit?: string;
+  rowType?: 'plus' | 'minus';
   qty: number;
   rate: number;
+  grossTotal?: number;
+  discount?: number;
   amount: number;
 }
 
@@ -588,8 +593,25 @@ export interface ExportBill {
   entryMode?: 'automatic' | 'manual';
   entryType?: 'give' | 'take'; // 'give' = You Will Give (Payable), 'take' = You Will Take / You Got (Receivable)
   ledgerScope?: 'export' | 'local';
+  isPaperBill?: boolean;
   items?: ExportBillItem[];
   totalPairs: number;
+  totalPlusAmount?: number;
+  totalMinusAmount?: number;
+  subTotal?: number;
+  othersAmount?: number;
+  specialDiscount?: number;
+  advanceAmount?: number;
+  advanceNote?: string;
+  advanceRows?: Array<{ id: string; description: string; amount: number }>;
+  advanceBalanceBefore?: number;
+  advanceBalanceAfter?: number;
+  expenseAmount?: number;
+  expenseNote?: string;
+  cashExpenseAmount?: number;
+  cashExpenseNote?: string;
+  preBalanceSnapshot?: number;
+  finalTotalAmount?: number;
   billAmount: number;
   paidAmount: number;
   status: 'paid' | 'unpaid';
@@ -637,6 +659,16 @@ export interface ReceiveBill {
   totalPairs?: number;
   qty?: number;
   rate?: number;
+  subTotal?: number;
+  othersAmount?: number;
+  specialDiscount?: number;
+  advanceAmount?: number;
+  advanceNote?: string;
+  expenseAmount?: number;
+  expenseNote?: string;
+  cashExpenseAmount?: number;
+  cashExpenseNote?: string;
+  paidAmount?: number;
   amount: number;
   status?: 'paid' | 'unpaid';
   itemCategory?: string;
@@ -769,6 +801,10 @@ export interface DeliveryHistoryEntry {
   extraDeliveredQty?: number;
   isExtraDeliveryConfirmed?: boolean;
   isExtraSale?: boolean;
+  entryType?: 'delivery' | 'return_inward';
+  returnNo?: string;
+  returnReason?: string;
+  returnNote?: string;
   notes?: string;
   createdAt: string;
 }
@@ -1017,3 +1053,63 @@ export type FactoryModule =
   | 'reports' 
   | 'recycle_bin'
   | 'settings';
+
+export type ErpUserRole = 'admin' | 'manager' | 'cutting_manager' | 'delivery_staff' | 'accountant' | 'other';
+export type ErpApprovalStatus = 'approved' | 'pending' | 'rejected' | 'blocked';
+
+export interface ErpStaffPermissions {
+  canViewOrders: boolean;
+  canAddDelivery: boolean;
+  canViewBills: boolean;
+  canViewStaff: boolean;
+  canOpenSystemSettings: boolean; // Always false for non-admin
+  canEmptyRecycleBin: boolean; // Always false for non-admin
+}
+
+export interface ErpUserAccount {
+  id: string;
+  fullName: string;
+  email: string;
+  normalizedEmail: string;
+  phone: string;
+  address?: string;
+  factoryName?: string;
+  role: ErpUserRole;
+  profession?: string;
+  passwordHash: string;
+  passwordSalt: string;
+  status: ErpApprovalStatus;
+  permissions: ErpStaffPermissions;
+  adminEmail?: string;
+  createdAt: string;
+  updatedAt?: string;
+  lastLoginAt?: string;
+}
+
+export interface ErpNotification {
+  id: string;
+  recipientRole: 'admin' | 'user';
+  recipientEmail?: string;
+  title: string;
+  message: string;
+  type: 'approval_request' | 'approval_accepted' | 'approval_rejected' | 'system';
+  relatedUserId?: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface ErpCloudBackup {
+  id: string;
+  adminEmail: string;
+  factoryName: string;
+  createdAt: string;
+  counts: {
+    orders: number;
+    parties: number;
+    exportBills: number;
+    deliveryHistory: number;
+    cuttingEntries: number;
+  };
+  snapshot: Record<string, any>;
+}
+

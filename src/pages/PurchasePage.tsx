@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShoppingBag, Search, Plus, Layers, X, ArrowLeft, Pencil, Trash2 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { Purchase } from '../types/factory';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
@@ -56,7 +56,7 @@ export const PurchasePage: React.FC = () => {
   // Form
   const [supplierId, setSupplierId] = useState('');
   const [supplierName, setSupplierName] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getTodayKarachiDate);
   const [material, setMaterial] = useState(RAW_MATERIAL_PRESETS[0]);
   const [isCustomMaterial, setIsCustomMaterial] = useState(false);
   const [customMaterialText, setCustomMaterialText] = useState('');
@@ -81,7 +81,7 @@ export const PurchasePage: React.FC = () => {
 
   const handleOpenAdd = () => {
     setEditingPurchase(null);
-    setDate(new Date().toISOString().split('T')[0]);
+    setDate(getTodayKarachiDate());
     if (suppliers.length > 0) {
       setSupplierId(suppliers[0].id);
       setSupplierName(suppliers[0].name);
@@ -103,7 +103,7 @@ export const PurchasePage: React.FC = () => {
 
   const handleOpenEdit = (pur: Purchase) => {
     setEditingPurchase(pur);
-    setDate(pur.date);
+    setDate(toPlainDateYMD(pur.date) || getTodayKarachiDate());
     setSupplierId(pur.supplierId || '');
     setSupplierName(pur.supplierName || '');
     if (RAW_MATERIAL_PRESETS.includes(pur.material)) {
@@ -131,8 +131,8 @@ export const PurchasePage: React.FC = () => {
     if (existingRaw && existingRaw.currentStock < pur.qty) {
       setConfirmModal({
         mode: 'blocked',
-        title: 'Delete Nahi Ho Sakta',
-        message: 'Ye Maal use ho chuka hai, is ko Delete nahi kar sakte, pehle us ki Entry khatam karein.',
+        title: 'Cannot Delete',
+        message: 'This material has already been used and cannot be deleted until its usage entries are removed.',
         itemLabel: `${pur.material} — ${pur.qty} ${pur.unit} (Current Stock: ${existingRaw.currentStock} ${existingRaw.unit})`
       });
       return;
@@ -140,8 +140,8 @@ export const PurchasePage: React.FC = () => {
 
     setConfirmModal({
       mode: 'confirm',
-      title: 'Purchase Delete Karein?',
-      message: 'Kya aap is Purchase ko Delete karna chahti hain?',
+      title: 'Delete Purchase?',
+      message: 'Are you sure you want to delete this purchase?',
       itemLabel: `${pur.material} · ${pur.qty} ${pur.unit} (${pur.supplierName})`,
       onConfirm: async () => {
         await deletePurchase(pur.id);
@@ -214,7 +214,7 @@ export const PurchasePage: React.FC = () => {
       );
       if (exactKeyDup) {
         setDuplicatePrompt({
-          message: `Ye Entry pehle se hai (${effectiveMaterial} · ${numQty} ${unit} · ${date}), kya aap is ko Update karna chahti hain?`,
+          message: `This entry already exists (${effectiveMaterial} · ${numQty} ${unit} · ${date}). Do you want to update it?`,
           onUpdateExisting: () => {
             setDuplicatePrompt(null);
             void runSaveWithLock(() => {
@@ -252,7 +252,7 @@ export const PurchasePage: React.FC = () => {
       );
       if (recentDup) {
         setDuplicatePrompt({
-          message: `Ye Purchase (${effectiveMaterial} · ${numQty} ${unit}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+          message: `This purchase (${effectiveMaterial} · ${numQty} ${unit}) was just entered. Do you want to add it again?`,
           onConfirm: () => {
             setDuplicatePrompt(null);
             executeSavePurchase();
@@ -635,7 +635,7 @@ export const PurchasePage: React.FC = () => {
                   onChange={e => setPaymentMode(e.target.value as 'cash' | 'bank' | 'credit')}
                   className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
                 >
-                  <option value="credit">Credit / Udhar</option>
+                  <option value="credit">Credit</option>
                   <option value="cash">Cash in Hand</option>
                   <option value="bank">Bank Transfer</option>
                 </select>
@@ -697,8 +697,8 @@ export const PurchasePage: React.FC = () => {
         isOpen={Boolean(duplicatePrompt)}
         title="Duplicate Purchase Warning"
         message={duplicatePrompt?.message || ''}
-        confirmLabel={duplicatePrompt?.onUpdateExisting ? 'Haan - Update Karein' : 'Yes - Save'}
-        secondaryLabel={duplicatePrompt?.onUpdateExisting ? 'Nayi Entry Banayein' : undefined}
+        confirmLabel={duplicatePrompt?.onUpdateExisting ? 'Yes - Update Existing' : 'Yes - Save'}
+        secondaryLabel={duplicatePrompt?.onUpdateExisting ? 'Create New Entry' : undefined}
         onConfirmSecondary={duplicatePrompt?.onUpdateExisting ? duplicatePrompt.onConfirm : undefined}
         isBusy={isSaveLocked}
         onCancelNo={() => setDuplicatePrompt(null)}

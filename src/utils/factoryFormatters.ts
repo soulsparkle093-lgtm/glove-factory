@@ -1,3 +1,89 @@
+const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const formatDateInKarachi = (d: Date): string => {
+  if (isNaN(d.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Karachi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(d);
+  const year = parts.find(p => p.type === 'year')?.value;
+  const month = parts.find(p => p.type === 'month')?.value;
+  const day = parts.find(p => p.type === 'day')?.value;
+  if (!year || !month || !day) return '';
+  return `${year}-${month}-${day}`;
+};
+
+export const getTodayKarachiDate = (): string => {
+  return formatDateInKarachi(new Date());
+};
+
+export const addDaysToYMD = (ymd: string, days: number): string => {
+  const clean = toPlainDateYMD(ymd) || getTodayKarachiDate();
+  const [y, m, d] = clean.split('-').map(Number);
+  if (!y || !m || !d) return clean;
+  const utc = new Date(Date.UTC(y, m - 1, d + days));
+  const yy = utc.getUTCFullYear();
+  const mm = String(utc.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(utc.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+};
+
+export const toPlainDateYMD = (value?: unknown): string => {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    // Direct YYYY-MM-DD or YYYY-MM-DDTHH... prefix (never parse via local Date constructor)
+    const ymdMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (ymdMatch) {
+      const y = ymdMatch[1];
+      const m = ymdMatch[2].padStart(2, '0');
+      const d = ymdMatch[3].padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    // DD/MM/YYYY or DD-MM-YYYY
+    const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmyMatch) {
+      const d = dmyMatch[1].padStart(2, '0');
+      const m = dmyMatch[2].padStart(2, '0');
+      const y = dmyMatch[3];
+      return `${y}-${m}-${d}`;
+    }
+    const parsed = new Date(trimmed);
+    return isNaN(parsed.getTime()) ? '' : formatDateInKarachi(parsed);
+  }
+  if (value instanceof Date) {
+    return formatDateInKarachi(value);
+  }
+  if (typeof value === 'number') {
+    return formatDateInKarachi(new Date(value));
+  }
+  if (typeof value === 'object') {
+    const obj = value as { toDate?: () => Date; toMillis?: () => number; seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      try {
+        return formatDateInKarachi(obj.toDate());
+      } catch {
+        // fallback
+      }
+    }
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return formatDateInKarachi(new Date(obj.toMillis()));
+      } catch {
+        // fallback
+      }
+    }
+    if (typeof obj.seconds === 'number') {
+      return formatDateInKarachi(new Date(obj.seconds * 1000));
+    }
+  }
+  return '';
+};
+
 export const formatCurrency = (amount: number, currency: string = 'Rs.'): string => {
   const isNegative = amount < 0;
   const abs = Math.abs(amount);
@@ -48,49 +134,46 @@ export const safeStringCompare = (a: unknown, b: unknown): number => {
 
 export const formatDate = (dateString?: unknown): string => {
   if (!dateString) return '';
-  const dateStr = toComparableString(dateString);
-  try {
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
-    return d.toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric'
-    });
-  } catch {
-    return String(dateStr);
+  const ymd = toPlainDateYMD(dateString);
+  if (ymd) {
+    const [year, month, day] = ymd.split('-');
+    const mIdx = Number(month) - 1;
+    if (mIdx >= 0 && mIdx < 12) {
+      return `${day} ${MONTH_NAMES_SHORT[mIdx]} ${year}`;
+    }
   }
+  return toComparableString(dateString);
 };
 
-export const formatStockInDateTime = (dateString?: string, createdAt?: unknown): { dateFormatted: string; timeFormatted: string; fullFormatted: string } => {
-  const dStr = dateString || toComparableString(createdAt) || new Date().toISOString().slice(0, 10);
-  let d = new Date(dStr.includes('T') ? dStr : `${dStr}T12:00:00`);
-  if (isNaN(d.getTime())) {
-    d = new Date();
-  }
-
-  const weekday = d.toLocaleDateString('en-GB', { weekday: 'short' });
-  const day = d.getDate();
-  const month = d.toLocaleDateString('en-GB', { month: 'short' });
-  const year2 = String(d.getFullYear()).slice(-2);
-  const dateFormatted = `${weekday}, ${day} ${month} ${year2}`;
+export const formatStockInDateTime = (
+  dateString?: string,
+  createdAt?: unknown
+): { dateFormatted: string; timeFormatted: string; fullFormatted: string } => {
+  const ymd = toPlainDateYMD(dateString) || toPlainDateYMD(createdAt) || getTodayKarachiDate();
+  const [y, m, dayNum] = ymd.split('-').map(Number);
+  const utc = new Date(Date.UTC(y, (m || 1) - 1, dayNum || 1));
+  const weekday = WEEKDAY_NAMES_SHORT[utc.getUTCDay()] || '';
+  const month = MONTH_NAMES_SHORT[(m || 1) - 1] || '';
+  const year2 = String(y || '').slice(-2);
+  const dateFormatted = `${weekday}, ${dayNum} ${month} ${year2}`;
 
   let timeFormatted = '';
   if (createdAt) {
     const cStr = toComparableString(createdAt);
-    const cDate = new Date(cStr);
-    if (!isNaN(cDate.getTime()) && cStr.includes('T')) {
-      timeFormatted = cDate.toLocaleTimeString('en-US', {
-        hour: 'numeric',
-        minute: '2-digit',
-        hour12: true
-      });
+    if (cStr.includes('T')) {
+      const cDate = new Date(cStr);
+      if (!isNaN(cDate.getTime())) {
+        timeFormatted = cDate.toLocaleTimeString('en-US', {
+          timeZone: 'Asia/Karachi',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true
+        });
+      }
     }
   }
 
-  const fullFormatted = timeFormatted 
-    ? `${dateFormatted} • ${timeFormatted}`
-    : dateFormatted;
+  const fullFormatted = timeFormatted ? `${dateFormatted} • ${timeFormatted}` : dateFormatted;
 
   return { dateFormatted, timeFormatted, fullFormatted };
 };

@@ -1,17 +1,19 @@
 import React from 'react';
-import { 
-  FileText, 
-  ArrowDownLeft, 
-  ArrowUpRight, 
-  TrendingUp, 
-  AlertTriangle, 
-  Plus, 
-  ChevronRight, 
-  Receipt,
-  PackageCheck
+import {
+  FileText,
+  ArrowDownLeft,
+  ArrowUpRight,
+  TrendingUp,
+  Plus,
+  ChevronRight,
+  PackageCheck,
+  UserCheck,
+  Check,
+  XCircle,
+  Clock
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate, getOrderStatusBadge } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getOrderStatusBadge, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 
 interface DashboardPageProps {
   onOpenNewOrder: () => void;
@@ -22,9 +24,8 @@ interface DashboardPageProps {
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   onOpenNewOrder
 }) => {
-  const { 
-    orders, 
-    products, 
+  const {
+    orders,
     parties,
     partyTransactions = [],
     stitchingHistory = [],
@@ -35,24 +36,31 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     cuttings = [],
     deletedCuttingIdsList = [],
     exportBills = [],
-    invoices, 
-    purchases, 
-    expenses, 
-    staffLedger, 
-    settings, 
-    setActiveModule, 
+    purchases,
+    expenses,
+    staffLedger,
+    settings,
+    setActiveModule,
     setSelectedOrderId,
-    setSelectedCompanyName
+    setSelectedCompanyName,
+    currentUser,
+    erpUsers = [],
+    approveManagerUser,
+    rejectManagerUser
   } = useFactory();
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayKarachiDate();
 
   // 1. Today Orders
-  const todayOrders = orders.filter(o => o.orderDate === todayStr);
+  const todayOrders = orders.filter(o => toPlainDateYMD(o.orderDate) === todayStr);
   const activeOrders = orders.filter(o => o.status !== 'Completed');
 
-  // 2. Low Stock: filter products where currentStock < lowStockLimit
-  const lowStockProducts = products.filter(p => p.currentStock < p.lowStockLimit);
+  // Pending Manager / Staff approvals (Admin only)
+  const isAdmin = !currentUser || currentUser.role === 'admin';
+  const pendingApprovalUsers = React.useMemo(
+    () => (isAdmin ? erpUsers.filter(u => u.role !== 'admin' && u.status === 'pending') : []),
+    [erpUsers, isAdmin]
+  );
 
   // Live Party Balances from deduplicated partyTransactions (never cached currentBalance)
   const liveBalanceByPartyId = React.useMemo(() => {
@@ -71,13 +79,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return map;
   }, [parties, partyTransactions]);
 
-  // 4. Total Receivable (customers owe us)
+  // Total Receivable (customers owe us)
   const totalReceivable = parties.reduce((sum, p) => {
     const bal = liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
     return bal > 0 ? sum + bal : sum;
   }, 0);
 
-  // 5. Total Payable (we owe leather suppliers & cutter makers)
+  // Total Payable (we owe suppliers & cutters)
   const totalPayable = parties.reduce((sum, p) => {
     const bal = liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
     return bal < 0 ? sum + Math.abs(bal) : sum;
@@ -85,10 +93,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const deletedCuttingIdSet = React.useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
 
-  // 6. Today Profit = sales - purchase - expenses - cutting payments
-  const todaySales = invoices
-    .filter(i => i.date === todayStr)
-    .reduce((sum, i) => sum + i.grandTotal, 0);
+  // Today Sales & Profit derived from active Export / Local Bills
+  const todaySales = exportBills
+    .filter(b => !b.isCancelled && b.date === todayStr)
+    .reduce((sum, b) => sum + (Number(b.billAmount) || 0), 0);
 
   const todayPurchases = purchases
     .filter(p => p.date === todayStr)
@@ -104,8 +112,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const todayProfit = todaySales - todayPurchases - todayExpenses - todayCuttingWages;
 
-  // Total ready stock pairs
-  const totalReadyStockPairs = products.reduce((sum, p) => sum + p.currentStock, 0);
+  const canViewBills = !currentUser || currentUser.role === 'admin' || currentUser.permissions?.canViewBills !== false;
+  const canViewOrders = !currentUser || currentUser.role === 'admin' || currentUser.permissions?.canViewOrders !== false;
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
@@ -130,134 +138,196 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              onClick={onOpenNewOrder}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm bg-white text-blue-800 hover:bg-blue-50 shadow-md transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>New Order</span>
-            </button>
-          </div>
+          {canViewOrders && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                onClick={onOpenNewOrder}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm bg-white text-blue-800 hover:bg-blue-50 shadow-md transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>New Order</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Real-Time Cards (2x2 on mobile, up to 5 on desktop) */}
-      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3.5">
+      {/* Admin Pending Approvals Section */}
+      {isAdmin && pendingApprovalUsers.length > 0 && (
+        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/90 p-4 sm:p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <UserCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-amber-950 flex items-center gap-2">
+                  <span>Pending Approvals - ({pendingApprovalUsers.length})</span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 text-[10px] font-black uppercase">
+                    <Clock className="w-3 h-3" /> Action Required
+                  </span>
+                </h3>
+                <p className="text-xs text-amber-800">
+                  Review Manager / Staff access requests before granting factory dashboard permissions.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveModule('settings')}
+              className="text-xs font-bold text-amber-900 hover:underline cursor-pointer"
+            >
+              Manage All Permissions &rarr;
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {pendingApprovalUsers.map(user => (
+              <div
+                key={user.id}
+                className="rounded-xl border border-amber-200 bg-white p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-black text-sm text-slate-900 truncate">
+                    {user.fullName}{' '}
+                    <span className="text-[11px] font-bold uppercase text-blue-700">
+                      ({user.role.replace(/_/g, ' ')})
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-600 truncate">
+                    {user.email} &bull; {user.phone}
+                  </div>
+                  {user.profession && (
+                    <div className="text-[11px] text-slate-500 truncate">
+                      Department: {user.profession}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void approveManagerUser(user.id)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Accept</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void rejectManagerUser(user.id)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Reject</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Real-Time Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* 1. Today Orders */}
         <div
-          onClick={() => setActiveModule('orders')}
-          className="bg-white rounded-2xl p-3 sm:p-4 border border-blue-100 shadow-xs hover:shadow-md transition cursor-pointer group min-w-0"
+          onClick={() => canViewOrders && setActiveModule('orders')}
+          className={`bg-white rounded-2xl p-3.5 sm:p-4 border border-blue-100 shadow-xs transition group min-w-0 ${
+            canViewOrders ? 'hover:shadow-md cursor-pointer' : 'opacity-80'
+          }`}
         >
           <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-blue-700 truncate">
               Today Orders
             </span>
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
-              <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <div className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
+              <FileText className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-1.5 sm:mt-2">
+          <div className="mt-2">
             <div className="text-xl sm:text-2xl font-black text-slate-900 group-hover:text-blue-700 transition">
               {todayOrders.length}
             </div>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 truncate">
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
               {activeOrders.length} active in production
             </p>
           </div>
         </div>
 
-        {/* 2. Low Stock */}
-        {settings.moduleVisibility?.finishedGoods !== false && (
-          <div
-            onClick={() => setActiveModule('stock')}
-            className="bg-white rounded-2xl p-3 sm:p-4 border border-rose-200 shadow-xs hover:shadow-md transition cursor-pointer group min-w-0"
-          >
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-rose-700 truncate">
-                Low Stock Alert
-              </span>
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
-                <AlertTriangle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              </div>
-            </div>
-            <div className="mt-1.5 sm:mt-2">
-              <div className="text-xl sm:text-2xl font-black text-rose-600">
-                {lowStockProducts.length}
-              </div>
-              <p className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 truncate">
-                {totalReadyStockPairs} pairs ready
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* 4. Total Receivable */}
+        {/* 2. Total Receivable */}
         <div
-          onClick={() => setActiveModule('khata')}
-          className="bg-white rounded-2xl p-3 sm:p-4 border border-emerald-100 shadow-xs hover:shadow-md transition cursor-pointer group min-w-0"
+          onClick={() => canViewBills && setActiveModule('khata')}
+          className={`bg-white rounded-2xl p-3.5 sm:p-4 border border-emerald-100 shadow-xs transition group min-w-0 ${
+            canViewBills ? 'hover:shadow-md cursor-pointer' : 'opacity-80'
+          }`}
         >
           <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-700 truncate">
               Receivable
             </span>
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
-              <ArrowDownLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
+              <ArrowDownLeft className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-1.5 sm:mt-2">
-            <div className="text-base sm:text-lg font-black text-emerald-700 truncate">
-              {formatCurrency(totalReceivable, settings.currency)}
+          <div className="mt-2">
+            <div className="text-lg sm:text-xl font-black text-emerald-700 truncate">
+              {canViewBills ? formatCurrency(totalReceivable, settings.currency) : 'Restricted'}
             </div>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 truncate">
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
               From Customers
             </p>
           </div>
         </div>
 
-        {/* 5. Total Payable */}
+        {/* 3. Total Payable */}
         <div
-          onClick={() => setActiveModule('khata')}
-          className="bg-white rounded-2xl p-3 sm:p-4 border border-purple-100 shadow-xs hover:shadow-md transition cursor-pointer group min-w-0"
+          onClick={() => canViewBills && setActiveModule('khata')}
+          className={`bg-white rounded-2xl p-3.5 sm:p-4 border border-purple-100 shadow-xs transition group min-w-0 ${
+            canViewBills ? 'hover:shadow-md cursor-pointer' : 'opacity-80'
+          }`}
         >
           <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-purple-700 truncate">
               Payable
             </span>
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
-              <ArrowUpRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <div className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
+              <ArrowUpRight className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-1.5 sm:mt-2">
-            <div className="text-base sm:text-lg font-black text-purple-700 truncate">
-              {formatCurrency(totalPayable, settings.currency)}
+          <div className="mt-2">
+            <div className="text-lg sm:text-xl font-black text-purple-700 truncate">
+              {canViewBills ? formatCurrency(totalPayable, settings.currency) : 'Restricted'}
             </div>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5 truncate">
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
               Suppliers &amp; Cutters
             </p>
           </div>
         </div>
 
-        {/* 6. Today Profit */}
-        <div className={`col-span-2 xl:col-span-1 rounded-2xl p-3 sm:p-4 border shadow-xs transition min-w-0 ${
-          todayProfit >= 0 ? 'bg-emerald-50/50 border-emerald-200' : 'bg-rose-50/50 border-rose-200'
-        }`}>
+        {/* 4. Today Net Balance */}
+        <div
+          className={`rounded-2xl p-3.5 sm:p-4 border shadow-xs transition min-w-0 ${
+            todayProfit >= 0 ? 'bg-emerald-50/50 border-emerald-200' : 'bg-rose-50/50 border-rose-200'
+          }`}
+        >
           <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-700 truncate">
-              Today Profit
+              Today Net Flow
             </span>
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-white flex items-center justify-center shadow-xs shrink-0">
-              <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600" />
+            <div className="w-7 h-7 rounded-lg bg-white flex items-center justify-center shadow-xs shrink-0">
+              <TrendingUp className="w-4 h-4 text-emerald-600" />
             </div>
           </div>
-          <div className="mt-1.5 sm:mt-2">
-            <div className={`text-base sm:text-lg font-black truncate ${
-              todayProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
-            }`}>
-              {formatCurrency(todayProfit, settings.currency)}
+          <div className="mt-2">
+            <div
+              className={`text-lg sm:text-xl font-black truncate ${
+                todayProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+              }`}
+            >
+              {canViewBills ? formatCurrency(todayProfit, settings.currency) : 'Restricted'}
             </div>
-            <p className="text-[10px] text-slate-500 mt-0.5 truncate">
-              Sales - Purchases - Wages
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+              Bills - Purchases - Wages
             </p>
           </div>
         </div>
@@ -265,7 +335,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
       {/* Main Active Production Orders */}
       <div className="grid grid-cols-1 gap-6">
-        {/* Active Customer Orders with Progress */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
@@ -275,16 +344,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
                 <div className="min-w-0">
                   <h3 className="font-bold text-slate-900 text-sm truncate">Active Customer Orders</h3>
-                  <p className="text-[11px] sm:text-xs text-slate-500 truncate">Live production stages &amp; delivery schedule</p>
+                  <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                    Live production stages &amp; delivery schedule
+                  </p>
                 </div>
               </div>
-              <button
-                onClick={() => setActiveModule('orders')}
-                className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-0.5 shrink-0 cursor-pointer"
-              >
-                <span>View All ({orders.length})</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+              {canViewOrders && (
+                <button
+                  onClick={() => setActiveModule('orders')}
+                  className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-0.5 shrink-0 cursor-pointer"
+                >
+                  <span>View All ({orders.length})</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="divide-y divide-slate-100 mt-2">
@@ -292,12 +365,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div className="py-12 text-center text-slate-400 text-xs">
                   <PackageCheck className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                   <p>No active customer orders currently.</p>
-                  <button
-                    onClick={onOpenNewOrder}
-                    className="mt-2 font-bold text-blue-600 hover:underline"
-                  >
-                    + Create First Customer Order
-                  </button>
+                  {canViewOrders && (
+                    <button
+                      onClick={onOpenNewOrder}
+                      className="mt-2 font-bold text-blue-600 hover:underline cursor-pointer"
+                    >
+                      + Create First Customer Order
+                    </button>
+                  )}
                 </div>
               ) : (
                 activeOrders.slice(0, 4).map(ord => {
@@ -331,13 +406,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     })
                     .reduce((s, sl) => s + (Number(sl.qty) || 0), 0);
                   const totalRcvd = (stitchHistRcv > 0 ? stitchHistRcv : stitchOrderRcv) + nonCuttingStockIn;
-                  const exportBilledQty = exportBills
+                  const totalBilled = exportBills
                     .filter(b => !b.isCancelled && (b.orderId === ord.id || (ord.orderNo && b.orderNo === ord.orderNo)))
                     .reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
-                  const invoicedQty = invoices
-                    .filter(inv => inv.orderId === ord.id)
-                    .reduce((s, inv) => s + (inv.items || []).reduce((iSum, itm) => iSum + (Number(itm.qty) || 0), 0), 0);
-                  const totalBilled = exportBilledQty > 0 ? exportBilledQty : invoicedQty;
                   const totalOrdQty = Number(ord.originalTotalPairs) || Number(ord.totalPairs) || Number(ord.totalQty) || 0;
                   const stockPct = totalOrdQty > 0 ? Math.min(100, Math.round((totalRcvd / totalOrdQty) * 100)) : 0;
 
@@ -345,11 +416,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     <div
                       key={ord.id}
                       onClick={() => {
+                        if (!canViewOrders) return;
                         setSelectedCompanyName(ord.customerName);
                         setSelectedOrderId(ord.id);
                         setActiveModule('order_detail');
                       }}
-                      className="py-3 hover:bg-slate-50/70 p-2 rounded-xl transition cursor-pointer"
+                      className={`py-3 p-2 rounded-xl transition ${
+                        canViewOrders ? 'hover:bg-slate-50/70 cursor-pointer' : 'opacity-80'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -365,13 +439,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         </span>
                       </div>
 
-                      {/* Item Details */}
                       <div className="text-[11px] sm:text-xs text-slate-500 mt-1 flex flex-wrap items-center justify-between gap-1">
                         <span>{(ord.totalPairs || ord.totalQty || 0).toLocaleString()} Pairs &bull; Due: {formatDate(ord.deliveryDate)}</span>
                         <span className="font-bold text-blue-700 font-mono">{ord.items?.length || 1} Models</span>
                       </div>
 
-                      {/* Progress Bar */}
                       <div className="mt-2 space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 font-medium">
                           <span>Billed: {totalBilled.toLocaleString()} / {ord.totalQty.toLocaleString()}</span>
@@ -394,12 +466,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
           <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
             <span className="text-slate-500">Auto workflow active</span>
-            <button
-              onClick={() => setActiveModule('orders')}
-              className="text-blue-600 font-bold hover:underline cursor-pointer"
-            >
-              Open Orders Hub &rarr;
-            </button>
+            {canViewOrders && (
+              <button
+                onClick={() => setActiveModule('orders')}
+                className="text-blue-600 font-bold hover:underline cursor-pointer"
+              >
+                Open Orders Hub &rarr;
+              </button>
+            )}
           </div>
         </div>
       </div>

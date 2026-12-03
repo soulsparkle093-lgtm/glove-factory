@@ -15,7 +15,7 @@ interface PrivateKeyDeleteModalProps {
 
 export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   isOpen,
-  title = 'Delete karne ke liye Private Key Enter Karein',
+  title = 'Enter Private Key To Delete',
   itemLabel,
   description,
   requireReason = false,
@@ -57,7 +57,7 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (enteredKey.trim() !== expectedKey) {
-      setErrorMsg('Galat Key - Delete nahi hogi');
+      setErrorMsg('Incorrect Private Key. Deletion cancelled.');
       return;
     }
     setErrorMsg('');

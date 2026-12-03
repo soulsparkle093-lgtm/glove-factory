@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { Stitcher, StitcherCategory, StitchingHistoryEntry, StitchingOrder, StitchingOrderStatus } from '../types/factory';
-import { formatCurrency, formatDate, safeStringCompare } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
@@ -16,7 +16,7 @@ import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 type StitchingView = 'dashboard' | 'orders' | 'ready' | 'khata';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => getTodayKarachiDate();
 const numberValue = (value: string) => Number(value) || 0;
 const getStitcherIdFromPath = () => {
   if (typeof window === 'undefined') return null;
@@ -500,7 +500,7 @@ export const StitchingPage: React.FC = () => {
     );
     if (recentDup) {
       setDuplicatePayPrompt({
-        message: `Ye Payment (${selectedStitcher.name} · ${formatCurrency(amt)}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+        message: `This payment (${selectedStitcher.name} · ${formatCurrency(amt)}) was just entered. Do you want to add it again?`,
         onConfirm: async () => {
           setDuplicatePayPrompt(null);
           await executeSaveStitcherPayment();
@@ -520,7 +520,7 @@ export const StitchingPage: React.FC = () => {
       return;
     }
     setLedgerEditForm({
-      date: row.date,
+      date: toPlainDateYMD(row.date) || getTodayKarachiDate(),
       quantity: historyEntry?.quantity ? String(historyEntry.quantity) : '',
       rate: historyEntry?.rate ? String(historyEntry.rate) : '',
       article: historyEntry?.article || row.article,
@@ -605,7 +605,7 @@ export const StitchingPage: React.FC = () => {
     pdf.setFontSize(16);
     pdf.text(`${title} - ${selectedStitcher.name}`, 14, 16);
     pdf.setFontSize(10);
-    pdf.text(`Phone: ${selectedStitcher.phone || '-'}  |  Closing Baqaya: ${formatCurrency(rows.at(-1)?.balance || 0)}`, 14, 23);
+    pdf.text(`Phone: ${selectedStitcher.phone || '-'}  |  Closing Balance: ${formatCurrency(rows.at(-1)?.balance || 0)}`, 14, 23);
     autoTable(pdf, {
       startY: 30,
       head: [['Date', 'Customer Name', 'Article', 'Size', 'Pairs', 'Average', 'Rate (Rs.)', 'Total Balance']],
@@ -820,7 +820,7 @@ export const StitchingPage: React.FC = () => {
               { label: 'Pending Stitching', value: metrics.pending, icon: Clock3, color: 'text-amber-600' },
               { label: 'Completed Today', value: metrics.completedToday, icon: CheckCircle2, color: 'text-emerald-600' },
               { label: 'Active Stitchers', value: metrics.activeStitchers, icon: UserRound, color: 'text-violet-600' },
-              { label: 'Total Baqaya Amount', value: formatCurrency(metrics.baqaya), icon: Wallet, color: 'text-rose-600' }
+              { label: 'Total Balance Amount', value: formatCurrency(metrics.baqaya), icon: Wallet, color: 'text-rose-600' }
             ].map(card => {
               const Icon = card.icon;
               return <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-500">{card.label}</span><Icon className={`h-5 w-5 ${card.color}`} /></div><p className="mt-3 text-2xl font-black text-slate-900">{card.value}</p></div>;
@@ -892,7 +892,7 @@ export const StitchingPage: React.FC = () => {
             <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-100 pt-4 text-xs">
               <span className="text-slate-500">Total Work Amount: <b className="text-slate-900">{formatCurrency(selectedStitcherOrders.reduce((sum, order) => sum + order.totalAmount, 0))}</b></span>
               <span className="text-slate-500">Net Advance Paid: <b className="text-emerald-700">{formatCurrency(stitcherKhataTransactions.filter(tx => tx.stitcherId === selectedStitcher.id).reduce((sum, tx) => sum + (tx.type === 'ADVANCE' ? tx.amount : tx.type === 'PAYMENT_RETURN' ? -tx.amount : 0), 0))}</b></span>
-              <span className="text-slate-500">Current Baqaya: <b className="text-blue-700">{formatCurrency(ledgerRows.at(-1)?.balance || 0)}</b></span>
+              <span className="text-slate-500">Current Balance: <b className="text-blue-700">{formatCurrency(ledgerRows.at(-1)?.balance || 0)}</b></span>
             </div>
           </section>
 
@@ -1337,7 +1337,7 @@ export const StitchingPage: React.FC = () => {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <label className="block text-xs font-bold text-slate-700">Entry Type<select value={paymentForm.type} onChange={event => setPaymentForm({ ...paymentForm, type: event.target.value as 'ADVANCE' | 'PAYMENT_RETURN' })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="ADVANCE">Advance Dena / Jama (Paid to stitcher)</option><option value="PAYMENT_RETURN">Payment Return (Received from stitcher)</option></select></label>
+            <label className="block text-xs font-bold text-slate-700">Entry Type<select value={paymentForm.type} onChange={event => setPaymentForm({ ...paymentForm, type: event.target.value as 'ADVANCE' | 'PAYMENT_RETURN' })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="ADVANCE">Advance Given (Paid to stitcher)</option><option value="PAYMENT_RETURN">Payment Return (Received from stitcher)</option></select></label>
             <label className="block text-xs font-bold text-slate-700">Link Stitching Order (optional)<select value={paymentForm.stitchingOrderId} onChange={event => setPaymentForm({ ...paymentForm, stitchingOrderId: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="">No linked order</option>{selectedStitcherOrders.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.article}</option>)}</select></label>
             <label className="block text-xs font-bold text-slate-700">Date<input required type="date" value={paymentForm.date} onChange={event => setPaymentForm({ ...paymentForm, date: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
             <label className="block text-xs font-bold text-slate-700">Amount<input required min="0.01" type="number" step="0.01" placeholder="Amount" value={paymentForm.amount} onFocus={e => e.target.select()} onChange={event => setPaymentForm({ ...paymentForm, amount: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>

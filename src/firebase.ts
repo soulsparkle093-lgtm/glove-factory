@@ -3,6 +3,13 @@
  * Connected permanently to Firebase Firestore with real-time onSnapshot listeners
  */
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
+import {
+  getAuth,
+  Auth,
+  setPersistence,
+  browserLocalPersistence,
+  signOut as firebaseSignOut
+} from 'firebase/auth';
 import { 
   getFirestore, 
   Firestore,
@@ -10,6 +17,7 @@ import {
   collectionGroup,
   doc, 
   getDoc,
+  getDocFromServer,
   getDocs, 
   setDoc, 
   addDoc, 
@@ -41,6 +49,7 @@ export const firebaseConfig = {
 
 let app: FirebaseApp;
 let db: Firestore;
+let auth: Auth | null = null;
 let isFirebaseOnline: boolean = true;
 
 try {
@@ -55,7 +64,25 @@ try {
     ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
     : getFirestore(app);
 
+  if (typeof window !== 'undefined') {
+    try {
+      auth = getAuth(app);
+      void setPersistence(auth, browserLocalPersistence).catch(() => {
+        // Ignore if browser environment restricts IndexedDB persistence
+      });
+    } catch {
+      auth = null;
+    }
+  }
+
   isFirebaseOnline = true;
+  if (typeof window !== 'undefined') {
+    void getDocFromServer(doc(db, 'test', 'connection')).catch(err => {
+      if (err instanceof Error && err.message.includes('the client is offline')) {
+        console.error('Firebase Firestore connection check: client is offline.');
+      }
+    });
+  }
 } catch (error: any) {
   console.error("Firebase initialization failed:", error?.message);
   isFirebaseOnline = false;
@@ -67,6 +94,10 @@ try {
 export { 
   app, 
   db, 
+  auth,
+  setPersistence,
+  browserLocalPersistence,
+  firebaseSignOut,
   isFirebaseOnline,
   collection, 
   collectionGroup,

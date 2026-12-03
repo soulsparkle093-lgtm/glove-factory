@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { CustomerOrder } from '../../types/factory';
-import { formatDate } from '../../utils/factoryFormatters';
+import { formatDate, getTodayKarachiDate } from '../../utils/factoryFormatters';
 import { useSubmitLock } from '../../utils/formHelpers';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 
@@ -116,7 +116,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
   );
 
   const [selectedCutterId, setSelectedCutterId] = useState('');
-  const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formDate, setFormDate] = useState(getTodayKarachiDate);
   const [formOrderId, setFormOrderId] = useState('');
   const [formArticle, setFormArticle] = useState('');
   const [articleSearch, setArticleSearch] = useState('');
@@ -162,7 +162,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setFormDate(new Date().toISOString().split('T')[0]);
+    setFormDate(getTodayKarachiDate());
     const defaultCutter = activeCutters[0];
     setSelectedCutterId(defaultCutter?.id || '');
     setFormOrderId(preselectedOrderId || '');
@@ -522,7 +522,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
         );
         if (existingEntry) {
           setDuplicateCuttingPrompt({
-            message: `Ye Entry pehle se hai (${formDate} · ${selectedCutter.name} · ${finalArticle} Size ${matchedDup.size} · Order ${selectedOrder.orderNo}), kya aap is ko Update karna chahti hain?`,
+            message: `This entry already exists (${formDate} · ${selectedCutter.name} · ${finalArticle} Size ${matchedDup.size} · Order ${selectedOrder.orderNo}). Do you want to update it?`,
             onUpdateExisting: async () => {
               setDuplicateCuttingPrompt(null);
               await runSaveWithLock(async () => {
@@ -606,7 +606,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
           mismatchConfirmed: isMismatch,
           orderArticlesAtTime: isMismatch ? orderRequiredArticles : [],
           mismatchNote: isMismatch
-            ? `User ne Order ${selectedOrder.orderNo} me ${finalArticle} ${r.qty} Pairs Mismatch Cutting Add ki - OK kiya`
+            ? `User confirmed adding mismatch cutting (${finalArticle}, ${r.qty} Pairs) to Order ${selectedOrder.orderNo}`
             : '',
           notes: formFactoryNotes.trim()
         });
@@ -744,7 +744,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                 {/* GREEN AUTO-ANALYZED ORDER ARTICLES BOX */}
                 {selectedOrder && orderArticleBreakdown.length > 0 && (
                   <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 space-y-1">
-                    <p className="font-black text-emerald-900">Is Order me ye Articles hain:</p>
+                    <p className="font-black text-emerald-900">Articles in this Order:</p>
                     <ul className="space-y-0.5 font-bold text-emerald-800">
                       {orderArticleBreakdown.map((b, idx) => (
                         <li key={`${b.article}-${b.size}-${idx}`}>
@@ -753,14 +753,14 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                       ))}
                     </ul>
                     <p className="text-[11px] font-semibold text-emerald-700 pt-0.5">
-                      Aur koi Article is Order me nahi hai.
+                      No other articles exist in this Order.
                     </p>
                   </div>
                 )}
 
                 {isOrderCompletedCheck && !allowExtraCuttingForCompleted && (
                   <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900 flex items-center justify-between gap-2">
-                    <span className="font-bold">Ye Order complete hai. Extra cutting ke liye "Add Anyway" dabayein.</span>
+                    <span className="font-bold">This Order is completed. Press &quot;Add Anyway&quot; for extra cutting.</span>
                     <button
                       type="button"
                       onClick={() => setAllowExtraCuttingForCompleted(true)}
@@ -817,7 +817,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                       {selectedOrder && orderArticleOptions.length > 0 && (
                         <>
                           <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-50 rounded-md mb-0.5">
-                            Order wale Articles
+                            Order Articles
                           </div>
                           {orderArticleOptions.map(article => (
                             <button
@@ -835,7 +835,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                       {otherArticleOptions.length > 0 && (
                         <>
                           <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-amber-800 bg-amber-50 rounded-md mt-1 mb-0.5">
-                            {selectedOrder ? 'Doosre Articles - Order ka hissa nahi' : 'All Articles'}
+                            {selectedOrder ? 'Other Articles — Not Part of This Order' : 'All Articles'}
                           </div>
                           {otherArticleOptions.map(article => (
                             <button
@@ -1010,7 +1010,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
               </div>
             </div>
             <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-900">
-              Ye order already complete hai. Agar phir bhi add karengi to Extra Cutting mark hoga.
+              This Order is already completed. Adding cutting will mark it as Extra Cutting.
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -1018,7 +1018,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                 onClick={() => setCompletedOrderAlert(null)}
                 className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
               >
-                NO - Wapis
+                NO - Cancel
               </button>
               <button
                 type="button"
@@ -1046,7 +1046,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
               </div>
               <div>
                 <h3 className="text-base font-black text-slate-900">
-                  Ye Article is Order ka hissa nahi hai!
+                  This Article Is Not Part of This Order!
                 </h3>
                 <p className="text-xs font-semibold text-slate-500">
                   Order #{wrongArticleConfirm.orderNo}
@@ -1055,11 +1055,11 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
             </div>
 
             <div className="rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-sm font-bold text-orange-950 leading-relaxed">
-              Is Order me sirf {wrongArticleConfirm.requiredArticles.join(', ')} hai. Aap {wrongArticleConfirm.article} add kar rahi hain, {wrongArticleConfirm.article} is Order ka hissa nahi hai. Kya phir bhi aap Add karna chahti hain?
+              This Order only requires {wrongArticleConfirm.requiredArticles.join(', ')}. You are adding {wrongArticleConfirm.article}, which is not part of this Order. Do you still want to add it?
             </div>
 
             <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700">
-              Order Articles: <span className="text-emerald-700">{wrongArticleConfirm.requiredArticles.join(', ')}</span> | Aap Add kar rahi hain:{' '}
+              Order Articles: <span className="text-emerald-700">{wrongArticleConfirm.requiredArticles.join(', ')}</span> | You Are Adding:{' '}
               <span className="text-orange-700">
                 {wrongArticleConfirm.article}{wrongArticleConfirm.qtyPreview > 0 ? ` - ${wrongArticleConfirm.qtyPreview} Pairs` : ''}
               </span>
@@ -1076,7 +1076,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                 }}
                 className="px-4 py-2.5 rounded-xl border border-slate-300 bg-slate-100 text-xs font-bold text-slate-700 hover:bg-slate-200 cursor-pointer"
               >
-                NO - Add Nahi Karna
+                NO - Do Not Add
               </button>
               <button
                 type="button"
@@ -1098,7 +1098,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                 }}
                 className="px-4 py-2.5 rounded-xl bg-orange-600 text-xs font-black text-white hover:bg-orange-700 shadow-sm cursor-pointer"
               >
-                YES / OK - Phir bhi Add Karein
+                YES / OK - Add Anyway
               </button>
             </div>
           </div>
@@ -1108,8 +1108,8 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
         isOpen={Boolean(duplicateCuttingPrompt)}
         title="Duplicate Cutting Entry"
         message={duplicateCuttingPrompt?.message || ''}
-        confirmLabel="Haan - Update Karein"
-        secondaryLabel="Nayi Entry Banayein"
+        confirmLabel="Yes - Update Existing"
+        secondaryLabel="Create New Entry"
         onConfirmSecondary={() => duplicateCuttingPrompt?.onSaveNew()}
         isBusy={isSubmitting || isSaveLocked}
         onCancelNo={() => setDuplicateCuttingPrompt(null)}

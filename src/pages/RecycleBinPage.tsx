@@ -6,7 +6,11 @@ import {
   ShieldAlert,
   Clock,
   Layers,
-  AlertTriangle
+  AlertTriangle,
+  Lock,
+  Eye,
+  EyeOff,
+  X
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { RecycleBinItem } from '../types/factory';
@@ -17,13 +21,23 @@ export const RecycleBinPage: React.FC = () => {
   const {
     recycleBin,
     restoreFromRecycleBin,
-    deleteForeverFromRecycleBin
+    deleteForeverFromRecycleBin,
+    emptyRecycleBin,
+    settings,
+    currentUser,
+    setActiveModule,
+    showToast
   } = useFactory();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [moduleFilter, setModuleFilter] = useState<string>('ALL');
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [itemToDeleteForever, setItemToDeleteForever] = useState<RecycleBinItem | null>(null);
+  const [isEmptyModalOpen, setIsEmptyModalOpen] = useState(false);
+  const [emptyAdminKeyInput, setEmptyAdminKeyInput] = useState('');
+  const [showEmptyKey, setShowEmptyKey] = useState(false);
+  const [emptyKeyError, setEmptyKeyError] = useState('');
+  const [isEmptyingBin, setIsEmptyingBin] = useState(false);
 
   const distinctModules = useMemo(() => {
     const mods = Array.from(new Set(recycleBin.map(item => item.module).filter(Boolean)));
@@ -71,6 +85,49 @@ export const RecycleBinPage: React.FC = () => {
     }
   };
 
+  if (currentUser && currentUser.role !== 'admin') {
+    return (
+      <div className="max-w-xl mx-auto mt-10 rounded-2xl border-2 border-rose-200 bg-white p-8 text-center shadow-sm space-y-3">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 border border-rose-200">
+          <Lock className="h-7 w-7" />
+        </div>
+        <h2 className="text-xl font-black text-rose-700">Access Denied - Admin Only</h2>
+        <p className="text-xs text-slate-600">
+          Only the Factory Admin can access or empty the Recycle Bin.
+        </p>
+        <button
+          type="button"
+          onClick={() => setActiveModule('dashboard')}
+          className="mt-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+        >
+          Back to Dashboard
+        </button>
+      </div>
+    );
+  }
+
+  const handleConfirmEmptyRecycleBin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isEmptyingBin) return;
+    const expectedKey = (settings.settingsAdminKey || '1234').trim();
+    if (emptyAdminKeyInput.trim() !== expectedKey) {
+      setEmptyKeyError('Incorrect Key. Access Denied.');
+      return;
+    }
+    setEmptyKeyError('');
+    setIsEmptyingBin(true);
+    try {
+      await emptyRecycleBin();
+      setIsEmptyModalOpen(false);
+      setEmptyAdminKeyInput('');
+      showToast('Recycle Bin Emptied Successfully - All Items Deleted Permanently.', 'success');
+    } catch (err: any) {
+      setEmptyKeyError(err?.message || 'Failed to empty Recycle Bin.');
+    } finally {
+      setIsEmptyingBin(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Header Banner */}
@@ -84,11 +141,26 @@ export const RecycleBinPage: React.FC = () => {
               Recycle Bin
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Tamam deleted items yahan mehfooz rehte hain. Aap kisi bhi item ko wapis <strong>Restore</strong> kar sakti hain ya Private Key se permanently delete kar sakti hain.
+              All deleted items are safely stored here. You can <strong>Restore</strong> any item back to its module or permanently delete it using your Private Key.
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {recycleBin.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setEmptyAdminKeyInput('');
+                setEmptyKeyError('');
+                setShowEmptyKey(false);
+                setIsEmptyModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2.5 text-xs font-black text-white shadow-sm cursor-pointer transition"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span>Empty Recycle Bin</span>
+            </button>
+          )}
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-right">
             <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
               Total Deleted Items
@@ -138,12 +210,12 @@ export const RecycleBinPage: React.FC = () => {
               <Trash2 className="h-7 w-7" />
             </div>
             <h3 className="text-sm font-black text-slate-800">
-              {recycleBin.length === 0 ? 'Recycle Bin Khali Hai' : 'Koi matching deleted item nahi mila'}
+              {recycleBin.length === 0 ? 'Recycle Bin is Empty' : 'No matching deleted items found'}
             </h3>
             <p className="mt-1 text-xs text-slate-500">
               {recycleBin.length === 0
-                ? 'Jab bhi aap kisi bhi module se koi record delete karein gi to wo yahan show ho ga.'
-                : 'Search query ya module filter change kar ke dobara check karein.'}
+                ? 'Whenever you delete a record from any module, it will appear here for recovery.'
+                : 'Try changing the search query or module filter.'}
             </p>
           </div>
         ) : (
@@ -273,7 +345,7 @@ export const RecycleBinPage: React.FC = () => {
         isOpen={Boolean(itemToDeleteForever)}
         title="Permanently Delete Forever?"
         itemLabel={itemToDeleteForever?.whatWasDeleted}
-        description="Is ke baad yeh record Recycle Bin se bhi hamesha ke liye khatam ho jaye ga aur Restore nahi ho sake ga."
+        description="Once deleted forever, this record will be permanently removed from the Recycle Bin and cannot be restored."
         confirmButtonLabel="Delete Forever"
         onClose={() => setItemToDeleteForever(null)}
         onConfirm={async () => {
@@ -281,6 +353,91 @@ export const RecycleBinPage: React.FC = () => {
           await deleteForeverFromRecycleBin(itemToDeleteForever.id);
         }}
       />
+
+      {/* Admin Key Confirmation Modal for Empty Recycle Bin */}
+      {isEmptyModalOpen && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isEmptyingBin) setIsEmptyModalOpen(false);
+          }}
+          className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={handleConfirmEmptyRecycleBin}
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-rose-200 bg-white shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between bg-rose-600 px-5 py-4 text-white">
+              <div className="flex items-center gap-2">
+                <Lock className="h-5 w-5" />
+                <h3 className="text-sm font-black">Enter Admin Key To Empty Recycle Bin</h3>
+              </div>
+              <button
+                type="button"
+                disabled={isEmptyingBin}
+                onClick={() => setIsEmptyModalOpen(false)}
+                className="rounded-lg p-1 hover:bg-white/20 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-700 font-semibold leading-relaxed">
+                This will permanently delete all <strong>{recycleBin.length}</strong> items in the Recycle Bin. This action cannot be undone.
+              </p>
+              <div>
+                <label className="block font-black uppercase text-[11px] text-slate-700 mb-1.5">
+                  Admin Key *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showEmptyKey ? 'text' : 'password'}
+                    autoFocus
+                    value={emptyAdminKeyInput}
+                    onChange={e => {
+                      setEmptyAdminKeyInput(e.target.value);
+                      if (emptyKeyError) setEmptyKeyError('');
+                    }}
+                    placeholder="Enter Admin Key"
+                    className="w-full pl-3 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm font-bold text-slate-900 focus:border-rose-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowEmptyKey(prev => !prev)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showEmptyKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {emptyKeyError && (
+                  <p className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 font-black text-rose-700">
+                    {emptyKeyError}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isEmptyingBin}
+                onClick={() => setIsEmptyModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isEmptyingBin}
+                className="px-4 py-2 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {isEmptyingBin ? 'Emptying...' : 'Confirm Empty Recycle Bin'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

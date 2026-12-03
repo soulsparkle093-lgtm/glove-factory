@@ -59,9 +59,9 @@ export const ExtraDeliveryConfirmModal: React.FC<ExtraDeliveryConfirmModalProps>
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-black text-amber-950">Extra Deliver Kar Rahi Hain?</h3>
+              <h3 className="text-base font-black text-amber-950">Deliver Extra Quantity?</h3>
               <p className="text-xs font-semibold text-amber-800">
-                Delivery quantity order limit se zyada hai
+                Delivery quantity exceeds the ordered limit
               </p>
             </div>
           </div>
@@ -88,7 +88,7 @@ export const ExtraDeliveryConfirmModal: React.FC<ExtraDeliveryConfirmModalProps>
             </div>
             <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5">
               <span className="block text-[10px] font-bold uppercase tracking-wider text-blue-700">
-                Deliver Kar Rahi Hain
+                Delivering
               </span>
               <span className="mt-1 block font-mono text-base font-black text-blue-900 tabular-nums">
                 {deliveringQty.toLocaleString()}
@@ -138,7 +138,7 @@ export const ExtraDeliveryConfirmModal: React.FC<ExtraDeliveryConfirmModalProps>
           )}
 
           <p className="text-xs text-slate-600 leading-relaxed">
-            Agar aap <strong>YES</strong> karein gi to Extra Pairs Stock me se minus hon ge aur Order ki <strong>Ordered Qty</strong> change nahi hogi. Agar <strong>NO</strong> karein gi to aap wapis entry change kar sakti hain.
+            If you click <strong>YES</strong>, the extra pairs will be deducted from stock without changing the order&apos;s <strong>Ordered Qty</strong>. Click <strong>NO</strong> to return and adjust the quantity.
           </p>
 
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2 border-t border-slate-100">
@@ -149,7 +149,7 @@ export const ExtraDeliveryConfirmModal: React.FC<ExtraDeliveryConfirmModalProps>
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
             >
               <XCircle className="h-4 w-4" />
-              <span>NO - Extra Deliver Nahi Karna</span>
+              <span>NO - Cancel Extra Delivery</span>
             </button>
             <button
               type="button"
@@ -158,7 +158,7 @@ export const ExtraDeliveryConfirmModal: React.FC<ExtraDeliveryConfirmModalProps>
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-black text-white shadow-sm hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
             >
               <CheckCircle2 className="h-4 w-4" />
-              <span>{isSubmitting ? 'Delivering...' : 'YES - Extra Deliver Karein'}</span>
+              <span>{isSubmitting ? 'Delivering...' : 'YES - Confirm Extra Delivery'}</span>
             </button>
           </div>
         </div>

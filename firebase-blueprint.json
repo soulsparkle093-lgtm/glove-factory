@@ -199,8 +199,25 @@
         "entryMode": { "type": "string" },
         "entryType": { "type": "string" },
         "ledgerScope": { "type": "string" },
+        "isPaperBill": { "type": "boolean" },
         "items": { "type": "array" },
         "totalPairs": { "type": "number" },
+        "totalPlusAmount": { "type": "number" },
+        "totalMinusAmount": { "type": "number" },
+        "subTotal": { "type": "number" },
+        "othersAmount": { "type": "number" },
+        "specialDiscount": { "type": "number" },
+        "advanceAmount": { "type": "number" },
+        "advanceNote": { "type": "string" },
+        "advanceRows": { "type": "array" },
+        "advanceBalanceBefore": { "type": "number" },
+        "advanceBalanceAfter": { "type": "number" },
+        "expenseAmount": { "type": "number" },
+        "expenseNote": { "type": "string" },
+        "cashExpenseAmount": { "type": "number" },
+        "cashExpenseNote": { "type": "string" },
+        "preBalanceSnapshot": { "type": "number" },
+        "finalTotalAmount": { "type": "number" },
         "billAmount": { "type": "number" },
         "paidAmount": { "type": "number" },
         "status": { "type": "string" },
@@ -240,6 +257,16 @@
         "totalPairs": { "type": "number" },
         "qty": { "type": "number" },
         "rate": { "type": "number" },
+        "subTotal": { "type": "number" },
+        "othersAmount": { "type": "number" },
+        "specialDiscount": { "type": "number" },
+        "advanceAmount": { "type": "number" },
+        "advanceNote": { "type": "string" },
+        "expenseAmount": { "type": "number" },
+        "expenseNote": { "type": "string" },
+        "cashExpenseAmount": { "type": "number" },
+        "cashExpenseNote": { "type": "string" },
+        "paidAmount": { "type": "number" },
         "amount": { "type": "number" },
         "status": { "type": "string" },
         "itemCategory": { "type": "string" },
@@ -335,6 +362,54 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["poNo", "companyName", "poDate", "deliveryDate", "article", "sizes", "totalPairs", "totalAmount", "status"]
+    },
+    "ErpUserAccount": {
+      "title": "ERP User Account",
+      "description": "Admin and Manager/Staff authentication accounts with PBKDF2-SHA256 credentials, approval workflow, and module permissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "normalizedEmail": { "type": "string" },
+        "phone": { "type": "string" },
+        "role": { "type": "string" },
+        "status": { "type": "string" },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string" },
+        "lastLoginAt": { "type": "string" }
+      },
+      "required": ["id", "fullName", "email", "normalizedEmail", "role", "status"]
+    },
+    "ErpNotification": {
+      "title": "ERP Notification",
+      "description": "Admin approval requests and user account alerts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "recipientRole": { "type": "string" },
+        "recipientEmail": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": "string",
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "recipientRole", "title", "message", "isRead", "createdAt"]
+    },
+    "ErpCloudBackup": {
+      "title": "ERP Cloud Backup",
+      "description": "Full cloud snapshot for daily 11 PM auto-backup and login restore",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "adminEmail": { "type": "string" },
+        "factoryName": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "counts": { "type": "object" },
+        "snapshot": { "type": "object" }
+      },
+      "required": ["id", "adminEmail", "createdAt"]
     }
   },
   "firestore": {
@@ -409,6 +484,18 @@
     "/purchase_orders/{poId}": {
       "schema": "PurchaseOrder",
       "description": "Customer Purchase Orders linked to Customer Orders"
+    },
+    "/erp_users/{userId}": {
+      "schema": "ErpUserAccount",
+      "description": "Authenticated Admin and Staff user accounts and permissions"
+    },
+    "/erp_notifications/{notifId}": {
+      "schema": "ErpNotification",
+      "description": "Real-time Admin and Staff notifications"
+    },
+    "/erp_cloud_backups/{backupId}": {
+      "schema": "ErpCloudBackup",
+      "description": "Daily automated and manual cloud backups"
     }
   }
 }

@@ -4,6 +4,7 @@ import { useFactory } from '../../context/FactoryContext';
 import { CustomerOrder, SizeMatrix } from '../../types/factory';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { findDuplicateOrderNo, useSubmitLock } from '../../utils/formHelpers';
+import { addDaysToYMD, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
 
 interface CreateOrderModalProps {
   isOpen: boolean;
@@ -52,7 +53,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [customerPhone, setCustomerPhone] = useState('');
   const [orderNo, setOrderNo] = useState('');
   const [isOrderNoManuallyEdited, setIsOrderNoManuallyEdited] = useState(false);
-  const [orderDate, setOrderDate] = useState(new Date().toISOString().split('T')[0]);
+  const [orderDate, setOrderDate] = useState(getTodayKarachiDate);
   const [deliveryDate, setDeliveryDate] = useState('');
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -110,8 +111,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         setCustomerPhone(orderToEdit.customerPhone || '');
         setOrderNo(orderToEdit.orderNo || '');
         setIsOrderNoManuallyEdited(true);
-        setOrderDate(orderToEdit.orderDate || new Date().toISOString().split('T')[0]);
-        setDeliveryDate(orderToEdit.deliveryDate || '');
+        setOrderDate(toPlainDateYMD(orderToEdit.orderDate) || getTodayKarachiDate());
+        setDeliveryDate(toPlainDateYMD(orderToEdit.deliveryDate));
         setNotes(orderToEdit.notes || '');
 
         if (orderToEdit.items && orderToEdit.items.length > 0) {
@@ -191,11 +192,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         } else {
           setCustomerPhone('');
         }
-        setOrderDate(new Date().toISOString().split('T')[0]);
-
-        const d = new Date();
-        d.setDate(d.getDate() + 14);
-        setDeliveryDate(d.toISOString().split('T')[0]);
+        const todayYmd = getTodayKarachiDate();
+        setOrderDate(todayYmd);
+        setDeliveryDate(addDaysToYMD(todayYmd, 14));
         setNotes('');
         setRows([createEmptyRow()]);
       }
@@ -375,7 +374,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       const dup = findDuplicateOrderNo(trimmedOrderNo, companyOrders, orderToEdit?.id);
       if (dup) {
         setDuplicateOrderPrompt({
-          message: `Order No. "${trimmedOrderNo}" (${customerName.trim()}) pehle se maujood hai, kya aap dobara banana chahti hain?`,
+          message: `Order No. "${trimmedOrderNo}" (${customerName.trim()}) already exists. Do you want to create it again?`,
           onConfirm: async () => {
             setDuplicateOrderPrompt(null);
             await executeSaveOrder(validRows);
@@ -914,7 +913,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       orderId: orderToEdit.id,
                       targetPartyId: pendingPartyTransfer.targetPartyId,
                       targetPartyName: pendingPartyTransfer.targetPartyName,
-                      date: new Date().toISOString().slice(0, 10)
+                      date: getTodayKarachiDate()
                     });
                     setPendingPartyTransfer(null);
                     setIsSelectPartyOpen(false);

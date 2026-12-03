@@ -30,7 +30,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatDate, safeStringCompare } from '../utils/factoryFormatters';
+import { addDaysToYMD, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../utils/factoryFormatters';
 import { CustomerOrder, Cutter, CutterCategory, CuttingEntry, CuttingTransaction } from '../types/factory';
 import { collection, db, deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, updateDoc } from '../firebase';
 import { useDragToScroll } from '../hooks/useDragToScroll';
@@ -39,12 +39,10 @@ import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModa
 import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 
 const formatConfirmationDate = (value: string): string => {
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return formatDate(value);
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const year = String(date.getFullYear()).slice(-2);
-  return `${day}-${month}-${year}`;
+  const clean = toPlainDateYMD(value);
+  if (!clean) return formatDate(value);
+  const [year, month, day] = clean.split('-');
+  return `${day}-${month}-${year.slice(-2)}`;
 };
 
 const getCutterLedgerName = (cutter: Cutter): string => {
@@ -98,27 +96,27 @@ const safeParse = (value: string | number | null | undefined): number => {
 
 type LedgerDateFilter = 'All Time' | 'Today' | 'Last 7 Days' | 'Last 30 Days' | 'This Month' | 'Last Month' | 'Others';
 
-const dateKey = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-
 const getLedgerDateRange = (filter: LedgerDateFilter, fromDate: string, toDate: string): { from: string; to: string } | null => {
-  const today = new Date();
-  const todayKey = dateKey(today);
+  const todayKey = getTodayKarachiDate();
+  const [y, m] = todayKey.split('-').map(Number);
   if (filter === 'All Time') return null;
   if (filter === 'Today') return { from: todayKey, to: todayKey };
   if (filter === 'Others') return { from: fromDate, to: toDate };
   if (filter === 'This Month') {
-    return { from: dateKey(new Date(today.getFullYear(), today.getMonth(), 1)), to: todayKey };
+    return { from: `${String(y)}-${String(m).padStart(2, '0')}-01`, to: todayKey };
   }
   if (filter === 'Last Month') {
+    const prevMonthEnd = new Date(Date.UTC(y, m - 1, 0));
+    const py = prevMonthEnd.getUTCFullYear();
+    const pm = String(prevMonthEnd.getUTCMonth() + 1).padStart(2, '0');
+    const pd = String(prevMonthEnd.getUTCDate()).padStart(2, '0');
     return {
-      from: dateKey(new Date(today.getFullYear(), today.getMonth() - 1, 1)),
-      to: dateKey(new Date(today.getFullYear(), today.getMonth(), 0))
+      from: `${py}-${pm}-01`,
+      to: `${py}-${pm}-${pd}`
     };
   }
   const days = filter === 'Last 7 Days' ? 7 : 30;
-  const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - days + 1);
-  return { from: dateKey(from), to: todayKey };
+  return { from: addDaysToYMD(todayKey, -(days - 1)), to: todayKey };
 };
 
 const isDateInRange = (value: string, range: { from: string; to: string } | null): boolean =>
@@ -212,7 +210,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   
   // Field Sequence strictly as requested:
   // 1. Date
-  const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formDate, setFormDate] = useState(getTodayKarachiDate);
   // Primary pairs quantity in the size/rate section
   const [formQty, setFormQty] = useState('');
   const [formCustomerName, setFormCustomerName] = useState('');
@@ -301,7 +299,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [inlineEdit, setInlineEdit] = useState<{ entry: CuttingEntry; field: 'pairs' | 'rate'; value: string } | null>(null);
   const [returnTarget, setReturnTarget] = useState<CuttingEntry | null>(null);
   const [returnForm, setReturnForm] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: getTodayKarachiDate(),
     quantity: '',
     reason: 'Damaged' as 'Damaged' | 'Wrong Size' | 'Quality'
   });
@@ -309,7 +307,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   // Contractor Return Cutting Modal State
   const [isReturnCuttingModalOpen, setIsReturnCuttingModalOpen] = useState(false);
   const [returnCuttingArticle, setReturnCuttingArticle] = useState('');
-  const [returnCuttingDate, setReturnCuttingDate] = useState(new Date().toISOString().slice(0, 10));
+  const [returnCuttingDate, setReturnCuttingDate] = useState(getTodayKarachiDate);
   const [returnCuttingPairs, setReturnCuttingPairs] = useState('');
   const [returnCuttingReason, setReturnCuttingReason] = useState('Damaged');
   const [returnCuttingNotes, setReturnCuttingNotes] = useState('');
@@ -324,7 +322,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [ledgerPayments, setLedgerPayments] = useState<NasimLedgerPayment[]>([]);
   const [paymentModalType, setPaymentModalType] = useState<'cash_in' | 'cash_out' | null>(null);
   const [paymentForm, setPaymentForm] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: getTodayKarachiDate(),
     amount: '',
     paymentMethod: 'Cash' as 'Cash' | 'Easypaisa' | 'JazzCash' | 'Bank Transfer',
     billNo: '',
@@ -991,7 +989,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       return;
     }
     setTxModalType(type);
-    setFormDate(new Date().toISOString().split('T')[0]);
+    setFormDate(getTodayKarachiDate());
     setFormQty('');
     setFormCustomerName('');
     setFormSize('');
@@ -1249,7 +1247,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       if (recentDupTx) {
         setDuplicateConfirm({
           type: 'tx',
-          message: `Ye Cutting Entry (${finalArticle}, ${(firstRow?.qty || 0).toLocaleString()} Pairs) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+          message: `This cutting entry (${finalArticle}, ${(firstRow?.qty || 0).toLocaleString()} Pairs) was just entered. Do you want to add it again?`,
           txOptions: { ...options, bypassDuplicateCheck: true }
         });
         return;
@@ -1437,7 +1435,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       (activeCutterId ? cutters.find(c => c.id === activeCutterId) : undefined);
 
     setEditForm({
-      date: entry.date || '',
+      date: toPlainDateYMD(entry.date) || getTodayKarachiDate(),
       customerName: matchedOrder?.customerName || entry.customerName || '',
       orderId: matchedOrder?.id || entry.orderId || '',
       orderNo: matchedOrder?.orderNo || entry.orderNo || '',
@@ -1486,7 +1484,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       (activeCutterId ? cutters.find(c => c.id === activeCutterId) : undefined);
 
     setEditForm({
-      date: editingEntry.date || '',
+      date: toPlainDateYMD(editingEntry.date) || getTodayKarachiDate(),
       customerName: matchedOrder?.customerName || editingEntry.customerName || '',
       orderId: matchedOrder?.id || editingEntry.orderId || '',
       orderNo: matchedOrder?.orderNo || editingEntry.orderNo || '',
@@ -1689,7 +1687,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     }
     setReturnTarget(entry);
     setReturnForm({
-      date: new Date().toISOString().slice(0, 10),
+      date: getTodayKarachiDate(),
       quantity: '',
       reason: 'Damaged'
     });
@@ -1984,7 +1982,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     const filterName = ledgerDateFilter === 'Others'
       ? `${filterFromDate || 'start'}-to-${filterToDate || 'end'}`
       : ledgerDateFilter.replace(/\s+/g, '_');
-    const dateSuffix = new Date().toISOString().slice(0, 10);
+    const dateSuffix = getTodayKarachiDate();
     // Full Ledger PDF must match the screen entries (unifiedLedgerRows) exactly
     exportLedgerPdf(
       unifiedLedgerRows,
@@ -1997,7 +1995,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     const filterName = ledgerDateFilter === 'Others'
       ? `${filterFromDate || 'start'}-to-${filterToDate || 'end'}`
       : ledgerDateFilter.replace(/\s+/g, '_');
-    const dateSuffix = new Date().toISOString().slice(0, 10);
+    const dateSuffix = getTodayKarachiDate();
     const rangeLabel = formatLedgerRange(ledgerDateFilter, filterFromDate, filterToDate);
     const doc = new jsPDF({ orientation: 'landscape' });
     doc.setFontSize(14);
@@ -2059,7 +2057,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
   const openPaymentModal = (type: 'cash_in' | 'cash_out', initialLotId?: string) => {
     setPaymentForm({
-      date: new Date().toISOString().slice(0, 10),
+      date: getTodayKarachiDate(),
       amount: '',
       paymentMethod: 'Cash',
       billNo: '',
@@ -2095,7 +2093,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       if (recentDupPayment) {
         setDuplicateConfirm({
           type: 'payment',
-          message: 'Ye Payment abhi abhi Enter hui hai, kya dobara Enter karni hai?'
+          message: 'This payment was just entered. Do you want to add it again?'
         });
         return;
       }
@@ -2277,7 +2275,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const handleOpenEditPayment = (p: NasimLedgerPayment) => {
     setEditingPayment(p);
     setEditPaymentForm({
-      date: p.date,
+      date: toPlainDateYMD(p.date) || getTodayKarachiDate(),
       amount: String(p.amount),
       paymentMethod: (p.paymentMethod as any) || 'Cash',
       billNo: p.billNo || ''
@@ -2381,7 +2379,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       !cutterDeleteOptions.deleteOrderCutting &&
       !cutterDeleteOptions.deleteStockDetail
     ) {
-      setCutterDeleteValidationError('Pehle kam az kam 1 Box pe Tick karein');
+      setCutterDeleteValidationError('Please select at least 1 box first.');
       return;
     }
     setCutterDeleteValidationError('');
@@ -3599,7 +3597,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                             <>
                               {selectedExistingOrder && deliveryToExistingOrder && (
                                 <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-amber-800 bg-amber-50 rounded-md mt-1 mb-0.5">
-                                  Doosre Articles - Order ka hissa nahi
+                                  Other Articles — Not Part of This Order
                                 </div>
                               )}
                               {otherScoped.map(article => (
@@ -3820,7 +3818,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     if (breakdown.length === 0) return null;
                     return (
                       <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 space-y-1">
-                        <p className="font-black text-emerald-900">Is Order me ye Articles hain:</p>
+                        <p className="font-black text-emerald-900">Articles in this Order:</p>
                         <ul className="space-y-0.5 font-bold text-emerald-800">
                           {breakdown.map((b, idx) => (
                             <li key={`${b.article}-${b.size}-${idx}`}>
@@ -3829,7 +3827,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                           ))}
                         </ul>
                         <p className="text-[11px] font-semibold text-emerald-700 pt-0.5">
-                          Aur koi Article is Order me nahi hai.
+                          No other articles exist in this Order.
                         </p>
                       </div>
                     );
@@ -4261,7 +4259,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </div>
               <div className="space-y-1">
                 <h3 className="text-base font-black text-slate-900">
-                  Ye Article is Order ka hissa nahi hai!
+                  This Article Is Not Part of This Order!
                 </h3>
                 <p className="text-xs font-semibold text-slate-500">
                   Order #{wrongArticleConfirm.orderNo}
@@ -4270,13 +4268,13 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
             </div>
 
             <div className="rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-sm font-bold text-orange-950 leading-relaxed">
-              Is Order me sirf {wrongArticleConfirm.requiredArticles.join(', ')} hai. Aap {wrongArticleConfirm.article} add kar rahi hain, {wrongArticleConfirm.article} is Order ka hissa nahi hai. Kya phir bhi aap Add karna chahti hain?
+              This Order only requires {wrongArticleConfirm.requiredArticles.join(', ')}. You are adding {wrongArticleConfirm.article}, which is not part of this Order. Do you still want to add it?
             </div>
 
             <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700">
               Order Articles:{' '}
               <span className="text-emerald-700">{wrongArticleConfirm.requiredArticles.join(', ')}</span>
-              {' | '}Aap Add kar rahi hain:{' '}
+              {' | '}You Are Adding:{' '}
               <span className="text-orange-700">
                 {wrongArticleConfirm.article}
                 {wrongArticleConfirm.qtyPreview > 0 ? ` - ${wrongArticleConfirm.qtyPreview.toLocaleString()} Pairs` : ''}
@@ -4301,7 +4299,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 }}
                 className="px-4 py-2.5 rounded-xl border border-slate-300 bg-slate-100 text-xs font-bold text-slate-700 hover:bg-slate-200 transition cursor-pointer whitespace-nowrap"
               >
-                NO - Add Nahi Karna
+                NO - Do Not Add
               </button>
               <button
                 type="button"
@@ -4337,7 +4335,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 }}
                 className="px-4 py-2.5 rounded-xl bg-orange-600 text-xs font-black text-white hover:bg-orange-700 shadow-sm transition cursor-pointer whitespace-nowrap"
               >
-                YES / OK - Phir bhi Add Karein
+                YES / OK - Add Anyway
               </button>
             </div>
           </div>
@@ -5072,7 +5070,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   if (!editOrd || breakdown.length === 0) return null;
                   return (
                     <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950 space-y-1">
-                      <p className="font-black text-emerald-900">Is Order me ye Articles hain:</p>
+                      <p className="font-black text-emerald-900">Articles in this Order:</p>
                       <ul className="space-y-0.5 font-bold text-emerald-800">
                         {breakdown.map((b, idx) => (
                           <li key={`edit-${b.article}-${b.size}-${idx}`}>
@@ -5081,7 +5079,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                         ))}
                       </ul>
                       <p className="text-[11px] font-semibold text-emerald-700 pt-0.5">
-                        Aur koi Article is Order me nahi hai.
+                        No other articles exist in this Order.
                       </p>
                     </div>
                   );
@@ -5182,14 +5180,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                         )}
                         {editOrd && editOrderOptions.length > 0 ? (
                           <>
-                            <optgroup label="Order wale Articles">
+                            <optgroup label="Order Articles">
                               {editOrderOptions.map(opt => (
                                 <option key={`edit-ord-${opt.articleName}`} value={opt.articleName}>
                                   ✓ {opt.articleName} {opt.articleCode ? `(${opt.articleCode})` : ''}
                                 </option>
                               ))}
                             </optgroup>
-                            <optgroup label="Doosre Articles - Order ka hissa nahi">
+                            <optgroup label="Other Articles — Not Part of This Order">
                               {editOtherOptions.map(opt => (
                                 <option key={opt.id} value={opt.articleName}>
                                   {opt.articleName} {opt.articleCode ? `(${opt.articleCode})` : ''}
@@ -5792,7 +5790,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <div>
                 <h3 className="text-base font-black text-slate-900">Confirm Direct Stock Entry?</h3>
                 <p className="text-sm font-bold text-amber-800 mt-1">
-                  Ye Stock me jayega, kisi Order me nahi - Confirm?
+                  This will go to Direct Stock, not any Customer Order. Confirm?
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
                   This entry has no Customer Order selected. It will be marked as Direct Stock and will NOT count toward any Customer Order.

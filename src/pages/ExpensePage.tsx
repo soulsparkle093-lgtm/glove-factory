@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { TrendingDown, Search, Plus, Trash2, Edit, X, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { Expense } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
@@ -55,7 +55,7 @@ export const ExpensePage: React.FC = () => {
   const [isCustomCategory, setIsCustomCategory] = useState(false);
   const [customCategoryText, setCustomCategoryText] = useState('');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getTodayKarachiDate);
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank'>('cash');
   const [notes, setNotes] = useState('');
 
@@ -76,7 +76,7 @@ export const ExpensePage: React.FC = () => {
     setIsCustomCategory(false);
     setCustomCategoryText('');
     setAmount('');
-    setDate(new Date().toISOString().split('T')[0]);
+    setDate(getTodayKarachiDate());
     setPaymentMode('cash');
     setNotes('');
     setIsAddOpen(true);
@@ -95,7 +95,7 @@ export const ExpensePage: React.FC = () => {
       setCustomCategoryText(exp.category);
     }
     setAmount(exp.amount ? exp.amount.toString() : '');
-    setDate(exp.date);
+    setDate(toPlainDateYMD(exp.date) || getTodayKarachiDate());
     setPaymentMode(exp.paymentMode);
     setNotes(exp.notes || '');
     setIsAddOpen(true);
@@ -104,8 +104,8 @@ export const ExpensePage: React.FC = () => {
   const handleRequestDelete = (exp: Expense) => {
     setConfirmModal({
       mode: 'confirm',
-      title: 'Expense Delete Karein?',
-      message: 'Kya aap is Expense ko Delete karna chahti hain?',
+      title: 'Delete Expense?',
+      message: 'Are you sure you want to delete this expense?',
       itemLabel: `${exp.title} (${formatCurrency(exp.amount, settings.currency)})`,
       onConfirm: async () => {
         await deleteExpense(exp.id);
@@ -162,7 +162,7 @@ export const ExpensePage: React.FC = () => {
       );
       if (recentDup) {
         setDuplicatePrompt({
-          message: `Ye Expense (${effectiveCategory} · ${formatCurrency(numAmount, settings.currency)}) abhi abhi Enter hua hai, kya dobara Enter karna hai?`,
+          message: `This expense (${effectiveCategory} · ${formatCurrency(numAmount, settings.currency)}) was just entered. Do you want to add it again?`,
           onConfirm: () => {
             setDuplicatePrompt(null);
             executeSaveExpense(numAmount);

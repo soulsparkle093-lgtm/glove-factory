@@ -98,9 +98,9 @@ export function computeOrderBillSummary(params: {
       date: b.date || '',
       originalTotalPairs: Number(b.originalTotalPairs ?? b.totalPairs) || 0,
       originalBillAmount: Number(b.originalBillAmount ?? b.billAmount) || 0,
-      cancelReason: b.cancelReason || 'Delivery Deleted by User - By Mistake Delivery Ki Thi',
+      cancelReason: b.cancelReason || 'Delivery Deleted by User - Delivered by Mistake',
       cancelledAt: b.cancelledAt || '',
-      cancelledNote: b.cancelledNote || 'DELIVERY CANCELLED - MAL DELIVER NAHI HUA'
+      cancelledNote: b.cancelledNote || 'DELIVERY CANCELLED - GOODS NOT DELIVERED'
     }));
 
   const billedPairs = chronologicalBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
@@ -124,7 +124,7 @@ export function computeOrderBillSummary(params: {
       billId: bill.id,
       billNo: bill.billNo || '-',
       date: bill.date || '',
-      cancelReason: bill.cancelReason || 'Delivery Deleted by User - By Mistake Delivery Ki Thi',
+      cancelReason: bill.cancelReason || 'Delivery Deleted by User - Delivered by Mistake',
       cancelledAt: bill.cancelledAt || bill.date || '',
       originalTotalPairs: Number(bill.originalTotalPairs ?? bill.totalPairs) || 0,
       originalBillAmount: Number(bill.originalBillAmount ?? bill.billAmount) || 0

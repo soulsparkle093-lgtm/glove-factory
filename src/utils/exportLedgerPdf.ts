@@ -4,42 +4,51 @@ import { ExportBill, Party, PartyTransaction } from '../types/factory';
 import { FactorySettings } from '../data/initialFactoryData';
 import { formatGloveItemName } from './formHelpers';
 
+import { toPlainDateYMD } from './factoryFormatters';
+
+const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
 export const formatDDMMYYYY = (dateStr?: string): string => {
   if (!dateStr || dateStr === '-') return '-';
-  const clean = dateStr.slice(0, 10);
+  const clean = toPlainDateYMD(dateStr);
+  if (!clean) return dateStr;
   const parts = clean.split('-');
   if (parts.length === 3) {
     return `${parts[2]}-${parts[1]}-${parts[0]}`;
   }
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return dateStr;
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  return `${dd}-${mm}-${yyyy}`;
+  return dateStr;
 };
 
 export const formatKhataDateTime = (dateStr?: string, timestampStr?: string): string => {
-  const baseDate = dateStr && dateStr !== '-' ? dateStr.slice(0, 10) : timestampStr ? timestampStr.slice(0, 10) : '';
+  const baseDate =
+    dateStr && dateStr !== '-'
+      ? toPlainDateYMD(dateStr)
+      : timestampStr
+        ? toPlainDateYMD(timestampStr)
+        : '';
   if (!baseDate) return '-';
 
-  const parsedDate = new Date(`${baseDate}T12:00:00`);
-  if (Number.isNaN(parsedDate.getTime())) return baseDate;
+  const [y, m, dayNum] = baseDate.split('-').map(Number);
+  if (!y || !m || !dayNum) return baseDate;
+  const utc = new Date(Date.UTC(y, m - 1, dayNum));
 
-  const weekday = parsedDate.toLocaleDateString('en-US', { weekday: 'short' });
-  const day = String(parsedDate.getDate()).padStart(2, '0');
-  const month = parsedDate.toLocaleDateString('en-US', { month: 'short' });
-  const yr = String(parsedDate.getFullYear()).slice(-2);
+  const weekday = WEEKDAY_NAMES_SHORT[utc.getUTCDay()] || '';
+  const day = String(dayNum).padStart(2, '0');
+  const month = MONTH_NAMES_SHORT[m - 1] || '';
+  const yr = String(y).slice(-2);
 
   let timePart = '';
-  if (timestampStr) {
+  if (timestampStr && timestampStr.includes('T')) {
     const ts = new Date(timestampStr);
     if (!Number.isNaN(ts.getTime())) {
-      const hh = ts.getHours();
-      const mm = String(ts.getMinutes()).padStart(2, '0');
-      const ampm = hh >= 12 ? 'PM' : 'AM';
-      const h12 = hh % 12 === 0 ? 12 : hh % 12;
-      timePart = ` - ${String(h12).padStart(2, '0')}:${mm} ${ampm}`;
+      const karachiTime = ts.toLocaleTimeString('en-US', {
+        timeZone: 'Asia/Karachi',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
+      timePart = ` - ${karachiTime}`;
     }
   }
 
@@ -88,14 +97,15 @@ export const downloadExportPartyListPdf = (params: {
     lastActivity: string;
   }>;
   netTotal: number;
+  ledgerLabel?: string;
   settings: FactorySettings;
 }) => {
-  const { tabLabel, rows, netTotal, settings } = params;
+  const { tabLabel, rows, netTotal, ledgerLabel = 'Export Ledger', settings } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
 
-  drawWhiteHeader(doc, sellerName, `Export Ledger — PARTY (${tabLabel})`);
+  drawWhiteHeader(doc, sellerName, `${ledgerLabel} — PARTY (${tabLabel})`);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
@@ -263,8 +273,8 @@ export const downloadExportBillPdf = (params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
-  doc.setTextColor(0, 0, 0);
-  doc.text('BILL', pageWidth - 14, 22, { align: 'right' });
+  doc.setTextColor(bill.isCancelled ? 190 : 0, 0, 0);
+  doc.text(bill.isCancelled ? 'BILL (DELIVERY CANCELLED)' : 'BILL', pageWidth - 14, 22, { align: 'right' });
 
   doc.setDrawColor(0, 0, 0);
   doc.line(14, 36, pageWidth - 14, 36);
@@ -288,7 +298,7 @@ export const downloadExportBillPdf = (params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.text(bill.billNo, pageWidth - 14, 44, { align: 'right' });
+  doc.text(bill.isCancelled ? `${bill.billNo} (CANCELLED)` : bill.billNo, pageWidth - 14, 44, { align: 'right' });
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.text(formatDDMMYYYY(bill.date), pageWidth - 14, 56, { align: 'right' });
@@ -391,14 +401,15 @@ export const downloadAllExportBillsPdf = (params: {
 
   drawWhiteHeader(doc, sellerName, 'Total Bills Ki List PDF');
 
-  const totalAmount = bills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
-  const totalPairs = bills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
+  const activeBills = bills.filter(b => !b.isCancelled);
+  const totalAmount = activeBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
+  const totalPairs = activeBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(0, 0, 0);
   doc.text(
-    `Total Bills: ${bills.length}  |  Total Qty: ${totalPairs.toLocaleString()} Pairs  |  Total Amount: ${formatRs(totalAmount, currency)}`,
+    `Active Bills: ${activeBills.length} (Total ${bills.length})  |  Total Qty: ${totalPairs.toLocaleString()} Pairs  |  Total Amount: ${formatRs(totalAmount, currency)}`,
     14,
     36
   );
@@ -420,10 +431,10 @@ export const downloadAllExportBillsPdf = (params: {
         formatDDMMYYYY(b.date),
         b.billNo,
         b.companyName,
-        desc,
-        (Number(b.totalPairs) || 0).toLocaleString(),
-        formatRs(Number(b.billAmount) || 0, currency),
-        b.status || 'Unpaid'
+        b.isCancelled ? `${desc} [DELIVERY CANCELLED]` : desc,
+        (b.isCancelled ? 0 : (Number(b.totalPairs) || 0)).toLocaleString(),
+        formatRs(b.isCancelled ? 0 : (Number(b.billAmount) || 0), currency),
+        b.isCancelled ? 'DELIVERY CANCELLED' : (b.status || 'Unpaid')
       ];
     }),
     styles: {
@@ -541,10 +552,11 @@ export const downloadExportPaymentsPdf = (params: {
     startY: 47,
     margin: { left: 14, right: 14, bottom: 18 },
     theme: 'grid',
-    head: [['#', 'Date & Time', 'Party Name', 'Type', 'Details', 'Amount']],
+    head: [['#', 'Date & Time', 'Bill No.', 'Party Name', 'Type', 'Details', 'Amount']],
     body: transactions.map((t, idx) => [
       idx + 1,
       formatKhataDateTime(t.date, t.createdAt),
+      t.billNo || '-',
       t.partyName || partyNameById.get(t.partyId) || '-',
       t.type === 'debit' ? 'You Gave' : 'You Got',
       formatGloveItemName(t.description || '-'),
@@ -566,7 +578,7 @@ export const downloadExportPaymentsPdf = (params: {
     },
     columnStyles: {
       0: { halign: 'center', cellWidth: 8 },
-      5: { halign: 'right', fontStyle: 'bold' }
+      6: { halign: 'right', fontStyle: 'bold' }
     }
   });
 

@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { POStatus, PurchaseOrder, PurchaseOrderSizeRow } from '../types/factory';
-import { formatCurrency, formatDate } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { useSubmitLock } from '../utils/formHelpers';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
@@ -139,7 +139,7 @@ export const POOrdersPage: React.FC = () => {
     showToast
   } = useFactory();
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getTodayKarachiDate();
   const formRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { isLocked: isSubmitting, runWithLock } = useSubmitLock();
@@ -168,11 +168,29 @@ export const POOrdersPage: React.FC = () => {
   const [poPendingDelete, setPoPendingDelete] = useState<PurchaseOrder | null>(null);
   const [convertingPoId, setConvertingPoId] = useState<string | null>(null);
 
+  const isPoModalOpen = isCreateFormOpen || Boolean(editingPoId);
+
   useEffect(() => {
     if (!editingPoId && !poNoEditedManually) {
       setPoNo(getNextAutoPONumber(purchaseOrders));
     }
   }, [purchaseOrders, editingPoId, poNoEditedManually]);
+
+  useEffect(() => {
+    if (!isPoModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        resetForm();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isPoModalOpen, isSubmitting]);
 
   const companyOptions = useMemo(() => {
     const names = new Set<string>();
@@ -287,7 +305,7 @@ export const POOrdersPage: React.FC = () => {
     setPoNo(getNextAutoPONumber(nextList || purchaseOrders));
     setPoNoEditedManually(false);
     setCompanyName('');
-    setPoDate(new Date().toISOString().split('T')[0]);
+    setPoDate(getTodayKarachiDate());
     setDeliveryDate('');
     setArticle('');
     setSizes([createEmptySizeRow()]);
@@ -309,8 +327,8 @@ export const POOrdersPage: React.FC = () => {
     setPoNo(po.poNo);
     setPoNoEditedManually(true);
     setCompanyName(po.companyName);
-    setPoDate(po.poDate || today);
-    setDeliveryDate(po.deliveryDate || '');
+    setPoDate(toPlainDateYMD(po.poDate) || getTodayKarachiDate());
+    setDeliveryDate(toPlainDateYMD(po.deliveryDate));
     setArticle(po.article || '');
     setSizes(
       po.sizes && po.sizes.length > 0
@@ -323,9 +341,6 @@ export const POOrdersPage: React.FC = () => {
     setAttachmentName(po.attachmentName);
     setAttachmentType(po.attachmentType);
     setFormError('');
-    setTimeout(() => {
-      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 50);
   };
 
   const handleSizeRowChange = (
@@ -618,51 +633,60 @@ export const POOrdersPage: React.FC = () => {
         </div>
       </div>
 
-      {/* PART A: Create / Edit PO Form (Collapsed by default) */}
-      {!isCreateFormOpen && !editingPoId ? (
-        <div className="flex items-center justify-start">
-          <button
-            type="button"
-            onClick={() => {
-              resetForm(undefined, true);
-              setIsCreateFormOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-black bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-500/25 transition active:scale-95 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>+ Create New PO</span>
-          </button>
-        </div>
-      ) : (
-      <div
-        ref={formRef}
-        className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
-      >
-        <div className="px-5 py-4 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black text-sm">
-              {editingPoId ? <Edit2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-            </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-black text-slate-900">
-                {editingPoId ? `Edit PO Order (${poNo})` : 'Create New PO'}
-              </h2>
-              <p className="text-[11px] text-slate-500">
-                Rate is mandatory for every size. Converting copies Article, Sizes, Pairs, Rate & Delivery Date.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => resetForm()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>Cancel / Close</span>
-          </button>
-        </div>
+      {/* Always-visible Create New PO action button */}
+      <div className="flex items-center justify-start">
+        <button
+          type="button"
+          onClick={() => {
+            resetForm(undefined, true);
+            setIsCreateFormOpen(true);
+          }}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-black bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-500/25 transition active:scale-95 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>+ Create New PO</span>
+        </button>
+      </div>
 
-        <form onSubmit={handleSavePO} className="p-4 sm:p-6 space-y-5">
+      {/* PART A: Create / Edit PO Centered Modal Popup */}
+      {isPoModalOpen && (
+      <div
+        onClick={e => {
+          if (e.target === e.currentTarget && !isSubmitting) resetForm();
+        }}
+        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+      >
+        <div
+          ref={formRef}
+          onClick={e => e.stopPropagation()}
+          className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl overflow-hidden my-auto max-h-[92vh] flex flex-col animate-in fade-in zoom-in-95 duration-150"
+        >
+          <div className="px-5 py-4 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black text-sm">
+                {editingPoId ? <Edit2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-black text-slate-900">
+                  {editingPoId ? `Edit PO Order (${poNo})` : 'Create New PO'}
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Rate is mandatory for every size. Converting copies Article, Sizes, Pairs, Rate & Delivery Date.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => resetForm()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer disabled:opacity-50"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Cancel / Close</span>
+            </button>
+          </div>
+
+          <form onSubmit={handleSavePO} className="p-4 sm:p-6 space-y-5 overflow-y-auto flex-1">
           {formError && (
             <div className="flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-700">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -960,11 +984,12 @@ export const POOrdersPage: React.FC = () => {
           </div>
 
           {/* Submit */}
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={() => resetForm()}
-              className="px-4 py-2.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+              className="px-4 py-2.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer disabled:opacity-50"
             >
               Cancel / Close
             </button>
@@ -978,6 +1003,7 @@ export const POOrdersPage: React.FC = () => {
             </button>
           </div>
         </form>
+        </div>
       </div>
       )}
 

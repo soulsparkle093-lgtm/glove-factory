@@ -3,31 +3,29 @@
  * Integrated Leather Gloves Manufacturing ERP
  * React + Vite + Firebase Firestore + Tailwind CSS
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { FactoryProvider, useFactory } from './context/FactoryContext';
 import { FactorySidebar } from './components/layout/FactorySidebar';
 import { FactoryHeader } from './components/layout/FactoryHeader';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ToastContainer } from './components/common/ToastContainer';
 import { BillUnlockModal } from './components/common/BillUnlockModal';
+import { AuthFlow } from './components/auth/AuthFlow';
 
-// Pages
+// Active Pages (4 unused modules removed from navigation & routing)
 import { DashboardPage } from './pages/DashboardPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { POOrdersPage } from './pages/POOrdersPage';
 import { CuttingsPage } from './pages/CuttingsPage';
 import { StitchingPage } from './pages/StitchingPage';
-import { StockPage } from './pages/StockPage';
 import { StockManagementPage } from './pages/StockManagementPage';
-import { SalesPage } from './pages/SalesPage';
 import { PurchasePage } from './pages/PurchasePage';
 import { KhataPage } from './pages/KhataPage';
 import { StaffPage } from './pages/StaffPage';
 import { ExpensePage } from './pages/ExpensePage';
-import { CashbookPage } from './pages/CashbookPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { RecycleBinPage } from './pages/RecycleBinPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 // Modals
 import { CreateOrderModal } from './components/orders/CreateOrderModal';
@@ -35,31 +33,80 @@ import { ReceiveCuttingModal } from './components/cuttings/ReceiveCuttingModal';
 import { CreateSaleInvoiceModal } from './components/sales/CreateSaleInvoiceModal';
 import { PrintInvoiceModal } from './components/sales/PrintInvoiceModal';
 
+const AccessDeniedView: React.FC<{ title?: string; message?: string; onBack: () => void }> = ({
+  title = 'Access Denied',
+  message = 'You do not have permission to open this section. Contact the Factory Admin.',
+  onBack
+}) => (
+  <div className="max-w-lg mx-auto mt-10 rounded-2xl border-2 border-rose-200 bg-white p-8 text-center shadow-sm space-y-3">
+    <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 border border-rose-200">
+      <ShieldAlert className="h-7 w-7" />
+    </div>
+    <h2 className="text-xl font-black text-rose-700">{title}</h2>
+    <p className="text-xs text-slate-600">{message}</p>
+    <button
+      type="button"
+      onClick={onBack}
+      className="mt-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+    >
+      Back to Dashboard
+    </button>
+  </div>
+);
+
 const FactoryAppContent: React.FC = () => {
-  const { 
-    activeModule, 
-    setActiveModule, 
+  const {
+    activeModule,
+    setActiveModule,
     selectedInvoiceId,
     setSelectedInvoiceId,
     isBillUnlockOpen,
     cancelBillUnlock,
     verifyBillUnlock,
     selectedCompanyName,
-    invoices
+    invoices,
+    settings,
+    currentUser,
+    isRestoringCloudBackup
   } = useFactory();
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
   const [orderToEdit, setOrderToEdit] = useState<any>(null);
   const [orderModalInitialCustomer, setOrderModalInitialCustomer] = useState<string | undefined>(undefined);
-  
-  // Receive Cutting modal state (for + Receive Cutting on Order Detail)
+
+  // Receive Cutting modal state
   const [isReceiveCuttingModalOpen, setIsReceiveCuttingModalOpen] = useState(false);
   const [receiveCuttingOrderId, setReceiveCuttingOrderId] = useState<string | null>(null);
 
   // Invoice modal state
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
+
+  // System Settings Admin Key Lock (always re-locks whenever leaving Settings)
+  const [isSettingsUnlocked, setIsSettingsUnlocked] = useState(false);
+  const [settingsKeyInput, setSettingsKeyInput] = useState('');
+  const [settingsKeyError, setSettingsKeyError] = useState('');
+
+  useEffect(() => {
+    if (activeModule !== 'settings') {
+      setIsSettingsUnlocked(false);
+      setSettingsKeyInput('');
+      setSettingsKeyError('');
+    }
+  }, [activeModule]);
+
+  // Redirect away from hidden legacy routes cleanly
+  useEffect(() => {
+    if (
+      activeModule === 'sales' ||
+      activeModule === 'stock' ||
+      activeModule === 'cashbook' ||
+      activeModule === 'reports'
+    ) {
+      setActiveModule('dashboard');
+    }
+  }, [activeModule, setActiveModule]);
 
   // Active print invoice
   const invoiceForPrint = invoices.find(i => i.id === selectedInvoiceId);
@@ -76,7 +123,7 @@ const FactoryAppContent: React.FC = () => {
   };
 
   const handleOpenCutting = (_orderId?: string, _orderItemId?: string) => {
-    // Give Cutting disabled; Receive Cutting remains active via ReceiveCuttingModal
+    // Issue Cutting removed; Receive Cutting active via ReceiveCuttingModal
   };
 
   const handleOpenReceiveCutting = (orderId?: string) => {
@@ -89,12 +136,51 @@ const FactoryAppContent: React.FC = () => {
     setIsInvoiceModalOpen(true);
   };
 
+  if (!currentUser) {
+    return (
+      <>
+        <AuthFlow />
+        <ToastContainer />
+      </>
+    );
+  }
+
+  const isManager = currentUser.role !== 'admin';
+  const perms = currentUser.permissions;
+  const isOrdersRoute =
+    activeModule === 'orders' ||
+    activeModule === 'order_companies' ||
+    activeModule === 'company_detail' ||
+    activeModule === 'order_detail';
+
+  const handleUnlockSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    const expected = (settings.settingsAdminKey || '1234').trim();
+    if (settingsKeyInput.trim() === expected) {
+      setIsSettingsUnlocked(true);
+      setSettingsKeyInput('');
+      setSettingsKeyError('');
+    } else {
+      setSettingsKeyError('Incorrect Key. Access Denied.');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-hidden max-w-full">
+      {/* Cloud Restore Overlay */}
+      {isRestoringCloudBackup && (
+        <div className="fixed inset-0 z-[200] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="rounded-2xl bg-white px-6 py-5 shadow-2xl border border-blue-200 flex items-center gap-3 text-sm font-black text-slate-900">
+            <RefreshCw className="w-5 h-5 text-blue-600 animate-spin" />
+            <span>Restoring Your Data...</span>
+          </div>
+        </div>
+      )}
+
       {/* Sidebar Navigation */}
-      <FactorySidebar 
-        isOpen={isSidebarOpen} 
-        onClose={() => setIsSidebarOpen(false)} 
+      <FactorySidebar
+        isOpen={isSidebarOpen}
+        onClose={() => setIsSidebarOpen(false)}
       />
 
       {/* Main Content Area */}
@@ -115,17 +201,33 @@ const FactoryAppContent: React.FC = () => {
             />
           )}
 
-          {(activeModule === 'orders' || activeModule === 'order_companies' || activeModule === 'company_detail' || activeModule === 'order_detail') && (
-            <OrdersPage
-              initialCompanyName={activeModule === 'company_detail' ? (selectedCompanyName || undefined) : undefined}
-              onOpenCreateOrder={handleOpenNewOrder}
-              onEditOrder={handleEditOrder}
-              onOpenCuttingForOrder={(orderId) => handleOpenReceiveCutting(orderId)}
-              onOpenInvoiceForOrder={(orderId) => handleOpenSaleInvoice(orderId)}
-            />
+          {isOrdersRoute && (
+            isManager && perms?.canViewOrders === false ? (
+              <AccessDeniedView
+                message="Your account does not have permission to view Customer Orders."
+                onBack={() => setActiveModule('dashboard')}
+              />
+            ) : (
+              <OrdersPage
+                initialCompanyName={activeModule === 'company_detail' ? (selectedCompanyName || undefined) : undefined}
+                onOpenCreateOrder={handleOpenNewOrder}
+                onEditOrder={handleEditOrder}
+                onOpenCuttingForOrder={(orderId) => handleOpenReceiveCutting(orderId)}
+                onOpenInvoiceForOrder={(orderId) => handleOpenSaleInvoice(orderId)}
+              />
+            )
           )}
 
-          {activeModule === 'po_orders' && <POOrdersPage />}
+          {activeModule === 'po_orders' && (
+            isManager && perms?.canViewOrders === false ? (
+              <AccessDeniedView
+                message="Your account does not have permission to view Purchase Orders."
+                onBack={() => setActiveModule('dashboard')}
+              />
+            ) : (
+              <POOrdersPage />
+            )
+          )}
 
           {activeModule === 'cuttings' && (
             <CuttingsPage
@@ -135,24 +237,101 @@ const FactoryAppContent: React.FC = () => {
 
           {activeModule === 'stitching' && <StitchingPage />}
 
-          {activeModule === 'stock' && <StockPage />}
-
           {activeModule === 'stock_management' && <StockManagementPage />}
-          
-          {activeModule === 'sales' && (
-            <SalesPage
-              onOpenCreateInvoice={() => handleOpenSaleInvoice()}
-            />
-          )}
 
           {activeModule === 'purchase' && <PurchasePage />}
-          {activeModule === 'khata' && <KhataPage />}
-          {activeModule === 'staff' && <StaffPage />}
+
+          {activeModule === 'khata' && (
+            isManager && perms?.canViewBills === false ? (
+              <AccessDeniedView
+                message="Your account does not have permission to view Ledger Book or Bills."
+                onBack={() => setActiveModule('dashboard')}
+              />
+            ) : (
+              <KhataPage />
+            )
+          )}
+
+          {activeModule === 'staff' && (
+            isManager && perms?.canViewStaff === false ? (
+              <AccessDeniedView
+                message="Your account does not have permission to view Factory Staff."
+                onBack={() => setActiveModule('dashboard')}
+              />
+            ) : (
+              <StaffPage />
+            )
+          )}
+
           {activeModule === 'expense' && <ExpensePage />}
-          {activeModule === 'cashbook' && <CashbookPage />}
-          {activeModule === 'reports' && <ReportsPage />}
-          {activeModule === 'recycle_bin' && <RecycleBinPage />}
-          {activeModule === 'settings' && <SettingsPage />}
+
+          {activeModule === 'recycle_bin' && (
+            isManager ? (
+              <AccessDeniedView
+                title="Access Denied - Admin Only"
+                message="Only the Factory Admin can access Recycle Bin management."
+                onBack={() => setActiveModule('dashboard')}
+              />
+            ) : (
+              <RecycleBinPage />
+            )
+          )}
+
+          {activeModule === 'settings' && (
+            isManager ? (
+              <AccessDeniedView
+                title="Access Denied - Admin Only"
+                message="Only the Factory Admin can open System Settings."
+                onBack={() => setActiveModule('dashboard')}
+              />
+            ) : !isSettingsUnlocked ? (
+              <div className="max-w-md mx-auto mt-10 rounded-2xl border-2 border-blue-200 bg-white p-6 shadow-md space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-black text-slate-900">Enter Admin Key To Open System Settings</h2>
+                    <p className="text-xs text-slate-500">Protected system controls require the Admin Security Key.</p>
+                  </div>
+                </div>
+                <form onSubmit={handleUnlockSettings} className="space-y-3">
+                  <input
+                    type="password"
+                    autoFocus
+                    required
+                    value={settingsKeyInput}
+                    onChange={e => {
+                      setSettingsKeyInput(e.target.value);
+                      if (settingsKeyError) setSettingsKeyError('');
+                    }}
+                    placeholder="Enter Admin Key"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm"
+                  />
+                  {settingsKeyError && (
+                    <p className="text-xs font-bold text-rose-700">{settingsKeyError}</p>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('dashboard')}
+                      className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-black text-white cursor-pointer"
+                    >
+                      Unlock Settings
+                    </button>
+                  </div>
+                </form>
+              </div>
+            ) : (
+              <SettingsPage />
+            )
+          )}
         </main>
       </div>
 

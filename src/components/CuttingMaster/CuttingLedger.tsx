@@ -12,7 +12,7 @@ import {
   RotateCcw 
 } from 'lucide-react';
 import { Cutter, CuttingEntry } from '../../types/factory';
-import { formatDate, safeStringCompare } from '../../utils/factoryFormatters';
+import { formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { useFactory } from '../../context/FactoryContext';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { jsPDF } from 'jspdf';
@@ -128,8 +128,8 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
       if (!matchSearch) return false;
 
       if (dateFilter === 'All Time') return true;
-      const entryDate = entry.date || '';
-      const today = new Date().toISOString().slice(0, 10);
+      const entryDate = toPlainDateYMD(entry.date);
+      const today = getTodayKarachiDate();
       if (dateFilter === 'Today') return entryDate === today;
       if (dateFilter === 'Others') {
         if (fromDate && entryDate < fromDate) return false;

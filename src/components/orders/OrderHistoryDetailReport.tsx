@@ -3,6 +3,7 @@ import { ArrowRightLeft } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { computeOrderBillSummary } from '../../utils/orderBillCalculations';
+import { getOrderDeliveryBreakdown } from '../../utils/deliveryCalculations';
 
 interface OrderSummaryRow {
   key: string;
@@ -58,6 +59,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     cuttingEntries,
     cuttings,
     deletedCuttingIdsList = [],
+    deletedDeliveryIdsList = [],
     deliveryHistory,
     orderDispatchHistory,
     extraCuttingTransfers = [],
@@ -247,29 +249,20 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       group.cutting = Math.max(0, group.rawCutting - transferredOut);
     });
 
-    // 3. Deliveries (single source of truth)
-    const orderDeliveries = (deliveryHistory || []).filter(
-      delivery =>
-        (delivery.orderId === orderId || delivery.customerOrderId === orderId) &&
-        (!order?.orderNo || !delivery.orderNo || delivery.orderNo === order.orderNo)
-    );
-
-    if (orderDeliveries.length > 0) {
-      orderDeliveries.forEach(delivery => {
-        const art = delivery.article;
-        if (!art || art.includes(',')) return;
-        const sz = delivery.size || '-';
-        getGroup(art, sz).delivered += Number(delivery.quantity) || 0;
+    // 3. Deliveries (Single Source of Truth: deduplicated Net Delivered = Gross - Return Inward, no Size-10 guessing)
+    if (order) {
+      const breakdown = getOrderDeliveryBreakdown({
+        order,
+        deliveryHistory,
+        orderDispatchHistory,
+        deletedDeliveryIds: deletedDeliveryIdsList
       });
-    } else {
-      orderDispatchHistory
-        .filter(entry => entry.orderId === orderId && entry.actionType === 'dispatched_to_customer')
-        .forEach(entry => {
-          const art = entry.article;
-          if (!art || art.includes(',')) return;
-          const sz = (entry as any).size || '-';
-          getGroup(art, sz).delivered += Number(entry.quantity) || 0;
-        });
+      breakdown.entries.forEach(entry => {
+        const sign = entry.entryType === 'return_inward' ? -1 : 1;
+        const sz = entry.hasExplicitSize ? entry.size : '-';
+        const grp = getGroup(entry.article, sz);
+        grp.delivered = Math.max(0, grp.delivered + sign * entry.qty);
+      });
     }
 
     if (groups.size === 0 && totalOrder) {
@@ -309,6 +302,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     cuttingTransactions,
     cuttings,
     deletedCuttingIdsList,
+    deletedDeliveryIdsList,
     deliveryHistory,
     extraCuttingTransfers,
     order,
@@ -582,7 +576,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                           {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
                             billRow.billEntries.map((be, biIdx) => (
                               <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
-                                Ban Gaya: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
+                                Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
                                 <button
                                   type="button"
                                   onClick={() => onOpenBillDetail ? onOpenBillDetail(be.billId) : onOpenBillsModal?.(row.article)}
@@ -594,14 +588,14 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                             ))
                           ) : (
                             <div className="text-[11px] font-bold text-emerald-700 leading-snug">
-                              Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                              Billed: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
                             </div>
                           )}
                           <div className="text-[11px] font-bold text-rose-600 leading-snug">
-                            Reh Gaya: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                            Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
                             {pendingBillQty === 0 && (
                               <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                                Bill Complete
+                                Fully Billed
                               </span>
                             )}
                           </div>
@@ -669,7 +663,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   <span className="text-[11px] text-slate-500 block">BILL</span>
                   <div className="text-right font-mono space-y-0.5">
                     <div className="text-[12px] font-bold text-emerald-700">
-                      Ban Gaya: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
+                      Billed: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
                       {billSummary.billSummaries.length > 0 && (
                         <span className="text-blue-700 ml-1">
                           (Bill No:{' '}
@@ -690,7 +684,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       )}
                     </div>
                     <div className="text-[12px] font-bold text-rose-600">
-                      Reh Gaya:{' '}
+                      Remaining:{' '}
                       <span className="text-slate-900">
                         {billSummary.netBalanceBillPairs < 0
                           ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
@@ -698,7 +692,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </span>
                       {billSummary.netBalanceBillPairs === 0 && (
                         <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                          Bill Complete
+                          Fully Billed
                         </span>
                       )}
                     </div>
@@ -727,7 +721,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 Delivered
               </th>
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">
-                BILL <span className="block text-[10px] font-semibold normal-case text-slate-600">(Ban Gaya | Reh Gaya)</span>
+                BILL <span className="block text-[10px] font-semibold normal-case text-slate-600">(Billed | Remaining)</span>
               </th>
             </tr>
           </thead>
@@ -818,7 +812,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                           {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
                             billRow.billEntries.map((be, biIdx) => (
                               <div key={`${be.billId}-${biIdx}`} className="font-bold text-emerald-700 leading-snug">
-                                Ban Gaya: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
+                                Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -835,14 +829,14 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                             ))
                           ) : (
                             <div className="font-bold text-emerald-700 leading-snug">
-                              Ban Gaya: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
+                              Billed: <span className="text-slate-900">{billedQty.toLocaleString()} Pairs</span>
                             </div>
                           )}
                           <div className="font-bold text-rose-600 mt-0.5 leading-snug">
-                            Reh Gaya: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                            Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
                             {pendingBillQty === 0 && (
                               <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                                Bill Complete
+                                Fully Billed
                               </span>
                             )}
                           </div>
@@ -913,7 +907,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[12px] font-bold text-black">
                   <div className="text-right space-y-0.5">
                     <div className="text-emerald-700 font-bold">
-                      Ban Gaya: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
+                      Billed: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
                       {billSummary.billSummaries.length > 0 && (
                         <span className="text-blue-700 ml-1">
                           (Bill No:{' '}
@@ -934,7 +928,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       )}
                     </div>
                     <div className="font-bold text-rose-600 mt-0.5">
-                      Reh Gaya:{' '}
+                      Remaining:{' '}
                       <span className="text-slate-900">
                         {billSummary.netBalanceBillPairs < 0
                           ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
@@ -942,7 +936,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </span>
                       {billSummary.netBalanceBillPairs === 0 && (
                         <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                          {billSummary.billedPairs > 0 ? 'Koi Bill Nahi Reh Gaya' : 'Bill Complete'}
+                          {billSummary.billedPairs > 0 ? 'All Delivered Qty Billed' : 'Fully Billed'}
                         </span>
                       )}
                     </div>

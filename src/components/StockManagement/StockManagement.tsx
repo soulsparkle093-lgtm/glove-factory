@@ -33,7 +33,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useFactory } from '../../context/FactoryContext';
 import { DistinctArticleStock, StockInHistoryItem, StockOutHistoryItem } from '../../types/factory';
-import { formatCurrency, formatDate, safeStringCompare } from '../../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../common/PrivateKeyDeleteModal';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
@@ -170,7 +170,7 @@ export const StockManagement: React.FC = () => {
 
   // Action modals on the article full page
   const [isInModalOpen, setIsInModalOpen] = useState(false);
-  const [inFormDate, setInFormDate] = useState(new Date().toISOString().slice(0, 10));
+  const [inFormDate, setInFormDate] = useState(getTodayKarachiDate);
   const [inFormSize, setInFormSize] = useState('Standard');
   const [inFormCustomSize, setInFormCustomSize] = useState('');
   const [inFormSource, setInFormSource] = useState('Cutting Master (Manik)');
@@ -180,7 +180,7 @@ export const StockManagement: React.FC = () => {
   const [isSavingIn, setIsSavingIn] = useState(false);
 
   const [isOutModalOpen, setIsOutModalOpen] = useState(false);
-  const [outFormDate, setOutFormDate] = useState(new Date().toISOString().slice(0, 10));
+  const [outFormDate, setOutFormDate] = useState(getTodayKarachiDate);
   const [outFormSize, setOutFormSize] = useState('Standard');
   const [outFormCustomSize, setOutFormCustomSize] = useState('');
   const [outFormCustomer, setOutFormCustomer] = useState('');
@@ -192,11 +192,11 @@ export const StockManagement: React.FC = () => {
   const [isAllocateModalOpen, setIsAllocateModalOpen] = useState(false);
   const [allocateOrderId, setAllocateOrderId] = useState('');
   const [allocateQty, setAllocateQty] = useState('');
-  const [allocateDate, setAllocateDate] = useState(new Date().toISOString().slice(0, 10));
+  const [allocateDate, setAllocateDate] = useState(getTodayKarachiDate);
   const [isSavingAllocate, setIsSavingAllocate] = useState(false);
 
   const [isWapsiModalOpen, setIsWapsiModalOpen] = useState(false);
-  const [wapsiDate, setWapsiDate] = useState(new Date().toISOString().slice(0, 10));
+  const [wapsiDate, setWapsiDate] = useState(getTodayKarachiDate);
   const [wapsiSize, setWapsiSize] = useState('Standard');
   const [wapsiCustomSize, setWapsiCustomSize] = useState('');
   const [wapsiSource, setWapsiSource] = useState('Customer Return');
@@ -233,7 +233,7 @@ export const StockManagement: React.FC = () => {
   // Deliver modal state (opened from Deliver button in front of article in directory list)
   const [deliverTarget, setDeliverTarget] = useState<{ articleName: string; availableStock: number } | null>(null);
   const [deliverOrderId, setDeliverOrderId] = useState('');
-  const [deliverDate, setDeliverDate] = useState(new Date().toISOString().split('T')[0]);
+  const [deliverDate, setDeliverDate] = useState(getTodayKarachiDate);
   const [deliverQty, setDeliverQty] = useState('');
   const [isSavingDeliver, setIsSavingDeliver] = useState(false);
 
@@ -250,7 +250,7 @@ export const StockManagement: React.FC = () => {
   // Bulk Delivery modal state (New Delivery / Deliver Stock button)
   const [isBulkDeliveryOpen, setIsBulkDeliveryOpen] = useState(false);
   const [bulkBillNo, setBulkBillNo] = useState('Bill No. 19');
-  const [bulkDeliveryDate, setBulkDeliveryDate] = useState(new Date().toISOString().split('T')[0]);
+  const [bulkDeliveryDate, setBulkDeliveryDate] = useState(getTodayKarachiDate);
   const [bulkReferenceNo, setBulkReferenceNo] = useState('');
   const [bulkCustomerType, setBulkCustomerType] = useState<'existing' | 'new'>('existing');
   const [bulkSelectedOrderId, setBulkSelectedOrderId] = useState('');
@@ -293,7 +293,7 @@ export const StockManagement: React.FC = () => {
 
   // Add Item / New Stock Entry modal state (+ Add Item / + New Stock Entry button)
   const [isAddItemModalOpen, setIsAddItemModalOpen] = useState(false);
-  const [addItemDate, setAddItemDate] = useState(new Date().toISOString().split('T')[0]);
+  const [addItemDate, setAddItemDate] = useState(getTodayKarachiDate);
   const [addItemSource, setAddItemSource] = useState('Factory Workshop / Direct Stock');
   const [addItemBillNo, setAddItemBillNo] = useState('');
   const [addItemSearch, setAddItemSearch] = useState('');
@@ -312,7 +312,7 @@ export const StockManagement: React.FC = () => {
   const [transferTargetRow, setTransferTargetRow] = useState<any | null>(null);
   const [transferOrderId, setTransferOrderId] = useState('');
   const [transferQty, setTransferQty] = useState('');
-  const [transferDate, setTransferDate] = useState(new Date().toISOString().split('T')[0]);
+  const [transferDate, setTransferDate] = useState(getTodayKarachiDate);
   const [transferNote, setTransferNote] = useState('');
   const [isSavingTransfer, setIsSavingTransfer] = useState(false);
 
@@ -714,10 +714,7 @@ export const StockManagement: React.FC = () => {
     return merged;
   }, [articleSizeBreakdown]);
 
-  const localTodayIso = useMemo(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  }, []);
+  const localTodayIso = useMemo(() => getTodayKarachiDate(), []);
 
   const sizeDetailData = useMemo(() => {
     if (!selectedArticleName || !selectedSizeName) return null;
@@ -774,7 +771,7 @@ export const StockManagement: React.FC = () => {
       const rawOrderNo = isCompanyFromCutterDel ? '' : (item.orderNo && item.orderNo !== '-' ? item.orderNo : raw?.orderNo || '').trim();
       const hasOrder = !isCompanyFromCutterDel && (Boolean(rawOrderNo) || Boolean(item.orderId || raw?.orderId));
       const customer = isCompanyFromCutterDel
-        ? 'Company Stock - Kisi Order ke Against Update Nahi Hua'
+        ? 'Company Stock - Not Linked to Any Customer Order'
         : rawCustomer && !rawCustomer.toLowerCase().includes('stock')
           ? rawCustomer
           : (hasOrder ? (rawCustomer || 'Customer Order') : 'Direct Stock IN - No Order');
@@ -784,7 +781,7 @@ export const StockManagement: React.FC = () => {
       const size = (item.size || raw?.sizeName || raw?.size || 'Standard').trim() || 'Standard';
 
       const orderLink = isCompanyFromCutterDel
-        ? 'Company Stock - Kisi Order ke Against Update Nahi Hua'
+        ? 'Company Stock - Not Linked to Any Customer Order'
         : rawOrderNo
           ? `Against Order: ${customer !== 'Direct Stock IN - No Order' ? `${customer} ` : ''}(${rawOrderNo})`
           : (raw?.customerOrder ? `Against Order: ${raw.customerOrder}` : 'Direct Stock IN - No Order');
@@ -1050,7 +1047,7 @@ export const StockManagement: React.FC = () => {
     if (dupMatch) {
       setPendingDuplicateDeliveryConfirm({
         title: 'Duplicate Stock Delivery Check',
-        message: `Ye Entry pehle se hai (${dupMatch.article || selectedArticleName} · Size ${dupMatch.size || resolvedSize} · ${(Number(dupMatch.quantity) || 0).toLocaleString()} Pairs on ${formatDate(dupMatch.date || outFormDate)}), kya aap is ko Update karna chahti hain?`,
+        message: `This entry already exists (${dupMatch.article || selectedArticleName} · Size ${dupMatch.size || resolvedSize} · ${(Number(dupMatch.quantity) || 0).toLocaleString()} Pairs on ${formatDate(dupMatch.date || outFormDate)}). Do you want to update it?`,
         onUpdateExisting: async () => {
           if (updateStockDelivery) {
             await updateStockDelivery(dupMatch.id, {
@@ -1243,7 +1240,7 @@ export const StockManagement: React.FC = () => {
       availableStock: article.availableStock
     });
     setDeliverOrderId(orders.length > 0 ? orders[0].id : '');
-    setDeliverDate(new Date().toISOString().split('T')[0]);
+    setDeliverDate(getTodayKarachiDate());
     setDeliverQty('');
   };
 
@@ -1395,7 +1392,7 @@ export const StockManagement: React.FC = () => {
     if (dupMatch) {
       setPendingDuplicateDeliveryConfirm({
         title: 'Duplicate Delivery Check',
-        message: `Ye Entry pehle se hai (${deliverTarget.articleName} · Size ${sizeLabel} · ${(Number(dupMatch.quantity) || 0).toLocaleString()} Pairs for #${order.orderNo}), kya aap is ko Update karna chahti hain?`,
+        message: `This entry already exists (${deliverTarget.articleName} · Size ${sizeLabel} · ${(Number(dupMatch.quantity) || 0).toLocaleString()} Pairs for #${order.orderNo}). Do you want to update it?`,
         onUpdateExisting: async () => {
           if (updateStockDelivery) {
             await updateStockDelivery(dupMatch.id, {
@@ -1683,7 +1680,7 @@ export const StockManagement: React.FC = () => {
   const handleOpenBulkDelivery = () => {
     const nextBillNo = `Bill No. ${deliveryHistory.length + 19}`;
     setBulkBillNo(nextBillNo);
-    setBulkDeliveryDate(new Date().toISOString().split('T')[0]);
+    setBulkDeliveryDate(getTodayKarachiDate());
     setBulkReferenceNo('');
     const firstOrder = orders.length > 0 ? orders[0] : null;
     setBulkSelectedOrderId(firstOrder ? firstOrder.id : '');
@@ -1829,7 +1826,7 @@ export const StockManagement: React.FC = () => {
           const normId = item.articleName.replace(/[^a-zA-Z0-9_-]/g, '_');
           const deliveryRef = doc(collection(db, 'stock_delivery_history'));
           const articleRef = doc(db, 'article_stock', normId);
-          const extraNote = itemExtraQty > 0 ? `${qty} Delivered - Is me ${itemExtraQty} Extra Delivered - User ne YES kiya` : '';
+          const extraNote = itemExtraQty > 0 ? `${qty} Delivered (${itemExtraQty} Extra Delivered - Confirmed by User)` : '';
 
           const deliveryDoc = {
             id: deliveryRef.id,
@@ -1999,7 +1996,7 @@ export const StockManagement: React.FC = () => {
         .join(', ');
       setPendingDuplicateDeliveryConfirm({
         title: 'Duplicate Delivery Entry Check',
-        message: `Ye Entry pehle se hai (${summaryLabel}${matchedPairs.length > 3 ? ` +${matchedPairs.length - 3} more` : ''}), kya aap is ko Update karna chahti hain?`,
+        message: `This entry already exists (${summaryLabel}${matchedPairs.length > 3 ? ` +${matchedPairs.length - 3} more` : ''}). Do you want to update it?`,
         onUpdateExisting: async () => {
           const matchedItemIds = new Set(matchedPairs.map(m => m.item.id));
           if (updateStockDelivery) {
@@ -2081,12 +2078,12 @@ export const StockManagement: React.FC = () => {
 
   const handleCancelExtraDeliveryNo = () => {
     setPendingExtraDeliveryConfirm(null);
-    showToast('Extra Deliver Cancel - Aap ne NO kiya', 'info');
+    showToast('Extra Delivery Cancelled', 'info');
   };
 
   // Handle Opening Add Item Modal
   const handleOpenAddItemModal = () => {
-    setAddItemDate(new Date().toISOString().split('T')[0]);
+    setAddItemDate(getTodayKarachiDate());
     setAddItemSource('Factory Workshop / Direct Stock');
     setAddItemBillNo('');
     setAddItemSearch('');
@@ -2192,7 +2189,7 @@ export const StockManagement: React.FC = () => {
     setTransferTargetRow(row);
     setTransferOrderId(orders.length > 0 ? orders[0].id : '');
     setTransferQty(String(row.qtyIn || ''));
-    setTransferDate(new Date().toISOString().split('T')[0]);
+    setTransferDate(getTodayKarachiDate());
     setTransferNote(`Transferred to Order (Original Received: ${formatDate(row.date)})`);
   };
 
@@ -2413,7 +2410,7 @@ export const StockManagement: React.FC = () => {
         title={deletingItem?.type === 'OUT' ? 'Delete Delivery Entry?' : 'Delete Cutting Entry?'}
         message={
           deletingItem?.type === 'OUT'
-            ? 'Kya aap is Stock Entry ko Delete karna chahti hain?'
+            ? 'Are you sure you want to delete this Stock Entry?'
             : 'Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Khata also.'
         }
         itemLabel={deletingItem ? `${deletingItem.article || selectedArticleName || 'Stock'} · ${deletingItem.label}` : undefined}
@@ -2614,10 +2611,10 @@ export const StockManagement: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-black text-slate-900">
-                  Rebuild Stock - Dobara Hisab Banayein?
+                  Rebuild Stock - Recalculate All Balances?
                 </h3>
                 <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-                  Kya aap Rebuild Stock chalana chahti hain? Ye Cutting aur Delivery history se stock balance dobara calculate karega.
+                  Are you sure you want to run Rebuild Stock? This will recalculate stock balances from Cutting and Delivery history.
                 </p>
               </div>
             </div>
@@ -2641,7 +2638,7 @@ export const StockManagement: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 px-4 py-2 text-xs font-black text-white shadow-sm cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isRebuildingStock ? 'animate-spin' : ''}`} />
-                <span>{isRebuildingStock ? 'Rebuilding...' : 'YES - Rebuild Stock Karein'}</span>
+                <span>{isRebuildingStock ? 'Rebuilding...' : 'YES - Rebuild Stock'}</span>
               </button>
             </div>
           </div>
@@ -2993,7 +2990,7 @@ export const StockManagement: React.FC = () => {
                       <td className="px-4 py-3 font-mono whitespace-nowrap">
                         {entry.isCompanyStockFromCutterDelete ? (
                           <span className="inline-flex rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                            Company Stock - Kisi Order ke Against Update Nahi Hua
+                            Company Stock - Not Linked to Any Customer Order
                           </span>
                         ) : entry.isDirectNoOrder ? (
                           <span className="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
@@ -3007,7 +3004,7 @@ export const StockManagement: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 font-semibold text-slate-800">
                         {entry.isCompanyStockFromCutterDelete ? (
-                          <span className="text-rose-700 font-bold">Company Stock - Kisi Order ke Against Update Nahi Hua</span>
+                          <span className="text-rose-700 font-bold">Company Stock - Not Linked to Any Customer Order</span>
                         ) : entry.isDirectNoOrder ? (
                           <span className="text-slate-500">Direct Stock IN - No Order</span>
                         ) : (
@@ -3861,7 +3858,7 @@ export const StockManagement: React.FC = () => {
                             {row.type !== 'OUT' && (
                               <div className="text-[11px] text-slate-500">
                                 {row.isCompanyStockFromCutterDelete ? (
-                                  <span className="text-rose-700 font-bold">Company Stock - Kisi Order ke Against Update Nahi Hua</span>
+                                  <span className="text-rose-700 font-bold">Company Stock - Not Linked to Any Customer Order</span>
                                 ) : row.isDirectNoOrder ? (
                                   <span>Direct Stock IN - No Order</span>
                                 ) : (
@@ -3934,7 +3931,7 @@ export const StockManagement: React.FC = () => {
                                         remarks: row.raw?.remarks || row.source || '',
                                         rate: row.raw?.rate || 0
                                       });
-                                      setEditReturnDate(row.date);
+                                      setEditReturnDate(toPlainDateYMD(row.date) || getTodayKarachiDate());
                                       setEditReturnQty(String(row.qtyOut || row.qtyIn || ''));
                                       setEditReturnRemarks(row.raw?.remarks || row.source || '');
                                     }}
@@ -3949,7 +3946,7 @@ export const StockManagement: React.FC = () => {
                                     onClick={() => {
                                       setEditingInItem(row.raw);
                                       setEditInQty(String(row.qtyIn || ''));
-                                      setEditInDate(row.date);
+                                      setEditInDate(toPlainDateYMD(row.date) || getTodayKarachiDate());
                                     }}
                                     className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
                                     title="Edit Stock In"
@@ -3962,7 +3959,7 @@ export const StockManagement: React.FC = () => {
                                     onClick={() => {
                                       setEditingOutItem(row.raw);
                                       setEditOutQty(String(row.qtyOut || ''));
-                                      setEditOutDate(row.date);
+                                      setEditOutDate(toPlainDateYMD(row.date) || getTodayKarachiDate());
                                       setEditOutCustomer(row.raw?.customerName || '');
                                     }}
                                     className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
@@ -4544,7 +4541,7 @@ export const StockManagement: React.FC = () => {
               title="Check if Stock IN/OUT matches Cutting and Delivery history"
             >
               <RefreshCw className="h-4 w-4 text-blue-600" />
-              <span>Check Sync - Hisab Check Karein</span>
+              <span>Check Sync</span>
             </button>
             <button
               type="button"
@@ -4554,7 +4551,7 @@ export const StockManagement: React.FC = () => {
               title="Rebuilds stock balances cleanly from raw Cutting & Delivery history"
             >
               <RefreshCw className={`h-4 w-4 ${isRebuildingStock ? 'animate-spin' : ''}`} />
-              <span>{isRebuildingStock ? 'Rebuilding Stock...' : 'Rebuild Stock - Dobara Hisab Banayein'}</span>
+              <span>{isRebuildingStock ? 'Rebuilding Stock...' : 'Rebuild Stock - Recalculate'}</span>
             </button>
             <button
               type="button"

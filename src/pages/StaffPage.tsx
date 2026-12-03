@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Users, Search, Plus, Trash2, Edit, X, Wallet, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency } from '../utils/factoryFormatters';
+import { formatCurrency, getTodayKarachiDate } from '../utils/factoryFormatters';
 import { Staff } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
@@ -125,8 +125,8 @@ export const StaffPage: React.FC = () => {
     if (isUsed) {
       setConfirmModal({
         mode: 'blocked',
-        title: 'Delete Nahi Ho Sakta',
-        message: 'Is Staff ki Entry use ho chuki hai, is ko Delete nahi kar sakte.',
+        title: 'Cannot Delete',
+        message: 'This staff member already has recorded entries and cannot be deleted.',
         itemLabel: `${st.name} (${st.role})`
       });
       return;
@@ -134,8 +134,8 @@ export const StaffPage: React.FC = () => {
 
     setConfirmModal({
       mode: 'confirm',
-      title: 'Staff Delete Karein?',
-      message: 'Kya aap is Staff ko Delete karna chahti hain?',
+      title: 'Delete Staff Member?',
+      message: 'Are you sure you want to delete this staff member?',
       itemLabel: `${st.name} (${st.role})`,
       onConfirm: async () => {
         await deleteStaff(st.id);
@@ -205,7 +205,7 @@ export const StaffPage: React.FC = () => {
     );
     if (recentDup) {
       setDuplicatePayPrompt({
-        message: `Ye Payment (${selectedStaffForPay.name} · ${formatCurrency(amount, settings.currency)}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+        message: `This payment (${selectedStaffForPay.name} · ${formatCurrency(amount, settings.currency)}) was just entered. Do you want to add it again?`,
         onConfirm: () => {
           setDuplicatePayPrompt(null);
           executePayWage(amount);
@@ -217,7 +217,7 @@ export const StaffPage: React.FC = () => {
     executePayWage(amount);
   };
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayKarachiDate();
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">

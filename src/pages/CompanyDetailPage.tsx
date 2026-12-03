@@ -22,6 +22,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { CustomerOrder, CompanyOrderStats } from '../types/factory';
 import { formatDate, getOrderStatusBadge } from '../utils/factoryFormatters';
+import { getOrderDeliveryBreakdown, normalizeSizeKey, normalizeTextKey } from '../utils/deliveryCalculations';
 
 interface CompanyDetailPageProps {
   companyName: string;
@@ -40,7 +41,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   onOpenCuttingForOrder,
   onOpenInvoiceForOrder
 }) => {
-  const { getCompanyStats, deliveryHistory, deletedDeliveryIdsList = [] } = useFactory();
+  const { getCompanyStats, deliveryHistory, orderDispatchHistory = [], deletedDeliveryIdsList = [] } = useFactory();
   const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
 
   // Find this company's aggregated stats
@@ -74,30 +75,31 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
     };
   }, [getCompanyStats, companyName]);
 
-  // Helper to get delivery count per article & size for an order
+  // Single Source of Truth for an order's net delivery count per article & size
   const getDeliveryInfoForOrder = (order: CustomerOrder) => {
-    const orderDeliveries = (deliveryHistory || []).filter(d => 
-      !deletedDeliveryIdSet.has(d.id) &&
-      (d.orderId === order.id || d.customerOrderId === order.id) &&
-      (!order.orderNo || !d.orderNo || d.orderNo === order.orderNo) &&
-      (!d.article || !d.article.includes(','))
-    );
-
-    const totalDelivered = orderDeliveries.reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
+    const breakdown = getOrderDeliveryBreakdown({
+      order,
+      deliveryHistory,
+      orderDispatchHistory,
+      deletedDeliveryIds: deletedDeliveryIdSet
+    });
+    const totalDelivered = breakdown.netDeliveredPairs;
     const totalOrdered = Number(order.originalTotalPairs) || Number(order.totalPairs) || Number(order.totalQty) || 0;
-    const remaining = Math.max(0, totalOrdered - totalDelivered);
+    const rawRemaining = totalOrdered - totalDelivered;
+    const remaining = Math.max(0, rawRemaining);
 
     return {
-      orderDeliveries,
+      breakdown,
       totalDelivered,
       totalOrdered,
+      rawRemaining,
       remaining
     };
   };
 
   // Render a detailed Order Card
   const renderOrderCard = (order: CustomerOrder, isCompletedSection: boolean) => {
-    const { totalDelivered, totalOrdered, remaining, orderDeliveries } = getDeliveryInfoForOrder(order);
+    const { breakdown, totalDelivered, totalOrdered, rawRemaining } = getDeliveryInfoForOrder(order);
     const badge = getOrderStatusBadge(order.status);
     const completionPct = totalOrdered > 0 ? Math.min(100, Math.round((totalDelivered / totalOrdered) * 100)) : 0;
 
@@ -222,11 +224,10 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
               return a.size.localeCompare(b.size, undefined, { numeric: true });
             });
 
-            const artDelivered = orderDeliveries
-              .filter(d => (d.article || '').trim().toLowerCase() === artName.trim().toLowerCase())
-              .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
+            const artK = normalizeTextKey(artName);
+            const artDelivered = breakdown.deliveredByArticle.get(artK) || 0;
             const artOrdered = sizeRows.reduce((sum, s) => sum + s.quantity, 0) || Number(item.totalPairs) || 0;
-            const artRemaining = Math.max(0, artOrdered - artDelivered);
+            const artRemaining = artOrdered - artDelivered;
 
             return (
               <div key={item.id || iIdx} className="rounded-xl border border-slate-200 overflow-hidden bg-white shadow-2xs">
@@ -261,14 +262,12 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium">
                     {sizeRows.map((sr, sIdx) => {
-                      const cleanSz = (sr.size || '').trim().toLowerCase().replace(/^size\s*/i, '');
-                      const sizeDelivered = orderDeliveries
-                        .filter(d => 
-                          (d.article || '').trim().toLowerCase() === artName.trim().toLowerCase() &&
-                          (d.size || '').trim().toLowerCase().replace(/^size\s*/i, '') === cleanSz
-                        )
-                        .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
-                      const sizeRemaining = Math.max(0, sr.quantity - sizeDelivered);
+                      const cleanSz = normalizeSizeKey(sr.size);
+                      const exactDel = breakdown.deliveredByArtSize.get(`${artK}___${cleanSz}`) || 0;
+                      const unspecDel = sizeRows.length === 1 ? (breakdown.unspecifiedSizeByArticle.get(artK) || 0) : 0;
+                      const sizeDelivered = Math.max(0, exactDel + unspecDel);
+                      const sizeRemDiff = sr.quantity - sizeDelivered;
+                      const sizeRemaining = Math.max(0, sizeRemDiff);
 
                       return (
                         <tr key={sIdx} className="hover:bg-slate-50/50 transition">
@@ -279,7 +278,22 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                             {sr.quantity.toLocaleString()} Pairs
                           </td>
                           <td className="py-2 px-3.5 text-right font-mono font-bold text-emerald-700">
-                            {sizeDelivered.toLocaleString()} Pairs
+                            <div>{sizeDelivered.toLocaleString()} Pairs</div>
+                            <div
+                              className={`text-[11px] font-bold leading-tight mt-0.5 ${
+                                sizeRemDiff > 0
+                                  ? 'text-orange-600'
+                                  : sizeRemDiff === 0
+                                    ? 'text-emerald-600'
+                                    : 'text-rose-600'
+                              }`}
+                            >
+                              {sizeRemDiff > 0
+                                ? `Remaining To Send: ${sizeRemDiff.toLocaleString()} Pairs`
+                                : sizeRemDiff === 0
+                                  ? 'Remaining: 0 - Complete'
+                                  : `Extra Delivered: ${Math.abs(sizeRemDiff).toLocaleString()}`}
+                            </div>
                           </td>
                           <td className="py-2 px-3.5 text-right font-mono font-black text-blue-700">
                             {sizeRemaining.toLocaleString()} Pairs
@@ -301,6 +315,21 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 <span className="font-mono text-emerald-700">
                   {totalDelivered.toLocaleString()} / {totalOrdered.toLocaleString()} Pairs ({completionPct}%)
                 </span>
+              </div>
+              <div
+                className={`text-[11px] font-bold mb-1 ${
+                  rawRemaining > 0
+                    ? 'text-orange-600'
+                    : rawRemaining === 0
+                      ? 'text-emerald-600'
+                      : 'text-rose-600'
+                }`}
+              >
+                {rawRemaining > 0
+                  ? `Remaining To Send: ${rawRemaining.toLocaleString()} Pairs`
+                  : rawRemaining === 0
+                    ? 'Remaining: 0 - Complete'
+                    : `Extra Delivered: ${Math.abs(rawRemaining).toLocaleString()}`}
               </div>
               <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div

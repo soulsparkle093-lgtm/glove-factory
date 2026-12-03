@@ -140,8 +140,8 @@ export const StockPage: React.FC = () => {
     if (isReferenced) {
       setConfirmModal({
         mode: 'blocked',
-        title: 'Delete Nahi Ho Sakta',
-        message: 'Ye Product Stock / Invoice me use ho chuka hai, is ko Delete nahi kar sakte.',
+        title: 'Cannot Delete',
+        message: 'This product has already been used in Stock or an Invoice and cannot be deleted.',
         itemLabel: `${p.gloveName} (${p.currentStock.toLocaleString()} Pairs)`
       });
       return;
@@ -149,8 +149,8 @@ export const StockPage: React.FC = () => {
 
     setConfirmModal({
       mode: 'confirm',
-      title: 'Product Delete Karein?',
-      message: 'Kya aap is Product ko Delete karna chahti hain?',
+      title: 'Delete Product?',
+      message: 'Are you sure you want to delete this product?',
       itemLabel: `${p.gloveName} (${p.currentStock.toLocaleString()} Pairs)`,
       onConfirm: async () => {
         await deleteProduct(p.id);

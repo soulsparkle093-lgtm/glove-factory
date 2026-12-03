@@ -19,8 +19,8 @@ export const ActionConfirmModal: React.FC<ActionConfirmModalProps> = ({
   title,
   message,
   itemLabel,
-  confirmText = 'Haan - Delete Kar Dein',
-  cancelText = mode === 'blocked' ? 'Wapis Jao' : 'Nahi - Wapis Jao',
+  confirmText = 'Yes - Delete',
+  cancelText = mode === 'blocked' ? 'Go Back' : 'No - Cancel',
   onClose,
   onConfirm,
 }) => {

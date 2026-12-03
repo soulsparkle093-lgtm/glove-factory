@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, FileText, Scissors, Boxes, BookOpen, Menu } from 'lucide-react';
+import { LayoutDashboard, FileText, Scissors, PackageCheck, BookOpen, Menu } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
 
@@ -8,7 +8,7 @@ interface MobileBottomNavProps {
 }
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMenu }) => {
-  const { activeModule, setActiveModule, setSelectedOrderId, setSelectedCompanyName, orders, settings } = useFactory();
+  const { activeModule, setActiveModule, setSelectedOrderId, setSelectedCompanyName, orders, settings, currentUser } = useFactory();
 
   const activeOrdersCount = orders.filter(o => o.status !== 'Completed').length;
 
@@ -21,14 +21,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMe
     { id: 'dashboard', labelEn: 'Dashboard', icon: LayoutDashboard },
     { id: 'orders', labelEn: 'Orders', icon: FileText, badge: activeOrdersCount > 0 ? activeOrdersCount : undefined },
     { id: 'cuttings', labelEn: 'Cutting', icon: Scissors },
-    { id: 'stock', labelEn: 'Stock', icon: Boxes },
+    { id: 'stock_management', labelEn: 'Stock', icon: PackageCheck },
     { id: 'khata', labelEn: 'Ledger', icon: BookOpen },
     { id: 'menu', labelEn: 'Menu', icon: Menu }
   ];
 
+  const isManager = Boolean(currentUser && currentUser.role !== 'admin');
+  const perms = currentUser?.permissions;
+
   const visibleItems = items.filter(item => {
     if (item.id === 'cuttings' && settings.moduleVisibility?.cutting === false) return false;
-    if (item.id === 'stock' && settings.moduleVisibility?.finishedGoods === false) return false;
+    if (isManager) {
+      if (item.id === 'orders' && perms?.canViewOrders === false) return false;
+      if (item.id === 'khata' && perms?.canViewBills === false) return false;
+    }
     return true;
   });
 

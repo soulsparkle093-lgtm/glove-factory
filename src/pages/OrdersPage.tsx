@@ -32,6 +32,7 @@ import { CustomerOrder, CompanyOrderStats, OrderCompany, CuttingEntry } from '..
 import { OrderDetailPage } from './OrderDetailPage';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { useSubmitLock } from '../utils/formHelpers';
+import { getOrderDeliveryBreakdown, normalizeSizeKey } from '../utils/deliveryCalculations';
 
 interface OrdersPageProps {
   initialCompanyName?: string;
@@ -259,43 +260,30 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
 
-  // Helper: Live deduplicated delivery history per order (matching OrderDetailPage signature)
-  const liveDeliveriesByOrderId = useMemo(() => {
-    const map = new Map<string, number>();
-    const seenIds = new Set<string>();
-
-    (deliveryHistory || []).forEach(d => {
-      if (deletedDeliveryIdSet.has(d.id)) return;
-      if (d.article && d.article.includes(',')) return;
-      const qty = Math.abs(Number(d.quantity) || 0);
-      const rawSize = d.size || '10';
-      const cleanSize =
-        rawSize === '10000' || rawSize === '10,000' || (Number(rawSize) > 50 && Number(rawSize) === qty)
-          ? '10'
-          : rawSize;
-      const signature = `${(d.gatePassNo || d.billNo || d.id)}_${d.article || ''}_${cleanSize}_${qty}_${d.date || d.deliveryDate || ''}`;
-      if (seenIds.has(d.id) || seenIds.has(signature)) return;
-
-      const delCustNorm = normalizeKey(d.customerName || d.partyName);
-      const matchedOrder =
-        (d.orderId ? orders.find(o => o.id === d.orderId) : undefined) ||
-        (d.customerOrderId ? orders.find(o => o.id === d.customerOrderId) : undefined) ||
-        (!d.orderId && !d.customerOrderId && d.orderNo
-          ? orders.find(o => o.orderNo === d.orderNo && (!delCustNorm || normalizeKey(o.customerName) === delCustNorm))
-          : undefined);
-
-      if (!matchedOrder) return;
-      if (matchedOrder.customerName && delCustNorm && normalizeKey(matchedOrder.customerName) !== delCustNorm) {
-        return;
-      }
-
-      seenIds.add(d.id);
-      seenIds.add(signature);
-      map.set(matchedOrder.id, (map.get(matchedOrder.id) || 0) + qty);
+  // Single Source of Truth: deduplicated Net Delivered (Gross Delivered - Return Inward) per order
+  const deliveryBreakdownByOrderId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getOrderDeliveryBreakdown>>();
+    orders.forEach(order => {
+      map.set(
+        order.id,
+        getOrderDeliveryBreakdown({
+          order,
+          deliveryHistory,
+          orderDispatchHistory: [],
+          deletedDeliveryIds: deletedDeliveryIdSet
+        })
+      );
     });
-
     return map;
   }, [deliveryHistory, orders, deletedDeliveryIdSet]);
+
+  const liveDeliveriesByOrderId = useMemo(() => {
+    const map = new Map<string, number>();
+    deliveryBreakdownByOrderId.forEach((bd, ordId) => {
+      map.set(ordId, bd.netDeliveredPairs);
+    });
+    return map;
+  }, [deliveryBreakdownByOrderId]);
 
   // Compute live summary metrics for a single order (Zero double counting)
   // Exact Formulas:
@@ -383,35 +371,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       else if (e.type === 'RETURN') cutByArtSz.set(key, (cutByArtSz.get(key) || 0) - q);
     });
 
+    const orderBreakdown = deliveryBreakdownByOrderId.get(order.id);
     const delByArtSz = new Map<string, number>();
-    const seenDelIds = new Set<string>();
-    const ordCustNorm = normalizeKey(order.customerName);
-    (deliveryHistory || []).forEach(d => {
-      if (d.article && d.article.includes(',')) return;
-      const dCustNorm = normalizeKey(d.customerName || d.partyName);
-      const matchOrd =
-        d.orderId === order.id ||
-        d.customerOrderId === order.id ||
-        (!d.orderId && !d.customerOrderId && Boolean(order.orderNo && d.orderNo === order.orderNo) && (!dCustNorm || !ordCustNorm || dCustNorm === ordCustNorm));
-      if (!matchOrd) return;
-      if (ordCustNorm && dCustNorm && ordCustNorm !== dCustNorm) return;
-
-      const qty = Math.abs(Number(d.quantity) || 0);
-      const rawSize = d.size || '10';
-      const cleanSize =
-        rawSize === '10000' || rawSize === '10,000' || (Number(rawSize) > 50 && Number(rawSize) === qty)
-          ? '10'
-          : rawSize;
-      const signature = `${(d.gatePassNo || d.billNo || d.id)}_${d.article || ''}_${cleanSize}_${qty}_${d.date || d.deliveryDate || ''}`;
-      if (seenDelIds.has(d.id) || seenDelIds.has(signature)) return;
-      seenDelIds.add(d.id);
-      seenDelIds.add(signature);
-
-      const artK = normalizeKey(d.article || 'Glove Article');
-      const szK = normSz(cleanSize || 'Standard') || 'standard';
-      const key = `${artK}___${szK}`;
-      delByArtSz.set(key, (delByArtSz.get(key) || 0) + qty);
-    });
+    if (orderBreakdown) {
+      orderBreakdown.deliveredByArtSize.forEach((v, k) => delByArtSz.set(k, v));
+      orderBreakdown.unspecifiedSizeByArticle.forEach((v, artK) => {
+        delByArtSz.set(`${artK}___standard`, (delByArtSz.get(`${artK}___standard`) || 0) + v);
+      });
+    }
 
     const concreteRows = sizeRows.filter(sr => sr.ordered > 0);
     const allSizesCuttingDone =
@@ -478,6 +445,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       inStock,
       dispatched,
       remaining,
+      remainingToSend: totalOriginal - dispatched,
       entries,
       isCuttingDone,
       isDeliveredDone,
@@ -531,7 +499,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const live = getOrderLiveMetrics(ord);
     const wf = getOrderWorkflowStatus(ord, live);
     if (!wf.canClose) {
-      showToast('Pehle 4 kaam poore karein - Cutting / Delivery / Bill / Stock Transfer', 'error');
+      showToast('Please complete all 4 workflow steps first: Cutting, Delivery, Bill, and Stock Transfer.', 'error');
       return;
     }
     setPendingCloseOrder(ord);
@@ -879,14 +847,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             </div>
             <div className="p-5 text-xs text-slate-700 space-y-2">
               <p className="font-bold text-sm text-slate-900 leading-relaxed">
-                Kya aap Order {pendingCloseOrder.orderNo} - {pendingCloseOrder.customerName} -{' '}
+                Are you sure you want to close Order {pendingCloseOrder.orderNo} - {pendingCloseOrder.customerName} -{' '}
                 {(
                   Number(pendingCloseOrder.originalTotalPairs) ||
                   Number(pendingCloseOrder.totalPairs) ||
                   Number(pendingCloseOrder.totalQty) ||
                   0
                 ).toLocaleString()}{' '}
-                Pairs ko Close karna chahte hain? Is ke baad ye Order Black ho kar neeche chala jayega.
+                Pairs? Once closed, this order will appear dark and move to the bottom.
               </p>
             </div>
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
@@ -2157,6 +2125,27 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                     {dispatchedPct}%
                                   </span>
                                 </div>
+                                <div
+                                  className={`text-[11px] font-bold leading-tight ${
+                                    live.remainingToSend > 0
+                                      ? isClosed
+                                        ? 'text-orange-300'
+                                        : 'text-orange-600'
+                                      : live.remainingToSend === 0
+                                        ? isClosed
+                                          ? 'text-emerald-300'
+                                          : 'text-emerald-600'
+                                        : isClosed
+                                          ? 'text-red-300'
+                                          : 'text-red-600'
+                                  }`}
+                                >
+                                  {live.remainingToSend > 0
+                                    ? `Remaining To Send: ${live.remainingToSend.toLocaleString()} Pairs`
+                                    : live.remainingToSend === 0
+                                      ? 'Remaining: 0 - Complete'
+                                      : `Extra Delivered: ${Math.abs(live.remainingToSend).toLocaleString()} Pairs`}
+                                </div>
                                 <div className={`w-full h-[8px] rounded-full overflow-hidden ${isClosed ? 'bg-slate-700' : 'bg-[#E0E0E0]'}`}>
                                   <div
                                     style={{ width: `${dispatchedPct}%` }}
@@ -2300,6 +2289,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                           {dispatchedPct}% Delivered
                                         </span>
                                       </div>
+                                      {(() => {
+                                        const remDiff = live.totalOriginal - live.dispatched;
+                                        return (
+                                          <div
+                                            className={`text-[11px] font-bold leading-none truncate ${
+                                              remDiff > 0
+                                                ? 'text-orange-600'
+                                                : remDiff === 0
+                                                  ? 'text-emerald-600'
+                                                  : 'text-rose-600'
+                                            }`}
+                                          >
+                                            {remDiff > 0
+                                              ? `Remaining To Send: ${remDiff.toLocaleString()} Pairs`
+                                              : remDiff === 0
+                                                ? 'Remaining: 0 - Complete'
+                                                : `Extra Delivered: ${Math.abs(remDiff).toLocaleString()}`}
+                                          </div>
+                                        );
+                                      })()}
                                       <div className={`relative z-0 w-full h-[8px] rounded-full overflow-hidden ${isClosed ? 'bg-slate-700' : 'bg-[#E0E0E0]'}`}>
                                         <div
                                           style={{ width: `${dispatchedPct}%` }}

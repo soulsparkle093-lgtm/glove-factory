@@ -49,7 +49,13 @@ import {
   RecycleBinItem,
   POStatus,
   PurchaseOrderSizeRow,
-  PurchaseOrder
+  PurchaseOrder,
+  ErpUserRole,
+  ErpApprovalStatus,
+  ErpStaffPermissions,
+  ErpUserAccount,
+  ErpNotification,
+  ErpCloudBackup
 } from '../types/factory';
 import { 
   defaultFactorySettings, 
@@ -57,6 +63,21 @@ import {
   GLOVE_TEMPLATE_PRESETS
 } from '../data/initialFactoryData';
 import { formatStockInDateTime, safeStringCompare, toComparableString } from '../utils/factoryFormatters';
+import {
+  getDeliveredQty,
+  getOrderDeliveryBreakdown,
+  getOrderDerivedMetrics,
+  verifyOrderSyncConsistency
+} from '../utils/deliveryCalculations';
+import {
+  emailToDocKey,
+  generateSixDigitOtp,
+  hashOtpSha256,
+  hashPasswordPBKDF2,
+  normalizeEmail,
+  validateStrongPassword,
+  verifyPasswordPBKDF2
+} from '../utils/authCrypto';
 import { 
   db, 
   isFirebaseOnline, 
@@ -112,6 +133,25 @@ const LEGACY_STORAGE_KEYS = [
 const DELETED_PRODUCTS_STORAGE_KEY = 'gferp_deleted_products_v1';
 const RECYCLE_BIN_STORAGE_KEY = 'gferp_recycle_bin_v1';
 const DEMO_SEEDED_STORAGE_KEY = 'demoSeeded';
+const AUTH_SESSION_STORAGE_KEY = 'gferp_auth_session_v1';
+const LAST_ACTIVE_AT_KEY = 'gferp_last_active_v1';
+const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
+const OTP_EXPIRY_MS = 5 * 60 * 1000;
+const OTP_RESEND_MS = 60 * 1000;
+const OTP_LOCKOUT_MS = 10 * 60 * 1000;
+
+interface PendingOtpChallenge {
+  kind: 'signup_admin' | 'signup_manager' | 'reset_password';
+  email: string;
+  normalizedEmail: string;
+  otpHash: string;
+  nonce: string;
+  expiresAt: number;
+  resendAvailableAt: number;
+  wrongAttempts: number;
+  lockedUntil: number;
+  payload?: any;
+}
 
 const readRecycleBinFromStorage = (): RecycleBinItem[] => {
   try {
@@ -338,6 +378,54 @@ interface FactoryContextType {
   archiveToRecycleBin: (item: Omit<RecycleBinItem, 'id' | 'deletedAt'>) => Promise<RecycleBinItem>;
   restoreFromRecycleBin: (id: string) => Promise<void>;
   deleteForeverFromRecycleBin: (id: string) => Promise<void>;
+  emptyRecycleBin: () => Promise<void>;
+
+  // Auth, Staff Permissions, Notifications & Cloud Backup
+  erpUsers: ErpUserAccount[];
+  erpNotifications: ErpNotification[];
+  currentUser: ErpUserAccount | null;
+  isAuthLoading: boolean;
+  isRestoringCloudBackup: boolean;
+  lastCloudBackupAt: string | null;
+  signupAdminWithOtpCheck: (params: {
+    fullName: string;
+    email: string;
+    phone: string;
+    factoryName: string;
+    password: string;
+  }) => Promise<{ email: string; otpCodeNotice: string; expiresAt: number }>;
+  signupManagerWithOtpCheck: (params: {
+    fullName: string;
+    role: Exclude<ErpUserRole, 'admin'>;
+    profession: string;
+    phone: string;
+    address: string;
+    email: string;
+    password: string;
+  }) => Promise<{ email: string; otpCodeNotice: string; expiresAt: number }>;
+  verifySignupOtpAndCreateAccount: (email: string, enteredOtp: string) => Promise<ErpUserAccount>;
+  resendSignupOtp: (email: string) => Promise<{ otpCodeNotice: string; expiresAt: number }>;
+  loginUserAccount: (params: {
+    email: string;
+    password: string;
+    expectedTab: 'admin' | 'manager';
+    rememberMe: boolean;
+  }) => Promise<ErpUserAccount>;
+  requestPasswordResetOtp: (email: string) => Promise<{ email: string; otpCodeNotice: string; expiresAt: number }>;
+  verifyResetOtpAndChangePassword: (params: {
+    email: string;
+    enteredOtp: string;
+    newPassword: string;
+  }) => Promise<void>;
+  changeCurrentUserPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  logoutUserAccount: (reason?: string) => void;
+  approveManagerUser: (userId: string, permissions?: Partial<ErpStaffPermissions>) => Promise<void>;
+  rejectManagerUser: (userId: string) => Promise<void>;
+  blockManagerUser: (userId: string, blocked: boolean) => Promise<void>;
+  updateManagerPermissions: (userId: string, permissions: Partial<ErpStaffPermissions>) => Promise<void>;
+  markNotificationRead: (notifId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  backupFactoryDataNow: (opts?: { silent?: boolean }) => Promise<ErpCloudBackup | null>;
 
   // Cutting Module & Dual-Entry Batched Operations
   addCutter: (data: { name: string; khataName?: string; phone?: string; address?: string; perPairRate?: number; cutterType: CutterCategory }) => Promise<Cutter>;
@@ -439,6 +527,56 @@ interface FactoryContextType {
       extraDeliveredQty?: number;
     }>;
   }) => Promise<{ gatePassNo: string; totalPairs: number; deliveryGroupId: string }>;
+  updateBulkDeliveryPass: (data: {
+    ids: string[];
+    orderId: string;
+    customerName: string;
+    date: string;
+    gatePassNo: string;
+    billNo?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    biltyNo?: string;
+    items: Array<{
+      id?: string;
+      article: string;
+      size: string;
+      quantity: number;
+    }>;
+  }) => Promise<{ gatePassNo: string; totalPairs: number }>;
+  addReturnInward: (data: {
+    orderId: string;
+    customerName: string;
+    date: string;
+    returnNo: string;
+    returnReason: string;
+    returnNote?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    items: Array<{
+      article: string;
+      size: string;
+      quantity: number;
+    }>;
+  }) => Promise<{ returnNo: string; totalPairs: number }>;
+  updateReturnInward: (data: {
+    ids: string[];
+    orderId: string;
+    customerName: string;
+    date: string;
+    returnNo: string;
+    returnReason: string;
+    returnNote?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    items: Array<{
+      id?: string;
+      article: string;
+      size: string;
+      quantity: number;
+    }>;
+  }) => Promise<{ returnNo: string; totalPairs: number }>;
+  deleteReturnInward: (ids: string[], opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   deleteBulkDeliveryPass: (deliveryIds: string[], orderId?: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   deleteFactoryStock: (id: string) => Promise<void>;
   updateStockDelivery: (id: string, updates: Partial<DeliveryHistoryEntry>) => Promise<void>;
@@ -547,11 +685,41 @@ interface FactoryContextType {
     entryMode?: 'automatic' | 'manual';
     entryType: 'give' | 'take';
     ledgerScope?: 'export' | 'local';
-    items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+    isPaperBill?: boolean;
+    items?: Array<{
+      id: string;
+      article: string;
+      size: string;
+      unit?: string;
+      rowType?: 'plus' | 'minus';
+      qty: number;
+      rate: number;
+      grossTotal?: number;
+      discount?: number;
+      amount: number;
+    }>;
     totalPairs: number;
+    totalPlusAmount?: number;
+    totalMinusAmount?: number;
+    subTotal?: number;
+    othersAmount?: number;
+    specialDiscount?: number;
+    advanceAmount?: number;
+    advanceNote?: string;
+    expenseAmount?: number;
+    expenseNote?: string;
+    cashExpenseAmount?: number;
+    cashExpenseNote?: string;
+    preBalanceSnapshot?: number;
+    finalTotalAmount?: number;
+    paidAmount?: number;
+    advanceRows?: Array<{ id: string; description: string; amount: number }>;
+    advanceBalanceBefore?: number;
+    advanceBalanceAfter?: number;
     billAmount: number;
     description?: string;
     markPaid?: boolean;
+    linkedDeliveryIds?: string[];
   }) => Promise<ExportBill>;
   updateExportBill: (
     billId: string,
@@ -565,11 +733,53 @@ interface FactoryContextType {
       entryMode?: 'automatic' | 'manual';
       entryType?: 'give' | 'take';
       ledgerScope?: 'export' | 'local';
-      items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+      isPaperBill?: boolean;
+      items?: Array<{
+        id: string;
+        article: string;
+        size: string;
+        unit?: string;
+        rowType?: 'plus' | 'minus';
+        qty: number;
+        rate: number;
+        grossTotal?: number;
+        discount?: number;
+        amount: number;
+      }>;
       totalPairs: number;
+      totalPlusAmount?: number;
+      totalMinusAmount?: number;
+      subTotal?: number;
+      othersAmount?: number;
+      specialDiscount?: number;
+      advanceAmount?: number;
+      advanceNote?: string;
+      expenseAmount?: number;
+      expenseNote?: string;
+      cashExpenseAmount?: number;
+      cashExpenseNote?: string;
+      preBalanceSnapshot?: number;
+      finalTotalAmount?: number;
+      paidAmount?: number;
+      advanceRows?: Array<{ id: string; description: string; amount: number }>;
+      advanceBalanceBefore?: number;
+      advanceBalanceAfter?: number;
       billAmount: number;
       description?: string;
       markPaid?: boolean;
+    }
+  ) => Promise<ExportBill>;
+  updateLocalBillSummaryAdjustments: (
+    billId: string,
+    adjustments: {
+      othersAmount?: number;
+      specialDiscount?: number;
+      advanceAmount?: number;
+      advanceNote?: string;
+      expenseAmount?: number;
+      expenseNote?: string;
+      cashExpenseAmount?: number;
+      cashExpenseNote?: string;
     }
   ) => Promise<ExportBill>;
   deleteExportBill: (billId: string) => Promise<void>;
@@ -622,6 +832,19 @@ interface FactoryContextType {
       bankName?: string;
       receiptNo?: string;
       linkedCuttingIds?: string[];
+    }
+  ) => Promise<ReceiveBill>;
+  updateReceiveBillSummaryAdjustments: (
+    receiveBillId: string,
+    adjustments: {
+      othersAmount?: number;
+      specialDiscount?: number;
+      advanceAmount?: number;
+      advanceNote?: string;
+      expenseAmount?: number;
+      expenseNote?: string;
+      cashExpenseAmount?: number;
+      cashExpenseNote?: string;
     }
   ) => Promise<ReceiveBill>;
   deleteReceiveBill: (receiveBillId: string) => Promise<void>;
@@ -933,6 +1156,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [billUnlockCallback, setBillUnlockCallback] = useState<(() => void) | null>(null);
 
+  const [erpUsers, setErpUsers] = useState<ErpUserAccount[]>([]);
+  const [erpNotifications, setErpNotifications] = useState<ErpNotification[]>([]);
+  const [currentUser, setCurrentUser] = useState<ErpUserAccount | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+  const [isRestoringCloudBackup, setIsRestoringCloudBackup] = useState<boolean>(false);
+  const [lastCloudBackupAt, setLastCloudBackupAt] = useState<string | null>(null);
+  const pendingOtpMapRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
+
   const isBillUnlockOpen = Boolean(billUnlockCallback);
   const requestBillUnlock = (onSuccess: () => void) => {
     setBillUnlockCallback(() => onSuccess);
@@ -1182,6 +1413,25 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     }
     showToast('Permanently deleted from Recycle Bin.', 'info');
+  };
+
+  const emptyRecycleBin = async (): Promise<void> => {
+    if (currentUser && currentUser.role !== 'admin') {
+      throw new Error('Access Denied - Admin Only');
+    }
+    const itemsToDelete = [...recycleBin];
+    setRecycleBin([]);
+    writeRecycleBinToStorage([]);
+    if (db && itemsToDelete.length > 0) {
+      for (let i = 0; i < itemsToDelete.length; i += 450) {
+        const batch = writeBatch(db);
+        itemsToDelete.slice(i, i + 450).forEach(item => {
+          batch.delete(doc(db!, 'recycle_bin', item.id));
+        });
+        await batch.commit();
+      }
+    }
+    showToast('Recycle Bin Emptied Successfully - All Items Deleted Permanently.', 'success');
   };
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -1902,6 +2152,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         list.sort((a, b) => safeStringCompare(b.createdAt || b.poDate, a.createdAt || a.poDate));
         setPurchaseOrders(list);
       }, err => console.error('Firestore onSnapshot error (purchase_orders):', err)));
+
+      unsubs.push(onSnapshot(collection(db, 'erp_users'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount)));
+        list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
+        setErpUsers(list);
+      }, err => console.error('Firestore onSnapshot error (erp_users):', err)));
+
+      unsubs.push(onSnapshot(collection(db, 'erp_notifications'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpNotification)));
+        list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
+        setErpNotifications(list);
+      }, err => console.error('Firestore onSnapshot error (erp_notifications):', err)));
     } catch (e) {
       console.warn('Firestore onSnapshot setup notice:', e);
     }
@@ -3604,7 +3866,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const availableExtra = Math.max(0, Math.max(0, cutReceivedForSize - orderedForSize) - alreadyTransferred - alreadySold);
     if (qty > availableExtra) {
-      throw new Error('Extra se zyada nahi bhej sakti');
+      throw new Error('Cannot transfer more than available Extra quantity.');
     }
 
     const now = new Date().toISOString();
@@ -3618,8 +3880,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (params.targetMode === 'new') {
       const custName = (params.newCustomerName || '').trim();
       const newOrderName = (params.newOrderNo || '').trim();
-      if (!custName) throw new Error('New Customer Name likhna zaroori hai.');
-      if (!newOrderName) throw new Error('New Order Name likhna zaroori hai.');
+      if (!custName) throw new Error('New Customer Name is required.');
+      if (!newOrderName) throw new Error('New Order Name is required.');
       targetIsNewOrder = true;
       // CRITICAL: Ordered Qty starts at 0 as Zero Order - Editable so user can add ordered qty later
       targetOrder = await createCustomerOrder({
@@ -3899,7 +4161,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const availableExtra = Math.max(0, Math.max(0, cutReceivedForSize - orderedForSize) - alreadyTransferred - alreadySold);
     if (qty > availableExtra) {
-      throw new Error('Extra se zyada nahi bech sakti');
+      throw new Error('Cannot sell more than available Extra quantity.');
     }
 
     const now = new Date().toISOString();
@@ -4001,7 +4263,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const remainingAfter = Math.max(0, availableExtra - qty);
     if (remainingAfter > 0) {
-      showToast(`Sold ${qty} Extra Pairs to ${customerName}. Aap ka ${remainingAfter} Baqaya Rehta Hai`);
+      showToast(`Sold ${qty} Extra Pairs to ${customerName}. Remaining Extra Stock: ${remainingAfter} Pairs`);
     } else {
       showToast(`Sold ${qty} Extra Pairs (${cleanArticle} Size ${cleanSize}) to ${customerName}`);
     }
@@ -4054,7 +4316,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const availableBalance = Math.max(0, orderedForSize - deliveredForSize);
     if (qty > availableBalance) {
-      throw new Error('Balance se zyada Transfer nahi ho sakta');
+      throw new Error('Cannot transfer more than available Balance quantity.');
     }
 
     const now = new Date().toISOString();
@@ -4419,11 +4681,41 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     entryMode?: 'automatic' | 'manual';
     entryType: 'give' | 'take';
     ledgerScope?: 'export' | 'local';
-    items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+    isPaperBill?: boolean;
+    items?: Array<{
+      id: string;
+      article: string;
+      size: string;
+      unit?: string;
+      rowType?: 'plus' | 'minus';
+      qty: number;
+      rate: number;
+      grossTotal?: number;
+      discount?: number;
+      amount: number;
+    }>;
     totalPairs: number;
+    totalPlusAmount?: number;
+    totalMinusAmount?: number;
+    subTotal?: number;
+    othersAmount?: number;
+    specialDiscount?: number;
+    advanceAmount?: number;
+    advanceNote?: string;
+    expenseAmount?: number;
+    expenseNote?: string;
+    cashExpenseAmount?: number;
+    cashExpenseNote?: string;
+    preBalanceSnapshot?: number;
+    finalTotalAmount?: number;
+    paidAmount?: number;
+    advanceRows?: Array<{ id: string; description: string; amount: number }>;
+    advanceBalanceBefore?: number;
+    advanceBalanceAfter?: number;
     billAmount: number;
     description?: string;
     markPaid?: boolean;
+    linkedDeliveryIds?: string[];
   }): Promise<ExportBill> => {
     const now = new Date().toISOString();
     const billId = uniqueId('exb');
@@ -4438,25 +4730,127 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .map(it => {
             const q = Number(it.qty) || 0;
             const r = Number(it.rate) || 0;
+            const gross = it.grossTotal !== undefined ? Number(it.grossTotal) : q * r;
+            const disc = Math.max(0, Number(it.discount) || 0);
+            const rowAmt = it.amount !== undefined ? Number(it.amount) : Math.max(0, gross - disc);
             return {
               id: it.id || `bi-${Math.random().toString(36).slice(2, 7)}`,
               article: it.article.trim(),
               size: (it.size || 'Standard').trim() || 'Standard',
+              ...(it.unit ? { unit: it.unit.trim() } : {}),
+              ...(it.rowType ? { rowType: it.rowType } : {}),
               qty: q,
               rate: r,
-              amount: Number(it.amount) || q * r
+              ...(it.grossTotal !== undefined || disc > 0 ? { grossTotal: gross, discount: disc } : {}),
+              amount: rowAmt
             };
           })
       : undefined;
+    const plusItems = cleanItems ? cleanItems.filter(it => it.rowType !== 'minus') : [];
+    const minusItems = cleanItems ? cleanItems.filter(it => it.rowType === 'minus') : [];
+    const hasPlusMinus = effScope === 'local' && (minusItems.length > 0 || params.totalPlusAmount !== undefined || params.totalMinusAmount !== undefined);
+    const plusPairs = plusItems.reduce((s, it) => s + it.qty, 0);
+    const minusPairs = minusItems.reduce((s, it) => s + it.qty, 0);
     const pairs = cleanItems && cleanItems.length > 0
-      ? cleanItems.reduce((s, it) => s + it.qty, 0)
+      ? (minusItems.length > 0 ? Math.max(0, plusPairs - minusPairs) : plusPairs)
       : (Number(params.totalPairs) || 0);
-    const amount = cleanItems && cleanItems.length > 0
-      ? cleanItems.reduce((s, it) => s + it.amount, 0)
-      : (Number(params.billAmount) || 0);
-    if (amount <= 0 || !params.billNo.trim()) {
+    const computedPlusAmt = plusItems.reduce((s, it) => s + it.amount, 0);
+    const computedMinusAmt = minusItems.reduce((s, it) => s + it.amount, 0);
+    const itemsSum = cleanItems && cleanItems.length > 0
+      ? computedPlusAmt - computedMinusAmt
+      : (Number(params.subTotal ?? params.billAmount) || 0);
+    const hasAdvanceRowsInput = effScope === 'local' && Array.isArray(params.advanceRows) && params.advanceRows.some(r => r && (r.description.trim() || Number(r.amount) > 0));
+    const isLocalPaper = effScope === 'local' && Boolean(
+      params.isPaperBill ||
+      params.othersAmount !== undefined ||
+      params.specialDiscount !== undefined ||
+      params.advanceAmount !== undefined ||
+      hasAdvanceRowsInput ||
+      params.expenseAmount !== undefined ||
+      params.cashExpenseAmount !== undefined ||
+      params.paidAmount !== undefined
+    );
+    const othersAmt = isLocalPaper ? Math.max(0, Number(params.othersAmount) || 0) : 0;
+    const specDiscAmt = isLocalPaper ? Math.max(0, Number(params.specialDiscount) || 0) : 0;
+    const rawAmount = isLocalPaper
+      ? itemsSum + othersAmt - specDiscAmt
+      : (cleanItems && cleanItems.length > 0 ? itemsSum : (Number(params.billAmount) || 0));
+    const amount = hasPlusMinus ? rawAmount : Math.max(0, rawAmount);
+    const hasPositivePlusOrMinus = hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0);
+    if (!params.billNo.trim() || (!hasPositivePlusOrMinus && amount <= 0)) {
       throw new Error('Bill No and positive Bill Amount are required.');
     }
+
+    const advAmt = isLocalPaper ? Math.max(0, Number(params.advanceAmount) || 0) : 0;
+    const expAmt = isLocalPaper ? Math.max(0, Number(params.expenseAmount) || 0) : 0;
+    const cashExpAmt = isLocalPaper ? Math.max(0, Number(params.cashExpenseAmount) || 0) : 0;
+    const initialPaidAmt = params.markPaid
+      ? amount
+      : isLocalPaper
+        ? Math.max(0, Number(params.paidAmount) || 0)
+        : 0;
+
+    let autoLinkedDeliveryIds: string[] = [];
+    if (params.linkedDeliveryIds && params.linkedDeliveryIds.length > 0) {
+      autoLinkedDeliveryIds = Array.from(new Set(params.linkedDeliveryIds.filter(Boolean)));
+    } else if (params.orderId && pairs > 0) {
+      const alreadyLinkedIds = new Set<string>();
+      exportBills
+        .filter(b => b.orderId === params.orderId && !b.isCancelled)
+        .forEach(b => (b.linkedDeliveryIds || []).forEach(did => alreadyLinkedIds.add(did)));
+      const candidateDels = deliveryHistory
+        .filter(d => (d.orderId === params.orderId || d.customerOrderId === params.orderId) && (!d.article || !d.article.includes(',')))
+        .filter(d => !alreadyLinkedIds.has(d.id))
+        .slice()
+        .sort((a, b) => (a.date || a.createdAt || '').localeCompare(b.date || b.createdAt || ''));
+      const chosen = new Set<string>();
+      const normA = (s?: string) => (s || '').trim().toLowerCase();
+      const normS = (s?: string) => (s || '').trim().replace(/^size\s*/i, '').trim().toLowerCase();
+      const avail = new Map<string, number>();
+      candidateDels.forEach(d => avail.set(d.id, Number(d.quantity) || 0));
+      if (cleanItems && cleanItems.length > 0) {
+        cleanItems.forEach(bi => {
+          let need = bi.qty;
+          const bArt = normA(bi.article);
+          const bSz = normS(bi.size);
+          candidateDels.forEach(d => {
+            if (need <= 0) return;
+            const rem = avail.get(d.id) || 0;
+            if (rem <= 0) return;
+            if ((!bArt || normA(d.article) === bArt) && (!bSz || bSz === 'standard' || normS(d.size) === bSz)) {
+              const take = Math.min(need, rem);
+              avail.set(d.id, rem - take);
+              chosen.add(d.id);
+              need -= take;
+            }
+          });
+        });
+      } else {
+        let need = pairs;
+        candidateDels.forEach(d => {
+          if (need <= 0) return;
+          const rem = avail.get(d.id) || 0;
+          if (rem <= 0) return;
+          const take = Math.min(need, rem);
+          avail.set(d.id, rem - take);
+          chosen.add(d.id);
+          need -= take;
+        });
+      }
+      autoLinkedDeliveryIds = Array.from(chosen);
+    }
+
+    const cleanAdvanceRows = effScope === 'local' && Array.isArray(params.advanceRows)
+      ? params.advanceRows
+          .filter(r => r && (r.description.trim() || Number(r.amount) > 0))
+          .map(r => ({
+            id: r.id || `adv-${Math.random().toString(36).slice(2, 7)}`,
+            description: r.description.trim() || 'Advance',
+            amount: Math.max(0, Number(r.amount) || 0)
+          }))
+      : undefined;
+    const totalAdvanceRowsAmt = cleanAdvanceRows ? cleanAdvanceRows.reduce((s, r) => s + r.amount, 0) : 0;
+    const effectiveAdvanceAmt = Math.max(advAmt, totalAdvanceRowsAmt);
 
     const bill: ExportBill = {
       id: billId,
@@ -4469,13 +4863,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entryMode: params.entryMode || 'manual',
       entryType: effEntryType,
       ledgerScope: effScope,
+      ...(isLocalPaper ? {
+        isPaperBill: Boolean(params.isPaperBill),
+        subTotal: itemsSum,
+        othersAmount: othersAmt,
+        specialDiscount: specDiscAmt,
+        advanceAmount: effectiveAdvanceAmt,
+        advanceNote: params.advanceNote?.trim() || undefined,
+        expenseAmount: expAmt,
+        expenseNote: params.expenseNote?.trim() || undefined,
+        cashExpenseAmount: cashExpAmt,
+        cashExpenseNote: params.cashExpenseNote?.trim() || undefined,
+        preBalanceSnapshot: params.preBalanceSnapshot
+      } : {}),
+      ...(effScope === 'local' && (hasPlusMinus || params.preBalanceSnapshot !== undefined || params.finalTotalAmount !== undefined || cleanAdvanceRows !== undefined) ? {
+        totalPlusAmount: params.totalPlusAmount ?? computedPlusAmt,
+        totalMinusAmount: params.totalMinusAmount ?? computedMinusAmt,
+        ...(cleanAdvanceRows && cleanAdvanceRows.length > 0 ? { advanceRows: cleanAdvanceRows, advanceAmount: effectiveAdvanceAmt } : {}),
+        ...(params.advanceBalanceBefore !== undefined ? { advanceBalanceBefore: Number(params.advanceBalanceBefore) || 0 } : {}),
+        ...(params.advanceBalanceAfter !== undefined ? { advanceBalanceAfter: Number(params.advanceBalanceAfter) || 0 } : {}),
+        ...(params.preBalanceSnapshot !== undefined ? { preBalanceSnapshot: params.preBalanceSnapshot } : {}),
+        ...(params.finalTotalAmount !== undefined ? { finalTotalAmount: params.finalTotalAmount } : {})
+      } : {}),
       items: cleanItems,
       totalPairs: pairs,
       billAmount: amount,
-      paidAmount: params.markPaid ? amount : 0,
-      status: params.markPaid ? 'paid' : 'unpaid',
+      paidAmount: initialPaidAmt,
+      status: (params.markPaid || (isLocalPaper && initialPaidAmt + effectiveAdvanceAmt + expAmt + cashExpAmt >= amount)) ? 'paid' : 'unpaid',
       isDispatched: false,
       dispatchedOn: '',
+      linkedDeliveryIds: autoLinkedDeliveryIds.length > 0 ? autoLinkedDeliveryIds : undefined,
       description: params.description?.trim() || `${effScope === 'local' ? 'Local' : 'Export'} Bill ${params.billNo.trim()}${params.orderNo ? ` (${params.orderNo})` : ''}`,
       createdAt: now,
       updatedAt: now
@@ -4484,12 +4901,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const newTxs: PartyTransaction[] = [];
     if (hasParty) {
       const billTxId = uniqueId('ptx-exb');
+      const mainTxType: 'credit' | 'debit' =
+        amount < 0
+          ? (effEntryType === 'give' ? 'debit' : 'credit')
+          : (effEntryType === 'give' ? 'credit' : 'debit');
       newTxs.push({
         id: billTxId,
         partyId: cleanPartyId,
         partyName: cleanCompanyName,
-        type: effEntryType === 'give' ? 'credit' : 'debit',
-        amount,
+        type: mainTxType,
+        amount: Math.abs(amount),
         date: bill.date,
         description: bill.description || `Bill ${bill.billNo}`,
         referenceType: 'export_bill',
@@ -4503,14 +4924,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createdAt: now
       });
 
-      if (params.markPaid) {
+      if (initialPaidAmt > 0) {
         const payTxId = uniqueId('ptx-exp');
         newTxs.unshift({
           id: payTxId,
           partyId: cleanPartyId,
           partyName: cleanCompanyName,
           type: effEntryType === 'give' ? 'debit' : 'credit',
-          amount,
+          amount: initialPaidAmt,
           date: bill.date,
           description: `${effEntryType === 'give' ? 'Payment Given' : 'Payment Received'} - ${bill.billNo}`,
           referenceType: 'cash_payment',
@@ -4522,6 +4943,70 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           entryType: effEntryType,
           createdAt: now
         });
+      }
+
+      if (isLocalPaper) {
+        const adjTxType: 'credit' | 'debit' = effEntryType === 'give' ? 'debit' : 'credit';
+        if (effectiveAdvanceAmt > 0) {
+          newTxs.unshift({
+            id: uniqueId('ptx-adv'),
+            partyId: cleanPartyId,
+            partyName: cleanCompanyName,
+            type: adjTxType,
+            amount: effectiveAdvanceAmt,
+            date: bill.date,
+            description: `Advance Payment for Bill ${bill.billNo}${params.advanceNote?.trim() ? ` (${params.advanceNote.trim()})` : ''}`,
+            referenceType: 'cash_payment',
+            referenceId: billId,
+            ledgerScope: 'local',
+            billNo: bill.billNo,
+            orderNo: bill.orderNo,
+            exportBillId: billId,
+            entryType: effEntryType,
+            billAdjustmentType: 'advance',
+            createdAt: now
+          });
+        }
+        if (expAmt > 0) {
+          newTxs.unshift({
+            id: uniqueId('ptx-exps'),
+            partyId: cleanPartyId,
+            partyName: cleanCompanyName,
+            type: adjTxType,
+            amount: expAmt,
+            date: bill.date,
+            description: `Expense for Bill ${bill.billNo}${params.expenseNote?.trim() ? ` (${params.expenseNote.trim()})` : ''}`,
+            referenceType: 'cash_payment',
+            referenceId: billId,
+            ledgerScope: 'local',
+            billNo: bill.billNo,
+            orderNo: bill.orderNo,
+            exportBillId: billId,
+            entryType: effEntryType,
+            billAdjustmentType: 'expense',
+            createdAt: now
+          });
+        }
+        if (cashExpAmt > 0) {
+          newTxs.unshift({
+            id: uniqueId('ptx-cexp'),
+            partyId: cleanPartyId,
+            partyName: cleanCompanyName,
+            type: adjTxType,
+            amount: cashExpAmt,
+            date: bill.date,
+            description: `Cash Expense for Bill ${bill.billNo}${params.cashExpenseNote?.trim() ? ` (${params.cashExpenseNote.trim()})` : ''}`,
+            referenceType: 'cash_payment',
+            referenceId: billId,
+            ledgerScope: 'local',
+            billNo: bill.billNo,
+            orderNo: bill.orderNo,
+            exportBillId: billId,
+            entryType: effEntryType,
+            billAdjustmentType: 'cash_expense',
+            createdAt: now
+          });
+        }
       }
     }
 
@@ -4599,8 +5084,37 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entryMode?: 'automatic' | 'manual';
       entryType?: 'give' | 'take';
       ledgerScope?: 'export' | 'local';
-      items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+      isPaperBill?: boolean;
+      items?: Array<{
+        id: string;
+        article: string;
+        size: string;
+        unit?: string;
+        rowType?: 'plus' | 'minus';
+        qty: number;
+        rate: number;
+        grossTotal?: number;
+        discount?: number;
+        amount: number;
+      }>;
       totalPairs: number;
+      totalPlusAmount?: number;
+      totalMinusAmount?: number;
+      subTotal?: number;
+      othersAmount?: number;
+      specialDiscount?: number;
+      advanceAmount?: number;
+      advanceNote?: string;
+      expenseAmount?: number;
+      expenseNote?: string;
+      cashExpenseAmount?: number;
+      cashExpenseNote?: string;
+      preBalanceSnapshot?: number;
+      finalTotalAmount?: number;
+      paidAmount?: number;
+      advanceRows?: Array<{ id: string; description: string; amount: number }>;
+      advanceBalanceBefore?: number;
+      advanceBalanceAfter?: number;
       billAmount: number;
       description?: string;
       markPaid?: boolean;
@@ -4615,25 +5129,38 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .map(it => {
             const q = Number(it.qty) || 0;
             const r = Number(it.rate) || 0;
+            const gross = it.grossTotal !== undefined ? Number(it.grossTotal) : q * r;
+            const disc = Math.max(0, Number(it.discount) || 0);
+            const rowAmt = it.amount !== undefined ? Number(it.amount) : Math.max(0, gross - disc);
             return {
               id: it.id || `bi-${Math.random().toString(36).slice(2, 7)}`,
               article: it.article.trim(),
               size: (it.size || 'Standard').trim() || 'Standard',
+              ...(it.unit ? { unit: it.unit.trim() } : {}),
+              ...(it.rowType ? { rowType: it.rowType } : {}),
               qty: q,
               rate: r,
-              amount: Number(it.amount) || q * r
+              ...(it.grossTotal !== undefined || disc > 0 ? { grossTotal: gross, discount: disc } : {}),
+              amount: rowAmt
             };
           })
       : existing.items;
+    const plusItems = cleanItems ? cleanItems.filter(it => it.rowType !== 'minus') : [];
+    const minusItems = cleanItems ? cleanItems.filter(it => it.rowType === 'minus') : [];
+    const nextScope: 'export' | 'local' = updates.ledgerScope || existing.ledgerScope || 'export';
+    const hasPlusMinus =
+      nextScope === 'local' &&
+      (minusItems.length > 0 || updates.totalPlusAmount !== undefined || updates.totalMinusAmount !== undefined);
+    const plusPairs = plusItems.reduce((s, it) => s + it.qty, 0);
+    const minusPairs = minusItems.reduce((s, it) => s + it.qty, 0);
     const newPairs = cleanItems && cleanItems.length > 0
-      ? cleanItems.reduce((s, it) => s + it.qty, 0)
+      ? (minusItems.length > 0 ? Math.max(0, plusPairs - minusPairs) : plusPairs)
       : (Number(updates.totalPairs) || 0);
-    const newAmount = cleanItems && cleanItems.length > 0
-      ? cleanItems.reduce((s, it) => s + it.amount, 0)
-      : (Number(updates.billAmount) || 0);
-    if (newAmount <= 0 || !updates.billNo.trim()) {
-      throw new Error('Bill No and positive Bill Amount are required.');
-    }
+    const computedPlusAmt = plusItems.reduce((s, it) => s + it.amount, 0);
+    const computedMinusAmt = minusItems.reduce((s, it) => s + it.amount, 0);
+    const itemsSum = cleanItems && cleanItems.length > 0
+      ? computedPlusAmt - computedMinusAmt
+      : (Number(updates.subTotal ?? updates.billAmount) || 0);
 
     const oldPartyId = (existing.partyId || '').trim();
     const nextPartyId = updates.partyId !== undefined ? updates.partyId.trim() : oldPartyId;
@@ -4647,15 +5174,51 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const oldType: 'give' | 'take' = existing.entryType === 'give' ? 'give' : 'take';
     const nextType: 'give' | 'take' = (updates.entryType || oldType) === 'give' ? 'give' : 'take';
-    const nextScope: 'export' | 'local' = updates.ledgerScope || existing.ledgerScope || 'export';
+    const isLocalPaperUpdate = nextScope === 'local' && Boolean(
+      updates.isPaperBill ||
+      existing.isPaperBill ||
+      updates.othersAmount !== undefined ||
+      updates.specialDiscount !== undefined ||
+      updates.advanceAmount !== undefined ||
+      updates.advanceRows !== undefined ||
+      (existing.advanceRows && existing.advanceRows.length > 0) ||
+      updates.expenseAmount !== undefined ||
+      updates.cashExpenseAmount !== undefined ||
+      updates.paidAmount !== undefined
+    );
+    const nextOthersAmt = isLocalPaperUpdate
+      ? Math.max(0, Number(updates.othersAmount ?? existing.othersAmount) || 0)
+      : existing.othersAmount;
+    const nextSpecDiscAmt = isLocalPaperUpdate
+      ? Math.max(0, Number(updates.specialDiscount ?? existing.specialDiscount) || 0)
+      : existing.specialDiscount;
+    const rawNewAmount = isLocalPaperUpdate
+      ? itemsSum + (nextOthersAmt || 0) - (nextSpecDiscAmt || 0)
+      : (cleanItems && cleanItems.length > 0 ? itemsSum : (Number(updates.billAmount) || 0));
+    const newAmount = hasPlusMinus ? rawNewAmount : Math.max(0, rawNewAmount);
+    const hasPositivePlusOrMinus = hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0);
+    if (!updates.billNo.trim() || (!hasPositivePlusOrMinus && newAmount <= 0)) {
+      throw new Error('Bill No and positive Bill Amount are required.');
+    }
+
+    const nextAdvAmt = isLocalPaperUpdate ? Math.max(0, Number(updates.advanceAmount ?? existing.advanceAmount) || 0) : existing.advanceAmount;
+    const nextAdvNote = isLocalPaperUpdate ? (updates.advanceNote !== undefined ? updates.advanceNote.trim() || undefined : existing.advanceNote) : existing.advanceNote;
+    const nextExpAmt = isLocalPaperUpdate ? Math.max(0, Number(updates.expenseAmount ?? existing.expenseAmount) || 0) : existing.expenseAmount;
+    const nextExpNote = isLocalPaperUpdate ? (updates.expenseNote !== undefined ? updates.expenseNote.trim() || undefined : existing.expenseNote) : existing.expenseNote;
+    const nextCashExpAmt = isLocalPaperUpdate ? Math.max(0, Number(updates.cashExpenseAmount ?? existing.cashExpenseAmount) || 0) : existing.cashExpenseAmount;
+    const nextCashExpNote = isLocalPaperUpdate ? (updates.cashExpenseNote !== undefined ? updates.cashExpenseNote.trim() || undefined : existing.cashExpenseNote) : existing.cashExpenseNote;
+
     const nextPaidAmount =
       updates.markPaid !== undefined
         ? (updates.markPaid ? newAmount : 0)
-        : (Number(existing.paidAmount) || 0);
+        : (isLocalPaperUpdate && updates.paidAmount !== undefined
+            ? Math.max(0, Number(updates.paidAmount) || 0)
+            : (Number(existing.paidAmount) || 0));
+    const totalSettled = nextPaidAmount + (nextAdvAmt || 0) + (nextExpAmt || 0) + (nextCashExpAmt || 0);
     const nextStatus: 'paid' | 'unpaid' =
       updates.markPaid !== undefined
         ? (updates.markPaid ? 'paid' : 'unpaid')
-        : (nextPaidAmount >= newAmount ? 'paid' : 'unpaid');
+        : (totalSettled >= newAmount ? 'paid' : 'unpaid');
 
     const normArt = (s: string) => (s || '').trim().toLowerCase();
     const normSz = (s: string) => (s || '').trim().toLowerCase().replace(/^size\s*/i, '');
@@ -4748,6 +5311,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       nextStockReturnedOnUnassign = [];
     }
 
+    const cleanAdvanceRows = nextScope === 'local' && updates.advanceRows !== undefined
+      ? updates.advanceRows
+          .filter(r => r && (r.description.trim() || Number(r.amount) > 0))
+          .map(r => ({
+            id: r.id || `adv-${Math.random().toString(36).slice(2, 7)}`,
+            description: r.description.trim() || 'Advance',
+            amount: Math.max(0, Number(r.amount) || 0)
+          }))
+      : existing.advanceRows;
+    const totalAdvanceRowsAmt = cleanAdvanceRows ? cleanAdvanceRows.reduce((s, r) => s + r.amount, 0) : 0;
+    const baseAdvAmt =
+      updates.advanceRows !== undefined && updates.advanceAmount === undefined
+        ? totalAdvanceRowsAmt
+        : Number(nextAdvAmt) || 0;
+    const effectiveNextAdvAmt = Math.max(baseAdvAmt, totalAdvanceRowsAmt);
+
     const updatedBill: ExportBill = {
       ...existing,
       partyId: nextPartyId,
@@ -4759,6 +5338,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entryMode: updates.entryMode || existing.entryMode || 'manual',
       entryType: nextType,
       ledgerScope: nextScope,
+      ...(isLocalPaperUpdate ? {
+        isPaperBill: Boolean(updates.isPaperBill ?? existing.isPaperBill),
+        subTotal: itemsSum,
+        othersAmount: nextOthersAmt || 0,
+        specialDiscount: nextSpecDiscAmt || 0,
+        advanceAmount: effectiveNextAdvAmt,
+        advanceNote: nextAdvNote,
+        expenseAmount: nextExpAmt || 0,
+        expenseNote: nextExpNote,
+        cashExpenseAmount: nextCashExpAmt || 0,
+        cashExpenseNote: nextCashExpNote,
+        ...(updates.preBalanceSnapshot !== undefined ? { preBalanceSnapshot: updates.preBalanceSnapshot } : {})
+      } : {}),
+      ...(nextScope === 'local' && (hasPlusMinus || updates.preBalanceSnapshot !== undefined || updates.finalTotalAmount !== undefined || cleanAdvanceRows !== undefined) ? {
+        totalPlusAmount: updates.totalPlusAmount ?? computedPlusAmt,
+        totalMinusAmount: updates.totalMinusAmount ?? computedMinusAmt,
+        ...(cleanAdvanceRows !== undefined ? { advanceRows: cleanAdvanceRows, advanceAmount: effectiveNextAdvAmt } : {}),
+        ...(updates.advanceBalanceBefore !== undefined ? { advanceBalanceBefore: Number(updates.advanceBalanceBefore) || 0 } : {}),
+        ...(updates.advanceBalanceAfter !== undefined ? { advanceBalanceAfter: Number(updates.advanceBalanceAfter) || 0 } : {}),
+        ...(updates.preBalanceSnapshot !== undefined ? { preBalanceSnapshot: updates.preBalanceSnapshot } : {}),
+        ...(updates.finalTotalAmount !== undefined ? { finalTotalAmount: updates.finalTotalAmount } : {})
+      } : {}),
       items: cleanItems,
       totalPairs: newPairs,
       billAmount: newAmount,
@@ -4774,7 +5375,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       t => t.referenceType === 'export_bill' || (t.referenceType !== 'cash_payment' && t.type === (oldType === 'give' ? 'credit' : 'debit'))
     );
     const linkedPaymentTxs = linkedTxs.filter(
-      t => t.id !== linkedBillTx?.id && t.referenceType === 'cash_payment'
+      t => t.id !== linkedBillTx?.id && t.referenceType === 'cash_payment' && !t.billAdjustmentType
     );
 
     const txsToDelete: string[] = [];
@@ -4785,24 +5386,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } else {
       linkedTxs.forEach(t => {
         if (linkedBillTx && t.id === linkedBillTx.id) {
+          const nextMainTxType: 'credit' | 'debit' =
+            newAmount < 0
+              ? (nextType === 'give' ? 'debit' : 'credit')
+              : (nextType === 'give' ? 'credit' : 'debit');
           txsToUpsert.push({
             ...t,
             partyId: nextPartyId,
             partyName: nextCompanyName,
-            type: nextType === 'give' ? 'credit' : 'debit',
+            type: nextMainTxType,
             entryType: nextType,
             ledgerScope: nextScope,
-            amount: newAmount,
+            amount: Math.abs(newAmount),
             date: updatedBill.date,
             billNo: updatedBill.billNo,
             orderNo: updatedBill.orderNo || '',
             totalPairs: newPairs,
             description: updatedBill.description || `Bill ${updatedBill.billNo}`
           });
-        } else if (t.referenceType === 'cash_payment') {
-          if (updates.markPaid === false) {
+        } else if (t.referenceType === 'cash_payment' && !t.billAdjustmentType) {
+          if (updates.markPaid === false || (isLocalPaperUpdate && updates.paidAmount !== undefined && nextPaidAmount <= 0)) {
             txsToDelete.push(t.id);
-          } else if (updates.markPaid === true) {
+          } else if (updates.markPaid === true || (isLocalPaperUpdate && updates.paidAmount !== undefined && nextPaidAmount > 0)) {
             if (linkedPaymentTxs[0] && t.id === linkedPaymentTxs[0].id) {
               txsToUpsert.push({
                 ...t,
@@ -4811,7 +5416,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 type: nextType === 'give' ? 'debit' : 'credit',
                 entryType: nextType,
                 ledgerScope: nextScope,
-                amount: newAmount,
+                amount: nextPaidAmount,
                 date: updatedBill.date,
                 billNo: updatedBill.billNo,
                 orderNo: updatedBill.orderNo || '',
@@ -4830,7 +5435,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               orderNo: updatedBill.orderNo || ''
             });
           }
-        } else {
+        } else if (!t.billAdjustmentType) {
           txsToUpsert.push({
             ...t,
             partyId: nextPartyId,
@@ -4861,13 +5466,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           createdAt: now
         });
       }
-      if (updates.markPaid === true && linkedPaymentTxs.length === 0) {
+      if ((updates.markPaid === true || (isLocalPaperUpdate && nextPaidAmount > 0)) && linkedPaymentTxs.length === 0) {
         txsToUpsert.push({
           id: uniqueId('ptx-exp'),
           partyId: nextPartyId,
           partyName: nextCompanyName,
           type: nextType === 'give' ? 'debit' : 'credit',
-          amount: newAmount,
+          amount: nextPaidAmount,
           date: updatedBill.date,
           description: `${nextType === 'give' ? 'Payment Given' : 'Payment Received'} - ${updatedBill.billNo}`,
           referenceType: 'cash_payment',
@@ -4878,6 +5483,46 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           exportBillId: billId,
           entryType: nextType,
           createdAt: now
+        });
+      }
+
+      if (isLocalPaperUpdate) {
+        const adjSpecs: Array<{
+          key: 'advance' | 'expense' | 'cash_expense';
+          amt: number;
+          note?: string;
+          label: string;
+        }> = [
+          { key: 'advance', amt: effectiveNextAdvAmt || 0, note: nextAdvNote, label: `Advance Payment for Bill ${updatedBill.billNo}` },
+          { key: 'expense', amt: nextExpAmt || 0, note: nextExpNote, label: `Expense for Bill ${updatedBill.billNo}` },
+          { key: 'cash_expense', amt: nextCashExpAmt || 0, note: nextCashExpNote, label: `Cash Expense for Bill ${updatedBill.billNo}` }
+        ];
+        adjSpecs.forEach(spec => {
+          const existingAdj = linkedTxs.find(t => t.billAdjustmentType === spec.key);
+          if (spec.amt > 0) {
+            txsToUpsert.push({
+              ...(existingAdj || {
+                id: uniqueId(`ptx-${spec.key.slice(0, 4)}`),
+                referenceType: 'cash_payment' as const,
+                referenceId: billId,
+                exportBillId: billId,
+                billAdjustmentType: spec.key,
+                createdAt: now
+              }),
+              partyId: nextPartyId,
+              partyName: nextCompanyName,
+              type: nextType === 'give' ? 'debit' : 'credit',
+              amount: spec.amt,
+              date: updatedBill.date,
+              description: `${spec.label}${spec.note ? ` (${spec.note})` : ''}`,
+              ledgerScope: 'local',
+              billNo: updatedBill.billNo,
+              orderNo: updatedBill.orderNo || '',
+              entryType: nextType
+            });
+          } else if (existingAdj) {
+            txsToDelete.push(existingAdj.id);
+          }
         });
       }
     }
@@ -5122,8 +5767,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (targets.length === 0) return [];
 
     const now = new Date().toISOString();
-    const cleanReason = (reason || 'Delivery Deleted by User - By Mistake Delivery Ki Thi').trim();
-    const cancelNote = 'DELIVERY CANCELLED - MAL DELIVER NAHI HUA';
+    const cleanReason = (reason || 'Delivery Deleted by User - Delivered by Mistake').trim();
+    const cancelNote = 'DELIVERY CANCELLED - GOODS NOT DELIVERED';
     const targetIdSet = new Set(targets.map(t => t.id));
 
     const updatedBillsMap = new Map<string, ExportBill>();
@@ -5461,7 +6106,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (existing.isCancelled) return existing;
     const [updated] = await cancelExportBillsInternal(
       [billId],
-      reason || 'Delivery Deleted by User - By Mistake Delivery Ki Thi',
+      reason || 'Delivery Deleted by User - Delivered by Mistake',
       { alsoZeroDelivery: true }
     );
     return updated || existing;
@@ -5855,7 +6500,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : (Number(params.amount) || 0);
     const cleanBillNo = (params.billNo || '').trim();
     if (!cleanBillNo || amount <= 0) {
-      throw new Error('Bill No aur positive Bill Amount likhna zaroori hai.');
+      throw new Error('Bill No. and a positive Bill Amount are required.');
     }
     const now = new Date().toISOString();
     const rbId = uniqueId('rcvb');
@@ -6120,7 +6765,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : (Number(params.amount) || 0);
     const cleanBillNo = (params.billNo || '').trim();
     if (!cleanBillNo || amount <= 0) {
-      throw new Error('Bill No aur positive Bill Amount likhna zaroori hai.');
+      throw new Error('Bill No. and a positive Bill Amount are required.');
     }
 
     const effDate = params.date || existing.date;
@@ -6307,6 +6952,349 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return updatedRecord;
   };
 
+  const updateLocalBillSummaryAdjustments = async (
+    billId: string,
+    adjustments: {
+      othersAmount?: number;
+      specialDiscount?: number;
+      advanceAmount?: number;
+      advanceNote?: string;
+      expenseAmount?: number;
+      expenseNote?: string;
+      cashExpenseAmount?: number;
+      cashExpenseNote?: string;
+    }
+  ): Promise<ExportBill> => {
+    const existing = exportBills.find(b => b.id === billId);
+    if (!existing) throw new Error('Local bill not found.');
+    if (existing.ledgerScope !== 'local') {
+      throw new Error('Bill summary adjustments are only enabled for Local Ledger bills.');
+    }
+    if (existing.isCancelled) {
+      throw new Error('Cancelled bill cannot be adjusted.');
+    }
+    const now = new Date().toISOString();
+    const itemsSum =
+      existing.subTotal !== undefined
+        ? Number(existing.subTotal) || 0
+        : existing.items && existing.items.length > 0
+          ? existing.items.reduce(
+              (s, it) => s + (it.rowType === 'minus' ? -(Number(it.amount) || 0) : (Number(it.amount) || 0)),
+              0
+            )
+          : (Number(existing.billAmount) || 0);
+
+    const nextOthers =
+      adjustments.othersAmount !== undefined
+        ? Math.max(0, Number(adjustments.othersAmount) || 0)
+        : Math.max(0, Number(existing.othersAmount) || 0);
+    const nextSpecialDisc =
+      adjustments.specialDiscount !== undefined
+        ? Math.max(0, Number(adjustments.specialDiscount) || 0)
+        : Math.max(0, Number(existing.specialDiscount) || 0);
+    const nextBillAmount = Math.max(0, itemsSum + nextOthers - nextSpecialDisc);
+
+    const nextAdv =
+      adjustments.advanceAmount !== undefined
+        ? Math.max(0, Number(adjustments.advanceAmount) || 0)
+        : Math.max(0, Number(existing.advanceAmount) || 0);
+    const nextAdvNote =
+      adjustments.advanceNote !== undefined
+        ? (adjustments.advanceNote.trim() || undefined)
+        : existing.advanceNote;
+
+    const nextExp =
+      adjustments.expenseAmount !== undefined
+        ? Math.max(0, Number(adjustments.expenseAmount) || 0)
+        : Math.max(0, Number(existing.expenseAmount) || 0);
+    const nextExpNote =
+      adjustments.expenseNote !== undefined
+        ? (adjustments.expenseNote.trim() || undefined)
+        : existing.expenseNote;
+
+    const nextCashExp =
+      adjustments.cashExpenseAmount !== undefined
+        ? Math.max(0, Number(adjustments.cashExpenseAmount) || 0)
+        : Math.max(0, Number(existing.cashExpenseAmount) || 0);
+    const nextCashExpNote =
+      adjustments.cashExpenseNote !== undefined
+        ? (adjustments.cashExpenseNote.trim() || undefined)
+        : existing.cashExpenseNote;
+
+    const billEntryType: 'give' | 'take' = existing.entryType === 'give' ? 'give' : 'take';
+    const paidAmt = Math.max(0, Number(existing.paidAmount) || 0);
+    const totalSettled = paidAmt + nextAdv + nextExp + nextCashExp;
+    const updatedBill: ExportBill = {
+      ...existing,
+      subTotal: itemsSum,
+      othersAmount: nextOthers,
+      specialDiscount: nextSpecialDisc,
+      advanceAmount: nextAdv,
+      advanceNote: nextAdvNote,
+      expenseAmount: nextExp,
+      expenseNote: nextExpNote,
+      cashExpenseAmount: nextCashExp,
+      cashExpenseNote: nextCashExpNote,
+      billAmount: nextBillAmount,
+      status: totalSettled >= nextBillAmount && nextBillAmount > 0 ? 'paid' : 'unpaid',
+      updatedAt: now
+    };
+
+    const linkedTxs = partyTransactions.filter(t => t.exportBillId === billId || t.referenceId === billId);
+    const mainBillTx = linkedTxs.find(t => t.referenceType === 'export_bill');
+    const txsToUpsert: PartyTransaction[] = [];
+    const txsToDelete: string[] = [];
+
+    if (existing.partyId) {
+      if (mainBillTx && mainBillTx.amount !== nextBillAmount) {
+        txsToUpsert.push({
+          ...mainBillTx,
+          amount: nextBillAmount
+        });
+      }
+      const adjTxType: 'credit' | 'debit' = billEntryType === 'give' ? 'debit' : 'credit';
+      const specs: Array<{
+        key: 'advance' | 'expense' | 'cash_expense';
+        amt: number;
+        note?: string;
+        prefix: string;
+      }> = [
+        { key: 'advance', amt: nextAdv, note: nextAdvNote, prefix: `Advance Payment for Bill ${existing.billNo}` },
+        { key: 'expense', amt: nextExp, note: nextExpNote, prefix: `Expense for Bill ${existing.billNo}` },
+        { key: 'cash_expense', amt: nextCashExp, note: nextCashExpNote, prefix: `Cash Expense for Bill ${existing.billNo}` }
+      ];
+      specs.forEach(sp => {
+        const curTx = linkedTxs.find(t => t.billAdjustmentType === sp.key);
+        if (sp.amt > 0) {
+          txsToUpsert.push({
+            ...(curTx || {
+              id: uniqueId(`ptx-${sp.key.slice(0, 4)}`),
+              partyId: existing.partyId,
+              partyName: existing.companyName,
+              type: adjTxType,
+              date: existing.date,
+              referenceType: 'cash_payment' as const,
+              referenceId: billId,
+              exportBillId: billId,
+              ledgerScope: 'local',
+              billNo: existing.billNo,
+              orderNo: existing.orderNo || undefined,
+              entryType: billEntryType,
+              billAdjustmentType: sp.key,
+              createdAt: now
+            }),
+            amount: sp.amt,
+            description: `${sp.prefix}${sp.note ? ` (${sp.note})` : ''}`
+          });
+        } else if (curTx) {
+          txsToDelete.push(curTx.id);
+        }
+      });
+    }
+
+    const delSet = new Set(txsToDelete);
+    const nextAllTxs = upsertManyById(
+      partyTransactions.filter(t => !delSet.has(t.id)),
+      txsToUpsert,
+      true
+    );
+    const targetParty = existing.partyId ? parties.find(p => p.id === existing.partyId) : undefined;
+    const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'export_bills', billId), stripUndefined(updatedBill), { merge: true });
+      txsToDelete.forEach(tId => batch.delete(doc(db!, 'party_transactions', tId)));
+      txsToUpsert.forEach(t => batch.set(doc(db!, 'party_transactions', t.id), stripUndefined(t), { merge: true }));
+      if (targetParty && computedBal !== undefined) {
+        const pSnap = await getDoc(doc(db, 'parties', targetParty.id));
+        if (pSnap.exists()) {
+          batch.update(doc(db, 'parties', targetParty.id), { currentBalance: computedBal, updatedAt: now });
+        }
+      }
+      await batch.commit();
+    }
+
+    setExportBills(prev => prev.map(b => (b.id === billId ? updatedBill : b)));
+    setPartyTransactions(nextAllTxs);
+    if (targetParty && computedBal !== undefined) {
+      setParties(prev =>
+        prev.map(p => (p.id === targetParty.id ? { ...p, currentBalance: computedBal, updatedAt: now } : p))
+      );
+    }
+    showToast(`Bill ${existing.billNo} summary & ledger updated`);
+    return updatedBill;
+  };
+
+  const updateReceiveBillSummaryAdjustments = async (
+    receiveBillId: string,
+    adjustments: {
+      othersAmount?: number;
+      specialDiscount?: number;
+      advanceAmount?: number;
+      advanceNote?: string;
+      expenseAmount?: number;
+      expenseNote?: string;
+      cashExpenseAmount?: number;
+      cashExpenseNote?: string;
+    }
+  ): Promise<ReceiveBill> => {
+    const existing = receiveBills.find(r => r.id === receiveBillId);
+    if (!existing) throw new Error('Receive bill not found.');
+    const now = new Date().toISOString();
+    const itemsSum =
+      existing.subTotal !== undefined
+        ? Number(existing.subTotal) || 0
+        : existing.items && existing.items.length > 0
+          ? existing.items.reduce((s, it) => s + (Number(it.amount) || 0), 0)
+          : (Number(existing.amount) || 0);
+
+    const nextOthers =
+      adjustments.othersAmount !== undefined
+        ? Math.max(0, Number(adjustments.othersAmount) || 0)
+        : Math.max(0, Number(existing.othersAmount) || 0);
+    const nextSpecialDisc =
+      adjustments.specialDiscount !== undefined
+        ? Math.max(0, Number(adjustments.specialDiscount) || 0)
+        : Math.max(0, Number(existing.specialDiscount) || 0);
+    const nextAmount = Math.max(0, itemsSum + nextOthers - nextSpecialDisc);
+
+    const nextAdv =
+      adjustments.advanceAmount !== undefined
+        ? Math.max(0, Number(adjustments.advanceAmount) || 0)
+        : Math.max(0, Number(existing.advanceAmount) || 0);
+    const nextAdvNote =
+      adjustments.advanceNote !== undefined
+        ? (adjustments.advanceNote.trim() || undefined)
+        : existing.advanceNote;
+
+    const nextExp =
+      adjustments.expenseAmount !== undefined
+        ? Math.max(0, Number(adjustments.expenseAmount) || 0)
+        : Math.max(0, Number(existing.expenseAmount) || 0);
+    const nextExpNote =
+      adjustments.expenseNote !== undefined
+        ? (adjustments.expenseNote.trim() || undefined)
+        : existing.expenseNote;
+
+    const nextCashExp =
+      adjustments.cashExpenseAmount !== undefined
+        ? Math.max(0, Number(adjustments.cashExpenseAmount) || 0)
+        : Math.max(0, Number(existing.cashExpenseAmount) || 0);
+    const nextCashExpNote =
+      adjustments.cashExpenseNote !== undefined
+        ? (adjustments.cashExpenseNote.trim() || undefined)
+        : existing.cashExpenseNote;
+
+    const linkedTxs = partyTransactions.filter(
+      t => t.receiveBillId === receiveBillId || t.referenceId === receiveBillId
+    );
+    const mainRcvTx = linkedTxs.find(t => t.referenceType === 'receive_bill');
+    const paidFromTxs = linkedTxs
+      .filter(t => t.referenceType === 'cash_payment' && !t.billAdjustmentType)
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const paidAmt = existing.status === 'paid' ? nextAmount : Math.max(paidFromTxs, Number(existing.paidAmount) || 0);
+    const totalSettled = paidAmt + nextAdv + nextExp + nextCashExp;
+
+    const updatedRecord: ReceiveBill = {
+      ...existing,
+      subTotal: itemsSum,
+      othersAmount: nextOthers,
+      specialDiscount: nextSpecialDisc,
+      advanceAmount: nextAdv,
+      advanceNote: nextAdvNote,
+      expenseAmount: nextExp,
+      expenseNote: nextExpNote,
+      cashExpenseAmount: nextCashExp,
+      cashExpenseNote: nextCashExpNote,
+      paidAmount: paidAmt,
+      amount: nextAmount,
+      status: existing.status === 'paid' || (totalSettled >= nextAmount && nextAmount > 0) ? 'paid' : 'unpaid',
+      updatedAt: now
+    };
+
+    const txsToUpsert: PartyTransaction[] = [];
+    const txsToDelete: string[] = [];
+
+    if (existing.partyId) {
+      if (mainRcvTx && mainRcvTx.amount !== nextAmount) {
+        txsToUpsert.push({
+          ...mainRcvTx,
+          amount: nextAmount
+        });
+      }
+      const specs: Array<{
+        key: 'advance' | 'expense' | 'cash_expense';
+        amt: number;
+        note?: string;
+        prefix: string;
+      }> = [
+        { key: 'advance', amt: nextAdv, note: nextAdvNote, prefix: `Advance Payment for Bill ${existing.billNo}` },
+        { key: 'expense', amt: nextExp, note: nextExpNote, prefix: `Expense for Bill ${existing.billNo}` },
+        { key: 'cash_expense', amt: nextCashExp, note: nextCashExpNote, prefix: `Cash Expense for Bill ${existing.billNo}` }
+      ];
+      specs.forEach(sp => {
+        const curTx = linkedTxs.find(t => t.billAdjustmentType === sp.key);
+        if (sp.amt > 0) {
+          txsToUpsert.push({
+            ...(curTx || {
+              id: uniqueId(`ptx-r${sp.key.slice(0, 3)}`),
+              partyId: existing.partyId,
+              partyName: existing.partyName,
+              type: 'debit' as const,
+              date: existing.date,
+              referenceType: 'cash_payment' as const,
+              referenceId: receiveBillId,
+              receiveBillId,
+              ledgerScope: existing.ledgerScope,
+              billNo: existing.billNo,
+              orderNo: existing.orderNo || undefined,
+              billAdjustmentType: sp.key,
+              createdAt: now
+            }),
+            amount: sp.amt,
+            description: `${sp.prefix}${sp.note ? ` (${sp.note})` : ''}`
+          });
+        } else if (curTx) {
+          txsToDelete.push(curTx.id);
+        }
+      });
+    }
+
+    const delSet = new Set(txsToDelete);
+    const nextAllTxs = upsertManyById(
+      partyTransactions.filter(t => !delSet.has(t.id)),
+      txsToUpsert,
+      true
+    );
+    const targetParty = existing.partyId ? parties.find(p => p.id === existing.partyId) : undefined;
+    const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'receive_bills', receiveBillId), stripUndefined(updatedRecord), { merge: true });
+      txsToDelete.forEach(tId => batch.delete(doc(db!, 'party_transactions', tId)));
+      txsToUpsert.forEach(t => batch.set(doc(db!, 'party_transactions', t.id), stripUndefined(t), { merge: true }));
+      if (targetParty && computedBal !== undefined) {
+        const pSnap = await getDoc(doc(db, 'parties', targetParty.id));
+        if (pSnap.exists()) {
+          batch.update(doc(db, 'parties', targetParty.id), { currentBalance: computedBal, updatedAt: now });
+        }
+      }
+      await batch.commit();
+    }
+
+    setReceiveBills(prev => prev.map(r => (r.id === receiveBillId ? updatedRecord : r)));
+    setPartyTransactions(nextAllTxs);
+    if (targetParty && computedBal !== undefined) {
+      setParties(prev =>
+        prev.map(p => (p.id === targetParty.id ? { ...p, currentBalance: computedBal, updatedAt: now } : p))
+      );
+    }
+    showToast(`Receive Bill ${existing.billNo} summary & ledger updated`);
+    return updatedRecord;
+  };
+
   const toggleDispatchExportBill = async (billId: string, isDispatched: boolean): Promise<void> => {
     const existing = exportBills.find(b => b.id === billId);
     if (!existing) throw new Error('Export bill not found.');
@@ -6342,7 +7330,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const now = new Date().toISOString();
     const txId = uniqueId('ptx-exp');
     const matchedBill = params.billId ? exportBills.find(b => b.id === params.billId) : undefined;
-    const resolvedBillNo = params.billNo || matchedBill?.billNo || '';
+    const resolvedBillNo = (params.billNo || '').trim() || matchedBill?.billNo || '';
     const effScope: 'export' | 'local' = params.ledgerScope || matchedBill?.ledgerScope || 'export';
 
     const payTx: PartyTransaction = {
@@ -6550,7 +7538,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const amtDiff = newAmt - oldAmt;
     const now = new Date().toISOString();
     const nextBillNo =
-      updates.billNo !== undefined ? (updates.billNo.trim() || existing.billNo) : existing.billNo;
+      updates.billNo !== undefined ? (updates.billNo.trim() || undefined) : existing.billNo;
 
     const nextAllTxs = partyTransactions.map(t =>
       t.id === txId
@@ -6567,8 +7555,38 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
 
     let updatedBill: ExportBill | null = null;
+    let updatedAdjustmentBill: ExportBill | null = null;
+    let updatedAdjustmentReceiveBill: ReceiveBill | null = null;
     const linkedBillId = existing.exportBillId || existing.referenceId;
-    if (existing.type === 'credit' && linkedBillId) {
+    const linkedAdjReceiveId = existing.receiveBillId || (existing.referenceType === 'receive_bill' ? existing.referenceId : undefined);
+    const adjFieldMap = {
+      advance: { amount: 'advanceAmount', note: 'advanceNote' },
+      expense: { amount: 'expenseAmount', note: 'expenseNote' },
+      cash_expense: { amount: 'cashExpenseAmount', note: 'cashExpenseNote' }
+    } as const;
+
+    if (existing.billAdjustmentType) {
+      const mapping = adjFieldMap[existing.billAdjustmentType];
+      if (existing.referenceType === 'receive_bill' && linkedAdjReceiveId) {
+        const matchedRb = receiveBills.find(r => r.id === linkedAdjReceiveId);
+        if (matchedRb) {
+          updatedAdjustmentReceiveBill = {
+            ...matchedRb,
+            [mapping.amount]: newAmt,
+            updatedAt: now
+          };
+        }
+      } else if (linkedBillId) {
+        const matchedBill = exportBills.find(b => b.id === linkedBillId);
+        if (matchedBill) {
+          updatedAdjustmentBill = {
+            ...matchedBill,
+            [mapping.amount]: newAmt,
+            updatedAt: now
+          };
+        }
+      }
+    } else if (existing.type === 'credit' && linkedBillId) {
       const matchedBill = exportBills.find(b => b.id === linkedBillId);
       if (matchedBill) {
         const nextPaid = Math.max(0, (Number(matchedBill.paidAmount) || 0) + amtDiff);
@@ -6588,7 +7606,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         date: updates.date || existing.date,
         description: updates.description.trim() || existing.description
       };
-      if (nextBillNo) txUpdatePayload.billNo = nextBillNo;
+      if (updates.billNo !== undefined) {
+        txUpdatePayload.billNo = updates.billNo.trim() || '';
+      } else if (nextBillNo) {
+        txUpdatePayload.billNo = nextBillNo;
+      }
       batch.update(doc(db, 'party_transactions', txId), txUpdatePayload);
       if (targetParty && computedBal !== undefined) {
         const pSnap = await getDoc(doc(db, 'parties', existing.partyId));
@@ -6606,6 +7628,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: now
         });
       }
+      if (updatedAdjustmentBill && existing.billAdjustmentType) {
+        const mapping = adjFieldMap[existing.billAdjustmentType];
+        batch.update(doc(db, 'export_bills', updatedAdjustmentBill.id), {
+          [mapping.amount]: newAmt,
+          updatedAt: now
+        });
+      }
+      if (updatedAdjustmentReceiveBill && existing.billAdjustmentType) {
+        const mapping = adjFieldMap[existing.billAdjustmentType];
+        batch.update(doc(db, 'receive_bills', updatedAdjustmentReceiveBill.id), {
+          [mapping.amount]: newAmt,
+          updatedAt: now
+        });
+      }
       await batch.commit();
     }
 
@@ -6617,6 +7653,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (updatedBill) {
       setExportBills(prev => prev.map(b => (b.id === updatedBill!.id ? updatedBill! : b)));
+    }
+    if (updatedAdjustmentBill) {
+      setExportBills(prev => prev.map(b => (b.id === updatedAdjustmentBill!.id ? updatedAdjustmentBill! : b)));
+    }
+    if (updatedAdjustmentReceiveBill) {
+      setReceiveBills(prev => prev.map(r => (r.id === updatedAdjustmentReceiveBill!.id ? updatedAdjustmentReceiveBill! : r)));
     }
     showToast('Khata entry updated');
   };
@@ -6632,8 +7674,40 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
 
     let updatedBill: ExportBill | null = null;
+    let updatedAdjustmentBill: ExportBill | null = null;
+    let updatedAdjustmentReceiveBill: ReceiveBill | null = null;
     const linkedBillId = existing.exportBillId || existing.referenceId;
-    if (existing.type === 'credit' && linkedBillId) {
+    const linkedAdjReceiveId = existing.receiveBillId || (existing.referenceType === 'receive_bill' ? existing.referenceId : undefined);
+    const adjFieldMap = {
+      advance: { amount: 'advanceAmount', note: 'advanceNote' },
+      expense: { amount: 'expenseAmount', note: 'expenseNote' },
+      cash_expense: { amount: 'cashExpenseAmount', note: 'cashExpenseNote' }
+    } as const;
+
+    if (existing.billAdjustmentType) {
+      const mapping = adjFieldMap[existing.billAdjustmentType];
+      if (existing.referenceType === 'receive_bill' && linkedAdjReceiveId) {
+        const matchedRb = receiveBills.find(r => r.id === linkedAdjReceiveId);
+        if (matchedRb) {
+          updatedAdjustmentReceiveBill = {
+            ...matchedRb,
+            [mapping.amount]: 0,
+            [mapping.note]: '',
+            updatedAt: now
+          };
+        }
+      } else if (linkedBillId) {
+        const matchedBill = exportBills.find(b => b.id === linkedBillId);
+        if (matchedBill) {
+          updatedAdjustmentBill = {
+            ...matchedBill,
+            [mapping.amount]: 0,
+            [mapping.note]: '',
+            updatedAt: now
+          };
+        }
+      }
+    } else if (existing.type === 'credit' && linkedBillId) {
       const matchedBill = exportBills.find(b => b.id === linkedBillId);
       if (matchedBill) {
         const nextPaid = Math.max(0, (Number(matchedBill.paidAmount) || 0) - amt);
@@ -6646,7 +7720,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    const linkedReceiveId = existing.referenceType === 'receive_bill' ? (existing.receiveBillId || existing.referenceId) : undefined;
+    const linkedReceiveId =
+      existing.referenceType === 'receive_bill' && !existing.billAdjustmentType
+        ? (existing.receiveBillId || existing.referenceId)
+        : undefined;
     if (db) {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'party_transactions', txId));
@@ -6669,6 +7746,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: now
         });
       }
+      if (updatedAdjustmentBill && existing.billAdjustmentType) {
+        const mapping = adjFieldMap[existing.billAdjustmentType];
+        batch.update(doc(db, 'export_bills', updatedAdjustmentBill.id), {
+          [mapping.amount]: 0,
+          [mapping.note]: '',
+          updatedAt: now
+        });
+      }
+      if (updatedAdjustmentReceiveBill && existing.billAdjustmentType) {
+        const mapping = adjFieldMap[existing.billAdjustmentType];
+        batch.update(doc(db, 'receive_bills', updatedAdjustmentReceiveBill.id), {
+          [mapping.amount]: 0,
+          [mapping.note]: '',
+          updatedAt: now
+        });
+      }
       await batch.commit();
     }
 
@@ -6683,6 +7776,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (updatedBill) {
       setExportBills(prev => prev.map(b => (b.id === updatedBill!.id ? updatedBill! : b)));
+    }
+    if (updatedAdjustmentBill) {
+      setExportBills(prev => prev.map(b => (b.id === updatedAdjustmentBill!.id ? updatedAdjustmentBill! : b)));
+    }
+    if (updatedAdjustmentReceiveBill) {
+      setReceiveBills(prev => prev.map(r => (r.id === updatedAdjustmentReceiveBill!.id ? updatedAdjustmentReceiveBill! : r)));
     }
     showToast('Khata entry deleted');
   };
@@ -7485,7 +8584,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ): Promise<void> => {
     if (!db) throw new Error('Firestore is not available. The cutter was not deleted.');
     if (!options.deleteCutterFromRoster && !options.deleteOrderCutting && !options.deleteStockDetail) {
-      throw new Error('Pehle kam az kam 1 Box pe Tick karein');
+      throw new Error('Please select at least 1 box first.');
     }
 
     const targetCutter = cutters.find(c => c.id === id);
@@ -8034,7 +9133,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             mismatchConfirmed,
             orderArticlesAtTime,
             mismatchNote,
-            notes: data.notes || (isMismatch ? (mismatchNote || `User ne Order ${data.orderNo || targetOrder?.orderNo || ''} me ${articleName} ${data.qty} Pairs Mismatch Cutting Add ki - OK kiya`) : (isExtraCutting ? `Extra Cutting (${data.qty} Pairs)` : (data.type === 'GIVE' ? 'Cutting Assigned' : 'Cutting Received'))),
+            notes: data.notes || (isMismatch ? (mismatchNote || `User confirmed mismatch cutting in Order ${data.orderNo || targetOrder?.orderNo || ''}: ${articleName} (${data.qty} Pairs)`) : (isExtraCutting ? `Extra Cutting (${data.qty} Pairs)` : (data.type === 'GIVE' ? 'Cutting Assigned' : 'Cutting Received'))),
             createdAt: now
           }));
 
@@ -8056,7 +9155,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             mismatchConfirmed,
             orderArticlesAtTime,
             mismatchNote,
-            notes: data.notes || (isMismatch ? (mismatchNote || `User ne Order ${data.orderNo || targetOrder?.orderNo || ''} me ${articleName} ${data.qty} Pairs Mismatch Cutting Add ki - OK kiya`) : (isExtraCutting ? `Extra Cutting (${data.qty} Pairs)` : '')),
+            notes: data.notes || (isMismatch ? (mismatchNote || `User confirmed mismatch cutting in Order ${data.orderNo || targetOrder?.orderNo || ''}: ${articleName} (${data.qty} Pairs)`) : (isExtraCutting ? `Extra Cutting (${data.qty} Pairs)` : '')),
             createdAt: now
           }));
 
@@ -8346,7 +9445,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           mismatchConfirmed,
           orderArticlesAtTime,
           mismatchNote,
-          notes: data.notes || (isMismatch ? (mismatchNote || `User ne Order ${data.orderNo || targetOrder?.orderNo || ''} me ${articleName} ${data.qty} Pairs Mismatch Cutting Add ki - OK kiya`) : ''),
+          notes: data.notes || (isMismatch ? (mismatchNote || `User confirmed mismatch cutting in Order ${data.orderNo || targetOrder?.orderNo || ''}: ${articleName} (${data.qty} Pairs)`) : ''),
           createdAt: now
         }, ...prev];
         return nextHist;
@@ -10686,13 +11785,33 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Enter a valid delivery quantity, date, and customer.');
     }
 
-    const articleName = (typeof data.article === 'string' ? data.article.trim() : '') || (order?.items?.[0]?.title || order?.items?.[0]?.gloveType || '1202');
-    const rawSize = (typeof data.size === 'string' ? data.size.trim() : '') || (order?.items?.[0]?.size || '10');
-    const sizeName = (rawSize === '10000' || rawSize === '10,000') ? '10' : rawSize;
+    const articleName = (typeof data.article === 'string' ? data.article.trim() : '') || (order?.items?.[0]?.title || order?.items?.[0]?.gloveType || '');
+    const rawSize = typeof data.size === 'string' ? data.size.trim() : '';
+    const sizeName = (rawSize === '10000' || rawSize === '10,000') ? '' : rawSize;
+    if (!articleName) {
+      throw new Error('Article name is required for delivery.');
+    }
+    if (!sizeName) {
+      throw new Error('Size is compulsory when recording a delivery.');
+    }
 
-    // Idempotency check: prevent duplicate deliveries created for identical Gate Pass No + Article + Size + Date OR rapid double-submit
+    // Strict Duplicate Gate Pass check: block duplicate GP No on the same order
     const normGp = (data.gatePassNo || '').trim().toLowerCase();
+    const gpAlreadyExists = normGp
+      ? (deliveryHistory || []).some(d =>
+          d.entryType !== 'return_inward' &&
+          !deletedDeliveryIdsRef.current.has(d.id) &&
+          (d.orderId || d.customerOrderId || '') === (data.orderId || '') &&
+          (d.gatePassNo || '').trim().toLowerCase() === normGp &&
+          (!data.deliveryGroupId || d.deliveryGroupId !== data.deliveryGroupId)
+        )
+      : false;
+    if (gpAlreadyExists) {
+      throw new Error('Gate Pass Already Exists - Duplicate Blocked');
+    }
+
     const isDuplicate = (deliveryHistory || []).some(d => {
+      if (d.entryType === 'return_inward' || deletedDeliveryIdsRef.current.has(d.id)) return false;
       const sameOrderOrCust =
         (d.orderId || '') === (data.orderId || '') &&
         (d.customerName || '').trim().toLowerCase() === data.customerName.trim().toLowerCase();
@@ -10712,8 +11831,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     });
     if (isDuplicate) {
-      console.warn('Duplicate delivery detected, aborting duplicate creation.');
-      return;
+      throw new Error('Gate Pass Already Exists - Duplicate Blocked');
     }
 
     let stockItem = data.stockId ? stockManagement.find(item => item.id === data.stockId) : undefined;
@@ -10960,7 +12078,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const validItems = (data.items || [])
       .map(i => ({
         article: String(i.article || '').trim(),
-        size: String(i.size || 'Standard').trim() || 'Standard',
+        size: String(i.size || '').trim(),
         quantity: Math.round(Number(i.quantity) || 0),
         extraDeliveredQty: Math.max(0, Math.round(Number(i.extraDeliveredQty) || 0))
       }))
@@ -10969,8 +12087,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!data.date || validItems.length === 0) {
       throw new Error('Enter a valid date and at least one article/size quantity greater than 0.');
     }
+    if (validItems.some(i => !i.size)) {
+      throw new Error('Size is compulsory for every delivered quantity row.');
+    }
 
     const existingNums = (deliveryHistory || [])
+      .filter(d => d.entryType !== 'return_inward')
       .map(d => {
         const match = (d.gatePassNo || '').match(/^(?:GP|Pass)-(\d+)$/i);
         return match ? parseInt(match[1], 10) : 0;
@@ -10979,22 +12101,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const maxNum = existingNums.length > 0 ? Math.max(...existingNums) : 0;
     const assignedGatePassNo = data.gatePassNo?.trim() || `GP-${String(maxNum + 1).padStart(3, '0')}`;
     const normGp = assignedGatePassNo.trim().toLowerCase();
-    const normDate = (data.date || '').slice(0, 10);
 
-    // Filter out any line that already exists for same Gate Pass No + Article + Size + Date on this order
-    const dedupedItems = validItems.filter(itm => {
-      const exists = (deliveryHistory || []).some(d =>
-        (d.orderId || d.customerOrderId || '') === order.id &&
-        (d.gatePassNo || '').trim().toLowerCase() === normGp &&
-        (d.article || '').trim().toLowerCase() === itm.article.toLowerCase() &&
-        (d.size || '').trim().toLowerCase() === itm.size.toLowerCase() &&
-        (d.date || d.deliveryDate || '').slice(0, 10) === normDate
-      );
-      return !exists;
-    });
-    if (dedupedItems.length === 0) {
-      throw new Error(`Gate Pass ${assignedGatePassNo} (${normDate}) pehle se save hai.`);
+    // Strict Gate Pass duplicate block on same order
+    const gpAlreadyExists = (deliveryHistory || []).some(d =>
+      d.entryType !== 'return_inward' &&
+      !deletedDeliveryIdsRef.current.has(d.id) &&
+      (d.orderId || d.customerOrderId || '') === order.id &&
+      (d.gatePassNo || '').trim().toLowerCase() === normGp
+    );
+    if (gpAlreadyExists) {
+      throw new Error('Gate Pass Already Exists - Duplicate Blocked');
     }
+
+    const dedupedItems = validItems;
 
     const assignedBillNo = data.billNo !== undefined ? data.billNo.trim() : '';
     const assignedVehicleNo = data.vehicleNo?.trim() || '';
@@ -11247,7 +12366,800 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       })
     );
 
+    const nextDelHistory = [...newDeliveries, ...deliveryHistory];
+    const derivedAfter = getOrderDerivedMetrics({
+      order,
+      deliveryHistory: nextDelHistory,
+      orderDispatchHistory: [...newDispatches, ...orderDispatchHistory],
+      deletedDeliveryIds: deletedDeliveryIdsRef.current,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds: deletedCuttingIdsRef.current,
+      extraCuttingTransfers,
+      exportBills
+    });
+    const syncRes = verifyOrderSyncConsistency(derivedAfter, {
+      topDelivered: derivedAfter.delivered,
+      historyDelivered: derivedAfter.delivered,
+      sectionADelivered: derivedAfter.delivered
+    });
+    console.log(syncRes.message);
+
     return { gatePassNo: assignedGatePassNo, totalPairs: totalBatchPairs, deliveryGroupId };
+  };
+
+  const updateBulkDeliveryPass = async (data: {
+    ids: string[];
+    orderId: string;
+    customerName: string;
+    date: string;
+    gatePassNo: string;
+    billNo?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    biltyNo?: string;
+    items: Array<{
+      id?: string;
+      article: string;
+      size: string;
+      quantity: number;
+    }>;
+  }): Promise<{ gatePassNo: string; totalPairs: number }> => {
+    const order = orders.find(item => item.id === data.orderId);
+    if (!order) throw new Error('Customer order no longer exists.');
+    const existingRows = deliveryHistory.filter(d => data.ids.includes(d.id) && d.entryType !== 'return_inward');
+    if (existingRows.length === 0) throw new Error('Gate Pass records not found.');
+
+    const cleanItems = (data.items || [])
+      .map(i => ({
+        id: i.id,
+        article: String(i.article || '').trim(),
+        size: String(i.size || '').trim(),
+        quantity: Math.max(0, Math.round(Number(i.quantity) || 0))
+      }))
+      .filter(i => i.article.length > 0 && i.size.length > 0);
+
+    const totalNewQty = cleanItems.reduce((s, i) => s + i.quantity, 0);
+    if (!data.date || totalNewQty <= 0) {
+      throw new Error('Enter a valid date and at least one size quantity greater than 0.');
+    }
+
+    const now = new Date().toISOString();
+    const gpNo = data.gatePassNo.trim() || existingRows[0].gatePassNo || 'GP-001';
+    const billNo = data.billNo !== undefined ? data.billNo.trim() : (existingRows[0].billNo || '');
+    const vehicleNo = data.vehicleNo !== undefined ? data.vehicleNo.trim() : (existingRows[0].vehicleNo || '');
+    const driverName = data.driverName !== undefined ? data.driverName.trim() : (existingRows[0].driverName || '');
+    const biltyNo = data.biltyNo !== undefined ? data.biltyNo.trim() : (existingRows[0].biltyNo || '');
+    const groupId = existingRows[0].deliveryGroupId || uniqueId('bulk');
+    const customerName = data.customerName.trim() || order.customerName;
+
+    const existingById = new Map(existingRows.map(r => [r.id, r]));
+    const updatedRows: DeliveryHistoryEntry[] = [];
+    const addedRows: DeliveryHistoryEntry[] = [];
+    const removedRows: DeliveryHistoryEntry[] = [];
+    const matchedExistingIds = new Set<string>();
+
+    const stockDeltaMap = new Map<string, { article: string; size: string; delta: number; addId?: string; removeId?: string }>();
+    const articleDeltaMap = new Map<string, { article: string; delta: number }>();
+
+    const addStockDelta = (article: string, size: string, delta: number, addId?: string, removeId?: string) => {
+      if (delta === 0 && !addId && !removeId) return;
+      const stkId = `${normalizeStockDocumentId(article)}__${normalizeStockDocumentId(size)}`;
+      const cur = stockDeltaMap.get(stkId) || { article, size, delta: 0 };
+      cur.delta += delta;
+      if (addId) cur.addId = addId;
+      if (removeId) cur.removeId = removeId;
+      stockDeltaMap.set(stkId, cur);
+      const artId = normalizeStockDocumentId(article);
+      const artCur = articleDeltaMap.get(artId) || { article, delta: 0 };
+      artCur.delta += delta;
+      articleDeltaMap.set(artId, artCur);
+    };
+
+    cleanItems.forEach((itm, idx) => {
+      const matched =
+        (itm.id ? existingById.get(itm.id) : undefined) ||
+        existingRows.find(
+          r =>
+            !matchedExistingIds.has(r.id) &&
+            r.article.trim().toLowerCase() === itm.article.toLowerCase() &&
+            r.size.trim().toLowerCase() === itm.size.toLowerCase()
+        );
+
+      if (matched) {
+        matchedExistingIds.add(matched.id);
+        if (itm.quantity === 0) {
+          removedRows.push(matched);
+          addStockDelta(matched.article, matched.size, -Math.abs(Number(matched.quantity) || 0), undefined, matched.id);
+        } else {
+          const oldQ = Math.abs(Number(matched.quantity) || 0);
+          const delta = itm.quantity - oldQ;
+          const nextRow: DeliveryHistoryEntry = {
+            ...matched,
+            date: data.date,
+            deliveryDate: data.date,
+            gatePassNo: gpNo,
+            billNo,
+            vehicleNo,
+            driverName,
+            biltyNo,
+            customerName,
+            partyName: customerName,
+            article: itm.article,
+            size: itm.size,
+            quantity: itm.quantity,
+            amount: (matched.rate || 0) * itm.quantity
+          };
+          updatedRows.push(nextRow);
+          addStockDelta(itm.article, itm.size, delta);
+        }
+      } else if (itm.quantity > 0) {
+        const deliveryId = uniqueId(`del-edit-${idx}`);
+        const dispatchHistoryId = uniqueId(`disp-edit-${idx}`);
+        const orderHistoryId = uniqueId(`ordhist-edit-${idx}`);
+        const stockItemId = `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
+        const newRow: DeliveryHistoryEntry = {
+          id: deliveryId,
+          deliveryGroupId: groupId,
+          orderId: order.id,
+          customerOrderId: order.id,
+          orderNo: order.orderNo,
+          linkedStockId: stockItemId,
+          stockId: stockItemId,
+          dispatchHistoryId,
+          orderHistoryId,
+          date: data.date,
+          deliveryDate: data.date,
+          billNo,
+          gatePassNo: gpNo,
+          customerName,
+          partyName: customerName,
+          article: itm.article,
+          size: itm.size,
+          quantity: itm.quantity,
+          rate: 0,
+          amount: 0,
+          vehicleNo,
+          driverName,
+          biltyNo,
+          entryType: 'delivery',
+          createdAt: now
+        };
+        addedRows.push(newRow);
+        addStockDelta(itm.article, itm.size, itm.quantity, deliveryId);
+      }
+    });
+
+    existingRows.forEach(r => {
+      if (!matchedExistingIds.has(r.id)) {
+        removedRows.push(r);
+        addStockDelta(r.article, r.size, -Math.abs(Number(r.quantity) || 0), undefined, r.id);
+      }
+    });
+
+    const removedIds = new Set(removedRows.map(r => r.id));
+    if (removedRows.length > 0) {
+      await markDeliveriesDeleted(Array.from(removedIds));
+    }
+
+    const updatedMap = new Map(updatedRows.map(r => [r.id, r]));
+    const nextDeliveries = [
+      ...addedRows,
+      ...deliveryHistory.filter(d => !removedIds.has(d.id)).map(d => updatedMap.get(d.id) || d)
+    ];
+
+    const derived = getOrderDerivedMetrics({
+      order,
+      deliveryHistory: nextDeliveries,
+      orderDispatchHistory,
+      deletedDeliveryIds: deletedDeliveryIdsRef.current,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds: deletedCuttingIdsRef.current,
+      extraCuttingTransfers,
+      exportBills
+    });
+    const nextStatus: CustomerOrder['status'] =
+      derived.remainingToDeliver <= 0 ? 'Completed' : derived.delivered > 0 ? 'Partial-Billed' : 'Pending';
+
+    if (db) {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      updatedRows.forEach(r => {
+        ops.push(b => b.set(doc(db!, 'stock_delivery_history', r.id), stripUndefined(r), { merge: true }));
+        if (r.dispatchHistoryId) {
+          ops.push(b =>
+            b.set(
+              doc(db!, 'order_dispatch_history', r.dispatchHistoryId!),
+              stripUndefined({
+                date: r.date,
+                quantity: r.quantity,
+                article: r.article,
+                size: r.size,
+                billNo: r.billNo,
+                gatePassNo: r.gatePassNo
+              }),
+              { merge: true }
+            )
+          );
+        }
+      });
+      addedRows.forEach(r => {
+        ops.push(b => b.set(doc(db!, 'stock_delivery_history', r.id), stripUndefined(r)));
+        if (r.dispatchHistoryId) {
+          ops.push(b =>
+            b.set(
+              doc(db!, 'order_dispatch_history', r.dispatchHistoryId!),
+              stripUndefined({
+                id: r.dispatchHistoryId,
+                orderId: order.id,
+                orderNo: order.orderNo,
+                date: r.date,
+                actionType: 'dispatched_to_customer',
+                quantity: r.quantity,
+                article: r.article,
+                size: r.size,
+                billNo: r.billNo,
+                gatePassNo: r.gatePassNo,
+                deliveryGroupId: groupId,
+                createdAt: now
+              })
+            )
+          );
+        }
+      });
+      removedRows.forEach(r => {
+        ops.push(b => b.delete(doc(db!, 'stock_delivery_history', r.id)));
+        if (r.dispatchHistoryId) ops.push(b => b.delete(doc(db!, 'order_dispatch_history', r.dispatchHistoryId!)));
+        if (r.orderHistoryId) ops.push(b => b.delete(doc(db!, 'customer_orders', order.id, 'order_history', r.orderHistoryId!)));
+      });
+      stockDeltaMap.forEach((agg, stkId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'stock_management', stkId),
+            {
+              id: stkId,
+              article: agg.article,
+              articleName: agg.article,
+              size: agg.size,
+              totalDelivered: increment(agg.delta),
+              balance: increment(-agg.delta),
+              updatedAt: now
+            },
+            { merge: true }
+          )
+        );
+      });
+      articleDeltaMap.forEach((agg, artId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'article_stock', artId),
+            {
+              id: artId,
+              articleName: agg.article,
+              totalDelivered: increment(agg.delta),
+              totalAvailable: increment(-agg.delta),
+              lastUpdated: now
+            },
+            { merge: true }
+          )
+        );
+      });
+      ops.push(b =>
+        b.set(
+          doc(db!, 'customer_orders', order.id),
+          {
+            totalDelivered: derived.delivered,
+            remaining: Math.max(0, derived.remainingToDeliver),
+            status: nextStatus,
+            updatedAt: now
+          },
+          { merge: true }
+        )
+      );
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(fn => fn(batch));
+        await batch.commit();
+      }
+    }
+
+    setDeliveryHistory(nextDeliveries);
+    setOrders(prev =>
+      prev.map(o =>
+        o.id === order.id
+          ? {
+              ...o,
+              totalDelivered: derived.delivered,
+              remaining: Math.max(0, derived.remainingToDeliver),
+              status: nextStatus,
+              updatedAt: now
+            }
+          : o
+      )
+    );
+    showToast(`Gate Pass ${gpNo} updated (${totalNewQty.toLocaleString()} Pairs).`, 'success');
+    const syncRes = verifyOrderSyncConsistency(derived, {
+      topDelivered: derived.delivered,
+      historyDelivered: derived.delivered,
+      sectionADelivered: derived.delivered
+    });
+    console.log(syncRes.message);
+    return { gatePassNo: gpNo, totalPairs: totalNewQty };
+  };
+
+  const addReturnInward = async (data: {
+    orderId: string;
+    customerName: string;
+    date: string;
+    returnNo: string;
+    returnReason: string;
+    returnNote?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    items: Array<{ article: string; size: string; quantity: number }>;
+  }): Promise<{ returnNo: string; totalPairs: number }> => {
+    const order = orders.find(item => item.id === data.orderId);
+    if (!order) throw new Error('Customer order no longer exists.');
+    const validItems = (data.items || [])
+      .map(i => ({
+        article: String(i.article || '').trim(),
+        size: String(i.size || '').trim(),
+        quantity: Math.round(Number(i.quantity) || 0)
+      }))
+      .filter(i => i.article.length > 0 && i.size.length > 0 && i.quantity > 0);
+    if (!data.date || validItems.length === 0) {
+      throw new Error('Enter a valid Return Date and at least one size quantity greater than 0.');
+    }
+
+    const existingNums = (deliveryHistory || [])
+      .filter(d => d.entryType === 'return_inward')
+      .map(d => {
+        const m = (d.returnNo || d.gatePassNo || '').match(/RT-(\d+)/i);
+        return m ? parseInt(m[1], 10) : 0;
+      })
+      .filter(n => !isNaN(n) && n > 0);
+    const maxRt = existingNums.length > 0 ? Math.max(...existingNums) : 0;
+    const assignedReturnNo = data.returnNo.trim() || `RT-${String(maxRt + 1).padStart(2, '0')}`;
+    const deliveryGroupId = uniqueId('rtgrp');
+    const now = new Date().toISOString();
+    const customerName = data.customerName.trim() || order.customerName;
+
+    const returnDocs: DeliveryHistoryEntry[] = [];
+    const dispatchDocs: any[] = [];
+    const stockAdds = new Map<string, { article: string; size: string; qty: number }>();
+    const artAdds = new Map<string, { article: string; qty: number }>();
+
+    validItems.forEach((itm, idx) => {
+      const stockItemId = `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
+      const artId = normalizeStockDocumentId(itm.article);
+      const id = uniqueId(`ret-${idx}`);
+      const dispatchHistoryId = uniqueId(`disp-ret-${idx}`);
+      const orderHistoryId = uniqueId(`ordhist-ret-${idx}`);
+      const noteText = `Return Inward Add: +${itm.quantity} Pairs · Reason: ${data.returnReason}${data.returnNote ? ` · ${data.returnNote}` : ''}`;
+
+      returnDocs.push({
+        id,
+        deliveryGroupId,
+        orderId: order.id,
+        customerOrderId: order.id,
+        orderNo: order.orderNo,
+        linkedStockId: stockItemId,
+        stockId: stockItemId,
+        dispatchHistoryId,
+        orderHistoryId,
+        date: data.date,
+        deliveryDate: data.date,
+        billNo: '-',
+        gatePassNo: assignedReturnNo,
+        returnNo: assignedReturnNo,
+        entryType: 'return_inward',
+        returnReason: data.returnReason,
+        returnNote: data.returnNote?.trim() || '',
+        customerName,
+        partyName: customerName,
+        article: itm.article,
+        size: itm.size,
+        quantity: itm.quantity,
+        rate: 0,
+        amount: 0,
+        vehicleNo: data.vehicleNo?.trim() || '',
+        driverName: data.driverName?.trim() || '',
+        biltyNo: '',
+        notes: noteText,
+        createdAt: now
+      });
+
+      dispatchDocs.push({
+        id: dispatchHistoryId,
+        orderId: order.id,
+        orderNo: order.orderNo,
+        date: data.date,
+        actionType: 'returned_to_factory',
+        quantity: itm.quantity,
+        article: itm.article,
+        size: itm.size,
+        gatePassNo: assignedReturnNo,
+        deliveryGroupId,
+        notes: noteText,
+        createdAt: now
+      });
+
+      const curStk = stockAdds.get(stockItemId) || { article: itm.article, size: itm.size, qty: 0 };
+      curStk.qty += itm.quantity;
+      stockAdds.set(stockItemId, curStk);
+
+      const curArt = artAdds.get(artId) || { article: itm.article, qty: 0 };
+      curArt.qty += itm.quantity;
+      artAdds.set(artId, curArt);
+    });
+
+    const totalReturnPairs = validItems.reduce((s, i) => s + i.quantity, 0);
+    const nextDeliveries = [...returnDocs, ...deliveryHistory];
+    const derived = getOrderDerivedMetrics({
+      order,
+      deliveryHistory: nextDeliveries,
+      orderDispatchHistory: [...dispatchDocs, ...orderDispatchHistory],
+      deletedDeliveryIds: deletedDeliveryIdsRef.current,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds: deletedCuttingIdsRef.current,
+      extraCuttingTransfers,
+      exportBills
+    });
+    const nextStatus: CustomerOrder['status'] =
+      derived.remainingToDeliver <= 0 ? 'Completed' : derived.delivered > 0 ? 'Partial-Billed' : 'Pending';
+
+    if (db) {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      returnDocs.forEach((rd, idx) => {
+        ops.push(b => b.set(doc(db!, 'stock_delivery_history', rd.id), stripUndefined(rd)));
+        ops.push(b => b.set(doc(db!, 'order_dispatch_history', dispatchDocs[idx].id), stripUndefined(dispatchDocs[idx])));
+        ops.push(b =>
+          b.set(
+            doc(db!, 'customer_orders', order.id, 'order_history', rd.orderHistoryId!),
+            stripUndefined({
+              id: rd.orderHistoryId,
+              date: rd.date,
+              actionType: 'returned_to_factory',
+              quantity: rd.quantity,
+              article: rd.article,
+              size: rd.size,
+              gatePassNo: assignedReturnNo,
+              notes: rd.notes,
+              createdAt: now
+            })
+          )
+        );
+      });
+      stockAdds.forEach((agg, stkId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'stock_management', stkId),
+            {
+              id: stkId,
+              article: agg.article,
+              articleName: agg.article,
+              size: agg.size,
+              totalDelivered: increment(-agg.qty),
+              balance: increment(agg.qty),
+              updatedAt: now
+            },
+            { merge: true }
+          )
+        );
+      });
+      artAdds.forEach((agg, artId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'article_stock', artId),
+            {
+              id: artId,
+              articleName: agg.article,
+              totalDelivered: increment(-agg.qty),
+              totalAvailable: increment(agg.qty),
+              lastUpdated: now
+            },
+            { merge: true }
+          )
+        );
+      });
+      ops.push(b =>
+        b.set(
+          doc(db!, 'customer_orders', order.id),
+          {
+            totalDelivered: derived.delivered,
+            remaining: Math.max(0, derived.remainingToDeliver),
+            status: nextStatus,
+            updatedAt: now
+          },
+          { merge: true }
+        )
+      );
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(fn => fn(batch));
+        await batch.commit();
+      }
+    }
+
+    setDeliveryHistory(nextDeliveries);
+    setOrderDispatchHistory(prev => [...dispatchDocs, ...prev]);
+    setStockManagement(prev =>
+      prev.map(s => {
+        const adj = stockAdds.get(s.id);
+        if (!adj) return s;
+        return {
+          ...s,
+          totalDelivered: Math.max(0, (s.totalDelivered || 0) - adj.qty),
+          balance: (s.balance || 0) + adj.qty,
+          updatedAt: now
+        };
+      })
+    );
+    setArticleStock(prev =>
+      prev.map(a => {
+        const artId = normalizeStockDocumentId(a.articleName);
+        const adj = artAdds.get(artId);
+        if (!adj) return a;
+        return {
+          ...a,
+          totalDelivered: Math.max(0, (Number(a.totalDelivered) || 0) - adj.qty),
+          totalAvailable: (Number(a.totalAvailable) || 0) + adj.qty,
+          lastUpdated: now
+        };
+      })
+    );
+    setOrders(prev =>
+      prev.map(o =>
+        o.id === order.id
+          ? {
+              ...o,
+              totalDelivered: derived.delivered,
+              remaining: Math.max(0, derived.remainingToDeliver),
+              status: nextStatus,
+              updatedAt: now
+            }
+          : o
+      )
+    );
+    showToast(`Return Inward ${assignedReturnNo} recorded (+${totalReturnPairs.toLocaleString()} Pairs returned to Stock).`, 'success');
+    return { returnNo: assignedReturnNo, totalPairs: totalReturnPairs };
+  };
+
+  const updateReturnInward = async (data: {
+    ids: string[];
+    orderId: string;
+    customerName: string;
+    date: string;
+    returnNo: string;
+    returnReason: string;
+    returnNote?: string;
+    vehicleNo?: string;
+    driverName?: string;
+    items: Array<{ id?: string; article: string; size: string; quantity: number }>;
+  }): Promise<{ returnNo: string; totalPairs: number }> => {
+    const order = orders.find(item => item.id === data.orderId);
+    if (!order) throw new Error('Customer order no longer exists.');
+    const existingRows = deliveryHistory.filter(d => data.ids.includes(d.id) && d.entryType === 'return_inward');
+    if (existingRows.length === 0) throw new Error('Return Inward records not found.');
+
+    const cleanItems = (data.items || [])
+      .map(i => ({
+        id: i.id,
+        article: String(i.article || '').trim(),
+        size: String(i.size || '').trim(),
+        quantity: Math.max(0, Math.round(Number(i.quantity) || 0))
+      }))
+      .filter(i => i.article.length > 0 && i.size.length > 0);
+
+    const totalNewQty = cleanItems.reduce((s, i) => s + i.quantity, 0);
+    if (!data.date || totalNewQty <= 0) {
+      throw new Error('Enter a valid date and at least one returned quantity greater than 0.');
+    }
+
+    const now = new Date().toISOString();
+    const rtNo = data.returnNo.trim() || existingRows[0].returnNo || existingRows[0].gatePassNo || 'RT-01';
+    const customerName = data.customerName.trim() || order.customerName;
+    const existingById = new Map(existingRows.map(r => [r.id, r]));
+    const updatedRows: DeliveryHistoryEntry[] = [];
+    const addedRows: DeliveryHistoryEntry[] = [];
+    const removedRows: DeliveryHistoryEntry[] = [];
+    const matchedIds = new Set<string>();
+    const stockDeltaMap = new Map<string, { article: string; size: string; delta: number }>();
+    const articleDeltaMap = new Map<string, { article: string; delta: number }>();
+
+    const trackDelta = (article: string, size: string, returnDelta: number) => {
+      if (returnDelta === 0) return;
+      const stkId = `${normalizeStockDocumentId(article)}__${normalizeStockDocumentId(size)}`;
+      const cur = stockDeltaMap.get(stkId) || { article, size, delta: 0 };
+      cur.delta += returnDelta;
+      stockDeltaMap.set(stkId, cur);
+      const artId = normalizeStockDocumentId(article);
+      const aCur = articleDeltaMap.get(artId) || { article, delta: 0 };
+      aCur.delta += returnDelta;
+      articleDeltaMap.set(artId, aCur);
+    };
+
+    cleanItems.forEach((itm, idx) => {
+      const matched =
+        (itm.id ? existingById.get(itm.id) : undefined) ||
+        existingRows.find(
+          r =>
+            !matchedIds.has(r.id) &&
+            r.article.trim().toLowerCase() === itm.article.toLowerCase() &&
+            r.size.trim().toLowerCase() === itm.size.toLowerCase()
+        );
+      if (matched) {
+        matchedIds.add(matched.id);
+        const oldQ = Math.abs(Number(matched.quantity) || 0);
+        if (itm.quantity === 0) {
+          removedRows.push(matched);
+          trackDelta(matched.article, matched.size, -oldQ);
+        } else {
+          updatedRows.push({
+            ...matched,
+            date: data.date,
+            deliveryDate: data.date,
+            gatePassNo: rtNo,
+            returnNo: rtNo,
+            returnReason: data.returnReason,
+            returnNote: data.returnNote?.trim() || '',
+            vehicleNo: data.vehicleNo?.trim() || '',
+            driverName: data.driverName?.trim() || '',
+            customerName,
+            partyName: customerName,
+            quantity: itm.quantity,
+            notes: `Return Inward Add: +${itm.quantity} Pairs · Reason: ${data.returnReason}${data.returnNote ? ` · ${data.returnNote}` : ''}`
+          });
+          trackDelta(itm.article, itm.size, itm.quantity - oldQ);
+        }
+      } else if (itm.quantity > 0) {
+        const newId = uniqueId(`ret-edit-${idx}`);
+        const stockItemId = `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
+        addedRows.push({
+          id: newId,
+          deliveryGroupId: existingRows[0].deliveryGroupId || uniqueId('rtgrp'),
+          orderId: order.id,
+          customerOrderId: order.id,
+          orderNo: order.orderNo,
+          linkedStockId: stockItemId,
+          stockId: stockItemId,
+          date: data.date,
+          deliveryDate: data.date,
+          billNo: '-',
+          gatePassNo: rtNo,
+          returnNo: rtNo,
+          entryType: 'return_inward',
+          returnReason: data.returnReason,
+          returnNote: data.returnNote?.trim() || '',
+          customerName,
+          partyName: customerName,
+          article: itm.article,
+          size: itm.size,
+          quantity: itm.quantity,
+          rate: 0,
+          amount: 0,
+          vehicleNo: data.vehicleNo?.trim() || '',
+          driverName: data.driverName?.trim() || '',
+          notes: `Return Inward Add: +${itm.quantity} Pairs · Reason: ${data.returnReason}${data.returnNote ? ` · ${data.returnNote}` : ''}`,
+          createdAt: now
+        });
+        trackDelta(itm.article, itm.size, itm.quantity);
+      }
+    });
+
+    existingRows.forEach(r => {
+      if (!matchedIds.has(r.id)) {
+        removedRows.push(r);
+        trackDelta(r.article, r.size, -Math.abs(Number(r.quantity) || 0));
+      }
+    });
+
+    const removedIds = new Set(removedRows.map(r => r.id));
+    if (removedIds.size > 0) await markDeliveriesDeleted(Array.from(removedIds));
+    const updMap = new Map(updatedRows.map(r => [r.id, r]));
+    const nextDeliveries = [
+      ...addedRows,
+      ...deliveryHistory.filter(d => !removedIds.has(d.id)).map(d => updMap.get(d.id) || d)
+    ];
+
+    const derived = getOrderDerivedMetrics({
+      order,
+      deliveryHistory: nextDeliveries,
+      orderDispatchHistory,
+      deletedDeliveryIds: deletedDeliveryIdsRef.current,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds: deletedCuttingIdsRef.current,
+      extraCuttingTransfers,
+      exportBills
+    });
+    const nextStatus: CustomerOrder['status'] =
+      derived.remainingToDeliver <= 0 ? 'Completed' : derived.delivered > 0 ? 'Partial-Billed' : 'Pending';
+
+    if (db) {
+      const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+      updatedRows.forEach(r => ops.push(b => b.set(doc(db!, 'stock_delivery_history', r.id), stripUndefined(r), { merge: true })));
+      addedRows.forEach(r => ops.push(b => b.set(doc(db!, 'stock_delivery_history', r.id), stripUndefined(r))));
+      removedRows.forEach(r => ops.push(b => b.delete(doc(db!, 'stock_delivery_history', r.id))));
+      stockDeltaMap.forEach((agg, stkId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'stock_management', stkId),
+            {
+              id: stkId,
+              article: agg.article,
+              articleName: agg.article,
+              size: agg.size,
+              totalDelivered: increment(-agg.delta),
+              balance: increment(agg.delta),
+              updatedAt: now
+            },
+            { merge: true }
+          )
+        );
+      });
+      articleDeltaMap.forEach((agg, artId) => {
+        ops.push(b =>
+          b.set(
+            doc(db!, 'article_stock', artId),
+            {
+              id: artId,
+              articleName: agg.article,
+              totalDelivered: increment(-agg.delta),
+              totalAvailable: increment(agg.delta),
+              lastUpdated: now
+            },
+            { merge: true }
+          )
+        );
+      });
+      ops.push(b =>
+        b.set(
+          doc(db!, 'customer_orders', order.id),
+          {
+            totalDelivered: derived.delivered,
+            remaining: Math.max(0, derived.remainingToDeliver),
+            status: nextStatus,
+            updatedAt: now
+          },
+          { merge: true }
+        )
+      );
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        ops.slice(i, i + 450).forEach(fn => fn(batch));
+        await batch.commit();
+      }
+    }
+
+    setDeliveryHistory(nextDeliveries);
+    setOrders(prev =>
+      prev.map(o =>
+        o.id === order.id
+          ? {
+              ...o,
+              totalDelivered: derived.delivered,
+              remaining: Math.max(0, derived.remainingToDeliver),
+              status: nextStatus,
+              updatedAt: now
+            }
+          : o
+      )
+    );
+    showToast(`Return Inward ${rtNo} updated (${totalNewQty.toLocaleString()} Pairs).`, 'success');
+    return { returnNo: rtNo, totalPairs: totalNewQty };
+  };
+
+  const deleteReturnInward = async (
+    ids: string[],
+    opts?: { skipRecycleBin?: boolean; reason?: string }
+  ): Promise<void> => {
+    await deleteBulkDeliveryPass(ids, undefined, opts);
   };
 
   const deleteBulkDeliveryPass = async (
@@ -11260,13 +13172,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const targets = deliveryHistory.filter(d => cleanIds.includes(d.id));
     if (!opts?.skipRecycleBin && targets.length > 0) {
-      const gpLabel = targets[0]?.gatePassNo || targets[0]?.billNo || cleanIds[0];
+      const isReturnPass = targets.every(t => t.entryType === 'return_inward');
+      const gpLabel = targets[0]?.returnNo || targets[0]?.gatePassNo || targets[0]?.billNo || cleanIds[0];
       const totalPairs = targets.reduce((s, d) => s + (Number(d.quantity) || 0), 0);
       await archiveToRecycleBin({
-        whatWasDeleted: `Gate Pass: ${gpLabel} (${totalPairs.toLocaleString()} Pairs · ${targets[0]?.customerName || 'Delivery'})`,
+        whatWasDeleted: `${isReturnPass ? 'Return Inward' : 'Gate Pass'}: ${gpLabel} (${totalPairs.toLocaleString()} Pairs · ${targets[0]?.customerName || 'Order'})`,
         module: 'Customer Orders / Stock Out',
         itemType: 'delivery_pass',
-        deletedBy: 'Admin',
+        deletedBy: currentUser?.fullName || 'Admin',
         reason: opts?.reason,
         originalData: targets,
         relatedRecords: {
@@ -11284,7 +13197,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const dispatchIdsToRemove = new Set<string>(cleanIds);
 
     targets.forEach(t => {
-      const qty = Number(t.quantity) || 0;
+      // For delivery: deleting adds +qty back to stock and subtracts qty from order totalDelivered.
+      // For return_inward: deleting subtracts -qty from stock and adds +qty back to order net delivered.
+      const sign = t.entryType === 'return_inward' ? -1 : 1;
+      const qty = sign * (Math.abs(Number(t.quantity) || 0));
       const art = (t.article || '').trim();
       const sz = (t.size || 'Standard').trim();
       const stkId = t.linkedStockId || (art ? `${normalizeStockDocumentId(art)}__${normalizeStockDocumentId(sz)}` : '');
@@ -11302,7 +13218,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         articleRestores.set(artId, curArt);
       }
       const oId = t.orderId || t.customerOrderId || orderId || '';
-      if (oId && qty > 0) {
+      if (oId && qty !== 0) {
         orderRestores.set(oId, (orderRestores.get(oId) || 0) + qty);
       }
       if (t.dispatchHistoryId) dispatchIdsToRemove.add(t.dispatchHistoryId);
@@ -11418,30 +13334,33 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       })
     );
 
-    const remainingDeliveries = deliveryHistory.filter(d => !delIdSet.has(d.id));
-    const affectedOrderIdsForBills = new Set<string>(Array.from(orderRestores.keys()));
-    if (orderId) affectedOrderIdsForBills.add(orderId);
-    const billsToCancelIds: string[] = [];
-    exportBills.forEach(b => {
-      if (b.isCancelled) return;
-      const bOrderId = b.orderId || '';
-      const hasLinkedDel = (b.linkedDeliveryIds || []).some(lid => delIdSet.has(lid));
-      const allLinkedDelRemoved =
-        (b.linkedDeliveryIds || []).length > 0 &&
-        (b.linkedDeliveryIds || []).every(lid => delIdSet.has(lid));
-      if (bOrderId && affectedOrderIdsForBills.has(bOrderId)) {
-        const remDelForOrd = remainingDeliveries
-          .filter(d => d.orderId === bOrderId || d.customerOrderId === bOrderId)
-          .reduce((s, d) => s + (Number(d.quantity) || 0), 0);
-        if (remDelForOrd <= 0 || allLinkedDelRemoved) {
+    const isOnlyReturnDeleted = targets.length > 0 && targets.every(t => t.entryType === 'return_inward');
+    if (!isOnlyReturnDeleted) {
+      const remainingDeliveries = deliveryHistory.filter(d => !delIdSet.has(d.id));
+      const affectedOrderIdsForBills = new Set<string>(Array.from(orderRestores.keys()));
+      if (orderId) affectedOrderIdsForBills.add(orderId);
+      const billsToCancelIds: string[] = [];
+      exportBills.forEach(b => {
+        if (b.isCancelled) return;
+        const bOrderId = b.orderId || '';
+        const hasLinkedDel = (b.linkedDeliveryIds || []).some(lid => delIdSet.has(lid));
+        const allLinkedDelRemoved =
+          (b.linkedDeliveryIds || []).length > 0 &&
+          (b.linkedDeliveryIds || []).every(lid => delIdSet.has(lid));
+        if (bOrderId && affectedOrderIdsForBills.has(bOrderId)) {
+          const remDelForOrd = remainingDeliveries
+            .filter(d => d.entryType !== 'return_inward' && (d.orderId === bOrderId || d.customerOrderId === bOrderId))
+            .reduce((s, d) => s + (Number(d.quantity) || 0), 0);
+          if (remDelForOrd <= 0 || allLinkedDelRemoved) {
+            billsToCancelIds.push(b.id);
+          }
+        } else if (hasLinkedDel && allLinkedDelRemoved) {
           billsToCancelIds.push(b.id);
         }
-      } else if (hasLinkedDel && allLinkedDelRemoved) {
-        billsToCancelIds.push(b.id);
+      });
+      if (billsToCancelIds.length > 0) {
+        await cancelExportBillsInternal(billsToCancelIds, 'Delivery Deleted by User - Entered By Mistake');
       }
-    });
-    if (billsToCancelIds.length > 0) {
-      await cancelExportBillsInternal(billsToCancelIds, 'Delivery Deleted by User - By Mistake Delivery Ki Thi');
     }
   };
 
@@ -11600,7 +13519,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .filter(b => !b.isCancelled && b.orderId === current.orderId)
           .map(b => b.id);
         if (billsToCancelIds.length > 0) {
-          await cancelExportBillsInternal(billsToCancelIds, 'Delivery Deleted by User - By Mistake Delivery Ki Thi');
+          await cancelExportBillsInternal(billsToCancelIds, 'Delivery Deleted by User - Delivered by Mistake');
         }
       }
     }
@@ -12358,6 +14277,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
     const current = deliveryHistory.find(entry => entry.id === id);
+    if (current?.entryType === 'return_inward') {
+      await deleteBulkDeliveryPass([id], current.orderId || fallbackMeta?.orderId, opts);
+      return;
+    }
 
     if (!opts?.skipRecycleBin) {
       const snapLabelArt = current?.article || fallbackMeta?.article || 'Article';
@@ -12539,7 +14462,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
     if (billsToCancelIds.length > 0) {
-      await cancelExportBillsInternal(billsToCancelIds, 'Delivery Deleted by User - By Mistake Delivery Ki Thi');
+      await cancelExportBillsInternal(billsToCancelIds, 'Delivery Deleted by User - Delivered by Mistake');
     }
   };
 
@@ -12671,7 +14594,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .filter(b => !b.isCancelled && (Boolean(b.orderId) || (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0)))
       .map(b => b.id);
     if (deliveryLinkedBillIds.length > 0) {
-      await cancelExportBillsInternal(deliveryLinkedBillIds, 'Delivery Deleted by User - By Mistake Delivery Ki Thi', { silent: true });
+      await cancelExportBillsInternal(deliveryLinkedBillIds, 'Delivery Deleted by User - Delivered by Mistake', { silent: true });
     }
 
     console.log(`Cleared all Stock Out data (${allDelIds.size} records removed).`);
@@ -12791,7 +14714,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const seenIds = new Set<string>();
 
     const formatCustomerLabel = (rawCustomer?: string, orderNo?: string, isCompanyFromDel?: boolean): string => {
-      if (isCompanyFromDel) return 'Company Stock - Kisi Order ke Against Update Nahi Hua';
+      if (isCompanyFromDel) return 'Company Stock - Not Linked to Any Customer Order';
       const cleaned = (rawCustomer || '').trim();
       const lower = cleaned.toLowerCase();
       if (!orderNo || orderNo === '-') {
@@ -14013,22 +15936,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return sum + (Number(o.originalTotalPairs) || Number(o.totalPairs) || Number(o.totalQty) || 0);
       }, 0);
 
-      const compDeliveries = (deliveryHistory || []).filter(d => {
-        if (deletedDeliveryIdSet.has(d.id)) return false;
-        if (d.orderId && deletedOrderIdSet.has(d.orderId)) return false;
-        if (d.customerOrderId && deletedOrderIdSet.has(d.customerOrderId)) return false;
-        if (d.article && d.article.includes(',')) return false;
-        const delCust = (d.customerName || d.partyName || '').trim().toLowerCase();
-        const custMatch = delCust === norm;
-        const ordMatch = allOrders.some(o =>
-          o.id === d.orderId ||
-          o.id === d.customerOrderId ||
-          (!d.orderId && !d.customerOrderId && o.orderNo && o.orderNo === d.orderNo && (!delCust || delCust === norm))
+      // Single Source of Truth: sum deduplicated Net Delivered per company order (with Return Inward subtracted)
+      const totalDeliveredPairs = allOrders.reduce((sum, o) => {
+        return (
+          sum +
+          getDeliveredQty({
+            order: o,
+            deliveryHistory,
+            orderDispatchHistory,
+            deletedDeliveryIds: deletedDeliveryIdSet
+          })
         );
-        return custMatch || ordMatch;
-      });
-
-      const totalDeliveredPairs = compDeliveries.reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
+      }, 0);
       const totalRemainingPairs = Math.max(0, totalPairsLifetime - totalDeliveredPairs);
       const lastOrderDate = allOrders[0]?.orderDate || allOrders[0]?.createdAt || '';
       const isCompleted = comp.isCompleted === true || (allOrders.length > 0 && activeOrders.length === 0 && totalRemainingPairs === 0);
@@ -16534,7 +18453,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     if (totalToRemove === 0) {
-      showToast('Koi duplicate entry remove karne ke liye nahi mili.', 'info');
+      showToast('No duplicate entries found to remove.', 'info');
       return { removedCount: 0 };
     }
 
@@ -17165,6 +19084,681 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('All factory records permanently deleted', 'info');
   };
 
+  // Auth, OTP Verification, Approvals, Permissions & Cloud Backup Engine
+  const persistSessionToStorage = (user: ErpUserAccount | null, rememberMe: boolean) => {
+    try {
+      if (typeof window === 'undefined') return;
+      if (!user) {
+        window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+        window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+        window.localStorage.removeItem(LAST_ACTIVE_AT_KEY);
+        return;
+      }
+      const payload = JSON.stringify({ userId: user.id, normalizedEmail: user.normalizedEmail, rememberMe });
+      if (rememberMe) {
+        window.localStorage.setItem(AUTH_SESSION_STORAGE_KEY, payload);
+        window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      } else {
+        window.sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, payload);
+        window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      }
+      window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  // Restore active session cleanly from localStorage / sessionStorage
+  useEffect(() => {
+    const restoreSession = async () => {
+      try {
+        if (typeof window === 'undefined') {
+          setIsAuthLoading(false);
+          return;
+        }
+        const rawLocal = window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+        const rawSession = window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+        const raw = rawSession || rawLocal;
+        if (!raw) {
+          setIsAuthLoading(false);
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        const lastActive = Number(window.localStorage.getItem(LAST_ACTIVE_AT_KEY) || 0);
+        if (lastActive > 0 && Date.now() - lastActive > INACTIVITY_TIMEOUT_MS) {
+          window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+          window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+          window.localStorage.removeItem(LAST_ACTIVE_AT_KEY);
+          setIsAuthLoading(false);
+          return;
+        }
+        if (db && parsed?.userId) {
+          const snap = await getDoc(doc(db, 'erp_users', parsed.userId)).catch(() => null);
+          if (snap && snap.exists()) {
+            const usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
+            if (usr.status === 'approved') {
+              setCurrentUser(usr);
+              window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
+            }
+          }
+        }
+      } catch {
+        // ignore restore error
+      } finally {
+        setIsAuthLoading(false);
+      }
+    };
+    void restoreSession();
+  }, []);
+
+  // Keep currentUser synced with live erpUsers snapshot (status/permission changes take effect immediately)
+  useEffect(() => {
+    if (!currentUser) return;
+    const liveMatch = erpUsers.find(u => u.id === currentUser.id);
+    if (liveMatch) {
+      if (liveMatch.status !== 'approved') {
+        setCurrentUser(null);
+        persistSessionToStorage(null, false);
+        showToast(
+          liveMatch.status === 'rejected'
+            ? 'Admin Has Rejected Your Request - Access Denied - Contact Admin.'
+            : 'Your account is blocked or pending admin approval.',
+          'error'
+        );
+      } else {
+        setCurrentUser(liveMatch);
+      }
+    }
+  }, [erpUsers]);
+
+  // 30-Minute Inactivity Auto-Logout
+  useEffect(() => {
+    if (!currentUser) return;
+    const touchActivity = () => {
+      try {
+        window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
+      } catch {
+        // ignore
+      }
+    };
+    const events: Array<keyof WindowEventMap> = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'];
+    events.forEach(ev => window.addEventListener(ev, touchActivity, { passive: true }));
+
+    const timer = window.setInterval(() => {
+      const last = Number(window.localStorage.getItem(LAST_ACTIVE_AT_KEY) || 0);
+      if (last > 0 && Date.now() - last > INACTIVITY_TIMEOUT_MS) {
+        setCurrentUser(null);
+        persistSessionToStorage(null, false);
+        showToast('Session timed out after 30 minutes of inactivity. Please log in again.', 'info');
+      }
+    }, 30000);
+
+    return () => {
+      events.forEach(ev => window.removeEventListener(ev, touchActivity));
+      window.clearInterval(timer);
+    };
+  }, [currentUser?.id]);
+
+  const backupFactoryDataNow = async (opts?: { silent?: boolean }): Promise<ErpCloudBackup | null> => {
+    if (!db) return null;
+    const adminEmail =
+      currentUser?.role === 'admin'
+        ? currentUser.normalizedEmail
+        : erpUsers.find(u => u.role === 'admin')?.normalizedEmail || 'factory-admin';
+    const docId = emailToDocKey(adminEmail);
+    const now = new Date().toISOString();
+    const backup: ErpCloudBackup = {
+      id: docId,
+      adminEmail,
+      factoryName: settings.factoryName || 'Glove Factory ERP',
+      createdAt: now,
+      counts: {
+        orders: orders.length,
+        parties: parties.length,
+        exportBills: exportBills.length,
+        deliveryHistory: deliveryHistory.length,
+        cuttingEntries: cuttingEntries.length
+      },
+      snapshot: {
+        settings: stripUndefined(settings),
+        ordersCount: orders.length,
+        partiesCount: parties.length,
+        exportBillsCount: exportBills.length,
+        receiveBillsCount: receiveBills.length,
+        deliveryHistoryCount: deliveryHistory.length
+      }
+    };
+    await setDoc(doc(db, 'erp_cloud_backups', docId), stripUndefined(backup), { merge: true });
+    setLastCloudBackupAt(now);
+    const nextSettings = { ...settings, lastAutoBackupAt: now };
+    setSettings(nextSettings);
+    await setDoc(doc(db, 'settings', 'factory'), stripUndefined({ lastAutoBackupAt: now }), { merge: true }).catch(() => {});
+    if (!opts?.silent) {
+      showToast('Cloud backup saved securely.', 'success');
+    }
+    return backup;
+  };
+
+  // Daily Auto-Backup at 11:00 PM (23:00) local time
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'admin') return;
+    const checkAutoBackup = () => {
+      const now = new Date();
+      const todayKey = now.toISOString().slice(0, 10);
+      const lastDate = (settings.lastAutoBackupAt || lastCloudBackupAt || '').slice(0, 10);
+      if (now.getHours() >= 23 && lastDate !== todayKey) {
+        void backupFactoryDataNow({ silent: true });
+      }
+    };
+    const interval = window.setInterval(checkAutoBackup, 60000);
+    return () => window.clearInterval(interval);
+  }, [currentUser?.id, currentUser?.role, settings.lastAutoBackupAt, lastCloudBackupAt]);
+
+  const signupAdminWithOtpCheck = async (params: {
+    fullName: string;
+    email: string;
+    phone: string;
+    factoryName: string;
+    password: string;
+  }) => {
+    const cleanName = params.fullName.trim();
+    const cleanEmail = params.email.trim();
+    const normEmail = normalizeEmail(cleanEmail);
+    if (!cleanName || !normEmail || !params.phone.trim() || !params.factoryName.trim()) {
+      throw new Error('All fields are required for Admin registration.');
+    }
+    const pwdErr = validateStrongPassword(params.password);
+    if (pwdErr) throw new Error(pwdErr);
+
+    const existing = erpUsers.find(u => u.normalizedEmail === normEmail);
+    if (existing) throw new Error('An account with this email already exists.');
+
+    const existingChallenge = pendingOtpMapRef.current.get(normEmail);
+    if (existingChallenge && existingChallenge.lockedUntil > Date.now()) {
+      const mins = Math.ceil((existingChallenge.lockedUntil - Date.now()) / 60000);
+      throw new Error(`Too many wrong OTP attempts. Try again in ${mins} minute(s).`);
+    }
+
+    const otp = generateSixDigitOtp();
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const otpHash = await hashOtpSha256(normEmail, otp, nonce);
+    const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
+    const expiresAt = Date.now() + OTP_EXPIRY_MS;
+
+    pendingOtpMapRef.current.set(normEmail, {
+      kind: 'signup_admin',
+      email: cleanEmail,
+      normalizedEmail: normEmail,
+      otpHash,
+      nonce,
+      expiresAt,
+      resendAvailableAt: Date.now() + OTP_RESEND_MS,
+      wrongAttempts: 0,
+      lockedUntil: 0,
+      payload: {
+        fullName: cleanName,
+        email: cleanEmail,
+        normalizedEmail: normEmail,
+        phone: params.phone.trim(),
+        factoryName: params.factoryName.trim(),
+        passwordHash,
+        passwordSalt
+      }
+    });
+
+    return { email: cleanEmail, otpCodeNotice: otp, expiresAt };
+  };
+
+  const signupManagerWithOtpCheck = async (params: {
+    fullName: string;
+    role: Exclude<ErpUserRole, 'admin'>;
+    profession: string;
+    phone: string;
+    address: string;
+    email: string;
+    password: string;
+  }) => {
+    const cleanName = params.fullName.trim();
+    const cleanEmail = params.email.trim();
+    const normEmail = normalizeEmail(cleanEmail);
+    if (!cleanName || !normEmail || !params.phone.trim()) {
+      throw new Error('Full Name, Email, and Phone Number are required.');
+    }
+    const pwdErr = validateStrongPassword(params.password);
+    if (pwdErr) throw new Error(pwdErr);
+
+    const existing = erpUsers.find(u => u.normalizedEmail === normEmail);
+    if (existing) throw new Error('An account with this email already exists.');
+
+    const otp = generateSixDigitOtp();
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const otpHash = await hashOtpSha256(normEmail, otp, nonce);
+    const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
+    const expiresAt = Date.now() + OTP_EXPIRY_MS;
+
+    pendingOtpMapRef.current.set(normEmail, {
+      kind: 'signup_manager',
+      email: cleanEmail,
+      normalizedEmail: normEmail,
+      otpHash,
+      nonce,
+      expiresAt,
+      resendAvailableAt: Date.now() + OTP_RESEND_MS,
+      wrongAttempts: 0,
+      lockedUntil: 0,
+      payload: {
+        fullName: cleanName,
+        email: cleanEmail,
+        normalizedEmail: normEmail,
+        role: params.role,
+        profession: params.profession.trim(),
+        phone: params.phone.trim(),
+        address: params.address.trim(),
+        passwordHash,
+        passwordSalt
+      }
+    });
+
+    return { email: cleanEmail, otpCodeNotice: otp, expiresAt };
+  };
+
+  const resendSignupOtp = async (email: string) => {
+    const normEmail = normalizeEmail(email);
+    const challenge = pendingOtpMapRef.current.get(normEmail);
+    if (!challenge) {
+      throw new Error('Verification session expired. Please submit the form again.');
+    }
+    if (challenge.lockedUntil > Date.now()) {
+      const mins = Math.ceil((challenge.lockedUntil - Date.now()) / 60000);
+      throw new Error(`Locked due to wrong attempts. Try again in ${mins} minute(s).`);
+    }
+    if (challenge.resendAvailableAt > Date.now()) {
+      const secs = Math.ceil((challenge.resendAvailableAt - Date.now()) / 1000);
+      throw new Error(`Please wait ${secs}s before requesting another code.`);
+    }
+    const otp = generateSixDigitOtp();
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    challenge.otpHash = await hashOtpSha256(normEmail, otp, nonce);
+    challenge.nonce = nonce;
+    challenge.expiresAt = Date.now() + OTP_EXPIRY_MS;
+    challenge.resendAvailableAt = Date.now() + OTP_RESEND_MS;
+    challenge.wrongAttempts = 0;
+    pendingOtpMapRef.current.set(normEmail, challenge);
+    return { otpCodeNotice: otp, expiresAt: challenge.expiresAt };
+  };
+
+  const verifySignupOtpAndCreateAccount = async (email: string, enteredOtp: string): Promise<ErpUserAccount> => {
+    const normEmail = normalizeEmail(email);
+    const challenge = pendingOtpMapRef.current.get(normEmail);
+    if (!challenge) {
+      throw new Error('Verification session expired. Please request a new code.');
+    }
+    if (challenge.lockedUntil > Date.now()) {
+      const mins = Math.ceil((challenge.lockedUntil - Date.now()) / 60000);
+      throw new Error(`Verification locked for ${mins} minute(s) due to 3 incorrect attempts.`);
+    }
+    if (Date.now() > challenge.expiresAt) {
+      throw new Error('Verification code expired (5 minute limit). Click Resend Code.');
+    }
+
+    const candidateHash = await hashOtpSha256(normEmail, enteredOtp.trim(), challenge.nonce);
+    if (candidateHash !== challenge.otpHash) {
+      challenge.wrongAttempts += 1;
+      if (challenge.wrongAttempts >= 3) {
+        challenge.lockedUntil = Date.now() + OTP_LOCKOUT_MS;
+        pendingOtpMapRef.current.set(normEmail, challenge);
+        throw new Error('3 wrong attempts entered. Locked for 10 minutes.');
+      }
+      pendingOtpMapRef.current.set(normEmail, challenge);
+      throw new Error(`Incorrect OTP code. ${3 - challenge.wrongAttempts} attempt(s) remaining.`);
+    }
+
+    const now = new Date().toISOString();
+    const userId = `usr-${emailToDocKey(normEmail)}`;
+    const isAdmin = challenge.kind === 'signup_admin';
+    const userRecord: ErpUserAccount = {
+      id: userId,
+      fullName: challenge.payload.fullName,
+      email: challenge.payload.email,
+      normalizedEmail: normEmail,
+      phone: challenge.payload.phone,
+      address: challenge.payload.address || '',
+      factoryName: isAdmin ? challenge.payload.factoryName : settings.factoryName,
+      role: isAdmin ? 'admin' : challenge.payload.role,
+      profession: challenge.payload.profession || '',
+      passwordHash: challenge.payload.passwordHash,
+      passwordSalt: challenge.payload.passwordSalt,
+      status: isAdmin ? 'approved' : 'pending',
+      permissions: isAdmin
+        ? {
+            canViewOrders: true,
+            canAddDelivery: true,
+            canViewBills: true,
+            canViewStaff: true,
+            canOpenSystemSettings: true,
+            canEmptyRecycleBin: true
+          }
+        : {
+            canViewOrders: true,
+            canAddDelivery: true,
+            canViewBills: false,
+            canViewStaff: false,
+            canOpenSystemSettings: false,
+            canEmptyRecycleBin: false
+          },
+      createdAt: now,
+      updatedAt: now,
+      lastLoginAt: isAdmin ? now : undefined
+    };
+
+    if (db) {
+      await setDoc(doc(db, 'erp_users', userId), stripUndefined(userRecord));
+      if (!isAdmin) {
+        const notifId = uniqueId('notif');
+        const notif: ErpNotification = {
+          id: notifId,
+          recipientRole: 'admin',
+          title: 'New Staff Approval Request',
+          message: `${userRecord.fullName} (${userRecord.role.replace(/_/g, ' ')}) requested access to Glove Factory ERP.`,
+          type: 'approval_request',
+          relatedUserId: userRecord.id,
+          isRead: false,
+          createdAt: now
+        };
+        await setDoc(doc(db, 'erp_notifications', notifId), stripUndefined(notif));
+        setErpNotifications(prev => [notif, ...prev]);
+      } else if (challenge.payload.factoryName) {
+        updateSettings({ factoryName: challenge.payload.factoryName });
+      }
+    }
+
+    pendingOtpMapRef.current.delete(normEmail);
+    setErpUsers(prev => upsertById(prev, userRecord));
+
+    if (isAdmin) {
+      setCurrentUser(userRecord);
+      persistSessionToStorage(userRecord, true);
+      showToast('Admin account verified & logged in!', 'success');
+    }
+    return userRecord;
+  };
+
+  const loginUserAccount = async (params: {
+    email: string;
+    password: string;
+    expectedTab: 'admin' | 'manager';
+    rememberMe: boolean;
+  }): Promise<ErpUserAccount> => {
+    const normEmail = normalizeEmail(params.email);
+    if (!normEmail || !params.password) {
+      throw new Error('Email and password are required.');
+    }
+
+    let user = erpUsers.find(u => u.normalizedEmail === normEmail);
+    if (!user && db) {
+      const directSnap = await getDoc(doc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
+      if (directSnap && directSnap.exists()) {
+        user = { ...directSnap.data(), id: directSnap.id } as ErpUserAccount;
+      }
+    }
+    if (!user) {
+      throw new Error('No account found with this email.');
+    }
+
+    if (params.expectedTab === 'admin' && user.role !== 'admin') {
+      throw new Error('This account is a Manager / Staff account. Use the Manager / Staff Login tab.');
+    }
+    if (params.expectedTab === 'manager' && user.role === 'admin') {
+      throw new Error('This is an Admin account. Use the Admin Login tab.');
+    }
+
+    const ok = await verifyPasswordPBKDF2(params.password, user.passwordHash, user.passwordSalt);
+    if (!ok) {
+      throw new Error('Incorrect password. Please try again.');
+    }
+
+    if (user.status === 'pending') {
+      throw new Error('Your request is pending Admin approval - Please wait for Admin approval');
+    }
+    if (user.status === 'rejected') {
+      throw new Error('Admin Has Rejected Your Request - Access Denied - Contact Admin');
+    }
+    if (user.status === 'blocked') {
+      throw new Error('Your account has been blocked by Admin. Access Denied.');
+    }
+
+    setIsRestoringCloudBackup(true);
+    try {
+      const now = new Date().toISOString();
+      const updatedUser: ErpUserAccount = { ...user, lastLoginAt: now, updatedAt: now };
+      if (db) {
+        await setDoc(doc(db, 'erp_users', user.id), { lastLoginAt: now, updatedAt: now }, { merge: true }).catch(() => {});
+        const backupDocId = emailToDocKey(user.role === 'admin' ? normEmail : (erpUsers.find(u => u.role === 'admin')?.normalizedEmail || 'factory-admin'));
+        const backupSnap = await getDoc(doc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
+        if (backupSnap && backupSnap.exists()) {
+          const bData = backupSnap.data() as ErpCloudBackup;
+          if (bData?.createdAt) setLastCloudBackupAt(bData.createdAt);
+        }
+      }
+      setCurrentUser(updatedUser);
+      persistSessionToStorage(updatedUser, params.rememberMe);
+      return updatedUser;
+    } finally {
+      window.setTimeout(() => setIsRestoringCloudBackup(false), 600);
+    }
+  };
+
+  const requestPasswordResetOtp = async (email: string) => {
+    const normEmail = normalizeEmail(email);
+    if (!normEmail) throw new Error('Enter your registered email address.');
+    let user = erpUsers.find(u => u.normalizedEmail === normEmail);
+    if (!user && db) {
+      const snap = await getDoc(doc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
+      if (snap && snap.exists()) user = { ...snap.data(), id: snap.id } as ErpUserAccount;
+    }
+    if (!user) throw new Error('No account registered with this email address.');
+
+    const otp = generateSixDigitOtp();
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const otpHash = await hashOtpSha256(normEmail, otp, nonce);
+    const expiresAt = Date.now() + OTP_EXPIRY_MS;
+
+    pendingOtpMapRef.current.set(normEmail, {
+      kind: 'reset_password',
+      email: user.email,
+      normalizedEmail: normEmail,
+      otpHash,
+      nonce,
+      expiresAt,
+      resendAvailableAt: Date.now() + OTP_RESEND_MS,
+      wrongAttempts: 0,
+      lockedUntil: 0,
+      payload: { userId: user.id }
+    });
+    return { email: user.email, otpCodeNotice: otp, expiresAt };
+  };
+
+  const verifyResetOtpAndChangePassword = async (params: {
+    email: string;
+    enteredOtp: string;
+    newPassword: string;
+  }) => {
+    const normEmail = normalizeEmail(params.email);
+    const pwdErr = validateStrongPassword(params.newPassword);
+    if (pwdErr) throw new Error(pwdErr);
+
+    const challenge = pendingOtpMapRef.current.get(normEmail);
+    if (!challenge || challenge.kind !== 'reset_password') {
+      throw new Error('Verification session expired. Request a new code.');
+    }
+    if (challenge.lockedUntil > Date.now()) {
+      const mins = Math.ceil((challenge.lockedUntil - Date.now()) / 60000);
+      throw new Error(`Locked for ${mins} minute(s) due to 3 wrong attempts.`);
+    }
+    if (Date.now() > challenge.expiresAt) {
+      throw new Error('Verification code expired. Click Resend Code.');
+    }
+
+    const candidateHash = await hashOtpSha256(normEmail, params.enteredOtp.trim(), challenge.nonce);
+    if (candidateHash !== challenge.otpHash) {
+      challenge.wrongAttempts += 1;
+      if (challenge.wrongAttempts >= 3) {
+        challenge.lockedUntil = Date.now() + OTP_LOCKOUT_MS;
+        pendingOtpMapRef.current.set(normEmail, challenge);
+        throw new Error('3 wrong attempts entered. Locked for 10 minutes.');
+      }
+      pendingOtpMapRef.current.set(normEmail, challenge);
+      throw new Error(`Incorrect OTP code. ${3 - challenge.wrongAttempts} attempt(s) remaining.`);
+    }
+
+    const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.newPassword);
+    const now = new Date().toISOString();
+    if (db && challenge.payload?.userId) {
+      await setDoc(
+        doc(db, 'erp_users', challenge.payload.userId),
+        { passwordHash, passwordSalt, updatedAt: now },
+        { merge: true }
+      );
+    }
+    setErpUsers(prev =>
+      prev.map(u => (u.normalizedEmail === normEmail ? { ...u, passwordHash, passwordSalt, updatedAt: now } : u))
+    );
+    pendingOtpMapRef.current.delete(normEmail);
+    showToast('Password updated successfully. You can now log in.', 'success');
+  };
+
+  const changeCurrentUserPassword = async (currentPassword: string, newPassword: string) => {
+    if (!currentUser) throw new Error('You must be logged in to change password.');
+    const ok = await verifyPasswordPBKDF2(currentPassword, currentUser.passwordHash, currentUser.passwordSalt);
+    if (!ok) throw new Error('Current password is incorrect.');
+    const pwdErr = validateStrongPassword(newPassword);
+    if (pwdErr) throw new Error(pwdErr);
+
+    const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(newPassword);
+    const now = new Date().toISOString();
+    const updatedUser: ErpUserAccount = { ...currentUser, passwordHash, passwordSalt, updatedAt: now };
+    if (db) {
+      await setDoc(doc(db, 'erp_users', currentUser.id), { passwordHash, passwordSalt, updatedAt: now }, { merge: true });
+    }
+    setCurrentUser(updatedUser);
+    setErpUsers(prev => upsertById(prev, updatedUser));
+    showToast('Password changed successfully.', 'success');
+  };
+
+  const logoutUserAccount = (reason?: string) => {
+    setCurrentUser(null);
+    persistSessionToStorage(null, false);
+    if (reason) showToast(reason, 'info');
+  };
+
+  const approveManagerUser = async (userId: string, permissions?: Partial<ErpStaffPermissions>) => {
+    const target = erpUsers.find(u => u.id === userId);
+    if (!target) return;
+    const mergedPerms: ErpStaffPermissions = {
+      canViewOrders: permissions?.canViewOrders ?? target.permissions?.canViewOrders ?? true,
+      canAddDelivery: permissions?.canAddDelivery ?? target.permissions?.canAddDelivery ?? true,
+      canViewBills: permissions?.canViewBills ?? target.permissions?.canViewBills ?? false,
+      canViewStaff: permissions?.canViewStaff ?? target.permissions?.canViewStaff ?? false,
+      canOpenSystemSettings: false,
+      canEmptyRecycleBin: false
+    };
+    const now = new Date().toISOString();
+    const updated: ErpUserAccount = {
+      ...target,
+      status: 'approved',
+      permissions: mergedPerms,
+      updatedAt: now
+    };
+    if (db) {
+      await setDoc(doc(db, 'erp_users', userId), stripUndefined(updated), { merge: true });
+      const relatedNotifs = erpNotifications.filter(n => n.relatedUserId === userId && !n.isRead);
+      await Promise.allSettled(
+        relatedNotifs.map(n => setDoc(doc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
+      );
+      const userNotifId = uniqueId('notif');
+      await setDoc(
+        doc(db, 'erp_notifications', userNotifId),
+        stripUndefined({
+          id: userNotifId,
+          recipientRole: 'user',
+          recipientEmail: target.normalizedEmail,
+          title: 'Account Approved',
+          message: 'Your Manager/Staff account was approved by Admin.',
+          type: 'approval_accepted',
+          relatedUserId: userId,
+          isRead: false,
+          createdAt: now
+        })
+      );
+    }
+    setErpUsers(prev => upsertById(prev, updated));
+    showToast(`${target.fullName} approved for access.`, 'success');
+  };
+
+  const rejectManagerUser = async (userId: string) => {
+    const target = erpUsers.find(u => u.id === userId);
+    if (!target) return;
+    const now = new Date().toISOString();
+    const updated: ErpUserAccount = { ...target, status: 'rejected', updatedAt: now };
+    if (db) {
+      await setDoc(doc(db, 'erp_users', userId), { status: 'rejected', updatedAt: now }, { merge: true });
+      const relatedNotifs = erpNotifications.filter(n => n.relatedUserId === userId && !n.isRead);
+      await Promise.allSettled(
+        relatedNotifs.map(n => setDoc(doc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
+      );
+    }
+    setErpUsers(prev => upsertById(prev, updated));
+    showToast(`${target.fullName} request rejected.`, 'info');
+  };
+
+  const blockManagerUser = async (userId: string, blocked: boolean) => {
+    const target = erpUsers.find(u => u.id === userId);
+    if (!target) return;
+    const nextStatus: ErpApprovalStatus = blocked ? 'blocked' : 'approved';
+    const now = new Date().toISOString();
+    const updated: ErpUserAccount = { ...target, status: nextStatus, updatedAt: now };
+    if (db) {
+      await setDoc(doc(db, 'erp_users', userId), { status: nextStatus, updatedAt: now }, { merge: true });
+    }
+    setErpUsers(prev => upsertById(prev, updated));
+    showToast(`${target.fullName} ${blocked ? 'blocked' : 'unblocked'}.`, 'info');
+  };
+
+  const updateManagerPermissions = async (userId: string, permissions: Partial<ErpStaffPermissions>) => {
+    const target = erpUsers.find(u => u.id === userId);
+    if (!target) return;
+    const merged: ErpStaffPermissions = {
+      ...target.permissions,
+      ...permissions,
+      canOpenSystemSettings: false,
+      canEmptyRecycleBin: false
+    };
+    const now = new Date().toISOString();
+    const updated: ErpUserAccount = { ...target, permissions: merged, updatedAt: now };
+    if (db) {
+      await setDoc(doc(db, 'erp_users', userId), { permissions: merged, updatedAt: now }, { merge: true });
+    }
+    setErpUsers(prev => upsertById(prev, updated));
+    showToast(`Permissions updated for ${target.fullName}.`, 'success');
+  };
+
+  const markNotificationRead = async (notifId: string) => {
+    setErpNotifications(prev => prev.map(n => (n.id === notifId ? { ...n, isRead: true } : n)));
+    if (db) {
+      await setDoc(doc(db, 'erp_notifications', notifId), { isRead: true }, { merge: true }).catch(() => {});
+    }
+  };
+
+  const markAllNotificationsRead = async () => {
+    const unread = erpNotifications.filter(n => !n.isRead);
+    setErpNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+    if (db && unread.length > 0) {
+      await Promise.allSettled(
+        unread.map(n => setDoc(doc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
+      );
+    }
+  };
+
   return (
     <FactoryContext.Provider
       value={{
@@ -17230,6 +19824,29 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         archiveToRecycleBin,
         restoreFromRecycleBin,
         deleteForeverFromRecycleBin,
+        emptyRecycleBin,
+        erpUsers,
+        erpNotifications,
+        currentUser,
+        isAuthLoading,
+        isRestoringCloudBackup,
+        lastCloudBackupAt,
+        signupAdminWithOtpCheck,
+        signupManagerWithOtpCheck,
+        verifySignupOtpAndCreateAccount,
+        resendSignupOtp,
+        loginUserAccount,
+        requestPasswordResetOtp,
+        verifyResetOtpAndChangePassword,
+        changeCurrentUserPassword,
+        logoutUserAccount,
+        approveManagerUser,
+        rejectManagerUser,
+        blockManagerUser,
+        updateManagerPermissions,
+        markNotificationRead,
+        markAllNotificationsRead,
+        backupFactoryDataNow,
         addCutter,
         updateCutter,
         setCutterActive,
@@ -17246,6 +19863,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createArticleMaster,
         deliverFromStock,
         deliverBulkFromStock,
+        updateBulkDeliveryPass,
+        addReturnInward,
+        updateReturnInward,
+        deleteReturnInward,
         addStockReceipt,
         deleteFactoryStock,
         deleteStockInEntry,
@@ -17278,9 +19899,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deleteBalanceTransfer,
         addExportBill,
         updateExportBill,
+        updateLocalBillSummaryAdjustments,
         deleteExportBill,
         addReceiveBill,
         updateReceiveBill,
+        updateReceiveBillSummaryAdjustments,
         deleteReceiveBill,
         toggleDispatchExportBill,
         addExportPayment,

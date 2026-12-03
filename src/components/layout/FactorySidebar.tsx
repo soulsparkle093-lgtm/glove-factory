@@ -33,13 +33,12 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     setSelectedOrderId,
     setSelectedCompanyName,
     orders,
-    products,
     recycleBin,
-    settings
+    settings,
+    currentUser
   } = useFactory();
 
   const activeOrdersCount = (orders || []).filter(o => o.status !== 'Completed').length;
-  const lowStockCount = (products || []).filter(p => p.currentStock <= p.lowStockLimit).length;
 
   const navItems: {
     id: FactoryModule;
@@ -53,23 +52,27 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     { id: 'orders', labelEn: 'Customer Orders', description: 'Companies, Orders & Production', icon: FileText, badge: activeOrdersCount > 0 ? activeOrdersCount : undefined, badgeColor: 'bg-blue-600' },
     { id: 'cuttings', labelEn: 'Cutting Management', description: 'Worker & Contractor Cutting', icon: Scissors },
     { id: 'stitching', labelEn: 'Stitching Management', description: 'Stitching Orders & Stitcher Ledger', icon: Shirt, badge: undefined },
-    { id: 'stock', labelEn: 'Finished Goods Stock', description: 'Auto Stock Calculation', icon: Boxes, badge: lowStockCount > 0 ? lowStockCount : undefined, badgeColor: 'bg-rose-500' },
     { id: 'stock_management', labelEn: 'Stock Management', description: 'Cutting Stock & Deliveries', icon: PackageCheck },
-    { id: 'sales', labelEn: 'Sale Invoices', description: 'Customer Bills & Dispatch', icon: Receipt },
     { id: 'purchase', labelEn: 'Leather Purchase', description: 'Raw Leather & Materials', icon: ShoppingBag },
     { id: 'khata', labelEn: 'Ledger Book', description: 'Accounts & Statements', icon: BookOpen },
     { id: 'staff', labelEn: 'Factory Staff', description: 'Cutters, Wages & Attendance', icon: Users },
     { id: 'expense', labelEn: 'Factory Expenses', description: 'Daily Factory Overheads', icon: TrendingDown },
-    { id: 'cashbook', labelEn: 'Cashbook Register', description: 'Cash In / Cash Out', icon: Wallet },
-    { id: 'reports', labelEn: 'Reports & Analytics', description: 'P&L, Costs & Stock Valuation', icon: BarChart3 },
     { id: 'recycle_bin', labelEn: 'Recycle Bin', description: 'Restore Deleted Items', icon: Trash2, badge: (recycleBin || []).length > 0 ? (recycleBin || []).length : undefined, badgeColor: 'bg-rose-600' },
     { id: 'settings', labelEn: 'System Settings', description: 'Company Profile & Preferences', icon: Settings }
   ];
 
+  const isManager = Boolean(currentUser && currentUser.role !== 'admin');
+  const perms = currentUser?.permissions;
+
   const visibleNavItems = navItems.filter(item => {
     if (item.id === 'stitching' && settings.moduleVisibility?.stitching === false) return false;
-    if (item.id === 'stock' && settings.moduleVisibility?.finishedGoods === false) return false;
     if (item.id === 'cuttings' && settings.moduleVisibility?.cutting === false) return false;
+    if (isManager) {
+      if (item.id === 'settings' || item.id === 'recycle_bin') return false;
+      if (item.id === 'orders' && perms?.canViewOrders === false) return false;
+      if (item.id === 'khata' && perms?.canViewBills === false) return false;
+      if (item.id === 'staff' && perms?.canViewStaff === false) return false;
+    }
     return true;
   });
 

@@ -1,43 +1,31 @@
-export const formatCurrency = (amount: number, currency: string = 'Rs.'): string => {
-  const isNegative = amount < 0;
-  const abs = Math.abs(amount);
-  const formatted = new Intl.NumberFormat('en-IN', {
-    maximumFractionDigits: 2,
-    minimumFractionDigits: 0
-  }).format(abs);
+import {
+  formatCurrency as formatCurrencyBase,
+  formatDate as formatDateBase,
+  toPlainDateYMD
+} from './factoryFormatters';
 
-  return `${isNegative ? '-' : ''}${currency} ${formatted}`;
-};
+export const formatCurrency = formatCurrencyBase;
 
 export const formatDate = (dateString?: string): string => {
-  if (!dateString) return '';
-  try {
-    const d = new Date(dateString);
-    if (isNaN(d.getTime())) return dateString;
-    return d.toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric'
-    });
-  } catch {
-    return dateString;
-  }
+  return formatDateBase(dateString);
 };
 
 export const formatDateTime = (dateString?: string): string => {
   if (!dateString) return '';
+  const datePart = formatDateBase(dateString);
+  if (!dateString.includes('T')) return datePart;
   try {
     const d = new Date(dateString);
-    if (isNaN(d.getTime())) return dateString;
-    return d.toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
+    if (isNaN(d.getTime())) return datePart || dateString;
+    const timePart = d.toLocaleTimeString('en-US', {
+      timeZone: 'Asia/Karachi',
       hour: '2-digit',
-      minute: '2-digit'
+      minute: '2-digit',
+      hour12: true
     });
+    return `${datePart}, ${timePart}`;
   } catch {
-    return dateString;
+    return datePart || toPlainDateYMD(dateString) || dateString;
   }
 };
 

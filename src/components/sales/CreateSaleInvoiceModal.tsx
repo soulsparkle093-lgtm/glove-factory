@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Receipt, CheckCircle2, AlertTriangle, User, DollarSign, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
-import { formatCurrency } from '../../utils/factoryFormatters';
+import { formatCurrency, getTodayKarachiDate } from '../../utils/factoryFormatters';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { findRecentDuplicateEntry, useSubmitLock } from '../../utils/formHelpers';
@@ -58,7 +58,7 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
   }, [isOpen, onClose]);
 
   const [orderId, setOrderId] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getTodayKarachiDate);
   const [discount, setDiscount] = useState<string>('');
   const [paidAmount, setPaidAmount] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank' | 'credit'>('credit');
@@ -68,7 +68,7 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setDate(new Date().toISOString().split('T')[0]);
+      setDate(getTodayKarachiDate());
       setDiscount('');
       setPaymentMode('credit');
       setNotes('Leather gloves delivered in export standard cartons.');
@@ -209,7 +209,7 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
     );
     if (recentDup) {
       setDuplicatePrompt({
-        message: `Ye Sale Bill (#${currentOrder.orderNo} · ${formatCurrency(grandTotal, settings.currency)}) abhi abhi Enter hua hai, kya dobara Enter karna hai?`,
+        message: `This Sale Bill (#${currentOrder.orderNo} · ${formatCurrency(grandTotal, settings.currency)}) was just entered. Do you want to enter it again?`,
         onConfirm: () => {
           setDuplicatePrompt(null);
           executeCreateInvoice();

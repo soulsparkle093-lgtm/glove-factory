@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Wallet, ArrowDownLeft, ArrowUpRight, Search, Plus, Trash2, Edit, X, ArrowLeft } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { CashbookEntry } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
@@ -57,7 +57,8 @@ export const CashbookPage: React.FC = () => {
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('');
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank'>('cash');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getTodayKarachiDate);
+  const [billNo, setBillNo] = useState('');
 
   const totalIn = cashbook.filter(c => c.type === 'in').reduce((s, c) => s + c.amount, 0);
   const totalOut = cashbook.filter(c => c.type === 'out').reduce((s, c) => s + c.amount, 0);
@@ -72,7 +73,12 @@ export const CashbookPage: React.FC = () => {
       if (typeFilter !== 'all' && c.type !== typeFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        return c.description.toLowerCase().includes(q) || c.category.toLowerCase().includes(q);
+        return (
+          c.description.toLowerCase().includes(q) ||
+          c.category.toLowerCase().includes(q) ||
+          (c.billNo || '').toLowerCase().includes(q) ||
+          (c.date || '').toLowerCase().includes(q)
+        );
       }
       return true;
     })
@@ -93,7 +99,8 @@ export const CashbookPage: React.FC = () => {
     setDescription('');
     setCategory(type === 'in' ? 'Factory Capital' : 'Cash Withdrawal');
     setPaymentMode('cash');
-    setDate(new Date().toISOString().split('T')[0]);
+    setDate(getTodayKarachiDate());
+    setBillNo('');
     setIsAddOpen(true);
   };
 
@@ -104,7 +111,8 @@ export const CashbookPage: React.FC = () => {
     setDescription(entry.description || '');
     setCategory(entry.category || '');
     setPaymentMode(entry.paymentMode || 'cash');
-    setDate(entry.date);
+    setDate(toPlainDateYMD(entry.date) || getTodayKarachiDate());
+    setBillNo(entry.billNo || '');
     setIsAddOpen(true);
   };
 
@@ -121,8 +129,8 @@ export const CashbookPage: React.FC = () => {
     if (isLinked) {
       setConfirmModal({
         mode: 'blocked',
-        title: 'Delete Nahi Ho Sakta',
-        message: 'Ye Record use ho chuka hai, is ko Delete nahi kar sakte.',
+        title: 'Cannot Delete',
+        message: 'This record is already in use and cannot be deleted.',
         itemLabel: `${entry.description} (${formatCurrency(entry.amount, settings.currency)})`
       });
       return;
@@ -130,8 +138,8 @@ export const CashbookPage: React.FC = () => {
 
     setConfirmModal({
       mode: 'confirm',
-      title: 'Cash Entry Delete Karein?',
-      message: 'Kya aap is Cash Entry ko Delete karna chahti hain?',
+      title: 'Delete Cash Entry?',
+      message: 'Are you sure you want to delete this cash entry?',
       itemLabel: `${entry.description} (${formatCurrency(entry.amount, settings.currency)})`,
       onConfirm: async () => {
         await deleteCashbookEntry(entry.id);
@@ -141,11 +149,13 @@ export const CashbookPage: React.FC = () => {
 
   const executeSaveCashbook = (numAmount: number) => {
     void runSaveWithLock(() => {
+      const cleanBillNo = billNo.trim();
       if (editingEntry) {
         updateCashbookEntry(editingEntry.id, {
           type: entryType,
           amount: numAmount,
           date,
+          billNo: cleanBillNo || undefined,
           category: category.trim() || 'General',
           paymentMode,
           description: description.trim()
@@ -155,6 +165,7 @@ export const CashbookPage: React.FC = () => {
           type: entryType,
           amount: numAmount,
           date,
+          billNo: cleanBillNo || undefined,
           category: category.trim() || 'General',
           paymentMode,
           description: description.trim()
@@ -169,7 +180,7 @@ export const CashbookPage: React.FC = () => {
     e.preventDefault();
     if (isSaveLocked) return;
     const numAmount = parseFloat(amount);
-    if (!description.trim() || isNaN(numAmount) || numAmount <= 0) return;
+    if (!description.trim() || isNaN(numAmount) || numAmount <= 0 || !billNo.trim()) return;
 
     if (!editingEntry) {
       const targetDate = (date || '').slice(0, 10);
@@ -183,7 +194,7 @@ export const CashbookPage: React.FC = () => {
       );
       if (exactKeyDup) {
         setDuplicatePrompt({
-          message: `Ye Entry pehle se hai (${entryType === 'in' ? 'Cash In' : 'Cash Out'} · ${formatCurrency(numAmount, settings.currency)} · ${date}), kya aap is ko Update karna chahti hain?`,
+          message: `This entry already exists (${entryType === 'in' ? 'Cash In' : 'Cash Out'} · ${formatCurrency(numAmount, settings.currency)} · ${date}). Do you want to update it?`,
           onUpdateExisting: () => {
             setDuplicatePrompt(null);
             void runSaveWithLock(() => {
@@ -191,6 +202,7 @@ export const CashbookPage: React.FC = () => {
                 type: entryType,
                 amount: numAmount,
                 date,
+                billNo: billNo.trim() || undefined,
                 category: category.trim() || 'General',
                 paymentMode,
                 description: description.trim()
@@ -217,7 +229,7 @@ export const CashbookPage: React.FC = () => {
       );
       if (recentDup) {
         setDuplicatePrompt({
-          message: `Ye Cashbook Entry (${entryType === 'in' ? 'Cash In' : 'Cash Out'} · ${formatCurrency(numAmount, settings.currency)}) abhi abhi Enter hui hai, kya dobara Enter karni hai?`,
+          message: `This Cashbook Entry (${entryType === 'in' ? 'Cash In' : 'Cash Out'} · ${formatCurrency(numAmount, settings.currency)}) was just entered. Do you want to enter it again?`,
           onConfirm: () => {
             setDuplicatePrompt(null);
             executeSaveCashbook(numAmount);
@@ -303,7 +315,7 @@ export const CashbookPage: React.FC = () => {
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
-                placeholder="Search narration or category..."
+                placeholder="Search by Bill No., narration or category..."
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-300"
@@ -325,7 +337,14 @@ export const CashbookPage: React.FC = () => {
                 <div key={`${entry.id}-mob`} className="p-3.5 bg-white space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">{entry.description}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {entry.billNo && (
+                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono text-[10px] font-bold">
+                            {entry.billNo}
+                          </span>
+                        )}
+                        <div className="text-[14px] font-bold text-slate-900 erp-wrap-text">{entry.description}</div>
+                      </div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
                         {formatDate(entry.date)} &bull; <span className="capitalize">{entry.paymentMode}</span>
                       </div>
@@ -369,6 +388,7 @@ export const CashbookPage: React.FC = () => {
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
                     <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Bill No.</th>
                     <th className="py-3 px-4">Description / Details</th>
                     <th className="py-3 px-4">Category</th>
                     <th className="py-3 px-4">Channel</th>
@@ -381,6 +401,9 @@ export const CashbookPage: React.FC = () => {
                   {filteredEntries.map(entry => (
                     <tr key={entry.id} className="hover:bg-slate-50/70 transition">
                       <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">{formatDate(entry.date)}</td>
+                      <td className="py-3.5 px-4 whitespace-nowrap font-mono text-xs font-bold text-blue-700">
+                        {entry.billNo || '-'}
+                      </td>
                       <td className="py-3.5 px-4 font-bold text-slate-900">{entry.description}</td>
                       <td className="py-3.5 px-4">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
@@ -505,13 +528,25 @@ export const CashbookPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Date</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
                 <input
                   type="date"
                   required
                   value={date}
                   onChange={e => setDate(e.target.value)}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Bill No. *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Bill 191, EXP-001, Bill 101"
+                  value={billNo}
+                  onChange={e => setBillNo(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono font-bold rounded-xl border border-slate-300"
                 />
               </div>
 
@@ -551,8 +586,8 @@ export const CashbookPage: React.FC = () => {
         isOpen={Boolean(duplicatePrompt)}
         title="Duplicate Cashbook Entry"
         message={duplicatePrompt?.message || ''}
-        confirmLabel={duplicatePrompt?.onUpdateExisting ? 'Haan - Update Karein' : 'Yes - Save'}
-        secondaryLabel={duplicatePrompt?.onUpdateExisting ? 'Nayi Entry Banayein' : undefined}
+        confirmLabel={duplicatePrompt?.onUpdateExisting ? 'Yes - Update Existing' : 'Yes - Save'}
+        secondaryLabel={duplicatePrompt?.onUpdateExisting ? 'Create New Entry' : undefined}
         onConfirmSecondary={duplicatePrompt?.onUpdateExisting ? duplicatePrompt.onConfirm : undefined}
         isBusy={isSaveLocked}
         onCancelNo={() => setDuplicatePrompt(null)}
