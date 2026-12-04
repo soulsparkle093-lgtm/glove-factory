@@ -363,6 +363,21 @@
       },
       "required": ["poNo", "companyName", "poDate", "deliveryDate", "article", "sizes", "totalPairs", "totalAmount", "status"]
     },
+    "ErpCompany": {
+      "title": "ERP Company",
+      "description": "Multi-company tenants (Company A, Company B, etc.) with company registration keys",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "companyKey": { "type": "string" },
+        "normalizedKey": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "name", "companyKey", "normalizedKey"]
+    },
     "ErpUserAccount": {
       "title": "ERP User Account",
       "description": "Admin and Manager/Staff authentication accounts with PBKDF2-SHA256 credentials, approval workflow, and module permissions",
@@ -495,9 +510,13 @@
       "schema": "PurchaseOrder",
       "description": "Customer Purchase Orders linked to Customer Orders"
     },
+    "/erp_companies/{companyId}": {
+      "schema": "ErpCompany",
+      "description": "Registered multi-company ERP tenants and company keys"
+    },
     "/erp_users/{userId}": {
       "schema": "ErpUserAccount",
-      "description": "Authenticated Admin and Staff user accounts and permissions"
+      "description": "Authenticated Admin, Manager, and Staff user accounts and permissions"
     },
     "/erp_notifications/{notifId}": {
       "schema": "ErpNotification",

@@ -1,10 +1,28 @@
 @import "tailwindcss";
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html,
-  body {
+  body,
+  #root {
     max-width: 100%;
-    overflow-x: hidden;
+    overflow-x: clip;
+  }
+
+  img,
+  svg,
+  video,
+  canvas {
+    max-width: 100%;
+  }
+
+  table {
+    border-collapse: collapse;
   }
 }
 
@@ -25,10 +43,50 @@
   }
 }
 
+/* Responsive ERP containers & table horizontal-scroll protection */
+.erp-responsive-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .erp-wrap-text {
   white-space: normal;
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+/* Mobile (small screen): 1-column friendly touch spacing, zero overlap */
+@media (max-width: 640px) {
+  .erp-mobile-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.625rem;
+  }
+
+  .erp-touch-btn {
+    min-height: 44px;
+  }
+}
+
+/* Tablet (medium screen): balanced 2-column grid helper */
+@media (min-width: 641px) and (max-width: 1024px) {
+  .erp-tablet-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+}
+
+/* Desktop (large screen): 3-4 column dashboard grids */
+@media (min-width: 1025px) {
+  .erp-desktop-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
 }
 
 @media print {
@@ -36,3 +94,4 @@
     display: none !important;
   }
 }
+

@@ -81,7 +81,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
   // Debugging log for ledger data
   console.log('Rendering CuttingLedger for cutter:', cutter.name, 'with entries count:', ledgerData.length, ledgerData);
 
-  const { orders = [], setSelectedOrderId, setSelectedCompanyName, setActiveModule } = useFactory();
+  const { orders = [], setSelectedOrderId, setSelectedCompanyName, setActiveModule, canDeleteRecords } = useFactory();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<LedgerDateFilter>('All Time');
@@ -466,7 +466,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
                         )}
-                        {onDeleteEntry && (
+                        {canDeleteRecords && onDeleteEntry && (
                           <button
                             type="button"
                             onClick={() => onDeleteEntry(entry)}
@@ -497,7 +497,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                     <th className="px-4 py-3 text-right">7. Rate</th>
                     <th className="px-4 py-3 text-right">8. Lot Total</th>
                     <th className="px-4 py-3 text-right">9. Running Balance</th>
-                    {(onEditEntry || onDeleteEntry || onReturnCutting) && (
+                    {(onEditEntry || (canDeleteRecords && onDeleteEntry) || onReturnCutting) && (
                       <th className="px-4 py-3 text-center">10. Actions</th>
                     )}
                   </tr>
@@ -561,7 +561,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                         <td className="px-4 py-3 text-right font-mono font-bold text-blue-700">
                           Rs. {(entry.runningBalance || 0).toLocaleString()}
                         </td>
-                        {(onEditEntry || onDeleteEntry) && (
+                        {(onEditEntry || (canDeleteRecords && onDeleteEntry)) && (
                           <td className="px-4 py-3 text-center">
                             <div className="flex items-center justify-center gap-1">
                               {onEditEntry && (
@@ -574,7 +574,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                                   <Pencil className="h-3.5 w-3.5" />
                                 </button>
                               )}
-                              {onDeleteEntry && (
+                              {canDeleteRecords && onDeleteEntry && (
                                 <button
                                   type="button"
                                   onClick={() => onDeleteEntry(entry)}

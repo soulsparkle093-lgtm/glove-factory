@@ -3,6 +3,7 @@ export type ExportPartyCategory = 'customer' | 'supplier' | 'bank';
 
 export interface Party {
   id: string;
+  companyId?: string;
   name: string;
   phone: string;
   address?: string;
@@ -20,6 +21,7 @@ export interface Party {
 
 export interface Staff {
   id: string;
+  companyId?: string;
   name: string;
   phone?: string;
   role: 'cutter' | 'stitcher' | 'finisher';
@@ -31,6 +33,7 @@ export interface Staff {
 
 export interface Product {
   id: string;
+  companyId?: string;
   gloveName: string; // e.g. "Driver Leather Gloves", "Welding Leather Gloves"
   size: string; // S, M, L, XL, XXL, 10", 14", 16"
   color: string; // Yellow, Grey, Natural, Black
@@ -95,6 +98,7 @@ export type OrderStatus =
 
 export interface CustomerOrder {
   id: string;
+  companyId?: string;
   orderNo: string; // ORD-001
   poId?: string;
   poNo?: string;
@@ -132,6 +136,7 @@ export interface CustomerOrder {
 
 export interface OrderCompany {
   id: string;
+  companyId?: string;
   name: string;
   normalizedName?: string;
   contactPerson?: string;
@@ -166,6 +171,7 @@ export type CuttingType = 'cutting_man' | 'cutter_maker';
 
 export interface Cutter {
   id: string;
+  companyId?: string;
   name: string;
   khataName?: string;
   phone?: string;
@@ -186,6 +192,7 @@ export interface Cutter {
 
 export interface CuttingTransaction {
   id: string;
+  companyId?: string;
   cutterId: string;
   cutterName: string;
   cutterType: CutterCategory;
@@ -245,6 +252,7 @@ export interface LotPaymentSplit {
 
 export interface CuttingEntry {
   id: string;
+  companyId?: string;
   cutterId: string;
   cutterName: string;
   type: 'GIVE' | 'RECEIVE' | 'RETURN';
@@ -298,6 +306,7 @@ export interface CuttingEntry {
 
 export interface OrderDispatchHistory {
   id: string;
+  companyId?: string;
   cuttingId?: string;
   orderId: string;
   orderNo?: string;
@@ -321,6 +330,7 @@ export interface OrderDispatchHistory {
 
 export interface Cutting {
   id: string;
+  companyId?: string;
   orderId: string;
   orderNo: string;
   orderItemId: string;
@@ -362,6 +372,7 @@ export type StitcherCategory = 'factory_worker' | 'outside_contractor' | 'stitch
 
 export interface Stitcher {
   id: string;
+  companyId?: string;
   name: string;
   phone?: string;
   city?: string;
@@ -374,6 +385,7 @@ export interface Stitcher {
 
 export interface StitchingOrder {
   id: string;
+  companyId?: string;
   orderId: string;
   orderNo: string;
   orderItemId: string;
@@ -402,6 +414,7 @@ export interface StitchingOrder {
 
 export interface StitcherKhataTransaction {
   id: string;
+  companyId?: string;
   stitcherId: string;
   stitcherName: string;
   orderId?: string;
@@ -417,6 +430,7 @@ export interface StitcherKhataTransaction {
 
 export interface StitchingHistoryEntry {
   id: string;
+  companyId?: string;
   stitchingOrderId: string;
   orderId: string;
   orderNo: string;
@@ -446,6 +460,7 @@ export type StockLedgerType =
 
 export interface StockLedgerEntry {
   id: string;
+  companyId?: string;
   productId: string;
   productName: string;
   orderId?: string;
@@ -472,6 +487,7 @@ export interface SaleInvoiceItem {
 
 export interface SaleInvoice {
   id: string;
+  companyId?: string;
   invoiceNo: string; // INV-001
   orderId: string; // Linked customer order
   orderNo: string;
@@ -492,6 +508,7 @@ export interface SaleInvoice {
 
 export interface PartyTransaction {
   id: string;
+  companyId?: string;
   partyId: string;
   partyName: string;
   type: 'credit' | 'debit'; // credit = payment received / payable, debit = bill amount / receivable
@@ -518,6 +535,7 @@ export interface PartyTransaction {
 
 export interface BalanceTransfer {
   id: string;
+  companyId?: string;
   sourceOrderId: string;
   sourceOrderNo: string;
   sourceCustomerName: string;
@@ -537,6 +555,7 @@ export interface BalanceTransfer {
 
 export interface ExtraCuttingTransfer {
   id: string;
+  companyId?: string;
   sourceOrderId: string;
   sourceOrderNo: string;
   sourceCustomerName: string;
@@ -555,6 +574,7 @@ export interface ExtraCuttingTransfer {
 
 export interface ExtraCuttingSale {
   id: string;
+  companyId?: string;
   sourceOrderId: string;
   sourceOrderNo: string;
   article: string;
@@ -584,6 +604,7 @@ export interface ExportBillItem {
 
 export interface ExportBill {
   id: string;
+  companyId?: string;
   billNo: string;
   date: string;
   partyId: string;
@@ -645,6 +666,7 @@ export interface ExportBill {
 
 export interface ReceiveBill {
   id: string;
+  companyId?: string;
   billNo: string;
   date: string;
   receiveDate: string;
@@ -684,6 +706,7 @@ export interface ReceiveBill {
 
 export interface StaffLedgerEntry {
   id: string;
+  companyId?: string;
   staffId: string;
   staffName: string;
   type: 'credit' | 'debit'; // credit = wage earned (payable to worker), debit = wage paid out
@@ -697,6 +720,7 @@ export interface StaffLedgerEntry {
 
 export interface Purchase {
   id: string;
+  companyId?: string;
   supplierId: string;
   supplierName: string;
   date: string;
@@ -714,6 +738,7 @@ export interface Purchase {
 
 export interface RawMaterialStock {
   id: string;
+  companyId?: string;
   material: string;
   unit: string;
   currentStock: number;
@@ -723,6 +748,7 @@ export interface RawMaterialStock {
 
 export interface Expense {
   id: string;
+  companyId?: string;
   title: string;
   category: string;
   amount: number;
@@ -734,6 +760,7 @@ export interface Expense {
 
 export interface CashbookEntry {
   id: string;
+  companyId?: string;
   type: 'in' | 'out'; // in = cash received (green), out = cash spent (red)
   amount: number;
   date: string;
@@ -760,6 +787,7 @@ export interface CashTransaction {
 
 export interface FactoryStockItem {
   id: string;
+  companyId?: string;
   article: string;
   articleName: string;
   size: string;
@@ -776,6 +804,7 @@ export interface FactoryStockItem {
 
 export interface DeliveryHistoryEntry {
   id: string;
+  companyId?: string;
   deliveryGroupId?: string;
   orderId?: string;
   customerOrderId?: string;
@@ -816,6 +845,7 @@ export interface FactoryArticle {
 
 export interface FactoryArticleMaster {
   id: string;
+  companyId?: string;
   articleName: string;
   articleCode?: string;
   sizes: Array<{ sizeName: string; pairs: number }>;
@@ -852,6 +882,7 @@ export interface ArticleStockDeliveryHistoryEntry {
 
 export interface ArticleStockItem {
   id: string;
+  companyId?: string;
   articleName: string;
   totalReceived: number;
   totalAvailable: number;
@@ -975,6 +1006,7 @@ export interface PurchaseOrderSizeRow {
 
 export interface PurchaseOrder {
   id: string;
+  companyId?: string;
   poNo: string;
   companyName: string;
   customerId?: string;
@@ -998,6 +1030,7 @@ export interface PurchaseOrder {
 
 export interface RecycleBinItem {
   id: string;
+  companyId?: string;
   deletedAt: string;
   whatWasDeleted: string;
   module: string;
@@ -1025,6 +1058,7 @@ export interface DistinctArticleStock {
 
 export interface StaffAttendance {
   id: string;
+  companyId?: string;
   staffId: string;
   staffName: string;
   date: string;
@@ -1052,10 +1086,23 @@ export type FactoryModule =
   | 'cashbook' 
   | 'reports' 
   | 'recycle_bin'
+  | 'users'
   | 'settings';
 
-export type ErpUserRole = 'admin' | 'manager' | 'cutting_manager' | 'delivery_staff' | 'accountant' | 'other';
-export type ErpApprovalStatus = 'approved' | 'pending' | 'rejected' | 'blocked';
+export type ErpUserRole = 'admin' | 'manager' | 'staff' | 'cutting_manager' | 'delivery_staff' | 'accountant' | 'other';
+export type ErpApprovalStatus = 'needs_company_key' | 'approved' | 'pending' | 'rejected' | 'blocked';
+
+export interface ErpCompany {
+  id: string;
+  name: string;
+  companyKey: string;
+  normalizedKey?: string;
+  isDefault?: boolean;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+  createdByEmail?: string;
+}
 
 export interface ErpStaffPermissions {
   canViewOrders: boolean;
@@ -1068,6 +1115,8 @@ export interface ErpStaffPermissions {
 
 export interface ErpUserAccount {
   id: string;
+  companyId?: string;
+  companyName?: string;
   fullName: string;
   email: string;
   normalizedEmail: string;
@@ -1088,6 +1137,7 @@ export interface ErpUserAccount {
 
 export interface ErpNotification {
   id: string;
+  companyId?: string;
   recipientRole: 'admin' | 'user';
   recipientEmail?: string;
   title: string;
@@ -1100,6 +1150,7 @@ export interface ErpNotification {
 
 export interface ErpCloudBackup {
   id: string;
+  companyId?: string;
   adminEmail: string;
   factoryName: string;
   createdAt: string;

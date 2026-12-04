@@ -163,7 +163,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     getCuttingLedgerByCutter,
     setSelectedOrderId,
     setSelectedCompanyName,
-    setActiveModule
+    setActiveModule,
+    activeCompanyId,
+    canDeleteRecords
   } = useFactory();
 
   // Selected Option at top level: Cutting Man | Cutting Maker | Product
@@ -472,6 +474,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     return onSnapshot(collection(db, 'nasim_ledger_payments'), snapshot => {
       const entries = snapshot.docs.flatMap(document => {
         const data = document.data();
+        const docCompanyId = data.companyId || 'company-a';
+        if (docCompanyId !== activeCompanyId) return [];
         const matchesId = data.cutterId === activeCutterId || data.cutterId === activeCutter?.id;
         const matchesName = activeCutter?.name && data.cutterName && (
           data.cutterName.trim().toLowerCase() === activeCutter.name.trim().toLowerCase() ||
@@ -531,13 +535,15 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       });
       distinctEntries.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
       setLedgerPayments(distinctEntries);
-      duplicateIds.forEach(id => {
-        void deleteDoc(doc(db, 'nasim_ledger_payments', id)).catch(error => {
-          console.error(`Unable to remove duplicate ledger payment ${id}:`, error);
+      if (canDeleteRecords) {
+        duplicateIds.forEach(id => {
+          void deleteDoc(doc(db, 'nasim_ledger_payments', id)).catch(error => {
+            console.error(`Unable to remove duplicate ledger payment ${id}:`, error);
+          });
         });
-      });
+      }
     }, error => console.error('Unable to load Nasim ledger payments:', error));
-  }, [activeCutterId, activeCutter?.name, activeCutter?.id]);
+  }, [activeCutterId, activeCutter?.name, activeCutter?.id, activeCompanyId, canDeleteRecords]);
 
   const dateFilteredEntries = useMemo(() => {
     const range = getLedgerDateRange(ledgerDateFilter, filterFromDate, filterToDate);
@@ -2167,6 +2173,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           db,
           'nasim_ledger_payment_idempotency',
           paymentIdempotencyId(JSON.stringify([
+            activeCompanyId,
             activeCutter.id,
             paymentModalType,
             paymentForm.date,
@@ -2192,6 +2199,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
           const payload: Record<string, any> = {
             id: paymentRef.id,
+            companyId: activeCompanyId,
             transactionId: paymentRef.id,
             cutterId: activeCutter.id,
             cutterName: activeCutter.name,
@@ -2213,6 +2221,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           transaction.set(paymentRef, payload);
           transaction.set(idempotencyRef, {
             paymentId: paymentRef.id,
+            companyId: activeCompanyId,
             createdAtMillis,
             billNo,
             amount,
@@ -2259,6 +2268,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   };
 
   const handleDeletePayment = async (payment: NasimLedgerPayment, reason?: string) => {
+    if (!canDeleteRecords) {
+      showToast('Staff accounts cannot delete records.', 'error');
+      return;
+    }
     if (!db) {
       showToast('Firestore is not available. The payment was not deleted.', 'error');
       return;
@@ -2751,22 +2764,24 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                       <button type="button" onClick={() => openCutterEdit(cutter)} className="rounded p-2 text-slate-500 hover:text-blue-600" title="Edit cutter">
                         <Pencil className="h-4 w-4" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCutterDeleteOptions({
-                            deleteCutterFromRoster: true,
-                            deleteOrderCutting: false,
-                            deleteStockDetail: false
-                          });
-                          setCutterDeleteValidationError('');
-                          setCutterDeleteTarget(cutter);
-                        }}
-                        className="rounded p-2 text-slate-500 hover:text-rose-600 cursor-pointer"
-                        title="Delete cutter"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCutterDeleteOptions({
+                              deleteCutterFromRoster: true,
+                              deleteOrderCutting: false,
+                              deleteStockDetail: false
+                            });
+                            setCutterDeleteValidationError('');
+                            setCutterDeleteTarget(cutter);
+                          }}
+                          className="rounded p-2 text-slate-500 hover:text-rose-600 cursor-pointer"
+                          title="Delete cutter"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -3088,14 +3103,16 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => confirmDeletePayment(row.rawPayment)}
-                                  className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                  title="Delete Payment"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => confirmDeletePayment(row.rawPayment)}
+                                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                    title="Delete Payment"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -3328,14 +3345,16 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeletingEntry(entry)}
-                                  className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                  title="Delete Cutting Entry"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeletingEntry(entry)}
+                                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                    title="Delete Cutting Entry"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>

@@ -20,7 +20,7 @@ const FACTORY_EXPENSE_CATEGORIES = [
 ];
 
 export const ExpensePage: React.FC = () => {
-  const { expenses, addExpense, updateExpense, deleteExpense, settings } = useFactory();
+  const { expenses, addExpense, updateExpense, deleteExpense, settings, canDeleteRecords } = useFactory();
 
   const [search, setSearch] = useState('');
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -253,14 +253,16 @@ export const ExpensePage: React.FC = () => {
                       >
                         <Edit className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRequestDelete(exp)}
-                        className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
-                        title="Delete Expense"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() => handleRequestDelete(exp)}
+                          className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                          title="Delete Expense"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -304,14 +306,16 @@ export const ExpensePage: React.FC = () => {
                           >
                             <Edit className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRequestDelete(exp)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                            title="Delete Expense"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleRequestDelete(exp)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                              title="Delete Expense"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

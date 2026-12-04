@@ -126,6 +126,7 @@ export const KhataPage: React.FC = () => {
     verifyLocalManagerKey,
     isManagerKeyValue,
     settings,
+    canDeleteRecords,
     showToast
   } = useFactory();
 
@@ -3901,14 +3902,18 @@ export const KhataPage: React.FC = () => {
                                         <Pencil className="w-3.5 h-3.5" />
                                       </button>
                                     )}
-                                    <button
-                                      type="button"
-                                      onClick={() => setBillToDelete(bill)}
-                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                      title="Delete Bill"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                    {canDeleteRecords && (
+                                      {canDeleteRecords && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setBillToDelete(bill)}
+                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                          title="Delete Bill"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -4060,14 +4065,16 @@ export const KhataPage: React.FC = () => {
                                         >
                                           <Pencil className="w-3.5 h-3.5" />
                                         </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setReceiveBillToDelete(rb)}
-                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                          title="Delete Bill"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
+                                        {canDeleteRecords && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setReceiveBillToDelete(rb)}
+                                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                            title="Delete Bill"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -4852,14 +4859,16 @@ export const KhataPage: React.FC = () => {
                                         >
                                           <Pencil className="w-3.5 h-3.5" />
                                         </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setReceiveBillToDelete(rb)}
-                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                          title="Delete Bill"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
+                                        {canDeleteRecords && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setReceiveBillToDelete(rb)}
+                                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                            title="Delete Bill"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -5606,14 +5615,16 @@ export const KhataPage: React.FC = () => {
                           </button>
                         </>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setBillToDelete(billDetail)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer transition"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete Entry</span>
-                      </button>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() => setBillToDelete(billDetail)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete Entry</span>
+                        </button>
+                      )}
                       {!isCancelled && billDetail.status !== 'paid' && (
                         <button
                           type="button"
@@ -5995,17 +6006,19 @@ export const KhataPage: React.FC = () => {
                 </div>
               </div>
               <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPartySettingsOpen(false);
-                    setPartyToDelete(activeModalParty);
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Party</span>
-                </button>
+                {canDeleteRecords ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPartySettingsOpen(false);
+                      setPartyToDelete(activeModalParty);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Party</span>
+                  </button>
+                ) : <span />}
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => setIsPartySettingsOpen(false)} className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer">
                     Cancel
@@ -6241,15 +6254,17 @@ export const KhataPage: React.FC = () => {
                 </div>
               </div>
               <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={isSavingTxEdit}
-                  onClick={handleDeleteKhataTx}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete</span>
-                </button>
+                {canDeleteRecords ? (
+                  <button
+                    type="button"
+                    disabled={isSavingTxEdit}
+                    onClick={handleDeleteKhataTx}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
+                  </button>
+                ) : <span />}
                 <div className="flex items-center gap-2">
                   <button type="button" disabled={isSavingTxEdit} onClick={() => setSelectedKhataTx(null)} className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer">
                     Cancel
@@ -8587,14 +8602,16 @@ export const KhataPage: React.FC = () => {
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Edit</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setReceiveBillToDelete(rb)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
-                    </button>
+                    {canDeleteRecords && (
+                      <button
+                        type="button"
+                        onClick={() => setReceiveBillToDelete(rb)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -8869,14 +8886,16 @@ export const KhataPage: React.FC = () => {
                         </button>
                       </>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setBillToDelete(lb)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
-                    </button>
+                    {canDeleteRecords && (
+                      <button
+                        type="button"
+                        onClick={() => setBillToDelete(lb)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     {!isCancelled && lb.status !== 'paid' && (

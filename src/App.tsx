@@ -27,6 +27,7 @@ import { StaffPage } from './pages/StaffPage';
 import { ExpensePage } from './pages/ExpensePage';
 import { RecycleBinPage } from './pages/RecycleBinPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AdminUsersPage } from './pages/AdminUsersPage';
 
 // Modals
 import { CreateOrderModal } from './components/orders/CreateOrderModal';
@@ -69,6 +70,7 @@ const FactoryAppContent: React.FC = () => {
     invoices,
     settings,
     currentUser,
+    canManageUsers,
     isAuthLoading,
     isRestoringCloudBackup
   } = useFactory();
@@ -250,6 +252,18 @@ const FactoryAppContent: React.FC = () => {
           {activeModule === 'expense' && <ExpensePage />}
 
           {activeModule === 'recycle_bin' && <RecycleBinPage />}
+
+          {activeModule === 'users' && (
+            !canManageUsers ? (
+              <AccessDeniedView
+                title="Access Denied - Admin Only"
+                message="Only the Company Admin can approve, reject, block users, or manage Company Keys."
+                onBack={() => setActiveModule('dashboard')}
+              />
+            ) : (
+              <AdminUsersPage />
+            )
+          )}
 
           {activeModule === 'settings' && (
             isManager ? (

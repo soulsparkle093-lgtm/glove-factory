@@ -85,7 +85,9 @@ export const StockManagement: React.FC = () => {
     clearAllStockOutData,
     invoices = [],
     extraCuttingTransfers = [],
-    showToast 
+    showToast,
+    activeCompanyId,
+    canDeleteRecords
   } = useFactory();
 
   // State for renaming article across stock and cutting entries
@@ -1837,12 +1839,14 @@ export const StockManagement: React.FC = () => {
           });
         } else if (db) {
           const normId = item.articleName.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const scopedArtId = activeCompanyId === 'company-a' ? normId : `${activeCompanyId}__${normId}`;
           const deliveryRef = doc(collection(db, 'stock_delivery_history'));
-          const articleRef = doc(db, 'article_stock', normId);
+          const articleRef = doc(db, 'article_stock', scopedArtId);
           const extraNote = itemExtraQty > 0 ? `${qty} Delivered (${itemExtraQty} Extra Delivered - Confirmed by User)` : '';
 
           const deliveryDoc = {
             id: deliveryRef.id,
+            companyId: activeCompanyId,
             deliveryGroupId: batchId,
             billNo: bulkBillNo,
             referenceNo: bulkReferenceNo.trim(),
@@ -1865,6 +1869,7 @@ export const StockManagement: React.FC = () => {
 
           await setDoc(deliveryRef, deliveryDoc);
           await updateDoc(articleRef, {
+            companyId: activeCompanyId,
             totalAvailable: increment(-qty),
             totalDelivered: increment(qty),
             deliveryHistory: arrayUnion({
@@ -1881,6 +1886,7 @@ export const StockManagement: React.FC = () => {
             })
           }).catch(async () => {
             await setDoc(articleRef, {
+              companyId: activeCompanyId,
               articleName: item.articleName,
               totalAvailable: item.availableStock - qty,
               totalDelivered: qty,
@@ -2259,6 +2265,7 @@ export const StockManagement: React.FC = () => {
 
           const topHistoryRef = doc(collection(db, 'order_dispatch_history'));
           await setDoc(topHistoryRef, {
+            companyId: activeCompanyId,
             orderId: chosenOrder.id,
             orderNo: chosenOrder.orderNo,
             date: transferDate,
@@ -3231,25 +3238,27 @@ export const StockManagement: React.FC = () => {
                         {entry.balanceAfter.toLocaleString()}
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDeletingItem({
-                              type: 'IN',
-                              id: entry.id,
-                              quantity: entry.qty,
-                              label: `IN (${entry.qty} pairs · Size ${selectedSizeName})`,
-                              date: entry.date,
-                              customerName: entry.customerName,
-                              article: selectedArticleName,
-                              size: selectedSizeName
-                            })
-                          }
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                          title="Delete Stock IN entry"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeletingItem({
+                                type: 'IN',
+                                id: entry.id,
+                                quantity: entry.qty,
+                                label: `IN (${entry.qty} pairs · Size ${selectedSizeName})`,
+                                date: entry.date,
+                                customerName: entry.customerName,
+                                article: selectedArticleName,
+                                size: selectedSizeName
+                              })
+                            }
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                            title="Delete Stock IN entry"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -3365,25 +3374,27 @@ export const StockManagement: React.FC = () => {
                         {entry.balanceAfter.toLocaleString()}
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDeletingItem({
-                              type: 'OUT',
-                              id: entry.id,
-                              quantity: entry.qty,
-                              label: `OUT (${entry.qty} pairs · Size ${selectedSizeName})`,
-                              date: entry.date,
-                              customerName: entry.customerName,
-                              article: selectedArticleName,
-                              size: selectedSizeName
-                            })
-                          }
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                          title="Delete Stock OUT entry"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeletingItem({
+                                type: 'OUT',
+                                id: entry.id,
+                                quantity: entry.qty,
+                                label: `OUT (${entry.qty} pairs · Size ${selectedSizeName})`,
+                                date: entry.date,
+                                customerName: entry.customerName,
+                                article: selectedArticleName,
+                                size: selectedSizeName
+                              })
+                            }
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                            title="Delete Stock OUT entry"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -3565,15 +3576,17 @@ export const StockManagement: React.FC = () => {
                 <Pencil className="h-3.5 w-3.5 text-blue-600" />
                 <span>Edit</span>
               </button>
-              <button
-                type="button"
-                onClick={() => handleOpenDeleteArticle(selectedArticleSummary.articleName)}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100 shadow-2xs transition cursor-pointer"
-                title="Delete Entire Article"
-              >
-                <Trash2 className="h-3.5 w-3.5 text-rose-600" />
-                <span>Delete</span>
-              </button>
+              {canDeleteRecords && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenDeleteArticle(selectedArticleSummary.articleName)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-100 shadow-2xs transition cursor-pointer"
+                  title="Delete Entire Article"
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                  <span>Delete</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -4279,7 +4292,7 @@ export const StockManagement: React.FC = () => {
                           <td className="px-3.5 py-2.5 text-center">
                             {row.type === 'EXTRA_TRANSFER' ? (
                               <span className="text-[10px] font-bold text-teal-700">Audit</span>
-                            ) : (
+                            ) : canDeleteRecords ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -4301,6 +4314,8 @@ export const StockManagement: React.FC = () => {
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
+                            ) : (
+                              <span className="text-[10px] text-slate-300">—</span>
                             )}
                           </td>
                         </tr>
@@ -5122,15 +5137,17 @@ export const StockManagement: React.FC = () => {
                         <Pencil className="h-3.5 w-3.5 text-blue-600" />
                         <span>Edit</span>
                       </button>
-                      <button
-                        type="button"
-                        title="Delete Entire Article"
-                        onClick={() => handleOpenDeleteArticle(article.articleName)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 shadow-2xs transition cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-rose-600" />
-                        <span>Delete</span>
-                      </button>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          title="Delete Entire Article"
+                          onClick={() => handleOpenDeleteArticle(article.articleName)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 shadow-2xs transition cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -5244,7 +5261,7 @@ export const StockManagement: React.FC = () => {
               <span className="rounded-full bg-white border border-purple-200 px-3 py-1 font-mono text-xs font-bold text-purple-700">
                 {filteredGroupedDeliveries.length} Shipments &bull; {groupedDeliveries.reduce((s, g) => s + g.totalPairs, 0).toLocaleString()} Pairs Out
               </span>
-              {stockOutSubView === 'shipments' && (
+              {canDeleteRecords && stockOutSubView === 'shipments' && (
                 <button
                   type="button"
                   onClick={() => setIsClearAllStockOutOpen(true)}
@@ -5409,25 +5426,27 @@ export const StockManagement: React.FC = () => {
                                                           >
                                                             <Pencil className="w-3.5 h-3.5" />
                                                           </button>
-                                                          <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                              setDeletingItem({
-                                                                type: 'OUT',
-                                                                id: entry.id,
-                                                                quantity: entry.quantity,
-                                                                label: `OUT (${entry.quantity} pairs · Size ${entry.size || sz.size})`,
-                                                                date: entry.date,
-                                                                customerName: entry.customerName,
-                                                                article: selectedOutArticle,
-                                                                size: entry.size || sz.size
-                                                              });
-                                                            }}
-                                                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                                            title="Delete Stock OUT"
-                                                          >
-                                                            <Trash2 className="w-3.5 h-3.5" />
-                                                          </button>
+                                                          {canDeleteRecords && (
+                                                            <button
+                                                              type="button"
+                                                              onClick={() => {
+                                                                setDeletingItem({
+                                                                  type: 'OUT',
+                                                                  id: entry.id,
+                                                                  quantity: entry.quantity,
+                                                                  label: `OUT (${entry.quantity} pairs · Size ${entry.size || sz.size})`,
+                                                                  date: entry.date,
+                                                                  customerName: entry.customerName,
+                                                                  article: selectedOutArticle,
+                                                                  size: entry.size || sz.size
+                                                                });
+                                                              }}
+                                                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                                              title="Delete Stock OUT"
+                                                            >
+                                                              <Trash2 className="w-3.5 h-3.5" />
+                                                            </button>
+                                                          )}
                                                         </div>
                                                       </td>
                                                     </tr>
@@ -5628,15 +5647,17 @@ export const StockManagement: React.FC = () => {
                             <Pencil className="w-3.5 h-3.5" />
                             <span>Edit</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenDeleteDelivery(delivery)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-600 hover:bg-rose-700 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition cursor-pointer"
-                            title="Delete Delivery"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDeleteDelivery(delivery)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-600 hover:bg-rose-700 px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition cursor-pointer"
+                              title="Delete Delivery"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -5692,17 +5713,19 @@ export const StockManagement: React.FC = () => {
                                       >
                                         <Pencil className="w-3.5 h-3.5" />
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleOpenDeleteItemDelivery(item, delivery);
-                                        }}
-                                        className="p-1 rounded text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                        title="Delete this item"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
+                                      {canDeleteRecords && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleOpenDeleteItemDelivery(item, delivery);
+                                          }}
+                                          className="p-1 rounded text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                          title="Delete this item"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
                                     </div>
                                   </td>
                                 </tr>

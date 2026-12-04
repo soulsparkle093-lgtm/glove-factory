@@ -8,36 +8,51 @@ import {
   EyeOff,
   Clock,
   ArrowLeft,
-  AlertTriangle
+  AlertTriangle,
+  KeyRound,
+  Ban,
+  XCircle,
+  LogOut,
+  ShieldCheck,
+  Building2
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
+import { ErpUserRole } from '../../types/factory';
 
-type AuthScreen = 'login' | 'signup' | 'forgot_password' | 'pending_approval';
+type AuthScreen = 'login' | 'signup' | 'forgot_password';
 
 export const AuthFlow: React.FC = () => {
   const {
     settings,
+    authGateUser,
+    companies,
     createAccountDirect,
+    submitCompanyKeyForUser,
     loginUserAccount,
-    resetPasswordDirect
+    resetPasswordDirect,
+    logoutUserAccount
   } = useFactory();
 
   const [screen, setScreen] = useState<AuthScreen>('login');
 
-  // Login State (Shared clean design for Admin Login and Manager / Staff Login)
-  const [loginTab, setLoginTab] = useState<'admin' | 'manager'>('admin');
+  // Login State
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [showLoginPwd, setShowLoginPwd] = useState(false);
 
-  // Create Account State (Strict 5 Fields Only)
+  // Create Account State (Email + Password + Role for Admin / Manager / Staff)
   const [signupFullName, setSignupFullName] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
   const [signupPhone, setSignupPhone] = useState('');
+  const [signupRole, setSignupRole] = useState<'admin' | 'manager' | 'staff'>('staff');
   const [signupPassword, setSignupPassword] = useState('');
   const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
   const [showSignupPwd, setShowSignupPwd] = useState(false);
+
+  // Company Key Gate State
+  const [companyKeyInput, setCompanyKeyInput] = useState('');
+  const [showCompanyKey, setShowCompanyKey] = useState(false);
 
   // Forgot Password State
   const [forgotEmail, setForgotEmail] = useState('');
@@ -58,7 +73,6 @@ export const AuthFlow: React.FC = () => {
       await loginUserAccount({
         email: loginEmail,
         password: loginPassword,
-        expectedTab: loginTab,
         rememberMe
       });
     } catch (err: any) {
@@ -79,7 +93,8 @@ export const AuthFlow: React.FC = () => {
     setIsSubmitting(true);
     try {
       const created = await createAccountDirect({
-        accountType: loginTab,
+        role: signupRole,
+        accountType: signupRole,
         fullName: signupFullName,
         email: signupEmail,
         phone: signupPhone,
@@ -92,14 +107,24 @@ export const AuthFlow: React.FC = () => {
       setSignupPhone('');
       setSignupPassword('');
       setSignupConfirmPassword('');
-      if (created.role === 'admin') {
-        setLoginTab('admin');
-        setScreen('login');
-      } else {
-        setScreen('pending_approval');
-      }
+      setCompanyKeyInput('');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to create account.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCompanyKeySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting || !authGateUser) return;
+    setErrorMsg('');
+    setIsSubmitting(true);
+    try {
+      await submitCompanyKeyForUser(authGateUser.id, companyKeyInput);
+      setCompanyKeyInput('');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Wrong Company Key');
     } finally {
       setIsSubmitting(false);
     }
@@ -116,7 +141,6 @@ export const AuthFlow: React.FC = () => {
     setIsSubmitting(true);
     try {
       await resetPasswordDirect({
-        expectedTab: loginTab,
         email: forgotEmail,
         phone: forgotPhone,
         newPassword: forgotNewPassword
@@ -135,6 +159,20 @@ export const AuthFlow: React.FC = () => {
     }
   };
 
+  const gateCompanyName =
+    authGateUser?.companyName ||
+    companies.find(c => c.id === authGateUser?.companyId)?.name ||
+    settings.factoryName;
+
+  const roleDisplay = (role?: ErpUserRole) => {
+    if (role === 'admin') return 'Owner / Admin';
+    if (role === 'manager') return 'Manager';
+    return 'Staff';
+  };
+
+  // Active post-signup / post-login gate driven live by authGateUser state
+  const activeGateStatus = authGateUser?.status;
+
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col justify-between p-4 sm:p-6">
       <div className="flex-1 flex items-center justify-center">
@@ -147,7 +185,9 @@ export const AuthFlow: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h1 className="font-black text-lg leading-tight truncate">Gloves Factory ERP</h1>
-                <p className="text-xs text-blue-200 truncate">{settings.factoryName}</p>
+                <p className="text-xs text-blue-200 truncate">
+                  {authGateUser?.companyId ? gateCompanyName : 'Multi-Company Access Portal'}
+                </p>
               </div>
             </div>
           </div>
@@ -160,33 +200,187 @@ export const AuthFlow: React.FC = () => {
               </div>
             )}
 
-            {/* LOGIN SCREEN (2 TABS: ADMIN LOGIN vs MANAGER / STAFF LOGIN — EMAIL + PASSWORD ONLY) */}
-            {screen === 'login' && (
+            {/* GATE STEP 1: ENTER COMPANY KEY (FIRST TIME ONLY AFTER SIGNUP) */}
+            {authGateUser && activeGateStatus === 'needs_company_key' && (
+              <form onSubmit={handleCompanyKeySubmit} className="space-y-4">
+                <div className="text-center space-y-2">
+                  <div className="mx-auto w-14 h-14 rounded-2xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center">
+                    <KeyRound className="w-7 h-7" />
+                  </div>
+                  <h2 className="text-lg font-black text-slate-900">Enter Company Key</h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Welcome <strong className="text-slate-900">{authGateUser.fullName}</strong> ({roleDisplay(authGateUser.role)}).
+                    Enter your Company Key once to link your account.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Company Key *</label>
+                  <div className="relative">
+                    <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showCompanyKey ? 'text' : 'password'}
+                      required
+                      autoFocus
+                      value={companyKeyInput}
+                      onChange={e => {
+                        setCompanyKeyInput(e.target.value);
+                        if (errorMsg) setErrorMsg('');
+                      }}
+                      placeholder="Enter your Company Key"
+                      className="w-full pl-9 pr-10 py-3 rounded-xl border border-slate-300 text-sm font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCompanyKey(prev => !prev)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label={showCompanyKey ? 'Hide key' : 'Show key'}
+                    >
+                      {showCompanyKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmitting ? 'Verifying Key...' : 'Link Company & Continue'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg('');
+                    setCompanyKeyInput('');
+                    logoutUserAccount();
+                    setScreen('login');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Logout / Back to Sign In</span>
+                </button>
+              </form>
+            )}
+
+            {/* GATE STEP 2: WAITING FOR ADMIN APPROVAL */}
+            {authGateUser && activeGateStatus === 'pending' && (
+              <div className="text-center space-y-4 py-2">
+                <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center border border-amber-200">
+                  <Clock className="w-7 h-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-black text-slate-900">
+                    Please Wait - Waiting For Admin Approval
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Your account (<strong>{authGateUser.email}</strong>) is linked to{' '}
+                    <strong className="text-blue-700">{gateCompanyName}</strong> as{' '}
+                    <strong>{roleDisplay(authGateUser.role)}</strong>.
+                  </p>
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-semibold">
+                    Once the Company Admin approves your request, this screen will open automatically.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg('');
+                    logoutUserAccount();
+                    setScreen('login');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Logout / Switch Account</span>
+                </button>
+              </div>
+            )}
+
+            {/* GATE STEP 3: BLOCKED BY ADMIN */}
+            {authGateUser && activeGateStatus === 'blocked' && (
+              <div className="text-center space-y-4 py-2">
+                <div className="mx-auto w-14 h-14 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center border border-rose-200">
+                  <Ban className="w-7 h-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-black text-rose-700">
+                    You Are Blocked By Admin
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Access for <strong>{authGateUser.email}</strong> on{' '}
+                    <strong>{gateCompanyName}</strong> has been suspended by the Company Admin.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg('');
+                    logoutUserAccount();
+                    setScreen('login');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Logout</span>
+                </button>
+              </div>
+            )}
+
+            {/* GATE STEP 4: REJECTED BY ADMIN */}
+            {authGateUser && activeGateStatus === 'rejected' && (
+              <div className="text-center space-y-4 py-2">
+                <div className="mx-auto w-14 h-14 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center border border-rose-200">
+                  <XCircle className="w-7 h-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-black text-rose-700">
+                    Request Rejected By Admin
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Your access request for <strong>{gateCompanyName}</strong> was rejected by the Admin. You cannot access company data.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg('');
+                    logoutUserAccount();
+                    setScreen('login');
+                  }}
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Back to Login</span>
+                </button>
+              </div>
+            )}
+
+            {/* NO ACTIVE GATE: LOGIN / SIGNUP / FORGOT PASSWORD */}
+            {!authGateUser && screen === 'login' && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
                   <button
                     type="button"
                     onClick={() => {
-                      setLoginTab('admin');
                       setErrorMsg('');
+                      setScreen('login');
                     }}
-                    className={`py-2 px-2 rounded-lg text-xs font-black transition cursor-pointer ${
-                      loginTab === 'admin' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className="min-h-[40px] py-2 px-2 rounded-lg text-xs font-black bg-white text-blue-700 shadow-xs cursor-pointer"
                   >
-                    Admin Login
+                    Sign In
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setLoginTab('manager');
                       setErrorMsg('');
+                      setScreen('signup');
                     }}
-                    className={`py-2 px-2 rounded-lg text-xs font-black transition cursor-pointer ${
-                      loginTab === 'manager' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className="min-h-[40px] py-2 px-2 rounded-lg text-xs font-black text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
-                    Manager / Staff Login
+                    Create Account
                   </button>
                 </div>
 
@@ -202,7 +396,7 @@ export const AuthFlow: React.FC = () => {
                         value={loginEmail}
                         onChange={e => setLoginEmail(e.target.value)}
                         placeholder="example@gmail.com"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -218,7 +412,7 @@ export const AuthFlow: React.FC = () => {
                         value={loginPassword}
                         onChange={e => setLoginPassword(e.target.value)}
                         placeholder="Enter password"
-                        className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                       <button
                         type="button"
@@ -237,9 +431,9 @@ export const AuthFlow: React.FC = () => {
                         type="checkbox"
                         checked={rememberMe}
                         onChange={e => setRememberMe(e.target.checked)}
-                        className="rounded border-slate-300"
+                        className="rounded border-slate-300 w-4 h-4"
                       />
-                      <span>Remember Me</span>
+                      <span>Keep me logged in</span>
                     </label>
                     <button
                       type="button"
@@ -260,35 +454,32 @@ export const AuthFlow: React.FC = () => {
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm shadow-sm cursor-pointer disabled:opacity-50"
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm shadow-sm cursor-pointer disabled:opacity-50"
                   >
-                    {isSubmitting
-                      ? 'Logging In...'
-                      : loginTab === 'admin'
-                        ? 'Login'
-                        : 'Sign in as Manager / Staff'}
+                    {isSubmitting ? 'Signing In...' : 'Sign In'}
                   </button>
                 </form>
 
-                {/* Bottom Create Account Button */}
                 <div className="pt-4 border-t border-slate-200 text-center space-y-2">
-                  <p className="text-xs text-slate-500">New user? Create your account first, then login.</p>
+                  <p className="text-xs text-slate-500">
+                    New Admin, Manager, or Staff? Create your own account, enter your Company Key once, and await Admin approval.
+                  </p>
                   <button
                     type="button"
                     onClick={() => {
                       setErrorMsg('');
                       setScreen('signup');
                     }}
-                    className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-bold text-sm transition cursor-pointer"
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-bold text-sm transition cursor-pointer"
                   >
-                    Create Account
+                    Create New Account
                   </button>
                 </div>
               </div>
             )}
 
-            {/* CREATE ACCOUNT SCREEN (STRICT 5 FIELDS ONLY) */}
-            {screen === 'signup' && (
+            {/* SIGNUP SCREEN */}
+            {!authGateUser && screen === 'signup' && (
               <form onSubmit={handleCreateAccountSubmit} className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button
@@ -300,12 +491,36 @@ export const AuthFlow: React.FC = () => {
                     className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back to Login</span>
+                    <span>Back to Sign In</span>
                   </button>
                   <span className="text-xs font-black text-blue-700 uppercase">Create Account</span>
                 </div>
 
                 <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Account Role *</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { id: 'admin', label: 'Owner / Admin' },
+                        { id: 'manager', label: 'Manager' },
+                        { id: 'staff', label: 'Staff' }
+                      ] as const).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSignupRole(opt.id)}
+                          className={`min-h-[40px] py-2 px-2 rounded-xl border text-xs font-black transition cursor-pointer ${
+                            signupRole === opt.id
+                              ? 'border-blue-600 bg-blue-50 text-blue-800'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
                     <div className="relative">
@@ -316,7 +531,7 @@ export const AuthFlow: React.FC = () => {
                         value={signupFullName}
                         onChange={e => setSignupFullName(e.target.value)}
                         placeholder="Enter full name"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -331,7 +546,7 @@ export const AuthFlow: React.FC = () => {
                         value={signupEmail}
                         onChange={e => setSignupEmail(e.target.value)}
                         placeholder="example@gmail.com"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -346,7 +561,7 @@ export const AuthFlow: React.FC = () => {
                         value={signupPhone}
                         onChange={e => setSignupPhone(e.target.value)}
                         placeholder="+92..."
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -361,7 +576,7 @@ export const AuthFlow: React.FC = () => {
                         value={signupPassword}
                         onChange={e => setSignupPassword(e.target.value)}
                         placeholder="Minimum 6 characters"
-                        className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                       <button
                         type="button"
@@ -384,7 +599,7 @@ export const AuthFlow: React.FC = () => {
                         value={signupConfirmPassword}
                         onChange={e => setSignupConfirmPassword(e.target.value)}
                         placeholder="Re-enter password"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -393,15 +608,15 @@ export const AuthFlow: React.FC = () => {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
                 >
-                  {isSubmitting ? 'Creating Account...' : 'Create Account'}
+                  {isSubmitting ? 'Creating Account...' : 'Create Account & Continue'}
                 </button>
               </form>
             )}
 
-            {/* FORGOT PASSWORD SCREEN (ADMIN & MANAGER / STAFF) */}
-            {screen === 'forgot_password' && (
+            {/* FORGOT PASSWORD SCREEN */}
+            {!authGateUser && screen === 'forgot_password' && (
               <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button
@@ -413,11 +628,9 @@ export const AuthFlow: React.FC = () => {
                     className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back to Login</span>
+                    <span>Back to Sign In</span>
                   </button>
-                  <span className="text-xs font-black text-blue-700 uppercase">
-                    {loginTab === 'admin' ? 'Reset Admin Password' : 'Reset Staff Password'}
-                  </span>
+                  <span className="text-xs font-black text-blue-700 uppercase">Reset Password</span>
                 </div>
 
                 <div className="space-y-3">
@@ -431,7 +644,7 @@ export const AuthFlow: React.FC = () => {
                         value={forgotEmail}
                         onChange={e => setForgotEmail(e.target.value)}
                         placeholder="example@gmail.com"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -446,7 +659,7 @@ export const AuthFlow: React.FC = () => {
                         value={forgotPhone}
                         onChange={e => setForgotPhone(e.target.value)}
                         placeholder="+92..."
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -461,7 +674,7 @@ export const AuthFlow: React.FC = () => {
                         value={forgotNewPassword}
                         onChange={e => setForgotNewPassword(e.target.value)}
                         placeholder="Minimum 6 characters"
-                        className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                       <button
                         type="button"
@@ -484,7 +697,7 @@ export const AuthFlow: React.FC = () => {
                         value={forgotConfirmPassword}
                         onChange={e => setForgotConfirmPassword(e.target.value)}
                         placeholder="Re-enter new password"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
                   </div>
@@ -493,46 +706,23 @@ export const AuthFlow: React.FC = () => {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
+                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
                 >
                   {isSubmitting ? 'Updating Password...' : 'Reset Password'}
                 </button>
               </form>
-            )}
-
-            {/* PENDING APPROVAL PAGE (FOR MANAGER / STAFF ACCOUNTS) */}
-            {screen === 'pending_approval' && (
-              <div className="text-center space-y-4 py-2">
-                <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center border border-amber-200">
-                  <Clock className="w-7 h-7" />
-                </div>
-                <div className="space-y-1.5">
-                  <h2 className="text-lg font-black text-slate-900">Pending Admin Approval</h2>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    Your Manager / Staff account has been created and is awaiting approval from the Factory Admin.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorMsg('');
-                    setLoginTab('manager');
-                    setScreen('login');
-                  }}
-                  className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs cursor-pointer"
-                >
-                  Back to Login
-                </button>
-              </div>
             )}
           </div>
         </div>
       </div>
 
       <footer className="mt-6 text-center text-[11px] text-slate-500 flex flex-wrap items-center justify-center gap-2">
-        <span>Gloves Factory ERP</span>
+        <span className="inline-flex items-center gap-1">
+          <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
+          Gloves Factory ERP
+        </span>
         <span>&middot;</span>
-        <span>Role-Based Access Control</span>
+        <span>Multi-Company Role-Based Access</span>
       </footer>
     </div>
   );

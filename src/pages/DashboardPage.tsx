@@ -44,6 +44,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setSelectedOrderId,
     setSelectedCompanyName,
     currentUser,
+    activeCompany,
     erpUsers = [],
     approveManagerUser,
     rejectManagerUser
@@ -55,11 +56,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const todayOrders = orders.filter(o => toPlainDateYMD(o.orderDate) === todayStr);
   const activeOrders = orders.filter(o => o.status !== 'Completed');
 
-  // Pending Manager / Staff approvals (Admin only)
+  // Pending user approvals (Admin only)
   const isAdmin = !currentUser || currentUser.role === 'admin';
   const pendingApprovalUsers = React.useMemo(
-    () => (isAdmin ? erpUsers.filter(u => u.role !== 'admin' && u.status === 'pending') : []),
-    [erpUsers, isAdmin]
+    () => (isAdmin ? erpUsers.filter(u => u.id !== currentUser?.id && u.status === 'pending') : []),
+    [erpUsers, isAdmin, currentUser?.id]
   );
 
   // Live Party Balances from deduplicated partyTransactions (never cached currentBalance)
@@ -124,14 +125,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-2">
               <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-blue-200 text-[10px] sm:text-xs font-bold uppercase tracking-wider">
-                Industrial Safety &amp; Leather Gloves ERP
+                {activeCompany?.name || 'Industrial Safety & Leather Gloves ERP'}
               </span>
               <span className="text-[10px] sm:text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-2 py-0.5 rounded-full font-semibold">
                 Auto Stock Sync
               </span>
             </div>
             <h1 className="text-xl sm:text-3xl font-black tracking-tight erp-wrap-text">
-              {settings.factoryName}
+              {activeCompany && activeCompany.id !== 'company-a' ? activeCompany.name : settings.factoryName}
             </h1>
             <p className="text-blue-100 text-xs sm:text-sm mt-1 max-w-2xl">
               Automated cutting records, live order production tracking, and integrated financial ledgers.
@@ -174,10 +175,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setActiveModule('settings')}
+              onClick={() => setActiveModule('users')}
               className="text-xs font-bold text-amber-900 hover:underline cursor-pointer"
             >
-              Manage All Permissions &rarr;
+              Open Admin Users Panel &rarr;
             </button>
           </div>
 
@@ -207,10 +208,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <button
                     type="button"
                     onClick={() => void approveManagerUser(user.id)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>Accept</span>
+                    <span>Approve</span>
                   </button>
                   <button
                     type="button"

@@ -136,6 +136,7 @@ export const POOrdersPage: React.FC = () => {
     convertPOToCustomerOrder,
     setActiveModule,
     setSelectedOrderId,
+    canDeleteRecords,
     showToast
   } = useFactory();
 
@@ -1152,15 +1153,17 @@ export const POOrdersPage: React.FC = () => {
                               <Edit2 className="w-3.5 h-3.5" />
                               <span>Edit</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setPoPendingDelete(po)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] cursor-pointer"
-                              title="Delete PO"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Delete</span>
-                            </button>
+                            {canDeleteRecords && (
+                              <button
+                                type="button"
+                                onClick={() => setPoPendingDelete(po)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] cursor-pointer"
+                                title="Delete PO"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            )}
                             {isConverted ? (
                               <button
                                 type="button"

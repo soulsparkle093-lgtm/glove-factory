@@ -49,7 +49,7 @@ export const StitchingPage: React.FC = () => {
     orders, cuttings, cuttingTransactions, stitchers, stitchingOrders, stitcherKhataTransactions, stitchingHistory,
     addStitcher, updateStitcher, deleteStitcher, createStitchingOrder, updateStitchingOrderStatus,
     receiveStitchingOrder, updateStitchingHistoryEntry, deleteStitchingHistoryEntry,
-    addStitcherKhataPayment, updateStitcherKhataPayment, deleteStitcherKhataPayment, showToast
+    addStitcherKhataPayment, updateStitcherKhataPayment, deleteStitcherKhataPayment, showToast, canDeleteRecords
   } = useFactory();
 
   const [view, setView] = useState<StitchingView>(() => 'khata');
@@ -938,7 +938,7 @@ export const StitchingPage: React.FC = () => {
                             const canEdit = historyEntry?.type !== 'STATUS' && (Boolean(historyEntry) || Boolean(payment));
                             return <div className="flex items-center justify-center gap-1.5">
                               {canEdit && <button type="button" onClick={() => openLedgerRowEditor(row)} className="rounded p-1.5 text-slate-400 transition hover:text-blue-600" title="Edit ledger entry"><Pencil className="h-4 w-4" /></button>}
-                              {canEdit && <button type="button" onClick={() => setDeletingLedgerRow(row)} className="rounded p-1.5 text-slate-400 transition hover:text-rose-600" title="Delete ledger entry"><Trash2 className="h-4 w-4" /></button>}
+                              {canEdit && canDeleteRecords && <button type="button" onClick={() => setDeletingLedgerRow(row)} className="rounded p-1.5 text-slate-400 transition hover:text-rose-600" title="Delete ledger entry"><Trash2 className="h-4 w-4" /></button>}
                               {linkedOrder && <select aria-label={`Change stitching status for ${linkedOrder.orderNo}`} value={linkedOrder.status} onChange={event => void updateStatus(linkedOrder.id, event.target.value as StitchingOrderStatus)} className="max-w-[150px] rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-700"><option>Pending</option><option>In Progress</option><option>Completed</option><option>Received</option><option>Returned</option><option>Cancelled</option><option>Customer Stock Created</option><option>Ready for Stitching</option><option>Packing</option></select>}
                               {row.type === 'status' && !linkedOrder && <span className="text-[10px] text-slate-400">Audit</span>}
                             </div>;
@@ -1008,7 +1008,7 @@ export const StitchingPage: React.FC = () => {
                       <div className="hidden sm:block"><span className="block text-[10px] font-bold uppercase text-slate-400">Pending Balance</span><span className="font-mono text-base font-black text-amber-700">{pendingPairs} <span className="text-xs font-normal text-slate-500">Pairs</span></span></div>
                       <button type="button" onClick={() => void toggleStitcherActive(stitcher)} className={`rounded-full px-3 py-2 text-xs font-bold ${isActive ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}>{isActive ? 'Active' : 'Inactive'}</button>
                       <button type="button" onClick={() => openStitcherEditor(stitcher)} className="rounded p-2 text-slate-500 hover:text-blue-600" title="Edit stitcher"><Pencil className="h-4 w-4" /></button>
-                      <button type="button" onClick={() => setDeleteStitcherTarget(stitcher)} className="rounded p-2 text-slate-500 hover:text-rose-600" title="Delete stitcher"><Trash2 className="h-4 w-4" /></button>
+                      {canDeleteRecords && <button type="button" onClick={() => setDeleteStitcherTarget(stitcher)} className="rounded p-2 text-slate-500 hover:text-rose-600" title="Delete stitcher"><Trash2 className="h-4 w-4" /></button>}
                     </div>
                   </div>;
                 })}

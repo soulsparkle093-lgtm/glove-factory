@@ -21,6 +21,7 @@ export interface ModuleVisibilitySettings {
 }
 
 export interface FactorySettings {
+  companyId?: string;
   factoryName: string;
   tagline: string;
   ownerName: string;

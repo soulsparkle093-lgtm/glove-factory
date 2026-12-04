@@ -34,7 +34,7 @@ interface OrderHistoryDetailReportProps {
     size: string;
     availableExtra: number;
   }) => void;
-  onExportBillsPdf?: () => void;
+  onExportSummaryPdf?: () => void;
 }
 
 const normalize = (value: string): string => value.trim().toLocaleLowerCase();
@@ -53,7 +53,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
   onOpenBillDetail,
   onTransferBalanceRow,
   onTransferExtraRow,
-  onExportBillsPdf
+  onExportSummaryPdf
 }) => {
   const {
     orders,
@@ -467,14 +467,14 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
               Article-wise &amp; size-wise cutting, delivery, and billing status. Click BILL column to view linked invoices.
             </p>
           </div>
-          {onExportBillsPdf && (
+          {onExportSummaryPdf && (
             <button
               type="button"
-              onClick={onExportBillsPdf}
+              onClick={onExportSummaryPdf}
               className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer self-start sm:self-center shrink-0"
             >
               <FileText className="w-3.5 h-3.5 text-blue-600" />
-              <span>PDF - Bill</span>
+              <span>PDF - Summary</span>
             </button>
           )}
         </div>
@@ -551,7 +551,16 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                         <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
                           <div>
                             <span className="text-[11px] text-slate-500 block">Cutting Rec.</span>
-                            <span className="font-mono font-bold text-amber-800">{row.cutting.toLocaleString()}</span>
+                            <span className="font-mono font-bold text-black block">{row.cutting.toLocaleString()}</span>
+                            {row.totalOrder - row.cutting > 0 ? (
+                              <span className="text-[11px] font-mono font-bold text-red-600 block">
+                                Rem: {(row.totalOrder - row.cutting).toLocaleString()}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-bold text-emerald-600 block">
+                                Complete
+                              </span>
+                            )}
                             {extraCutting > 0 && (
                               <span className="text-[10px] font-bold text-emerald-700 block">
                                 Extra Cut: {extraCutting.toLocaleString()}
@@ -577,9 +586,18 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
 
                           <div className="text-center">
                             <span className="text-[11px] text-slate-500 block">Delivered</span>
-                            <span className="font-mono font-bold text-slate-900 block">
+                            <span className="font-mono font-bold text-black block">
                               {row.delivered.toLocaleString()}
                             </span>
+                            {orderBalance > 0 ? (
+                              <span className="text-[11px] font-mono font-bold text-red-600 block">
+                                Rem: {orderBalance.toLocaleString()}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-bold text-emerald-600 block">
+                                Complete
+                              </span>
+                            )}
                             {orderBalance < 0 && (
                               <span className="text-[10px] font-mono font-bold text-rose-600 block">
                                 -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
@@ -657,11 +675,25 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </div>
                       <div>
                         <span className="text-[10px] text-blue-700 block font-sans">Cutting</span>
-                        <strong className="text-blue-950">{group.cutting.toLocaleString()}</strong>
+                        <strong className="text-blue-950 block">{group.cutting.toLocaleString()}</strong>
+                        {group.totalOrder - group.cutting > 0 ? (
+                          <span className="text-[10px] font-bold text-red-600 block">
+                            Rem: {(group.totalOrder - group.cutting).toLocaleString()}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-emerald-600 block">Complete</span>
+                        )}
                       </div>
                       <div>
                         <span className="text-[10px] text-blue-700 block font-sans">Delivered</span>
-                        <strong className="text-blue-950">{group.delivered.toLocaleString()}</strong>
+                        <strong className="text-blue-950 block">{group.delivered.toLocaleString()}</strong>
+                        {group.balance > 0 ? (
+                          <span className="text-[10px] font-bold text-red-600 block">
+                            Rem: {group.balance.toLocaleString()}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-emerald-600 block">Complete</span>
+                        )}
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] text-blue-700 block font-sans">Billed / Rem</span>
@@ -689,9 +721,18 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 </div>
                 <div className="text-right">
                   <span className="text-[11px] text-slate-500 block">Cutting Received</span>
-                  <span className="text-[14px] font-bold font-mono tabular-nums text-black">
+                  <span className="text-[14px] font-bold font-mono tabular-nums text-black block">
                     {totals.cutting.toLocaleString()}
                   </span>
+                  {totals.totalOrder - totals.cutting > 0 ? (
+                    <span className="block text-[11px] font-mono font-bold text-red-600">
+                      Rem: {(totals.totalOrder - totals.cutting).toLocaleString()}
+                    </span>
+                  ) : (
+                    <span className="block text-[11px] font-bold text-emerald-600">
+                      Complete
+                    </span>
+                  )}
                   {totals.extraCutting > 0 && (
                     <span className="block text-[10px] font-mono font-bold text-emerald-700">
                       Extra Cut: {totals.extraCutting.toLocaleString()}
@@ -700,9 +741,18 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 </div>
                 <div>
                   <span className="text-[11px] text-slate-500 block">Delivered</span>
-                  <span className="text-[14px] font-bold font-mono tabular-nums text-black">
+                  <span className="text-[14px] font-bold font-mono tabular-nums text-black block">
                     {totals.delivered.toLocaleString()}
                   </span>
+                  {grandOrderBalance > 0 ? (
+                    <span className="block text-[11px] font-mono font-bold text-red-600">
+                      Rem: {grandOrderBalance.toLocaleString()}
+                    </span>
+                  ) : (
+                    <span className="block text-[11px] font-bold text-emerald-600">
+                      Complete
+                    </span>
+                  )}
                   {grandOrderBalance < 0 && (
                     <span className="block text-[10px] font-mono font-bold text-rose-600">
                       -{Math.abs(grandOrderBalance).toLocaleString()} (Extra Delivered)
@@ -829,7 +879,16 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                         {row.totalOrder.toLocaleString()}
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-right font-mono tabular-nums text-xs bg-white">
-                        <span className="font-bold text-black">{row.cutting.toLocaleString()}</span>
+                        <span className="font-bold text-black block">{row.cutting.toLocaleString()}</span>
+                        {row.totalOrder - row.cutting > 0 ? (
+                          <span className="block text-[11px] font-bold text-red-600 mt-0.5">
+                            Rem: {(row.totalOrder - row.cutting).toLocaleString()}
+                          </span>
+                        ) : (
+                          <span className="block text-[11px] font-bold text-emerald-600 mt-0.5">
+                            Complete
+                          </span>
+                        )}
                         {extraCutting > 0 && (
                           <span className="block text-[10px] font-bold text-emerald-700 mt-0.5">
                             Extra Cut: {extraCutting.toLocaleString()}
@@ -855,6 +914,15 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-right font-mono tabular-nums text-xs bg-white">
                         <span className="font-bold text-black block">{row.delivered.toLocaleString()}</span>
+                        {orderBalance > 0 ? (
+                          <span className="block text-[11px] font-bold text-red-600 mt-0.5">
+                            Rem: {orderBalance.toLocaleString()}
+                          </span>
+                        ) : (
+                          <span className="block text-[11px] font-bold text-emerald-600 mt-0.5">
+                            Complete
+                          </span>
+                        )}
                         {orderBalance < 0 && (
                           <span className="block text-[10px] font-bold text-rose-600 mt-0.5">
                             -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
@@ -932,17 +1000,35 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     {group.totalOrder.toLocaleString()}
                   </td>
                   <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black text-blue-950">
-                    <span>{group.cutting.toLocaleString()}</span>
+                    <span className="block">{group.cutting.toLocaleString()}</span>
+                    {group.totalOrder - group.cutting > 0 ? (
+                      <span className="block text-[11px] font-bold text-red-600 mt-0.5">
+                        Rem: {(group.totalOrder - group.cutting).toLocaleString()}
+                      </span>
+                    ) : (
+                      <span className="block text-[11px] font-bold text-emerald-600 mt-0.5">
+                        Complete
+                      </span>
+                    )}
                     {group.extraCutting > 0 && (
-                      <span className="block text-[10px] font-bold text-emerald-700">
+                      <span className="block text-[10px] font-bold text-emerald-700 mt-0.5">
                         Extra Cut: {group.extraCutting.toLocaleString()}
                       </span>
                     )}
                   </td>
                   <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black text-blue-950">
-                    <span>{group.delivered.toLocaleString()}</span>
+                    <span className="block">{group.delivered.toLocaleString()}</span>
+                    {group.balance > 0 ? (
+                      <span className="block text-[11px] font-bold text-red-600 mt-0.5">
+                        Rem: {group.balance.toLocaleString()}
+                      </span>
+                    ) : (
+                      <span className="block text-[11px] font-bold text-emerald-600 mt-0.5">
+                        Complete
+                      </span>
+                    )}
                     {group.balance < 0 && (
-                      <span className="block text-[10px] font-bold text-rose-600">
+                      <span className="block text-[10px] font-bold text-rose-600 mt-0.5">
                         -{Math.abs(group.balance).toLocaleString()} (Extra)
                       </span>
                     )}
@@ -979,17 +1065,35 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   {totals.totalOrder.toLocaleString()}
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-bold text-black">
-                  <span>{totals.cutting.toLocaleString()}</span>
+                  <span className="block">{totals.cutting.toLocaleString()}</span>
+                  {totals.totalOrder - totals.cutting > 0 ? (
+                    <span className="block text-[11px] font-bold text-red-600 mt-0.5">
+                      Rem: {(totals.totalOrder - totals.cutting).toLocaleString()}
+                    </span>
+                  ) : (
+                    <span className="block text-[11px] font-bold text-emerald-600 mt-0.5">
+                      Complete
+                    </span>
+                  )}
                   {totals.extraCutting > 0 && (
-                    <span className="block text-[11px] font-bold text-emerald-700">
+                    <span className="block text-[11px] font-bold text-emerald-700 mt-0.5">
                       Extra Cutting: {totals.extraCutting.toLocaleString()}
                     </span>
                   )}
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-bold text-black">
-                  <span>{totals.delivered.toLocaleString()}</span>
+                  <span className="block">{totals.delivered.toLocaleString()}</span>
+                  {grandOrderBalance > 0 ? (
+                    <span className="block text-[11px] font-bold text-red-600 mt-0.5">
+                      Rem: {grandOrderBalance.toLocaleString()}
+                    </span>
+                  ) : (
+                    <span className="block text-[11px] font-bold text-emerald-600 mt-0.5">
+                      Complete
+                    </span>
+                  )}
                   {grandOrderBalance < 0 && (
-                    <span className="block text-[11px] font-bold text-rose-600">
+                    <span className="block text-[11px] font-bold text-rose-600 mt-0.5">
                       -{Math.abs(grandOrderBalance).toLocaleString()} (Extra Delivered)
                     </span>
                   )}

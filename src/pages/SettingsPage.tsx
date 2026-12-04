@@ -195,7 +195,7 @@ export const SettingsPage: React.FC = () => {
     );
   }
 
-  const staffUsers = erpUsers.filter(u => u.role !== 'admin');
+  const staffUsers = erpUsers.filter(u => u.id !== currentUser?.id);
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-5xl mx-auto">
@@ -585,9 +585,18 @@ export const SettingsPage: React.FC = () => {
                   Control module access for approved Managers &amp; Staff. System Settings and Empty Recycle Bin are always locked for Staff.
                 </p>
               </div>
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-                {staffUsers.length} Staff
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('users')}
+                  className="text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                >
+                  Open Users &amp; Company Keys &rarr;
+                </button>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                  {staffUsers.length} Users
+                </span>
+              </div>
             </div>
 
             {staffUsers.length === 0 ? (
@@ -664,38 +673,40 @@ export const SettingsPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-xs">
-                        {([
-                          { key: 'canViewOrders', label: 'View Orders' },
-                          { key: 'canAddDelivery', label: 'Add Delivery / Return' },
-                          { key: 'canViewBills', label: 'View Ledger & Bills' },
-                          { key: 'canViewStaff', label: 'View Staff & Wages' }
-                        ] as const).map(item => {
-                          const enabled = Boolean(u.permissions?.[item.key]);
-                          return (
-                            <label
-                              key={item.key}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 cursor-pointer"
-                            >
-                              <span className="font-semibold text-slate-700 text-[11px]">{item.label}</span>
-                              <input
-                                type="checkbox"
-                                checked={enabled}
-                                onChange={() => togglePerm(item.key)}
-                                className="rounded border-slate-300"
-                              />
-                            </label>
-                          );
-                        })}
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 opacity-75">
-                          <span className="font-semibold text-slate-500 text-[11px]">System Settings</span>
-                          <span className="text-[10px] font-black text-rose-600">LOCKED</span>
+                      {u.role !== 'admin' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-slate-200 text-xs">
+                          {([
+                            { key: 'canViewOrders', label: 'View Orders' },
+                            { key: 'canAddDelivery', label: 'Add Delivery / Return' },
+                            { key: 'canViewBills', label: 'View Ledger & Bills' },
+                            { key: 'canViewStaff', label: 'View Staff & Wages' }
+                          ] as const).map(item => {
+                            const enabled = Boolean(u.permissions?.[item.key]);
+                            return (
+                              <label
+                                key={item.key}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 cursor-pointer"
+                              >
+                                <span className="font-semibold text-slate-700 text-[11px]">{item.label}</span>
+                                <input
+                                  type="checkbox"
+                                  checked={enabled}
+                                  onChange={() => togglePerm(item.key)}
+                                  className="rounded border-slate-300"
+                                />
+                              </label>
+                            );
+                          })}
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 opacity-75">
+                            <span className="font-semibold text-slate-500 text-[11px]">System Settings</span>
+                            <span className="text-[10px] font-black text-rose-600">LOCKED</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 opacity-75">
+                            <span className="font-semibold text-slate-500 text-[11px]">Empty Recycle Bin</span>
+                            <span className="text-[10px] font-black text-rose-600">LOCKED</span>
+                          </div>
                         </div>
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 opacity-75">
-                          <span className="font-semibold text-slate-500 text-[11px]">Empty Recycle Bin</span>
-                          <span className="text-[10px] font-black text-rose-600">LOCKED</span>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}

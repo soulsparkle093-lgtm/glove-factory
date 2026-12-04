@@ -55,7 +55,8 @@ import {
   ErpStaffPermissions,
   ErpUserAccount,
   ErpNotification,
-  ErpCloudBackup
+  ErpCloudBackup,
+  ErpCompany
 } from '../types/factory';
 import { 
   defaultFactorySettings, 
@@ -98,6 +99,7 @@ import {
   arrayUnion,
   deleteField
 } from '../firebase';
+import type { DocumentData, DocumentReference, QuerySnapshot } from 'firebase/firestore';
 
 const LEGACY_STORAGE_KEYS = [
   'gferp_parties_v2',
@@ -133,12 +135,35 @@ const DELETED_PRODUCTS_STORAGE_KEY = 'gferp_deleted_products_v1';
 const RECYCLE_BIN_STORAGE_KEY = 'gferp_recycle_bin_v1';
 const DEMO_SEEDED_STORAGE_KEY = 'demoSeeded';
 const AUTH_SESSION_STORAGE_KEY = 'gferp_auth_session_v1';
+const AUTH_GATE_STORAGE_KEY = 'gferp_auth_gate_v1';
 const LAST_ACTIVE_AT_KEY = 'gferp_last_active_v1';
-const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000;
-const REMEMBER_ME_SESSION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-const DEFAULT_SESSION_MS = 24 * 60 * 60 * 1000; // 1 day
+const REMEMBER_ME_SESSION_MS = 3650 * 24 * 60 * 60 * 1000; // Remember until Logout / storage cleared (Instagram-style)
+const DEFAULT_SESSION_MS = 3650 * 24 * 60 * 60 * 1000;
 const DEFAULT_MANAGER_KEY_SHA256 =
   '5d8d5f6cc2bf90e2c3d5f683b5f84284c2b03bef0eedb884ba14e15bebaccbbb';
+
+export const COMPANY_A_ID = 'company-a';
+export const COMPANY_A_KEY = 'step_highaims/786';
+export const COMPANY_A_NAME = 'Company A (Step Highaims)';
+
+const DETERMINISTIC_COMPANY_SCOPED_COLLECTIONS = new Set<string>([
+  'stock_management',
+  'article_stock',
+  'deleted_products',
+  'deleted_order_companies',
+  'order_companies',
+  'cutting_return_totals',
+  'deleted_cutting_ids',
+  'deleted_order_ids',
+  'deleted_delivery_ids',
+  'erp_cloud_backups'
+]);
+
+const GLOBAL_UNSCOPED_COLLECTIONS = new Set<string>([
+  'erp_users',
+  'erp_companies',
+  'settings'
+]);
 
 interface PendingOtpChallenge {
   kind: 'signup_admin' | 'signup_manager' | 'reset_password';
@@ -190,7 +215,8 @@ const readDeletedProductsFromStorage = (): DeletedProductItem[] => {
         id: String(x.id || toDeletedProductDocId(x.name)),
         name: String(x.name).trim().toLowerCase(),
         displayName: String(x.displayName || x.name),
-        deletedAt: String(x.deletedAt || new Date().toISOString())
+        deletedAt: String(x.deletedAt || new Date().toISOString()),
+        companyId: typeof x.companyId === 'string' && x.companyId.trim() ? x.companyId.trim() : COMPANY_A_ID
       }));
   } catch {
     return [];
@@ -254,6 +280,21 @@ const dedupeCuttersList = (rawList: Cutter[]): Cutter[] => {
 const normalizeStockDocumentId = (value: string): string =>
   value.trim().toLocaleLowerCase().replace(/[\\/]/g, '-');
 
+const getDocCompanyId = (item?: { companyId?: string } | null): string =>
+  item && typeof item.companyId === 'string' && item.companyId.trim() ? item.companyId.trim() : COMPANY_A_ID;
+
+const isSameCompany = (item: { companyId?: string } | null | undefined, companyId: string): boolean =>
+  getDocCompanyId(item) === companyId;
+
+const toCompanyScopedDocId = (baseId: string, companyId: string): string =>
+  companyId === COMPANY_A_ID || baseId.startsWith(`${companyId}__`) ? baseId : `${companyId}__${baseId}`;
+
+const toStockArticleDocId = (articleName: string, companyId: string): string =>
+  toCompanyScopedDocId(normalizeStockDocumentId(articleName), companyId);
+
+const toStockManagementDocId = (articleName: string, size: string, companyId: string): string =>
+  toCompanyScopedDocId(`${normalizeStockDocumentId(articleName)}__${normalizeStockDocumentId(size)}`, companyId);
+
 const uniqueId = (prefix: string): string =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -308,6 +349,13 @@ export interface DeletedProductItem {
   name: string;
   displayName: string;
   deletedAt: string;
+  companyId?: string;
+}
+
+interface ScopedStringBlockItem {
+  id: string;
+  value: string;
+  companyId?: string;
 }
 
 interface FactoryContextType {
@@ -379,10 +427,16 @@ interface FactoryContextType {
   deleteForeverFromRecycleBin: (id: string) => Promise<void>;
   emptyRecycleBin: () => Promise<void>;
 
-  // Auth, Staff Permissions, Notifications & Cloud Backup
+  // Auth, Multi-Company, Staff Permissions, Notifications & Cloud Backup
+  companies: ErpCompany[];
+  activeCompanyId: string;
+  activeCompany: ErpCompany | null;
   erpUsers: ErpUserAccount[];
   erpNotifications: ErpNotification[];
   currentUser: ErpUserAccount | null;
+  authGateUser: ErpUserAccount | null;
+  canDeleteRecords: boolean;
+  canManageUsers: boolean;
   isAuthLoading: boolean;
   isRestoringCloudBackup: boolean;
   lastCloudBackupAt: string | null;
@@ -418,16 +472,27 @@ interface FactoryContextType {
   verifySignupOtpAndCreateAccount: (email: string, enteredOtp: string) => Promise<ErpUserAccount>;
   resendSignupOtp: (email: string) => Promise<{ expiresAt: number; resendAvailableAt: number; message: string }>;
   createAccountDirect: (params: {
-    accountType: 'admin' | 'manager';
+    role?: 'admin' | 'manager' | 'staff';
+    accountType?: 'admin' | 'manager' | 'staff';
     fullName: string;
     email: string;
     phone: string;
     password: string;
   }) => Promise<ErpUserAccount>;
+  submitCompanyKeyForUser: (userId: string, companyKeyInput: string) => Promise<ErpUserAccount>;
+  clearAuthGateUser: () => void;
+  createErpCompany: (params: {
+    name: string;
+    companyKey: string;
+    adminFullName?: string;
+    adminEmail?: string;
+    adminPhone?: string;
+    adminPassword?: string;
+  }) => Promise<ErpCompany>;
   loginUserAccount: (params: {
     email: string;
     password: string;
-    expectedTab: 'admin' | 'manager';
+    expectedTab?: 'admin' | 'manager';
     rememberMe: boolean;
   }) => Promise<ErpUserAccount>;
   requestPasswordResetOtp: (email: string) => Promise<{ email: string; expiresAt: number; resendAvailableAt: number; message: string }>;
@@ -437,7 +502,7 @@ interface FactoryContextType {
     newPassword: string;
   }) => Promise<void>;
   resetPasswordDirect: (params: {
-    expectedTab: 'admin' | 'manager';
+    expectedTab?: 'admin' | 'manager';
     email: string;
     phone: string;
     newPassword: string;
@@ -1127,6 +1192,13 @@ interface FactoryContextType {
 
 const FactoryContext = createContext<FactoryContextType | undefined>(undefined);
 
+const rawDoc = doc;
+const rawCollection = collection;
+const rawGetDocs = getDocs;
+const rawSetDoc = setDoc;
+const rawAddDoc = addDoc;
+const rawWriteBatch = writeBatch;
+
 export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeModule, setActiveModule] = useState<FactoryModule>(() =>
     typeof window !== 'undefined' && window.location.pathname.startsWith('/stitching')
@@ -1138,57 +1210,542 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [selectedCompanyName, setSelectedCompanyName] = useState<string | null>(null);
   const [selectedExportBillId, setSelectedExportBillId] = useState<string | null>(null);
 
-  const [parties, setParties] = useState<Party[]>([]);
-  const [staff, setStaff] = useState<Staff[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [orders, setOrders] = useState<CustomerOrder[]>([]);
-  const [cuttings, setCuttings] = useState<Cutting[]>([]);
-  const [cutters, setCutters] = useState<Cutter[]>([]);
-  const [cuttingTransactions, setCuttingTransactions] = useState<CuttingTransaction[]>([]);
-  const [cuttingEntries, setCuttingEntries] = useState<CuttingEntry[]>([]);
-  const [stitchers, setStitchers] = useState<Stitcher[]>([]);
-  const [stitchingOrders, setStitchingOrders] = useState<StitchingOrder[]>([]);
-  const [stitcherKhataTransactions, setStitcherKhataTransactions] = useState<StitcherKhataTransaction[]>([]);
-  const [stitchingHistory, setStitchingHistory] = useState<StitchingHistoryEntry[]>([]);
-  const [orderDispatchHistory, setOrderDispatchHistory] = useState<OrderDispatchHistory[]>([]);
-  const [stockLedger, setStockLedger] = useState<StockLedgerEntry[]>([]);
-  const [stockManagement, setStockManagement] = useState<FactoryStockItem[]>([]);
-  const [articleStock, setArticleStock] = useState<ArticleStockItem[]>([]);
-  const [deliveryHistory, setDeliveryHistory] = useState<DeliveryHistoryEntry[]>([]);
-  const [articlesMaster, setArticlesMaster] = useState<FactoryArticleMaster[]>([]);
-  const [articleCatalog, setArticleCatalog] = useState<FactoryArticleMaster[]>([]);
-  const [legacyArticleMaster, setLegacyArticleMaster] = useState<FactoryArticleMaster[]>([]);
-  const [invoices, setInvoices] = useState<SaleInvoice[]>([]);
-  const [partyTransactions, setPartyTransactions] = useState<PartyTransaction[]>([]);
-  const [staffLedger, setStaffLedger] = useState<StaffLedgerEntry[]>([]);
-  const [purchases, setPurchases] = useState<Purchase[]>([]);
-  const [rawMaterials, setRawMaterials] = useState<RawMaterialStock[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [cashbook, setCashbook] = useState<CashbookEntry[]>([]);
-  const [attendance, setAttendance] = useState<StaffAttendance[]>([]);
-  const [settings, setSettings] = useState<FactorySettings>(defaultFactorySettings);
-  const [deletedProductsList, setDeletedProductsList] = useState<DeletedProductItem[]>(() => readDeletedProductsFromStorage());
-  const [deletedCuttingIdsList, setDeletedCuttingIdsList] = useState<string[]>([]);
-  const [deletedOrderIdsList, setDeletedOrderIdsList] = useState<string[]>([]);
-  const [deletedDeliveryIdsList, setDeletedDeliveryIdsList] = useState<string[]>([]);
-  const [deletedCompanyNorms, setDeletedCompanyNorms] = useState<string[]>([]);
-  const [extraCuttingTransfers, setExtraCuttingTransfers] = useState<ExtraCuttingTransfer[]>([]);
-  const [extraCuttingSales, setExtraCuttingSales] = useState<ExtraCuttingSale[]>([]);
-  const [balanceTransfers, setBalanceTransfers] = useState<BalanceTransfer[]>([]);
-  const [recycleBin, setRecycleBin] = useState<RecycleBinItem[]>(() => readRecycleBinFromStorage());
-  const [exportBills, setExportBills] = useState<ExportBill[]>([]);
-  const [receiveBills, setReceiveBills] = useState<ReceiveBill[]>([]);
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
-  const [billUnlockCallback, setBillUnlockCallback] = useState<(() => void) | null>(null);
-  const [billUnlockScope, setBillUnlockScope] = useState<'local' | 'export'>('export');
-
-  const [erpUsers, setErpUsers] = useState<ErpUserAccount[]>([]);
-  const [erpNotifications, setErpNotifications] = useState<ErpNotification[]>([]);
+  const [companies, setCompanies] = useState<ErpCompany[]>([
+    {
+      id: COMPANY_A_ID,
+      name: COMPANY_A_NAME,
+      companyKey: COMPANY_A_KEY,
+      createdAt: '2026-01-01T00:00:00.000Z'
+    }
+  ]);
+  const [rawErpUsers, setRawErpUsers] = useState<ErpUserAccount[]>([]);
+  const [rawErpNotifications, setRawErpNotifications] = useState<ErpNotification[]>([]);
   const [currentUser, setCurrentUser] = useState<ErpUserAccount | null>(null);
+  const [authGateUser, setAuthGateUser] = useState<ErpUserAccount | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
   const [isRestoringCloudBackup, setIsRestoringCloudBackup] = useState<boolean>(false);
   const [lastCloudBackupAt, setLastCloudBackupAt] = useState<string | null>(null);
   const pendingOtpMapRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
+
+  const activeCompanyId = useMemo(
+    () => getDocCompanyId(currentUser || authGateUser),
+    [currentUser?.companyId, authGateUser?.companyId]
+  );
+  const activeCompanyIdRef = useRef<string>(activeCompanyId);
+  activeCompanyIdRef.current = activeCompanyId;
+
+  const activeCompany = useMemo(
+    () => companies.find(c => c.id === activeCompanyId) || null,
+    [companies, activeCompanyId]
+  );
+
+  const canDeleteRecords = !currentUser || currentUser.role !== 'staff';
+  const canManageUsers = Boolean(currentUser && currentUser.role === 'admin');
+
+  const assertCanDelete = () => {
+    if (currentUser && currentUser.role === 'staff') {
+      throw new Error('Staff cannot delete records. Only Admin or Manager can delete.');
+    }
+  };
+
+  // Company-scoped Firestore wrappers inside FactoryProvider so every business read/write
+  // stays strictly isolated to activeCompanyId while leaving existing Company A records intact.
+  const scopeDocSegments = (segments: string[]): string[] => {
+    if (segments.length === 2) {
+      const [colName, docId] = segments;
+      const cid = activeCompanyIdRef.current;
+      if (DETERMINISTIC_COMPANY_SCOPED_COLLECTIONS.has(colName) && docId && !docId.startsWith(`${cid}__`)) {
+        return [colName, toCompanyScopedDocId(docId, cid)];
+      }
+      if (colName === 'settings' && docId === 'factory') {
+        return [colName, toCompanyScopedDocId('factory', cid)];
+      }
+    }
+    return segments;
+  };
+
+  const doc = (first: any, ...segments: string[]): DocumentReference<DocumentData, DocumentData> => {
+    if (segments.length === 0) return rawDoc(first);
+    return rawDoc(first, ...(scopeDocSegments(segments) as [string, ...string[]]));
+  };
+
+  const stampCompanyPayload = (ref: any, data: any) => {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+    const colId = ref?.parent?.id || '';
+    if (GLOBAL_UNSCOPED_COLLECTIONS.has(colId)) return data;
+    const cid = activeCompanyIdRef.current;
+    if (data.companyId) return data;
+    return { ...data, companyId: cid };
+  };
+
+  const setDoc = (ref: any, data: any, options?: any) => {
+    const payload = stampCompanyPayload(ref, data);
+    return options !== undefined ? rawSetDoc(ref, payload, options) : rawSetDoc(ref, payload);
+  };
+
+  const addDoc = (colRef: any, data: any) => {
+    const colId = colRef?.id || '';
+    const payload =
+      !GLOBAL_UNSCOPED_COLLECTIONS.has(colId) && data && typeof data === 'object' && !data.companyId
+        ? { ...data, companyId: activeCompanyIdRef.current }
+        : data;
+    return rawAddDoc(colRef, payload);
+  };
+
+  const writeBatch = (firestoreDb: any) => {
+    const batch = rawWriteBatch(firestoreDb);
+    const origSet = batch.set.bind(batch);
+    batch.set = ((ref: any, data: any, options?: any) => {
+      const payload = stampCompanyPayload(ref, data);
+      return options !== undefined ? origSet(ref, payload, options) : origSet(ref, payload);
+    }) as any;
+    return batch;
+  };
+
+  const getDocs = async (q: any): Promise<QuerySnapshot<DocumentData, DocumentData>> => {
+    const snap = (await rawGetDocs(q)) as QuerySnapshot<DocumentData, DocumentData>;
+    const pathStr = typeof q?.path === 'string' ? q.path : '';
+    const isTopLevelCollection = q?.type === 'collection' && pathStr && !pathStr.includes('/');
+    if (!isTopLevelCollection || GLOBAL_UNSCOPED_COLLECTIONS.has(pathStr)) {
+      return snap;
+    }
+    const cid = activeCompanyIdRef.current;
+    const filteredDocs = snap.docs.filter(d => isSameCompany(d.data() as { companyId?: string }, cid));
+    return {
+      ...snap,
+      docs: filteredDocs,
+      empty: filteredDocs.length === 0,
+      size: filteredDocs.length,
+      forEach: (cb: (docItem: any) => void) => filteredDocs.forEach(cb)
+    } as QuerySnapshot<DocumentData, DocumentData>;
+  };
+
+  const [rawParties, setRawParties] = useState<Party[]>([]);
+  const [rawStaff, setRawStaff] = useState<Staff[]>([]);
+  const [rawProducts, setRawProducts] = useState<Product[]>([]);
+  const [rawOrders, setRawOrders] = useState<CustomerOrder[]>([]);
+  const [rawCuttings, setRawCuttings] = useState<Cutting[]>([]);
+  const [rawCutters, setRawCutters] = useState<Cutter[]>([]);
+  const [rawCuttingTransactions, setRawCuttingTransactions] = useState<CuttingTransaction[]>([]);
+  const [rawCuttingEntries, setRawCuttingEntries] = useState<CuttingEntry[]>([]);
+  const [rawStitchers, setRawStitchers] = useState<Stitcher[]>([]);
+  const [rawStitchingOrders, setRawStitchingOrders] = useState<StitchingOrder[]>([]);
+  const [rawStitcherKhataTransactions, setRawStitcherKhataTransactions] = useState<StitcherKhataTransaction[]>([]);
+  const [rawStitchingHistory, setRawStitchingHistory] = useState<StitchingHistoryEntry[]>([]);
+  const [rawOrderDispatchHistory, setRawOrderDispatchHistory] = useState<OrderDispatchHistory[]>([]);
+  const [rawStockLedger, setRawStockLedger] = useState<StockLedgerEntry[]>([]);
+  const [rawStockManagement, setRawStockManagement] = useState<FactoryStockItem[]>([]);
+  const [rawArticleStock, setRawArticleStock] = useState<ArticleStockItem[]>([]);
+  const [rawDeliveryHistory, setRawDeliveryHistory] = useState<DeliveryHistoryEntry[]>([]);
+  const [rawArticlesMaster, setRawArticlesMaster] = useState<FactoryArticleMaster[]>([]);
+  const [rawArticleCatalog, setRawArticleCatalog] = useState<FactoryArticleMaster[]>([]);
+  const [rawLegacyArticleMaster, setRawLegacyArticleMaster] = useState<FactoryArticleMaster[]>([]);
+  const [rawInvoices, setRawInvoices] = useState<SaleInvoice[]>([]);
+  const [rawPartyTransactions, setRawPartyTransactions] = useState<PartyTransaction[]>([]);
+  const [rawStaffLedger, setRawStaffLedger] = useState<StaffLedgerEntry[]>([]);
+  const [rawPurchases, setRawPurchases] = useState<Purchase[]>([]);
+  const [rawRawMaterials, setRawRawMaterials] = useState<RawMaterialStock[]>([]);
+  const [rawExpenses, setRawExpenses] = useState<Expense[]>([]);
+  const [rawCashbook, setRawCashbook] = useState<CashbookEntry[]>([]);
+  const [rawAttendance, setRawAttendance] = useState<StaffAttendance[]>([]);
+  const [settings, setSettings] = useState<FactorySettings>(defaultFactorySettings);
+  const [rawDeletedProducts, setRawDeletedProducts] = useState<DeletedProductItem[]>(() => readDeletedProductsFromStorage());
+  const [rawDeletedCuttingIds, setRawDeletedCuttingIds] = useState<ScopedStringBlockItem[]>([]);
+  const [rawDeletedOrderIds, setRawDeletedOrderIds] = useState<ScopedStringBlockItem[]>([]);
+  const [rawDeletedDeliveryIds, setRawDeletedDeliveryIds] = useState<ScopedStringBlockItem[]>([]);
+  const [rawDeletedCompanies, setRawDeletedCompanies] = useState<ScopedStringBlockItem[]>([]);
+  const [rawExtraCuttingTransfers, setRawExtraCuttingTransfers] = useState<ExtraCuttingTransfer[]>([]);
+  const [rawExtraCuttingSales, setRawExtraCuttingSales] = useState<ExtraCuttingSale[]>([]);
+  const [rawBalanceTransfers, setRawBalanceTransfers] = useState<BalanceTransfer[]>([]);
+  const [rawRecycleBin, setRawRecycleBin] = useState<RecycleBinItem[]>(() => readRecycleBinFromStorage());
+  const [rawExportBills, setRawExportBills] = useState<ExportBill[]>([]);
+  const [rawReceiveBills, setRawReceiveBills] = useState<ReceiveBill[]>([]);
+  const [rawPurchaseOrders, setRawPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [rawOrderCompanies, setRawOrderCompanies] = useState<OrderCompany[]>([]);
+  const [billUnlockCallback, setBillUnlockCallback] = useState<(() => void) | null>(null);
+  const [billUnlockScope, setBillUnlockScope] = useState<'local' | 'export'>('export');
+
+  useEffect(() => {
+    writeDeletedProductsToStorage(rawDeletedProducts);
+  }, [rawDeletedProducts]);
+
+  useEffect(() => {
+    writeRecycleBinToStorage(rawRecycleBin);
+  }, [rawRecycleBin]);
+
+  const setScopedList = <T extends { companyId?: string }>(
+    setter: React.Dispatch<React.SetStateAction<T[]>>,
+    currentScoped: T[],
+    updater: React.SetStateAction<T[]>
+  ) => {
+    const cid = activeCompanyIdRef.current;
+    setter(prevRaw => {
+      const prevScoped = (prevRaw || []).filter(item => isSameCompany(item, cid));
+      const nextScopedRaw =
+        typeof updater === 'function'
+          ? (updater as (prev: T[]) => T[])(prevScoped.length > 0 || prevRaw.length === 0 ? prevScoped : currentScoped)
+          : updater;
+      const stampedNext = (nextScopedRaw || []).map(item =>
+        item && typeof item === 'object' ? { ...item, companyId: item.companyId || cid } : item
+      );
+      const otherCompanies = (prevRaw || []).filter(item => !isSameCompany(item, cid));
+      return [...stampedNext, ...otherCompanies];
+    });
+  };
+
+  const deletedProductsList = useMemo(
+    () => rawDeletedProducts.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawDeletedProducts, activeCompanyId]
+  );
+  const deletedCuttingIdsList = useMemo(
+    () => Array.from(new Set(rawDeletedCuttingIds.filter(x => isSameCompany(x, activeCompanyId)).map(x => x.value))),
+    [rawDeletedCuttingIds, activeCompanyId]
+  );
+  const deletedOrderIdsList = useMemo(
+    () => Array.from(new Set(rawDeletedOrderIds.filter(x => isSameCompany(x, activeCompanyId)).map(x => x.value))),
+    [rawDeletedOrderIds, activeCompanyId]
+  );
+  const deletedDeliveryIdsList = useMemo(
+    () => Array.from(new Set(rawDeletedDeliveryIds.filter(x => isSameCompany(x, activeCompanyId)).map(x => x.value))),
+    [rawDeletedDeliveryIds, activeCompanyId]
+  );
+  const deletedCompanyNorms = useMemo(
+    () => Array.from(new Set(rawDeletedCompanies.filter(x => isSameCompany(x, activeCompanyId)).map(x => x.value))),
+    [rawDeletedCompanies, activeCompanyId]
+  );
+
+  const deletedProductNames = useMemo(() => {
+    const s = new Set<string>();
+    deletedProductsList.forEach(item => {
+      if (item.name) s.add(item.name.trim().toLowerCase());
+    });
+    return s;
+  }, [deletedProductsList]);
+  const deletedProductNamesRef = useRef<Set<string>>(deletedProductNames);
+  deletedProductNamesRef.current = deletedProductNames;
+
+  const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
+  const deletedCuttingIdsRef = useRef<Set<string>>(deletedCuttingIdSet);
+  deletedCuttingIdsRef.current = deletedCuttingIdSet;
+
+  const deletedOrderIdSet = useMemo(() => new Set(deletedOrderIdsList), [deletedOrderIdsList]);
+  const deletedOrderIdsRef = useRef<Set<string>>(deletedOrderIdSet);
+  deletedOrderIdsRef.current = deletedOrderIdSet;
+
+  const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
+  const deletedDeliveryIdsRef = useRef<Set<string>>(deletedDeliveryIdSet);
+  deletedDeliveryIdsRef.current = deletedDeliveryIdSet;
+
+  const deletedCompanyNormSet = useMemo(() => new Set(deletedCompanyNorms), [deletedCompanyNorms]);
+  const deletedCompanyNormsRef = useRef<Set<string>>(deletedCompanyNormSet);
+  deletedCompanyNormsRef.current = deletedCompanyNormSet;
+
+  const setDeletedProductsList = (updater: React.SetStateAction<DeletedProductItem[]>) =>
+    setScopedList(setRawDeletedProducts, deletedProductsList, updater);
+
+  const setScopedStringBlockList = (
+    setter: React.Dispatch<React.SetStateAction<ScopedStringBlockItem[]>>,
+    currentList: string[],
+    updater: React.SetStateAction<string[]>
+  ) => {
+    const cid = activeCompanyIdRef.current;
+    setter(prevRaw => {
+      const prevScoped = prevRaw.filter(x => isSameCompany(x, cid)).map(x => x.value);
+      const nextValues =
+        typeof updater === 'function'
+          ? updater(prevScoped.length > 0 || prevRaw.length === 0 ? prevScoped : currentList)
+          : updater;
+      const nextItems: ScopedStringBlockItem[] = Array.from(new Set(nextValues.filter(Boolean))).map(v => ({
+        id: toCompanyScopedDocId(v, cid),
+        value: v,
+        companyId: cid
+      }));
+      return [...nextItems, ...prevRaw.filter(x => !isSameCompany(x, cid))];
+    });
+  };
+
+  const setDeletedCuttingIdsList = (u: React.SetStateAction<string[]>) =>
+    setScopedStringBlockList(setRawDeletedCuttingIds, deletedCuttingIdsList, u);
+  const setDeletedOrderIdsList = (u: React.SetStateAction<string[]>) =>
+    setScopedStringBlockList(setRawDeletedOrderIds, deletedOrderIdsList, u);
+  const setDeletedDeliveryIdsList = (u: React.SetStateAction<string[]>) =>
+    setScopedStringBlockList(setRawDeletedDeliveryIds, deletedDeliveryIdsList, u);
+  const setDeletedCompanyNorms = (u: React.SetStateAction<string[]>) =>
+    setScopedStringBlockList(setRawDeletedCompanies, deletedCompanyNorms, u);
+
+  const parties = useMemo(() => rawParties.filter(x => isSameCompany(x, activeCompanyId)), [rawParties, activeCompanyId]);
+  const staff = useMemo(() => rawStaff.filter(x => isSameCompany(x, activeCompanyId)), [rawStaff, activeCompanyId]);
+  const products = useMemo(
+    () =>
+      rawProducts.filter(
+        p => isSameCompany(p, activeCompanyId) && !deletedProductNames.has((p.gloveName || '').trim().toLowerCase())
+      ),
+    [rawProducts, activeCompanyId, deletedProductNames]
+  );
+  const orders = useMemo(
+    () => rawOrders.filter(o => isSameCompany(o, activeCompanyId) && !deletedOrderIdSet.has(o.id)),
+    [rawOrders, activeCompanyId, deletedOrderIdSet]
+  );
+  const cuttings = useMemo(
+    () =>
+      rawCuttings.filter(
+        c => isSameCompany(c, activeCompanyId) && !deletedCuttingIdSet.has(c.id) && !deletedOrderIdSet.has(c.orderId)
+      ),
+    [rawCuttings, activeCompanyId, deletedCuttingIdSet, deletedOrderIdSet]
+  );
+  const cutters = useMemo(() => rawCutters.filter(x => isSameCompany(x, activeCompanyId)), [rawCutters, activeCompanyId]);
+  const cuttingTransactions = useMemo(
+    () =>
+      rawCuttingTransactions.filter(
+        t => isSameCompany(t, activeCompanyId) && !deletedCuttingIdSet.has(t.id) && !deletedOrderIdSet.has(t.orderId || '')
+      ),
+    [rawCuttingTransactions, activeCompanyId, deletedCuttingIdSet, deletedOrderIdSet]
+  );
+  const cuttingEntries = useMemo(
+    () =>
+      rawCuttingEntries.filter(
+        e => isSameCompany(e, activeCompanyId) && !deletedCuttingIdSet.has(e.id) && !deletedOrderIdSet.has(e.orderId || '')
+      ),
+    [rawCuttingEntries, activeCompanyId, deletedCuttingIdSet, deletedOrderIdSet]
+  );
+  const stitchers = useMemo(() => rawStitchers.filter(x => isSameCompany(x, activeCompanyId)), [rawStitchers, activeCompanyId]);
+  const stitchingOrders = useMemo(
+    () => rawStitchingOrders.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawStitchingOrders, activeCompanyId]
+  );
+  const stitcherKhataTransactions = useMemo(
+    () => rawStitcherKhataTransactions.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawStitcherKhataTransactions, activeCompanyId]
+  );
+  const stitchingHistory = useMemo(
+    () => rawStitchingHistory.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawStitchingHistory, activeCompanyId]
+  );
+  const orderDispatchHistory = useMemo(
+    () =>
+      rawOrderDispatchHistory.filter(
+        h =>
+          isSameCompany(h, activeCompanyId) &&
+          !deletedCuttingIdSet.has(h.id) &&
+          !deletedCuttingIdSet.has((h as any).cuttingId || '') &&
+          !deletedOrderIdSet.has(h.orderId) &&
+          !deletedDeliveryIdSet.has(h.id)
+      ),
+    [rawOrderDispatchHistory, activeCompanyId, deletedCuttingIdSet, deletedOrderIdSet, deletedDeliveryIdSet]
+  );
+  const stockLedger = useMemo(
+    () =>
+      rawStockLedger.filter(
+        l =>
+          isSameCompany(l, activeCompanyId) &&
+          !deletedCuttingIdSet.has(l.id) &&
+          !deletedCuttingIdSet.has(l.id.replace(/^stk-/, '')) &&
+          (!l.referenceId || (!deletedCuttingIdSet.has(l.referenceId) && !deletedDeliveryIdSet.has(l.referenceId))) &&
+          (!l.orderId || !deletedOrderIdSet.has(l.orderId)) &&
+          !deletedProductNames.has((l.productName || '').trim().toLowerCase())
+      ),
+    [rawStockLedger, activeCompanyId, deletedCuttingIdSet, deletedDeliveryIdSet, deletedOrderIdSet, deletedProductNames]
+  );
+  const stockManagement = useMemo(
+    () =>
+      rawStockManagement
+        .filter(
+          s =>
+            isSameCompany(s, activeCompanyId) &&
+            !deletedProductNames.has((s.article || s.articleName || '').trim().toLowerCase())
+        )
+        .map(s => ({
+          ...s,
+          receiveIds: Array.isArray(s.receiveIds) ? s.receiveIds.filter(rId => !deletedCuttingIdSet.has(rId)) : [],
+          deliveryIds: Array.isArray(s.deliveryIds) ? s.deliveryIds.filter(dId => !deletedDeliveryIdSet.has(dId)) : []
+        })),
+    [rawStockManagement, activeCompanyId, deletedProductNames, deletedCuttingIdSet, deletedDeliveryIdSet]
+  );
+  const articleStock = useMemo(
+    () =>
+      rawArticleStock
+        .filter(
+          a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has((a.articleName || '').trim().toLowerCase())
+        )
+        .map(a => ({
+          ...a,
+          cuttingHistory: (Array.isArray(a.cuttingHistory) ? a.cuttingHistory : []).filter(
+            (h: any) => !deletedCuttingIdSet.has(h?.receiveId || '') && !deletedOrderIdSet.has(h?.orderId || '')
+          ),
+          deliveryHistory: (Array.isArray(a.deliveryHistory) ? a.deliveryHistory : []).filter(
+            (h: any) => !deletedDeliveryIdSet.has(h?.deliveryId || '') && !deletedOrderIdSet.has(h?.orderId || '')
+          )
+        })),
+    [rawArticleStock, activeCompanyId, deletedProductNames, deletedCuttingIdSet, deletedOrderIdSet, deletedDeliveryIdSet]
+  );
+  const deliveryHistory = useMemo(
+    () =>
+      rawDeliveryHistory.filter(
+        d =>
+          isSameCompany(d, activeCompanyId) &&
+          !deletedDeliveryIdSet.has(d.id) &&
+          (!d.orderId || !deletedOrderIdSet.has(d.orderId)) &&
+          (!d.customerOrderId || !deletedOrderIdSet.has(d.customerOrderId))
+      ),
+    [rawDeliveryHistory, activeCompanyId, deletedDeliveryIdSet, deletedOrderIdSet]
+  );
+  const articlesMaster = useMemo(
+    () =>
+      rawArticlesMaster.filter(
+        a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has(a.articleName.trim().toLowerCase())
+      ),
+    [rawArticlesMaster, activeCompanyId, deletedProductNames]
+  );
+  const articleCatalog = useMemo(
+    () =>
+      rawArticleCatalog.filter(
+        a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has(a.articleName.trim().toLowerCase())
+      ),
+    [rawArticleCatalog, activeCompanyId, deletedProductNames]
+  );
+  const legacyArticleMaster = useMemo(
+    () =>
+      rawLegacyArticleMaster.filter(
+        a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has(a.articleName.trim().toLowerCase())
+      ),
+    [rawLegacyArticleMaster, activeCompanyId, deletedProductNames]
+  );
+  const invoices = useMemo(
+    () => rawInvoices.filter(inv => isSameCompany(inv, activeCompanyId) && !deletedOrderIdSet.has(inv.orderId || '')),
+    [rawInvoices, activeCompanyId, deletedOrderIdSet]
+  );
+  const partyTransactions = useMemo(
+    () => rawPartyTransactions.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawPartyTransactions, activeCompanyId]
+  );
+  const staffLedger = useMemo(
+    () => rawStaffLedger.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawStaffLedger, activeCompanyId]
+  );
+  const purchases = useMemo(
+    () => rawPurchases.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawPurchases, activeCompanyId]
+  );
+  const rawMaterials = useMemo(
+    () => rawRawMaterials.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawRawMaterials, activeCompanyId]
+  );
+  const expenses = useMemo(
+    () => rawExpenses.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawExpenses, activeCompanyId]
+  );
+  const cashbook = useMemo(
+    () => rawCashbook.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawCashbook, activeCompanyId]
+  );
+  const attendance = useMemo(
+    () => rawAttendance.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawAttendance, activeCompanyId]
+  );
+  const orderCompanies = useMemo(
+    () => rawOrderCompanies.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawOrderCompanies, activeCompanyId]
+  );
+  const extraCuttingTransfers = useMemo(
+    () => rawExtraCuttingTransfers.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawExtraCuttingTransfers, activeCompanyId]
+  );
+  const extraCuttingSales = useMemo(
+    () => rawExtraCuttingSales.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawExtraCuttingSales, activeCompanyId]
+  );
+  const balanceTransfers = useMemo(
+    () => rawBalanceTransfers.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawBalanceTransfers, activeCompanyId]
+  );
+  const recycleBin = useMemo(
+    () => rawRecycleBin.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawRecycleBin, activeCompanyId]
+  );
+  const exportBills = useMemo(
+    () => rawExportBills.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawExportBills, activeCompanyId]
+  );
+  const receiveBills = useMemo(
+    () => rawReceiveBills.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawReceiveBills, activeCompanyId]
+  );
+  const purchaseOrders = useMemo(
+    () => rawPurchaseOrders.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawPurchaseOrders, activeCompanyId]
+  );
+  const erpUsers = useMemo(
+    () => rawErpUsers.filter(u => u.status !== 'needs_company_key' && isSameCompany(u, activeCompanyId)),
+    [rawErpUsers, activeCompanyId]
+  );
+  const erpNotifications = useMemo(
+    () => rawErpNotifications.filter(n => isSameCompany(n, activeCompanyId)),
+    [rawErpNotifications, activeCompanyId]
+  );
+
+  const setParties = (u: React.SetStateAction<Party[]>) => setScopedList(setRawParties, parties, u);
+  const setStaff = (u: React.SetStateAction<Staff[]>) => setScopedList(setRawStaff, staff, u);
+  const setProducts = (u: React.SetStateAction<Product[]>) => setScopedList(setRawProducts, products, u);
+  const setOrders = (u: React.SetStateAction<CustomerOrder[]>) => setScopedList(setRawOrders, orders, u);
+  const setCuttings = (u: React.SetStateAction<Cutting[]>) => setScopedList(setRawCuttings, cuttings, u);
+  const setCutters = (u: React.SetStateAction<Cutter[]>) => setScopedList(setRawCutters, cutters, u);
+  const setCuttingTransactions = (u: React.SetStateAction<CuttingTransaction[]>) =>
+    setScopedList(setRawCuttingTransactions, cuttingTransactions, u);
+  const setCuttingEntries = (u: React.SetStateAction<CuttingEntry[]>) =>
+    setScopedList(setRawCuttingEntries, cuttingEntries, u);
+  const setStitchers = (u: React.SetStateAction<Stitcher[]>) => setScopedList(setRawStitchers, stitchers, u);
+  const setStitchingOrders = (u: React.SetStateAction<StitchingOrder[]>) =>
+    setScopedList(setRawStitchingOrders, stitchingOrders, u);
+  const setStitcherKhataTransactions = (u: React.SetStateAction<StitcherKhataTransaction[]>) =>
+    setScopedList(setRawStitcherKhataTransactions, stitcherKhataTransactions, u);
+  const setStitchingHistory = (u: React.SetStateAction<StitchingHistoryEntry[]>) =>
+    setScopedList(setRawStitchingHistory, stitchingHistory, u);
+  const setOrderDispatchHistory = (u: React.SetStateAction<OrderDispatchHistory[]>) =>
+    setScopedList(setRawOrderDispatchHistory, orderDispatchHistory, u);
+  const setStockLedger = (u: React.SetStateAction<StockLedgerEntry[]>) =>
+    setScopedList(setRawStockLedger, stockLedger, u);
+  const setStockManagement = (u: React.SetStateAction<FactoryStockItem[]>) =>
+    setScopedList(setRawStockManagement, stockManagement, u);
+  const setArticleStock = (u: React.SetStateAction<ArticleStockItem[]>) =>
+    setScopedList(setRawArticleStock, articleStock, u);
+  const setDeliveryHistory = (u: React.SetStateAction<DeliveryHistoryEntry[]>) =>
+    setScopedList(setRawDeliveryHistory, deliveryHistory, u);
+  const setArticlesMaster = (u: React.SetStateAction<FactoryArticleMaster[]>) =>
+    setScopedList(setRawArticlesMaster, articlesMaster, u);
+  const setArticleCatalog = (u: React.SetStateAction<FactoryArticleMaster[]>) =>
+    setScopedList(setRawArticleCatalog, articleCatalog, u);
+  const setLegacyArticleMaster = (u: React.SetStateAction<FactoryArticleMaster[]>) =>
+    setScopedList(setRawLegacyArticleMaster, legacyArticleMaster, u);
+  const setInvoices = (u: React.SetStateAction<SaleInvoice[]>) => setScopedList(setRawInvoices, invoices, u);
+  const setPartyTransactions = (u: React.SetStateAction<PartyTransaction[]>) =>
+    setScopedList(setRawPartyTransactions, partyTransactions, u);
+  const setStaffLedger = (u: React.SetStateAction<StaffLedgerEntry[]>) =>
+    setScopedList(setRawStaffLedger, staffLedger, u);
+  const setPurchases = (u: React.SetStateAction<Purchase[]>) => setScopedList(setRawPurchases, purchases, u);
+  const setRawMaterials = (u: React.SetStateAction<RawMaterialStock[]>) =>
+    setScopedList(setRawRawMaterials, rawMaterials, u);
+  const setExpenses = (u: React.SetStateAction<Expense[]>) => setScopedList(setRawExpenses, expenses, u);
+  const setCashbook = (u: React.SetStateAction<CashbookEntry[]>) => setScopedList(setRawCashbook, cashbook, u);
+  const setAttendance = (u: React.SetStateAction<StaffAttendance[]>) =>
+    setScopedList(setRawAttendance, attendance, u);
+  const setOrderCompanies = (u: React.SetStateAction<OrderCompany[]>) =>
+    setScopedList(setRawOrderCompanies, orderCompanies, u);
+  const setExtraCuttingTransfers = (u: React.SetStateAction<ExtraCuttingTransfer[]>) =>
+    setScopedList(setRawExtraCuttingTransfers, extraCuttingTransfers, u);
+  const setExtraCuttingSales = (u: React.SetStateAction<ExtraCuttingSale[]>) =>
+    setScopedList(setRawExtraCuttingSales, extraCuttingSales, u);
+  const setBalanceTransfers = (u: React.SetStateAction<BalanceTransfer[]>) =>
+    setScopedList(setRawBalanceTransfers, balanceTransfers, u);
+  const setRecycleBin = (u: React.SetStateAction<RecycleBinItem[]>) => setScopedList(setRawRecycleBin, recycleBin, u);
+  const setExportBills = (u: React.SetStateAction<ExportBill[]>) => setScopedList(setRawExportBills, exportBills, u);
+  const setReceiveBills = (u: React.SetStateAction<ReceiveBill[]>) =>
+    setScopedList(setRawReceiveBills, receiveBills, u);
+  const setPurchaseOrders = (u: React.SetStateAction<PurchaseOrder[]>) =>
+    setScopedList(setRawPurchaseOrders, purchaseOrders, u);
+  const setErpUsers = (updater: React.SetStateAction<ErpUserAccount[]>) =>
+    setRawErpUsers(prevRaw => (typeof updater === 'function' ? updater(prevRaw) : updater));
+  const setErpNotifications = (u: React.SetStateAction<ErpNotification[]>) =>
+    setScopedList(setRawErpNotifications, erpNotifications, u);
 
   const isManagerKeyValue = async (enteredKey: string): Promise<boolean> => {
     const trimmed = (enteredKey || '').trim();
@@ -1268,8 +1825,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     return false;
   };
-  const [orderCompanies, setOrderCompanies] = useState<OrderCompany[]>([]);
-
   // Clear legacy browser localStorage caches once on startup and ensure permanent demoSeeded flag is recorded
   useEffect(() => {
     try {
@@ -1283,33 +1838,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // ignore storage access issues
     }
   }, []);
-
-  const deletedProductNames = useMemo(() => {
-    const s = new Set<string>();
-    deletedProductsList.forEach(item => {
-      if (item.name) s.add(item.name.trim().toLowerCase());
-    });
-    return s;
-  }, [deletedProductsList]);
-
-  const deletedProductNamesRef = useRef<Set<string>>(deletedProductNames);
-  deletedProductNamesRef.current = deletedProductNames;
-
-  const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
-  const deletedCuttingIdsRef = useRef<Set<string>>(deletedCuttingIdSet);
-  deletedCuttingIdsRef.current = deletedCuttingIdSet;
-
-  const deletedOrderIdSet = useMemo(() => new Set(deletedOrderIdsList), [deletedOrderIdsList]);
-  const deletedOrderIdsRef = useRef<Set<string>>(deletedOrderIdSet);
-  deletedOrderIdsRef.current = deletedOrderIdSet;
-
-  const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
-  const deletedDeliveryIdsRef = useRef<Set<string>>(deletedDeliveryIdSet);
-  deletedDeliveryIdsRef.current = deletedDeliveryIdSet;
-
-  const deletedCompanyNormSet = useMemo(() => new Set(deletedCompanyNorms), [deletedCompanyNorms]);
-  const deletedCompanyNormsRef = useRef<Set<string>>(deletedCompanyNormSet);
-  deletedCompanyNormsRef.current = deletedCompanyNormSet;
 
   const snapshotReadyRef = useRef({
     deletedProducts: false,
@@ -1326,7 +1854,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const backfilledCuttingIdsRef = useRef<Set<string>>(new Set());
   const isBackfillingCuttingStockRef = useRef(false);
   const isCleaningOrphanExtraRef = useRef(false);
-  const hasCleanedOrphanExtraRef = useRef(false);
+  const cleanedCompaniesRef = useRef<Set<string>>(new Set());
 
   const getCuttingSignature = (item: {
     cutterId?: string;
@@ -1360,15 +1888,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextSet = new Set(deletedProductNamesRef.current);
     nextSet.delete(norm);
     deletedProductNamesRef.current = nextSet;
-    setDeletedProductsList(prev => {
-      const filtered = prev.filter(d => (d.name || '').trim().toLowerCase() !== norm);
-      writeDeletedProductsToStorage(filtered);
-      return filtered;
-    });
+    const cid = activeCompanyIdRef.current;
+    setDeletedProductsList(prev => prev.filter(d => (d.name || '').trim().toLowerCase() !== norm));
     if (db) {
       const safeId = toDeletedProductDocId(norm);
       await deleteDoc(doc(db, 'deleted_products', safeId)).catch(() => {});
-      if (!norm.includes('/') && safeId !== norm) {
+      if (cid === COMPANY_A_ID && !norm.includes('/') && safeId !== norm) {
         await deleteDoc(doc(db, 'deleted_products', norm)).catch(() => {});
       }
     }
@@ -1470,14 +1995,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const id = `rb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const record: RecycleBinItem = stripUndefined({
       ...item,
+      companyId: activeCompanyIdRef.current,
       id,
       deletedAt: new Date().toISOString()
     });
-    setRecycleBin(prev => {
-      const next = [record, ...prev.filter(r => r.id !== id)];
-      writeRecycleBinToStorage(next);
-      return next;
-    });
+    setRecycleBin(prev => [record, ...prev.filter(r => r.id !== id)]);
     if (db) {
       try {
         await setDoc(doc(db, 'recycle_bin', id), stripUndefined(record));
@@ -1489,11 +2011,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteForeverFromRecycleBin = async (id: string): Promise<void> => {
-    setRecycleBin(prev => {
-      const next = prev.filter(r => r.id !== id);
-      writeRecycleBinToStorage(next);
-      return next;
-    });
+    assertCanDelete();
+    setRecycleBin(prev => prev.filter(r => r.id !== id));
     if (db) {
       await deleteDoc(doc(db, 'recycle_bin', id)).catch(err => {
         console.error('Error deleting recycle bin item forever:', err);
@@ -1503,12 +2022,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const emptyRecycleBin = async (): Promise<void> => {
+    assertCanDelete();
     if (currentUser && currentUser.role !== 'admin') {
       throw new Error('Access Denied - Admin Only');
     }
     const itemsToDelete = [...recycleBin];
     setRecycleBin([]);
-    writeRecycleBinToStorage([]);
     if (db && itemsToDelete.length > 0) {
       for (let i = 0; i < itemsToDelete.length; i += 450) {
         const batch = writeBatch(db);
@@ -1545,16 +2064,33 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // Real-time Firestore snapshot listeners for live multi-device sync
+  // Real-time Firestore snapshot listeners for live multi-device sync (raw collections partitioned in memory by activeCompanyId)
   useEffect(() => {
     if (!isFirebaseOnline || !db) return;
 
     const unsubs: (() => void)[] = [];
     try {
+      // 0. erp_companies: ensure Company A exists and sync all registered companies
+      unsubs.push(onSnapshot(rawCollection(db, 'erp_companies'), snap => {
+        const docsList = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
+        if (!docsList.some(c => c.id === COMPANY_A_ID) && db) {
+          const compA: ErpCompany = {
+            id: COMPANY_A_ID,
+            name: COMPANY_A_NAME,
+            companyKey: COMPANY_A_KEY,
+            createdAt: '2026-01-01T00:00:00.000Z'
+          };
+          void rawSetDoc(rawDoc(db, 'erp_companies', COMPANY_A_ID), compA, { merge: true }).catch(() => {});
+          docsList.unshift(compA);
+        }
+        docsList.sort((a, b) => safeStringCompare(a.createdAt, b.createdAt));
+        setCompanies(dedupeById(docsList));
+      }, err => console.error('Firestore onSnapshot error (erp_companies):', err)));
+
       // 1. customer_orders: Live sync across Mobile & Laptop
-      unsubs.push(onSnapshot(collection(db, 'customer_orders'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'customer_orders'), snap => {
         let list = snap.docs
-          .filter(d => !deletedOrderIdsRef.current.has(d.id) && !d.data()?.isDeleted)
+          .filter(d => !d.data()?.isDeleted)
           .map(d => {
           const data = d.data();
           const items = (data.items || []).map((itm: any, idx: number) => {
@@ -1641,7 +2177,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             };
           });
 
-          // Auto-link legacy entries without orderNo if matching customer order exists
           const totalPairs = Number(data.totalPairs) || Number(data.totalQty) || items.reduce((s: number, i: any) => s + i.totalPairs, 0);
           const originalTotalPairs = Number(data.originalTotalPairs) || items.reduce((s: number, i: any) => s + (i.originalQty || i.totalPairs), 0) || totalPairs;
           const computedOrderAmount = Number(data.totalAmount) || items.reduce((s: number, i: any) => s + (Number(i.amount) || 0), 0);
@@ -1649,6 +2184,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return {
             ...data,
             id: d.id,
+            companyId: getDocCompanyId(data),
             orderNo: data.orderNo || `ORD-${d.id.slice(-4).toUpperCase()}`,
             poId: data.poId || undefined,
             poNo: data.poNo || undefined,
@@ -1667,10 +2203,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           } as CustomerOrder;
         });
 
-        // Newest orders on top
         list = dedupeById(list);
         list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
-        setOrders(list);
+        setRawOrders(list);
         if (!snapshotReadyRef.current.orders) {
           snapshotReadyRef.current.orders = true;
           setSnapshotsReadyTick(t => t + 1);
@@ -1680,90 +2215,83 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }));
 
       // 2. parties
-      unsubs.push(onSnapshot(collection(db, 'parties'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as Party)));
-        setParties(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'parties'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Party)));
+        setRawParties(list);
       }, err => console.error('Firestore onSnapshot error (parties):', err)));
 
       // 2b. party_transactions
-      unsubs.push(onSnapshot(collection(db, 'party_transactions'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as PartyTransaction)));
+      unsubs.push(onSnapshot(rawCollection(db, 'party_transactions'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as PartyTransaction)));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setPartyTransactions(list);
+        setRawPartyTransactions(list);
       }, err => console.error('Firestore onSnapshot error (party_transactions):', err)));
 
       // 2c. staff, staff_ledger, attendance
-      unsubs.push(onSnapshot(collection(db, 'staff'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as Staff));
-        setStaff(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'staff'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Staff));
+        setRawStaff(list);
       }, err => console.error('Firestore onSnapshot error (staff):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'staff_ledger'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as StaffLedgerEntry));
+      unsubs.push(onSnapshot(rawCollection(db, 'staff_ledger'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as StaffLedgerEntry));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setStaffLedger(list);
+        setRawStaffLedger(list);
       }, err => console.error('Firestore onSnapshot error (staff_ledger):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'attendance'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as StaffAttendance));
-        setAttendance(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'attendance'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as StaffAttendance));
+        setRawAttendance(list);
       }, err => console.error('Firestore onSnapshot error (attendance):', err)));
 
       // 3. products
-      unsubs.push(onSnapshot(collection(db, 'products'), snap => {
-        const currentDeleted = deletedProductNamesRef.current;
-        const list = snap.docs
-          .map(d => ({ ...d.data(), id: d.id } as Product))
-          .filter(p => !currentDeleted.has((p.gloveName || '').trim().toLowerCase()));
-        setProducts(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'products'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Product));
+        setRawProducts(list);
       }, err => console.error('Firestore onSnapshot error (products):', err)));
 
       // 3b. deleted_products blocklist
-      unsubs.push(onSnapshot(collection(db, 'deleted_products'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'deleted_products'), snap => {
         const mergedMap = new Map<string, DeletedProductItem>();
         snap.docs.forEach(d => {
           const data = d.data();
+          const cid = getDocCompanyId(data);
           let decodedId = d.id;
           try {
             decodedId = decodeURIComponent(d.id);
           } catch {
             decodedId = d.id;
           }
-          const name = String(data.name || decodedId).trim().toLowerCase();
+          const strippedId = cid !== COMPANY_A_ID && decodedId.startsWith(`${cid}__`)
+            ? decodedId.slice(cid.length + 2)
+            : decodedId;
+          const name = String(data.name || strippedId).trim().toLowerCase();
           if (!name) return;
-          mergedMap.set(name, {
+          mergedMap.set(`${cid}::${name}`, {
             id: d.id,
             name,
-            displayName: String(data.displayName || data.name || decodedId),
-            deletedAt: String(data.deletedAt || new Date().toISOString())
+            displayName: String(data.displayName || data.name || strippedId),
+            deletedAt: String(data.deletedAt || new Date().toISOString()),
+            companyId: cid
           });
         });
         const merged = Array.from(mergedMap.values());
-        writeDeletedProductsToStorage(merged);
-        const nextSet = new Set(merged.map(m => m.name));
-        deletedProductNamesRef.current = nextSet;
-        setDeletedProductsList(merged);
-        setProducts(prev => prev.filter(p => !nextSet.has((p.gloveName || '').trim().toLowerCase())));
-        setStockManagement(prev => prev.filter(s => !nextSet.has((s.article || s.articleName || '').trim().toLowerCase())));
-        setArticleStock(prev => prev.filter(a => !nextSet.has((a.articleName || '').trim().toLowerCase())));
-        setArticlesMaster(prev => prev.filter(a => !nextSet.has((a.articleName || '').trim().toLowerCase())));
-        setStockLedger(prev => prev.filter(l => !nextSet.has((l.productName || '').trim().toLowerCase())));
+        setRawDeletedProducts(merged);
         if (!snapshotReadyRef.current.deletedProducts) {
           snapshotReadyRef.current.deletedProducts = true;
           setSnapshotsReadyTick(t => t + 1);
         }
       }, err => console.error('Firestore onSnapshot error (deleted_products):', err)));
 
-      // 3c. deleted_cutting_ids blocklist (prevents deleted rows from resurrecting across snapshot races)
-      unsubs.push(onSnapshot(collection(db, 'deleted_cutting_ids'), snap => {
-        const merged = new Set<string>(snap.docs.map(d => d.id));
-        deletedCuttingIdsRef.current = merged;
-        setDeletedCuttingIdsList(Array.from(merged));
-        if (merged.size > 0) {
-          setCuttings(prev => prev.filter(c => !merged.has(c.id)));
-          setCuttingTransactions(prev => prev.filter(t => !merged.has(t.id)));
-          setCuttingEntries(prev => prev.filter(e => !merged.has(e.id)));
-        }
+      // 3c. deleted_cutting_ids blocklist
+      unsubs.push(onSnapshot(rawCollection(db, 'deleted_cutting_ids'), snap => {
+        const items: ScopedStringBlockItem[] = snap.docs.map(d => {
+          const data = d.data();
+          const cid = getDocCompanyId(data);
+          const baseVal = String(data?.id || (cid !== COMPANY_A_ID && d.id.startsWith(`${cid}__`) ? d.id.slice(cid.length + 2) : d.id));
+          return { id: d.id, value: baseVal, companyId: cid };
+        });
+        setRawDeletedCuttingIds(items);
         if (!snapshotReadyRef.current.deletedCuttingIds) {
           snapshotReadyRef.current.deletedCuttingIds = true;
           setSnapshotsReadyTick(t => t + 1);
@@ -1771,46 +2299,43 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }, err => console.error('Firestore onSnapshot error (deleted_cutting_ids):', err)));
 
       // 3d. deleted_order_ids & deleted_delivery_ids blocklists
-      unsubs.push(onSnapshot(collection(db, 'deleted_order_ids'), snap => {
-        const merged = new Set<string>(snap.docs.map(d => d.id));
-        deletedOrderIdsRef.current = merged;
-        setDeletedOrderIdsList(Array.from(merged));
-        if (merged.size > 0) {
-          setOrders(prev => prev.filter(o => !merged.has(o.id)));
-          setCuttings(prev => prev.filter(c => !merged.has(c.orderId)));
-          setCuttingTransactions(prev => prev.filter(t => !merged.has(t.orderId || '')));
-          setCuttingEntries(prev => prev.filter(e => !merged.has(e.orderId || '')));
-          setDeliveryHistory(prev => prev.filter(d => !merged.has(d.orderId || '') && !merged.has(d.customerOrderId || '')));
-          setOrderDispatchHistory(prev => prev.filter(h => !merged.has(h.orderId)));
-        }
+      unsubs.push(onSnapshot(rawCollection(db, 'deleted_order_ids'), snap => {
+        const items: ScopedStringBlockItem[] = snap.docs.map(d => {
+          const data = d.data();
+          const cid = getDocCompanyId(data);
+          const baseVal = String(data?.id || (cid !== COMPANY_A_ID && d.id.startsWith(`${cid}__`) ? d.id.slice(cid.length + 2) : d.id));
+          return { id: d.id, value: baseVal, companyId: cid };
+        });
+        setRawDeletedOrderIds(items);
       }, err => console.error('Firestore onSnapshot error (deleted_order_ids):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'deleted_delivery_ids'), snap => {
-        const merged = new Set<string>(snap.docs.map(d => d.id));
-        deletedDeliveryIdsRef.current = merged;
-        setDeletedDeliveryIdsList(Array.from(merged));
-        if (merged.size > 0) {
-          setDeliveryHistory(prev => prev.filter(d => !merged.has(d.id)));
-          setOrderDispatchHistory(prev => prev.filter(h => !merged.has(h.id)));
-        }
+      unsubs.push(onSnapshot(rawCollection(db, 'deleted_delivery_ids'), snap => {
+        const items: ScopedStringBlockItem[] = snap.docs.map(d => {
+          const data = d.data();
+          const cid = getDocCompanyId(data);
+          const baseVal = String(data?.id || (cid !== COMPANY_A_ID && d.id.startsWith(`${cid}__`) ? d.id.slice(cid.length + 2) : d.id));
+          return { id: d.id, value: baseVal, companyId: cid };
+        });
+        setRawDeletedDeliveryIds(items);
       }, err => console.error('Firestore onSnapshot error (deleted_delivery_ids):', err)));
 
       // 4. cuttings
-      unsubs.push(onSnapshot(collection(db, 'cuttings'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'cuttings'), snap => {
         const list = snap.docs
-          .filter(d => !deletedCuttingIdsRef.current.has(d.id) && !deletedOrderIdsRef.current.has(String(d.data()?.orderId || '')) && !d.data()?.isDeleted)
-          .map(d => ({ ...d.data(), id: d.id } as Cutting));
-        setCuttings(list);
+          .filter(d => !d.data()?.isDeleted)
+          .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Cutting));
+        setRawCuttings(list);
       }, err => console.error('Firestore onSnapshot error (cuttings):', err)));
 
       // 5. cutters
-      unsubs.push(onSnapshot(collection(db, 'cutters'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'cutters'), snap => {
         const list = snap.docs.map(d => {
           const data = d.data();
           const safeName = String(data.name || data.khataName || d.id || 'Cutting Master').trim() || 'Cutting Master';
           return {
             ...data,
             id: d.id,
+            companyId: getDocCompanyId(data),
             name: safeName,
             khataName: String(data.khataName || `${safeName} Ledger`).trim(),
             cutterType: data.cutterType || 'cutting_man',
@@ -1818,45 +2343,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             status: data.status || (data.isActive === false ? 'deactive' : 'active')
           } as Cutter;
         });
-        setCutters(dedupeCuttersList(list));
+        setRawCutters(dedupeCuttersList(list));
       }, err => console.error('Firestore onSnapshot error (cutters):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'stitchers'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, isActive: d.data().isActive !== false } as Stitcher));
-        setStitchers(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'stitchers'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()), isActive: d.data().isActive !== false } as Stitcher));
+        setRawStitchers(list);
       }, err => console.error('Firestore onSnapshot error (stitchers):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'stitching_orders'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as StitchingOrder));
+      unsubs.push(onSnapshot(rawCollection(db, 'stitching_orders'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as StitchingOrder));
         list.sort((a, b) => safeStringCompare(b.issueDate || b.createdAt, a.issueDate || a.createdAt));
-        setStitchingOrders(list);
+        setRawStitchingOrders(list);
       }, err => console.error('Firestore onSnapshot error (stitching_orders):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'stitching_history'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'stitching_history'), snap => {
         const list = snap.docs.flatMap(d => {
           const data = d.data();
           if (data.type !== 'ISSUE' && data.type !== 'RECEIVE' && data.type !== 'STATUS') return [];
-          return [{ ...data, id: d.id } as StitchingHistoryEntry];
+          return [{ ...data, id: d.id, companyId: getDocCompanyId(data) } as StitchingHistoryEntry];
         });
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setStitchingHistory(list);
+        setRawStitchingHistory(list);
       }, err => console.error('Firestore onSnapshot error (stitching_history):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'stitcher_khata_transactions'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as StitcherKhataTransaction));
+      unsubs.push(onSnapshot(rawCollection(db, 'stitcher_khata_transactions'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as StitcherKhataTransaction));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setStitcherKhataTransactions(list);
+        setRawStitcherKhataTransactions(list);
       }, err => console.error('Firestore onSnapshot error (stitcher_khata_transactions):', err)));
 
       // 6. cutting_transactions
-      unsubs.push(onSnapshot(collection(db, 'cutting_transactions'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'cutting_transactions'), snap => {
         const list = dedupeById(
           snap.docs
-            .filter(d => !deletedCuttingIdsRef.current.has(d.id) && !deletedOrderIdsRef.current.has(String(d.data()?.orderId || '')) && !d.data()?.isDeleted)
-            .map(d => ({ ...d.data(), id: d.id } as CuttingTransaction))
+            .filter(d => !d.data()?.isDeleted)
+            .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as CuttingTransaction))
         );
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setCuttingTransactions(list);
+        setRawCuttingTransactions(list);
         if (!snapshotReadyRef.current.cuttingTxs) {
           snapshotReadyRef.current.cuttingTxs = true;
           setSnapshotsReadyTick(t => t + 1);
@@ -1864,11 +2389,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }, err => console.error('Firestore onSnapshot error (cutting_transactions):', err)));
 
       // 7. cuttingEntries: editable notebook ledger - Single Source of Truth
-      unsubs.push(onSnapshot(collection(db, 'cuttingEntries'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'cuttingEntries'), snap => {
         const rawList: CuttingEntry[] = [];
         snap.docs.forEach(d => {
           const data = d.data();
-          if (data.isDeleted || deletedCuttingIdsRef.current.has(d.id) || deletedOrderIdsRef.current.has(String(data.orderId || ''))) return;
+          if (data.isDeleted) return;
           const rawPairs = Number(data.pairs) || Number(data.quantity) || Number(data.totalQty) || Number(data.qty) || 0;
           if (data.type !== 'RETURN' && rawPairs <= 0) return;
           if (data.type === 'RETURN' && Math.abs(rawPairs) <= 0) return;
@@ -1884,6 +2409,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           rawList.push({
             ...data,
             id: d.id,
+            companyId: getDocCompanyId(data),
             customerName: customerName || 'Direct',
             orderId,
             orderNo,
@@ -1904,18 +2430,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           } as CuttingEntry);
         });
 
-        // Deduplicate entries created close together with identical parameters
+        // Deduplicate per company for identical entries
         const seenSignatures = new Set<string>();
         const dedupedList: CuttingEntry[] = [];
         rawList.forEach(entry => {
-          const signature = getCuttingSignature(entry);
+          const signature = `${getDocCompanyId(entry)}::${getCuttingSignature(entry)}`;
           if (seenSignatures.has(signature)) return;
           seenSignatures.add(signature);
           dedupedList.push(entry);
         });
 
         dedupedList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setCuttingEntries(dedupedList);
+        setRawCuttingEntries(dedupedList);
         if (!snapshotReadyRef.current.cuttingEntries) {
           snapshotReadyRef.current.cuttingEntries = true;
           setSnapshotsReadyTick(t => t + 1);
@@ -1923,53 +2449,25 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }, err => console.error('Firestore onSnapshot error (cuttingEntries):', err)));
 
       // 8. order_dispatch_history
-      unsubs.push(onSnapshot(collection(db, 'order_dispatch_history'), snap => {
-        const list = snap.docs
-          .filter(d => {
-            const data = d.data();
-            return (
-              !deletedCuttingIdsRef.current.has(d.id) &&
-              !deletedCuttingIdsRef.current.has(String(data?.cuttingId || '')) &&
-              !deletedOrderIdsRef.current.has(String(data?.orderId || '')) &&
-              !deletedDeliveryIdsRef.current.has(d.id)
-            );
-          })
-          .map(d => ({ ...d.data(), id: d.id } as OrderDispatchHistory));
+      unsubs.push(onSnapshot(rawCollection(db, 'order_dispatch_history'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as OrderDispatchHistory));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setOrderDispatchHistory(list);
+        setRawOrderDispatchHistory(list);
       }, err => console.error('Firestore onSnapshot error (order_dispatch_history):', err)));
 
       // 9. stock_ledger
-      unsubs.push(onSnapshot(collection(db, 'stock_ledger'), snap => {
-        const list = snap.docs
-          .filter(d => {
-            const data = d.data();
-            const refId = String(data?.referenceId || '');
-            const ordId = String(data?.orderId || '');
-            return !deletedCuttingIdsRef.current.has(d.id) &&
-              !deletedCuttingIdsRef.current.has(d.id.replace(/^stk-/, '')) &&
-              (!refId || (!deletedCuttingIdsRef.current.has(refId) && !deletedDeliveryIdsRef.current.has(refId))) &&
-              (!ordId || !deletedOrderIdsRef.current.has(ordId));
-          })
-          .map(d => ({ ...d.data(), id: d.id } as StockLedgerEntry));
-        setStockLedger(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'stock_ledger'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as StockLedgerEntry));
+        setRawStockLedger(list);
       }, err => console.error('Firestore onSnapshot error (stock_ledger):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'stock_management'), snap => {
-        const currentDeleted = deletedProductNamesRef.current;
-        const list = snap.docs.flatMap(d => {
+      unsubs.push(onSnapshot(rawCollection(db, 'stock_management'), snap => {
+        const list = snap.docs.map(d => {
           const data = d.data();
-          const art = String(data.article || data.articleName || '').trim().toLowerCase();
-          if (currentDeleted.has(art)) return [];
-          const receiveIds = Array.isArray(data.receiveIds)
-            ? data.receiveIds.filter((rId: string) => !deletedCuttingIdsRef.current.has(rId))
-            : [];
-          const deliveryIds = Array.isArray(data.deliveryIds)
-            ? data.deliveryIds.filter((dId: string) => !deletedDeliveryIdsRef.current.has(dId))
-            : [];
-          return [{
+          return {
             ...data,
             id: d.id,
+            companyId: getDocCompanyId(data),
             article: String(data.article || data.articleName || ''),
             articleName: String(data.articleName || data.article || ''),
             size: String(data.size || ''),
@@ -1979,79 +2477,67 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             totalDelivered: Number(data.totalDelivered) || 0,
             balance: Number(data.balance) || 0,
             rate: Number(data.rate) || 0,
-            receiveIds,
-            deliveryIds
-          } as FactoryStockItem];
+            receiveIds: Array.isArray(data.receiveIds) ? data.receiveIds : [],
+            deliveryIds: Array.isArray(data.deliveryIds) ? data.deliveryIds : []
+          } as FactoryStockItem;
         });
         list.sort((a, b) => a.article.localeCompare(b.article) || a.size.localeCompare(b.size));
-        setStockManagement(list);
+        setRawStockManagement(list);
         if (!snapshotReadyRef.current.stockManagement) {
           snapshotReadyRef.current.stockManagement = true;
           setSnapshotsReadyTick(t => t + 1);
         }
       }, err => console.error('Firestore onSnapshot error (stock_management):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'article_stock'), snap => {
-        const currentDeleted = deletedProductNamesRef.current;
-        const list = snap.docs.flatMap(d => {
+      unsubs.push(onSnapshot(rawCollection(db, 'article_stock'), snap => {
+        const list = snap.docs.map(d => {
           const data = d.data();
-          const art = String(data.articleName || '').trim().toLowerCase();
-          if (currentDeleted.has(art)) return [];
-          const cuttingHistory = (Array.isArray(data.cuttingHistory) ? data.cuttingHistory : [])
-            .filter((h: any) => !deletedCuttingIdsRef.current.has(h?.receiveId || '') && !deletedOrderIdsRef.current.has(h?.orderId || ''));
-          const deliveryHistFiltered = (Array.isArray(data.deliveryHistory) ? data.deliveryHistory : [])
-            .filter((h: any) => !deletedDeliveryIdsRef.current.has(h?.deliveryId || '') && !deletedOrderIdsRef.current.has(h?.orderId || ''));
-          return [{
+          return {
             ...data,
             id: d.id,
+            companyId: getDocCompanyId(data),
             articleName: String(data.articleName || ''),
             totalReceived: Number(data.totalReceived) || 0,
             totalAvailable: Number(data.totalAvailable) || 0,
             totalDelivered: Number(data.totalDelivered) || 0,
-            cuttingHistory,
-            deliveryHistory: deliveryHistFiltered
-          } as ArticleStockItem];
+            cuttingHistory: Array.isArray(data.cuttingHistory) ? data.cuttingHistory : [],
+            deliveryHistory: Array.isArray(data.deliveryHistory) ? data.deliveryHistory : []
+          } as ArticleStockItem;
         });
         list.sort((a, b) => a.articleName.localeCompare(b.articleName));
-        setArticleStock(list);
+        setRawArticleStock(list);
         if (!snapshotReadyRef.current.articleStock) {
           snapshotReadyRef.current.articleStock = true;
           setSnapshotsReadyTick(t => t + 1);
         }
       }, err => console.error('Firestore onSnapshot error (article_stock):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'stock_delivery_history'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'stock_delivery_history'), snap => {
         const rawList = snap.docs
-          .map(d => ({ ...d.data(), id: d.id } as DeliveryHistoryEntry))
-          .filter(d => {
-            if (deletedDeliveryIdsRef.current.has(d.id)) return false;
-            if (d.orderId && deletedOrderIdsRef.current.has(d.orderId)) return false;
-            if (d.customerOrderId && deletedOrderIdsRef.current.has(d.customerOrderId)) return false;
-            if (d.article && d.article.includes(',')) return false;
-            return true;
-          });
+          .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as DeliveryHistoryEntry))
+          .filter(d => !d.article || !d.article.includes(','));
         rawList.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
         const seenDel = new Set<string>();
         const list = dedupeById(rawList).filter(d => {
           const gp = (d.gatePassNo || '').trim().toLowerCase();
           if (!gp) return true;
-          const sig = `${gp}|${(d.orderId || d.customerOrderId || d.customerName || '').trim().toLowerCase()}|${(d.article || '').trim().toLowerCase()}|${(d.size || '').trim().toLowerCase()}|${(d.date || d.deliveryDate || '').slice(0, 10)}`;
+          const sig = `${getDocCompanyId(d)}|${gp}|${(d.orderId || d.customerOrderId || d.customerName || '').trim().toLowerCase()}|${(d.article || '').trim().toLowerCase()}|${(d.size || '').trim().toLowerCase()}|${(d.date || d.deliveryDate || '').slice(0, 10)}`;
           if (seenDel.has(sig)) return false;
           seenDel.add(sig);
           return true;
         });
-        setDeliveryHistory(list);
+        setRawDeliveryHistory(list);
       }, err => console.error('Firestore onSnapshot error (stock_delivery_history):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'articles_master'), snap => {
-        const currentDeleted = deletedProductNamesRef.current;
+      unsubs.push(onSnapshot(rawCollection(db, 'articles_master'), snap => {
         const list = snap.docs.flatMap(d => {
           const data = d.data();
           const articleName = String(data.articleName || data.name || data.title || '').trim();
           const status = String(data.status || '').toLocaleLowerCase();
-          if (!articleName || data.isActive === false || (status && status !== 'active') || currentDeleted.has(articleName.toLowerCase())) return [];
+          if (!articleName || data.isActive === false || (status && status !== 'active')) return [];
           return [{
             id: d.id,
+            companyId: getDocCompanyId(data),
             articleName,
             articleCode: String(data.articleCode || data.articleNumber || data.articleNo || data.code || data.sku || ''),
             sizes: Array.isArray(data.sizes) ? data.sizes : [],
@@ -2059,147 +2545,137 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           } satisfies FactoryArticleMaster];
         });
         list.sort((a, b) => a.articleName.localeCompare(b.articleName));
-        setArticlesMaster(list);
+        setRawArticlesMaster(list);
       }, err => console.error('Firestore onSnapshot error (articles_master):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'articles'), snap => {
-        const currentDeleted = deletedProductNamesRef.current;
+      unsubs.push(onSnapshot(rawCollection(db, 'articles'), snap => {
         const list = snap.docs.flatMap(d => {
           const data = d.data();
           const articleName = String(data.articleName || data.name || data.title || '').trim();
           const status = String(data.status || '').toLocaleLowerCase();
-          if (!articleName || data.isActive === false || (status && status !== 'active') || currentDeleted.has(articleName.toLowerCase())) return [];
+          if (!articleName || data.isActive === false || (status && status !== 'active')) return [];
           return [{
             id: d.id,
+            companyId: getDocCompanyId(data),
             articleName,
             articleCode: String(data.articleCode || data.articleNumber || data.articleNo || data.code || data.sku || ''),
             sizes: Array.isArray(data.sizes) ? data.sizes : [],
             createdAt: String(data.createdAt || '')
           } satisfies FactoryArticleMaster];
         });
-        setArticleCatalog(list);
+        setRawArticleCatalog(list);
       }, err => console.error('Firestore onSnapshot error (articles):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'article_master'), snap => {
-        const currentDeleted = deletedProductNamesRef.current;
+      unsubs.push(onSnapshot(rawCollection(db, 'article_master'), snap => {
         const list = snap.docs.flatMap(d => {
           const data = d.data();
           const articleName = String(data.articleName || data.article_name || data.name || data.title || '').trim();
           const status = String(data.status || '').toLocaleLowerCase();
-          if (!articleName || data.isActive === false || (status && status !== 'active') || currentDeleted.has(articleName.toLowerCase())) return [];
+          if (!articleName || data.isActive === false || (status && status !== 'active')) return [];
           return [{
             id: d.id,
+            companyId: getDocCompanyId(data),
             articleName,
             articleCode: String(data.articleCode || data.articleNumber || data.articleNo || data.code || data.sku || ''),
             sizes: Array.isArray(data.sizes) ? data.sizes : [],
             createdAt: String(data.createdAt || '')
           } satisfies FactoryArticleMaster];
         });
-        setLegacyArticleMaster(list);
+        setRawLegacyArticleMaster(list);
       }, err => console.error('Firestore onSnapshot error (article_master):', err)));
 
       // 10. sales_invoices
-      unsubs.push(onSnapshot(collection(db, 'sales_invoices'), snap => {
-        const list = snap.docs
-          .filter(d => !deletedOrderIdsRef.current.has(String(d.data()?.orderId || '')))
-          .map(d => ({ ...d.data(), id: d.id } as SaleInvoice));
+      unsubs.push(onSnapshot(rawCollection(db, 'sales_invoices'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as SaleInvoice));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setInvoices(list);
+        setRawInvoices(list);
       }, err => console.error('Firestore onSnapshot error (sales_invoices):', err)));
 
       // 11. order_companies & deleted_order_companies
-      unsubs.push(onSnapshot(collection(db, 'order_companies'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as OrderCompany));
-        setOrderCompanies(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'order_companies'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as OrderCompany));
+        setRawOrderCompanies(list);
       }, err => console.error('Firestore onSnapshot error (order_companies):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'deleted_order_companies'), snap => {
-        const norms = snap.docs
-          .map(d => String(d.data()?.normalizedName || '').trim().toLowerCase())
-          .filter(Boolean);
-        deletedCompanyNormsRef.current = new Set(norms);
-        setDeletedCompanyNorms(norms);
+      unsubs.push(onSnapshot(rawCollection(db, 'deleted_order_companies'), snap => {
+        const items: ScopedStringBlockItem[] = snap.docs.flatMap(d => {
+          const data = d.data();
+          const norm = String(data?.normalizedName || '').trim().toLowerCase();
+          if (!norm) return [];
+          return [{ id: d.id, value: norm, companyId: getDocCompanyId(data) }];
+        });
+        setRawDeletedCompanies(items);
       }, err => console.error('Firestore onSnapshot error (deleted_order_companies):', err)));
 
-      // 12. purchases, raw_materials, expenses, cashbook, settings
-      unsubs.push(onSnapshot(collection(db, 'purchases'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as Purchase));
+      // 12. purchases, raw_materials, expenses, cashbook
+      unsubs.push(onSnapshot(rawCollection(db, 'purchases'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Purchase));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setPurchases(list);
+        setRawPurchases(list);
       }, err => console.error('Firestore onSnapshot error (purchases):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'raw_materials'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as RawMaterialStock));
-        setRawMaterials(list);
+      unsubs.push(onSnapshot(rawCollection(db, 'raw_materials'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as RawMaterialStock));
+        setRawRawMaterials(list);
       }, err => console.error('Firestore onSnapshot error (raw_materials):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'expenses'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as Expense));
+      unsubs.push(onSnapshot(rawCollection(db, 'expenses'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Expense));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setExpenses(list);
+        setRawExpenses(list);
       }, err => console.error('Firestore onSnapshot error (expenses):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'cashbook'), snap => {
-        const list = snap.docs.map(d => ({ ...d.data(), id: d.id } as CashbookEntry));
+      unsubs.push(onSnapshot(rawCollection(db, 'cashbook'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as CashbookEntry));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setCashbook(list);
+        setRawCashbook(list);
       }, err => console.error('Firestore onSnapshot error (cashbook):', err)));
 
-      unsubs.push(onSnapshot(doc(db, 'settings', 'factory'), snap => {
-        if (snap.exists()) {
-          const data = snap.data() as Partial<FactorySettings>;
-          const normalizedDeleteKey =
-            !data.deleteKey || data.deleteKey === 'JUNAID34' ? 'junnaid34' : data.deleteKey;
-          setSettings({ ...defaultFactorySettings, ...data, deleteKey: normalizedDeleteKey } as FactorySettings);
-        }
-      }, err => console.error('Firestore onSnapshot error (settings):', err)));
-
-      unsubs.push(onSnapshot(collection(db, 'extra_cutting_transfers'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ExtraCuttingTransfer)));
+      unsubs.push(onSnapshot(rawCollection(db, 'extra_cutting_transfers'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ExtraCuttingTransfer)));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setExtraCuttingTransfers(list);
+        setRawExtraCuttingTransfers(list);
         if (!snapshotReadyRef.current.extraTransfers) {
           snapshotReadyRef.current.extraTransfers = true;
           setSnapshotsReadyTick(t => t + 1);
         }
       }, err => console.error('Firestore onSnapshot error (extra_cutting_transfers):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'extra_cutting_sales'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ExtraCuttingSale)));
+      unsubs.push(onSnapshot(rawCollection(db, 'extra_cutting_sales'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ExtraCuttingSale)));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setExtraCuttingSales(list);
+        setRawExtraCuttingSales(list);
       }, err => console.error('Firestore onSnapshot error (extra_cutting_sales):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'balance_transfers'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as BalanceTransfer)));
+      unsubs.push(onSnapshot(rawCollection(db, 'balance_transfers'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as BalanceTransfer)));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setBalanceTransfers(list);
+        setRawBalanceTransfers(list);
       }, err => console.error('Firestore onSnapshot error (balance_transfers):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'recycle_bin'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as RecycleBinItem)));
+      unsubs.push(onSnapshot(rawCollection(db, 'recycle_bin'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as RecycleBinItem)));
         list.sort((a, b) => safeStringCompare(b.deletedAt, a.deletedAt));
-        writeRecycleBinToStorage(list);
-        setRecycleBin(list);
+        setRawRecycleBin(list);
         if (!snapshotReadyRef.current.recycleBin) {
           snapshotReadyRef.current.recycleBin = true;
           setSnapshotsReadyTick(t => t + 1);
         }
       }, err => console.error('Firestore onSnapshot error (recycle_bin):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'export_bills'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ExportBill)));
+      unsubs.push(onSnapshot(rawCollection(db, 'export_bills'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ExportBill)));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
-        setExportBills(list);
+        setRawExportBills(list);
       }, err => console.error('Firestore onSnapshot error (export_bills):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'receive_bills'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ReceiveBill)));
+      unsubs.push(onSnapshot(rawCollection(db, 'receive_bills'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ReceiveBill)));
         list.sort((a, b) => safeStringCompare(b.receiveDate || b.date || b.createdAt, a.receiveDate || a.date || a.createdAt));
-        setReceiveBills(list);
+        setRawReceiveBills(list);
       }, err => console.error('Firestore onSnapshot error (receive_bills):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'purchase_orders'), snap => {
+      unsubs.push(onSnapshot(rawCollection(db, 'purchase_orders'), snap => {
         const list = dedupeById(
           snap.docs
             .filter(d => !d.data()?.isDeleted)
@@ -2223,6 +2699,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               return {
                 ...data,
                 id: d.id,
+                companyId: getDocCompanyId(data),
                 poNo: data.poNo || `PO-${d.id.slice(-3).toUpperCase()}`,
                 companyName: data.companyName || '',
                 poDate: data.poDate || '',
@@ -2237,19 +2714,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             })
         );
         list.sort((a, b) => safeStringCompare(b.createdAt || b.poDate, a.createdAt || a.poDate));
-        setPurchaseOrders(list);
+        setRawPurchaseOrders(list);
       }, err => console.error('Firestore onSnapshot error (purchase_orders):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'erp_users'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount)));
+      unsubs.push(onSnapshot(rawCollection(db, 'erp_users'), snap => {
+        const list = dedupeById(
+          snap.docs.map(d => {
+            const data = d.data();
+            return {
+              ...data,
+              id: d.id,
+              companyId: data.companyId || (data.status === 'needs_company_key' ? undefined : COMPANY_A_ID)
+            } as ErpUserAccount;
+          })
+        );
         list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
-        setErpUsers(list);
+        setRawErpUsers(list);
       }, err => console.error('Firestore onSnapshot error (erp_users):', err)));
 
-      unsubs.push(onSnapshot(collection(db, 'erp_notifications'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpNotification)));
+      unsubs.push(onSnapshot(rawCollection(db, 'erp_notifications'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ErpNotification)));
         list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
-        setErpNotifications(list);
+        setRawErpNotifications(list);
       }, err => console.error('Firestore onSnapshot error (erp_notifications):', err)));
     } catch (e) {
       console.warn('Firestore onSnapshot setup notice:', e);
@@ -2260,10 +2746,30 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, []);
 
+  // Per-company Factory Settings listener
+  useEffect(() => {
+    if (!isFirebaseOnline || !db) return;
+    const settingsDocId = toCompanyScopedDocId('factory', activeCompanyId);
+    const unsub = onSnapshot(rawDoc(db, 'settings', settingsDocId), snap => {
+      if (snap.exists()) {
+        const data = snap.data() as Partial<FactorySettings>;
+        const normalizedDeleteKey =
+          !data.deleteKey || data.deleteKey === 'JUNAID34' ? 'junnaid34' : data.deleteKey;
+        setSettings({ ...defaultFactorySettings, ...data, deleteKey: normalizedDeleteKey } as FactorySettings);
+      } else {
+        setSettings({
+          ...defaultFactorySettings,
+          factoryName: activeCompany?.name || defaultFactorySettings.factoryName
+        });
+      }
+    }, err => console.error('Firestore onSnapshot error (settings):', err));
+    return () => unsub();
+  }, [activeCompanyId]);
+
   // Idempotent one-time backfill: ensure any existing Cutting RECEIVE entry that shows in
   // Order Detail / Cutting History but is missing in Stock Management is synced cleanly once.
   useEffect(() => {
-    if (!isFirebaseOnline || !db) return;
+    if (!isFirebaseOnline || !db || !currentUser) return;
     const ready = snapshotReadyRef.current;
     if (
       !ready.deletedProducts ||
@@ -2382,8 +2888,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       (a.cuttingHistory || []).forEach(h => { if (h.receiveId) knownArticleHistoryIds.add(h.receiveId); });
     });
 
+    const backfillCid = activeCompanyIdRef.current;
     const toBackfill = Array.from(candidatesMap.values()).filter(c =>
-      !backfilledCuttingIdsRef.current.has(c.id) &&
+      !backfilledCuttingIdsRef.current.has(`${backfillCid}::${c.id}`) &&
       (!knownStockMgmtIds.has(c.id) || !knownArticleHistoryIds.has(c.id))
     );
 
@@ -2394,11 +2901,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       try {
         const now = new Date().toISOString();
         for (const item of toBackfill) {
-          backfilledCuttingIdsRef.current.add(item.id);
+          backfilledCuttingIdsRef.current.add(`${backfillCid}::${item.id}`);
           if (deletedCuttingIdsRef.current.has(item.id) || recycleDeletedIds.has(item.id)) continue;
 
-          const articleId = normalizeStockDocumentId(item.article);
-          const stockItemId = `${articleId}__${normalizeStockDocumentId(item.size)}`;
+          const articleId = toStockArticleDocId(item.article, backfillCid);
+          const stockItemId = toStockManagementDocId(item.article, item.size, backfillCid);
           const stockRef = doc(db!, 'stock_management', stockItemId);
           const articleRef = doc(db!, 'article_stock', articleId);
           const stkLedgerId = `stk-${item.id}`;
@@ -2483,12 +2990,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isBackfillingCuttingStockRef.current = false;
       }
     })();
-  }, [snapshotsReadyTick, cuttingEntries, cuttingTransactions, stockManagement, articleStock, orders, recycleBin]);
+  }, [snapshotsReadyTick, activeCompanyId, currentUser?.id, cuttingEntries, cuttingTransactions, stockManagement, articleStock, orders, recycleBin]);
 
   // Idempotent startup cleanup: purge orphaned cutting docs, stale cached totals, and any
   // leftover extra cutting / order / stock / khata data where Cutting Entries were deleted.
   useEffect(() => {
-    if (!isFirebaseOnline || !db) return;
+    if (!isFirebaseOnline || !db || !currentUser) return;
     const ready = snapshotReadyRef.current;
     if (
       !ready.orders ||
@@ -2500,9 +3007,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       !ready.deletedCuttingIds ||
       !ready.recycleBin
     ) return;
-    if (isCleaningOrphanExtraRef.current || hasCleanedOrphanExtraRef.current) return;
+    const cleanupCid = activeCompanyIdRef.current;
+    if (isCleaningOrphanExtraRef.current || cleanedCompaniesRef.current.has(cleanupCid)) return;
 
-    hasCleanedOrphanExtraRef.current = true;
+    cleanedCompaniesRef.current.add(cleanupCid);
     isCleaningOrphanExtraRef.current = true;
 
     (async () => {
@@ -2936,7 +3444,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isCleaningOrphanExtraRef.current = false;
       }
     })();
-  }, [snapshotsReadyTick, orders, cuttingEntries, cuttingTransactions, extraCuttingTransfers, extraCuttingSales, recycleBin]);
+  }, [snapshotsReadyTick, activeCompanyId, currentUser?.id, orders, cuttingEntries, cuttingTransactions, extraCuttingTransfers, extraCuttingSales, recycleBin]);
 
   // --- Recalculate Product Stock from Stock Ledger (sum(in) - sum(out)) ---
   const recalculateStockForProduct = (prodId: string, currentLedger: StockLedgerEntry[]): number => {
@@ -2980,6 +3488,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteParty = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     let targetParty = parties.find(p => p.id === id);
     if (!targetParty && db) {
       try {
@@ -3153,6 +3662,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteStaff = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     try {
       const targetStaff = staff.find(s => s.id === id);
       if (!opts?.skipRecycleBin && targetStaff) {
@@ -3264,6 +3774,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteProduct = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const targetProduct = products.find(p => p.id === id);
     const prodName = targetProduct?.gloveName || '';
     const norm = prodName.trim().toLowerCase();
@@ -3280,21 +3791,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     if (norm) {
+      const cid = activeCompanyIdRef.current;
       const safeDocId = toDeletedProductDocId(norm);
       const blockItem: DeletedProductItem = {
-        id: safeDocId,
+        id: toCompanyScopedDocId(safeDocId, cid),
         name: norm,
         displayName: targetProduct?.gloveName || prodName,
+        companyId: cid,
         deletedAt: new Date().toISOString()
       };
       const nextSet = new Set(deletedProductNamesRef.current);
       nextSet.add(norm);
       deletedProductNamesRef.current = nextSet;
-      setDeletedProductsList(prev => {
-        const next = prev.some(d => d.name === norm) ? prev : [blockItem, ...prev];
-        writeDeletedProductsToStorage(next);
-        return next;
-      });
+      setDeletedProductsList(prev => (prev.some(d => d.name === norm) ? prev : [blockItem, ...prev]));
       if (db) {
         try {
           await setDoc(doc(db, 'deleted_products', safeDocId), blockItem);
@@ -3814,6 +4323,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     sizeMatch: { sizeIndex?: number; sizeName: string },
     opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
+    assertCanDelete();
     const targetOrder = orders.find(o => o.id === orderId);
     if (!targetOrder) throw new Error('Order not found.');
     const now = new Date().toISOString();
@@ -4100,6 +4610,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteExtraCuttingTransfer = async (transferId: string): Promise<void> => {
+    assertCanDelete();
     const rec = extraCuttingTransfers.find(t => t.id === transferId);
     if (!rec) throw new Error('Transfer record not found.');
     const creditEntryIds = new Set<string>();
@@ -4257,8 +4768,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const cleanSize = params.size.trim() || 'Standard';
     const saleId = `xsale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const deliveryId = `del-xsale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const stockItemId = `${normalizeStockDocumentId(cleanArticle)}__${normalizeStockDocumentId(cleanSize)}`;
-    const articleId = normalizeStockDocumentId(cleanArticle);
+    const stockItemId = toStockManagementDocId(cleanArticle, cleanSize, activeCompanyIdRef.current);
+    const articleId = toStockArticleDocId(cleanArticle, activeCompanyIdRef.current);
 
     const saleRecord: ExtraCuttingSale = {
       id: saleId,
@@ -4619,6 +5130,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteBalanceTransfer = async (transferId: string): Promise<void> => {
+    assertCanDelete();
     const rec = balanceTransfers.find(t => t.id === transferId);
     if (!rec) return;
     const now = new Date().toISOString();
@@ -5355,7 +5867,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             qty: take,
             date: updates.date || existing.date
           });
-          const skKey = `${normalizeStockDocumentId(remEntry.article)}__${normalizeStockDocumentId(remEntry.size)}`;
+          const skKey = toStockManagementDocId(remEntry.article, remEntry.size, activeCompanyIdRef.current);
           const prevDelta = stockDeltaByItemKey.get(skKey);
           stockDeltaByItemKey.set(skKey, {
             article: remEntry.article,
@@ -5387,7 +5899,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           billNo: updates.billNo.trim(),
           createdAt: now
         });
-        const skKey = `${normalizeStockDocumentId(ret.article)}__${normalizeStockDocumentId(ret.size)}`;
+        const skKey = toStockManagementDocId(ret.article, ret.size, activeCompanyIdRef.current);
         const prevDelta = stockDeltaByItemKey.get(skKey);
         stockDeltaByItemKey.set(skKey, {
           article: ret.article,
@@ -5707,7 +6219,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             updatedAt: now
           }), { merge: true });
         }
-        const artDocId = normalizeStockDocumentId(info.article);
+        const artDocId = toStockArticleDocId(info.article, activeCompanyIdRef.current);
         const artRef = doc(db, 'article_stock', artDocId);
         const artSnap = await getDoc(artRef);
         if (artSnap.exists()) {
@@ -5755,7 +6267,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setArticleStock(prev =>
         prev.map(a => {
           const matchingDeltas = Array.from(stockDeltaByItemKey.values()).filter(
-            x => normalizeStockDocumentId(x.article) === a.id
+            x => toStockArticleDocId(x.article, activeCompanyIdRef.current) === a.id || normalizeStockDocumentId(x.article) === normalizeStockDocumentId(a.articleName)
           );
           if (matchingDeltas.length === 0) return a;
           const sumDelta = matchingDeltas.reduce((s, x) => s + x.delta, 0);
@@ -5775,6 +6287,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteExportBill = async (billId: string): Promise<void> => {
+    assertCanDelete();
     const existing = exportBills.find(b => b.id === billId);
     if (!existing) throw new Error('Export bill not found.');
     const now = new Date().toISOString();
@@ -5930,7 +6443,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         const art = (d.article || '').trim();
         const sz = (d.size || 'Standard').trim();
-        const stkId = d.linkedStockId || (art ? `${normalizeStockDocumentId(art)}__${normalizeStockDocumentId(sz)}` : '');
+        const stkId = d.linkedStockId || (art ? toStockManagementDocId(art, sz, activeCompanyIdRef.current) : '');
         if (stkId) {
           const sr = stockRestores.get(stkId) || { qty: 0, removedIds: new Set<string>() };
           sr.qty += actualTake;
@@ -5938,7 +6451,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           stockRestores.set(stkId, sr);
         }
         if (art) {
-          const artId = normalizeStockDocumentId(art);
+          const artId = toStockArticleDocId(art, activeCompanyIdRef.current);
           const ar = articleRestores.get(artId) || { qty: 0, removedIds: new Set<string>(), reduced: new Map<string, number>() };
           ar.qty += actualTake;
           if (rem <= 0) ar.removedIds.add(d.id);
@@ -6111,7 +6624,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
       for (const [artId, agg] of articleRestores.entries()) {
-        const existingArt = articleStock.find(a => a.id === artId || normalizeStockDocumentId(a.articleName) === artId);
+        const existingArt = articleStock.find(a => a.id === artId || toStockArticleDocId(a.articleName, activeCompanyIdRef.current) === artId);
         if (existingArt) {
           const nextHist = (existingArt.deliveryHistory || [])
             .filter(h => !h.deliveryId || !agg.removedIds.has(h.deliveryId))
@@ -6156,7 +6669,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       setArticleStock(prev =>
         prev.map(art => {
-          const artId = normalizeStockDocumentId(art.articleName);
+          const artId = toStockArticleDocId(art.articleName, activeCompanyIdRef.current);
           const agg = articleRestores.get(artId);
           if (!agg) return art;
           return {
@@ -6188,6 +6701,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const cancelExportBill = async (billId: string, reason?: string): Promise<ExportBill> => {
+    assertCanDelete();
     const existing = exportBills.find(b => b.id === billId);
     if (!existing) throw new Error('Bill not found.');
     if (existing.isCancelled) return existing;
@@ -6738,6 +7252,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteReceiveBill = async (receiveBillId: string): Promise<void> => {
+    assertCanDelete();
     const existing = receiveBills.find(r => r.id === receiveBillId);
     if (!existing) return;
     const now = new Date().toISOString();
@@ -7751,6 +8266,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteExportTransaction = async (txId: string): Promise<void> => {
+    assertCanDelete();
     const existing = partyTransactions.find(t => t.id === txId);
     if (!existing) throw new Error('Transaction not found.');
     const amt = Number(existing.amount) || 0;
@@ -8184,6 +8700,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCustomerOrder = async (orderId: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const targetOrder = orders.find(o => o.id === orderId);
     const targetOrderNo = (targetOrder?.orderNo || '').trim();
 
@@ -8669,6 +9186,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     options: CutterDeleteOptions,
     reason?: string
   ): Promise<void> => {
+    assertCanDelete();
     if (!db) throw new Error('Firestore is not available. The cutter was not deleted.');
     if (!options.deleteCutterFromRoster && !options.deleteOrderCutting && !options.deleteStockDetail) {
       throw new Error('Please select at least 1 box first.');
@@ -8948,6 +9466,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCutter = async (id: string, deleteLedgerData = false, reason?: string): Promise<void> => {
+    assertCanDelete();
     await deleteCutterWithOptions(
       id,
       {
@@ -9134,9 +9653,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : null;
 
     const articleName = safeArticle;
-    const articleId = normalizeStockDocumentId(articleName);
+    const articleId = toStockArticleDocId(articleName, activeCompanyIdRef.current);
     const sizeName = (data.sizeName || data.size || 'Standard').trim() || 'Standard';
-    const stockItemId = `${articleId}__${normalizeStockDocumentId(sizeName)}`;
+    const stockItemId = toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current);
     const deliveredQty = directDelivery ? data.qty : 0;
     const stkId = `stk-${txId}`;
     const receivedHistoryEntry = stripUndefined({
@@ -9440,7 +9959,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
 
       setArticleStock(prev => {
-        const idx = prev.findIndex(a => normalizeStockDocumentId(a.articleName) === articleId || a.id === articleId);
+        const idx = prev.findIndex(a => toStockArticleDocId(a.articleName, activeCompanyIdRef.current) === articleId || a.id === articleId);
         if (idx >= 0) {
           const existing = prev[idx];
           if ((existing.cuttingHistory || []).some(h => h.receiveId === txId)) return prev;
@@ -9780,6 +10299,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCuttingReturn = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     if (!db) throw new Error('Firestore is not available. The return was not deleted.');
     const current = cuttingEntries.find(entry => entry.id === id);
     if (!current || current.type !== 'RETURN' || !current.returnReferenceId) {
@@ -10438,7 +10958,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const keptStockDocIds = new Set<string>();
       sizeAgg.forEach((s, normKey) => {
         const existingMatch = existingStockByNormKey.get(normKey);
-        const docId = existingMatch?.id || `${normalizeStockDocumentId(s.article)}__${normalizeStockDocumentId(s.size)}`;
+        const docId = existingMatch?.id || toStockManagementDocId(s.article, s.size, activeCompanyIdRef.current);
         const safeIn = Math.max(0, s.inQty);
         const avail = Math.max(0, safeIn - s.outQty);
         if (s.receiveIds.length === 0 && s.outQty === 0 && safeIn === 0) {
@@ -10478,7 +10998,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       affectedNormArts.forEach(aK => {
         const existingArtDoc = articleSnap.docs.find(d => normArt(String(d.data().articleName || d.id)) === aK);
         const agg = artAgg.get(aK);
-        const docId = existingArtDoc?.id || normalizeStockDocumentId(agg?.articleName || articleDisplayMap.get(aK) || aK);
+        const docId = existingArtDoc?.id || toStockArticleDocId(agg?.articleName || articleDisplayMap.get(aK) || aK, activeCompanyIdRef.current);
         const safeIn = Math.max(0, agg?.inQty || 0);
         const outQ = agg?.outQty || 0;
         const avail = Math.max(0, safeIn - outQ);
@@ -10883,6 +11403,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCuttingEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     if (!id || !id.trim()) throw new Error('Invalid cutting entry ID.');
     if (!db) throw new Error('Firestore is not available. The entry was not deleted.');
 
@@ -11254,8 +11775,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (entryType === 'RECEIVE' || creditedStockReversals.length > 0) {
       const targetArtNorm = normalizeStockDocumentId(articleName);
       const targetSzNorm = normalizeStockDocumentId(sizeName.replace(/^size\s*/i, '').trim() || 'Standard');
-      const stockDocId = articleName ? `${targetArtNorm}__${normalizeStockDocumentId(sizeName)}` : '';
-      const articleDocId = articleName ? targetArtNorm : '';
+      const stockDocId = articleName ? toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current) : '';
+      const articleDocId = articleName ? toStockArticleDocId(articleName, activeCompanyIdRef.current) : '';
 
       const [stockSnap, articleSnap, ledgerSnap] = await Promise.all([
         getDocs(collection(db, 'stock_management')),
@@ -11348,7 +11869,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             (!h?.cutterName || String(h.cutterName).trim().toLowerCase() === currentCutterNorm)
           )
         );
-        const liveRemArt = Math.max(0, liveReceiveByArt.get(d.id) || 0) + (nonCuttingInByArt.get(d.id) || 0);
+        const dArtKey = normalizeStockDocumentId(String(data.articleName || '')) || d.id.replace(new RegExp(`^${activeCompanyIdRef.current}__`), '');
+        const liveRemArt = Math.max(0, liveReceiveByArt.get(dArtKey) || 0) + (nonCuttingInByArt.get(dArtKey) || 0);
         const staleArticleTotal = articleDocId && d.id === articleDocId && Number(data.totalReceived) > liveRemArt;
 
         if (matchedHist.length > 0 || staleArticleTotal) {
@@ -11695,9 +12217,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const matchedArticle = articleDocuments.docs.find(snapshot =>
       String(snapshot.data().articleName || '').trim().toLocaleLowerCase() === articleKey
     );
-    const stockItemId = `${normalizeStockDocumentId(articleName)}__${normalizeStockDocumentId(sizeName)}`;
+    const stockItemId = toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current);
     const stockRef = doc(db, 'stock_management', matchedStock?.id || stockItemId);
-    const articleRef = doc(db, 'article_stock', matchedArticle?.id || normalizeStockDocumentId(articleName));
+    const articleRef = doc(db, 'article_stock', matchedArticle?.id || toStockArticleDocId(articleName, activeCompanyIdRef.current));
     const originalRef = doc(db, 'cuttingEntries', original.id);
     const returnTotalsRef = doc(db, 'cutting_return_totals', original.id);
     const returnRef = doc(collection(db, 'cuttingEntries'));
@@ -11963,8 +12485,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : '';
     const combinedNote = [data.notes?.trim(), extraNote].filter(Boolean).join(' · ');
 
-    const stockItemId = stockItem?.id || `${normalizeStockDocumentId(articleName)}__${normalizeStockDocumentId(sizeName)}`;
-    const articleId = normalizeStockDocumentId(articleName);
+    const stockItemId = stockItem?.id || toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current);
+    const articleId = toStockArticleDocId(articleName, activeCompanyIdRef.current);
     const deliveryId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const dispatchHistoryId = order ? `disp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
     const orderHistoryId = order ? `ordhist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
@@ -12227,8 +12749,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       const stockItemId =
         matchedStock?.id ||
-        `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
-      const articleId = normalizeStockDocumentId(itm.article);
+        toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
+      const articleId = toStockArticleDocId(itm.article, activeCompanyIdRef.current);
       const deliveryId = uniqueId(`del-${idx}`);
       const dispatchHistoryId = uniqueId(`disp-${idx}`);
       const orderHistoryId = uniqueId(`ordhist-${idx}`);
@@ -12440,7 +12962,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
     setArticleStock(prev =>
       prev.map(art => {
-        const artId = normalizeStockDocumentId(art.articleName);
+        const artId = toStockArticleDocId(art.articleName, activeCompanyIdRef.current);
         const adj = articleAdjustments.get(artId);
         if (!adj) return art;
         return {
@@ -12532,13 +13054,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const addStockDelta = (article: string, size: string, delta: number, addId?: string, removeId?: string) => {
       if (delta === 0 && !addId && !removeId) return;
-      const stkId = `${normalizeStockDocumentId(article)}__${normalizeStockDocumentId(size)}`;
+      const stkId = toStockManagementDocId(article, size, activeCompanyIdRef.current);
       const cur = stockDeltaMap.get(stkId) || { article, size, delta: 0 };
       cur.delta += delta;
       if (addId) cur.addId = addId;
       if (removeId) cur.removeId = removeId;
       stockDeltaMap.set(stkId, cur);
-      const artId = normalizeStockDocumentId(article);
+      const artId = toStockArticleDocId(article, activeCompanyIdRef.current);
       const artCur = articleDeltaMap.get(artId) || { article, delta: 0 };
       artCur.delta += delta;
       articleDeltaMap.set(artId, artCur);
@@ -12585,7 +13107,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const deliveryId = uniqueId(`del-edit-${idx}`);
         const dispatchHistoryId = uniqueId(`disp-edit-${idx}`);
         const orderHistoryId = uniqueId(`ordhist-edit-${idx}`);
-        const stockItemId = `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
+        const stockItemId = toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
         const newRow: DeliveryHistoryEntry = {
           id: deliveryId,
           deliveryGroupId: groupId,
@@ -12819,8 +13341,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const artAdds = new Map<string, { article: string; qty: number }>();
 
     validItems.forEach((itm, idx) => {
-      const stockItemId = `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
-      const artId = normalizeStockDocumentId(itm.article);
+      const stockItemId = toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
+      const artId = toStockArticleDocId(itm.article, activeCompanyIdRef.current);
       const id = uniqueId(`ret-${idx}`);
       const dispatchHistoryId = uniqueId(`disp-ret-${idx}`);
       const orderHistoryId = uniqueId(`ordhist-ret-${idx}`);
@@ -12988,7 +13510,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
     setArticleStock(prev =>
       prev.map(a => {
-        const artId = normalizeStockDocumentId(a.articleName);
+        const artId = toStockArticleDocId(a.articleName, activeCompanyIdRef.current);
         const adj = artAdds.get(artId);
         if (!adj) return a;
         return {
@@ -13060,11 +13582,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const trackDelta = (article: string, size: string, returnDelta: number) => {
       if (returnDelta === 0) return;
-      const stkId = `${normalizeStockDocumentId(article)}__${normalizeStockDocumentId(size)}`;
+      const stkId = toStockManagementDocId(article, size, activeCompanyIdRef.current);
       const cur = stockDeltaMap.get(stkId) || { article, size, delta: 0 };
       cur.delta += returnDelta;
       stockDeltaMap.set(stkId, cur);
-      const artId = normalizeStockDocumentId(article);
+      const artId = toStockArticleDocId(article, activeCompanyIdRef.current);
       const aCur = articleDeltaMap.get(artId) || { article, delta: 0 };
       aCur.delta += returnDelta;
       articleDeltaMap.set(artId, aCur);
@@ -13105,7 +13627,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       } else if (itm.quantity > 0) {
         const newId = uniqueId(`ret-edit-${idx}`);
-        const stockItemId = `${normalizeStockDocumentId(itm.article)}__${normalizeStockDocumentId(itm.size)}`;
+        const stockItemId = toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
         addedRows.push({
           id: newId,
           deliveryGroupId: existingRows[0].deliveryGroupId || uniqueId('rtgrp'),
@@ -13246,6 +13768,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ids: string[],
     opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
+    assertCanDelete();
     await deleteBulkDeliveryPass(ids, undefined, opts);
   };
 
@@ -13254,6 +13777,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderId?: string,
     opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
+    assertCanDelete();
     const cleanIds = Array.from(new Set(deliveryIds.filter(Boolean)));
     if (cleanIds.length === 0) return;
 
@@ -13290,7 +13814,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const qty = sign * (Math.abs(Number(t.quantity) || 0));
       const art = (t.article || '').trim();
       const sz = (t.size || 'Standard').trim();
-      const stkId = t.linkedStockId || (art ? `${normalizeStockDocumentId(art)}__${normalizeStockDocumentId(sz)}` : '');
+      const stkId = t.linkedStockId || (art ? toStockManagementDocId(art, sz, activeCompanyIdRef.current) : '');
       if (stkId) {
         const cur = stockRestores.get(stkId) || { qty: 0, ids: new Set<string>() };
         cur.qty += qty;
@@ -13298,7 +13822,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         stockRestores.set(stkId, cur);
       }
       if (art) {
-        const artId = normalizeStockDocumentId(art);
+        const artId = toStockArticleDocId(art, activeCompanyIdRef.current);
         const curArt = articleRestores.get(artId) || { qty: 0, ids: new Set<string>() };
         curArt.qty += qty;
         curArt.ids.add(t.id);
@@ -13342,7 +13866,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       for (const [artId, agg] of articleRestores.entries()) {
-        const existingArt = articleStock.find(a => a.id === artId || normalizeStockDocumentId(a.articleName) === artId);
+        const existingArt = articleStock.find(a => a.id === artId || toStockArticleDocId(a.articleName, activeCompanyIdRef.current) === artId);
         if (existingArt) {
           ops.push(b =>
             b.update(doc(db!, 'article_stock', existingArt.id), {
@@ -13392,7 +13916,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
     setArticleStock(prev =>
       prev.map(art => {
-        const artId = normalizeStockDocumentId(art.articleName);
+        const artId = toStockArticleDocId(art.articleName, activeCompanyIdRef.current);
         const agg = articleRestores.get(artId);
         if (!agg) return art;
         return {
@@ -13468,8 +13992,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     await unmarkDeletedArticle(articleName);
 
-    const articleRef = doc(db, 'article_stock', normalizeStockDocumentId(articleName));
-    const stockRef = doc(db, 'stock_management', `${normalizeStockDocumentId(articleName)}__${normalizeStockDocumentId(size)}`);
+    const articleRef = doc(db, 'article_stock', toStockArticleDocId(articleName, activeCompanyIdRef.current));
+    const stockRef = doc(db, 'stock_management', toStockManagementDocId(articleName, size, activeCompanyIdRef.current));
     const receiveRef = doc(collection(db, 'cuttingEntries'));
     const now = new Date().toISOString();
     await runTransaction(db, async transaction => {
@@ -13522,7 +14046,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const custName = updates.customerName !== undefined ? updates.customerName : current.customerName;
 
     const stockRef = current.linkedStockId ? doc(db, 'stock_management', current.linkedStockId) : null;
-    const articleRef = doc(db, 'article_stock', normalizeStockDocumentId(current.article));
+    const articleRef = doc(db, 'article_stock', toStockArticleDocId(current.article, activeCompanyIdRef.current));
     const deliveryRef = doc(db, 'stock_delivery_history', id);
     const dispatchHistoryRef = current.dispatchHistoryId
       ? doc(db, 'order_dispatch_history', current.dispatchHistoryId)
@@ -13613,6 +14137,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteStockInEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     let directArtLabel = '';
     if (!opts?.skipRecycleBin) {
       const targetEntry =
@@ -13752,6 +14277,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteWholeArticle = async (articleName: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const rawTrimmed = articleName.trim();
     const norm = rawTrimmed.toLowerCase();
     if (!norm) return;
@@ -13775,11 +14301,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     // 1. Add to deleted_products blocklist IMMEDIATELY in memory, LocalStorage, and Firestore (slash-safe ID)
+    const cid = activeCompanyIdRef.current;
     const safeDocId = toDeletedProductDocId(norm);
     const blockItem: DeletedProductItem = {
-      id: safeDocId,
+      id: toCompanyScopedDocId(safeDocId, cid),
       name: norm,
       displayName: rawTrimmed,
+      companyId: cid,
       deletedAt: new Date().toISOString()
     };
 
@@ -13787,11 +14315,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     nextSet.add(norm);
     deletedProductNamesRef.current = nextSet;
 
-    setDeletedProductsList(prev => {
-      const next = prev.some(d => d.name === norm) ? prev : [blockItem, ...prev];
-      writeDeletedProductsToStorage(next);
-      return next;
-    });
+    setDeletedProductsList(prev => (prev.some(d => d.name === norm) ? prev : [blockItem, ...prev]));
 
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(DEMO_SEEDED_STORAGE_KEY, 'true');
@@ -13815,7 +14339,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         snap.docs.forEach(d => {
           const data = d.data();
           const art = String(data.article || data.articleName || '').trim().toLowerCase();
-          if (art === norm || d.id.toLowerCase().startsWith(`${normalizeStockDocumentId(norm)}__`)) {
+          if (art === norm || d.id.toLowerCase().startsWith(`${toStockArticleDocId(norm, activeCompanyIdRef.current).toLowerCase()}__`)) {
             deletePromises.push(deleteDoc(doc(db, 'stock_management', d.id)));
           }
         });
@@ -13825,13 +14349,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       // B. article_stock
       try {
-        const normDocId = normalizeStockDocumentId(rawTrimmed);
+        const normDocId = toStockArticleDocId(rawTrimmed, activeCompanyIdRef.current);
         deletePromises.push(deleteDoc(doc(db, 'article_stock', normDocId)));
         const snap = await getDocs(collection(db, 'article_stock'));
         snap.docs.forEach(d => {
           const data = d.data();
           const art = String(data.articleName || '').trim().toLowerCase();
-          if (art === norm || d.id.toLowerCase() === normDocId) {
+          if (art === norm || d.id.toLowerCase() === normDocId.toLowerCase()) {
             deletePromises.push(deleteDoc(doc(db, 'article_stock', d.id)));
           }
         });
@@ -14055,7 +14579,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const norm = artName.trim().toLowerCase();
       const display = articleDisplayNames.get(norm) || artName.trim();
       articleDisplayNames.set(norm, display);
-      const artId = normalizeStockDocumentId(display);
+      const artId = toStockArticleDocId(display, activeCompanyIdRef.current);
       if (!articleAgg.has(norm)) {
         articleAgg.set(norm, {
           id: artId,
@@ -14077,7 +14601,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const key = `${norm}__${cleanSize.toLowerCase()}`;
       if (!sizeAgg.has(key)) {
         sizeAgg.set(key, {
-          id: `${normalizeStockDocumentId(display)}__${normalizeStockDocumentId(cleanSize)}`,
+          id: toStockManagementDocId(display, cleanSize, activeCompanyIdRef.current),
           article: display,
           size: cleanSize,
           inQty: 0,
@@ -14363,6 +14887,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     fallbackMeta?: { article?: string; quantity?: number; orderId?: string },
     opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
+    assertCanDelete();
     const current = deliveryHistory.find(entry => entry.id === id);
     if (current?.entryType === 'return_inward') {
       await deleteBulkDeliveryPass([id], current.orderId || fallbackMeta?.orderId, opts);
@@ -14408,14 +14933,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     const linkedStockId = current?.linkedStockId || (
-      articleName ? `${normalizeStockDocumentId(articleName)}__${normalizeStockDocumentId(sizeName)}` : ''
+      articleName ? toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current) : ''
     );
     const now = new Date().toISOString();
 
     if (db) {
       try {
         const stockRef = linkedStockId ? doc(db, 'stock_management', linkedStockId) : null;
-        const articleRef = articleName ? doc(db, 'article_stock', normalizeStockDocumentId(articleName)) : null;
+        const articleRef = articleName ? doc(db, 'article_stock', toStockArticleDocId(articleName, activeCompanyIdRef.current)) : null;
         const deliveryRef = doc(db, 'stock_delivery_history', id);
         const orderRef = orderId ? doc(db, 'customer_orders', orderId) : null;
 
@@ -14554,6 +15079,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const clearAllStockOutData = async (opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const allDelIds = new Set<string>(deliveryHistory.map(d => d.id));
     articleStock.forEach(a => {
       (a.deliveryHistory || []).forEach(h => { if (h.deliveryId) allDelIds.add(h.deliveryId); });
@@ -14685,18 +15211,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     console.log(`Cleared all Stock Out data (${allDelIds.size} records removed).`);
-    showToast('All Stock Out data cleared. Refreshing...', 'info');
-    if (typeof window !== 'undefined') {
-      setTimeout(() => window.location.reload(), 250);
-    }
+    showToast('All Stock Out data cleared.', 'info');
   };
 
   const deleteFactoryStock = async (id: string): Promise<void> => {
+    assertCanDelete();
     const stock = stockManagement.find(item => item.id === id);
     if (!stock) throw new Error('The stock record no longer exists.');
     if (!db) throw new Error('Firestore is not available. The stock record was not deleted.');
 
-    const articleRef = doc(db, 'article_stock', normalizeStockDocumentId(stock.article));
+    const articleRef = doc(db, 'article_stock', toStockArticleDocId(stock.article, activeCompanyIdRef.current));
     const stockRef = doc(db, 'stock_management', id);
     const relatedDeliveries = deliveryHistory.filter(entry => entry.linkedStockId === id);
     const now = new Date().toISOString();
@@ -16194,6 +16718,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     deleteOrders: boolean,
     opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
+    assertCanDelete();
     const norm = companyName.trim().toLowerCase();
     if (!norm) return;
 
@@ -16328,11 +16853,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCuttingTransaction = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     await deleteCuttingEntry(id, opts);
     showToast('Transaction moved to Recycle Bin', 'info');
   };
 
   const clearCuttingData = async (): Promise<void> => {
+    assertCanDelete();
     if (db) {
       try {
         const collections = ['cutters', 'cutting_transactions', 'cuttingEntries', 'cutting_return_totals', 'cuttings', 'nasim_ledger_payments'];
@@ -16406,6 +16933,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteStitcher = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const targetStitcher = stitchers.find(item => item.id === id);
     if (!targetStitcher) throw new Error('Stitcher no longer exists.');
     if (!opts?.skipRecycleBin) {
@@ -16774,6 +17302,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteStitchingHistoryEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const entry = stitchingHistory.find(item => item.id === id);
     if (!entry) throw new Error('Stitching ledger entry no longer exists.');
     if (entry.type === 'STATUS') throw new Error('Status audit entries cannot be deleted.');
@@ -16948,6 +17477,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteStitcherKhataPayment = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const transaction = stitcherKhataTransactions.find(item => item.id === id);
     if (!transaction || transaction.type === 'WORK') throw new Error('Stitcher payment entry no longer exists.');
     const order = transaction.stitchingOrderId
@@ -17216,6 +17746,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCutting = async (cuttingId: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     let cut = cuttings.find(c => c.id === cuttingId);
     if (!cut && db) {
       const snap = await getDoc(doc(db, 'cuttings', cuttingId));
@@ -17315,10 +17846,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               }
             }
           });
+          const scopedArtId = toStockArticleDocId(cut.gloveType || '', activeCompanyIdRef.current);
           articleSnap.docs.forEach(d => {
             const data = d.data();
             const hist: any[] = Array.isArray(data.cuttingHistory) ? data.cuttingHistory : [];
-            if (hist.some(h => h?.receiveId === cuttingId) || (artId && d.id === artId && Number(data.totalReceived) > 0)) {
+            if (hist.some(h => h?.receiveId === cuttingId) || (artId && (d.id === scopedArtId || d.id === artId) && Number(data.totalReceived) > 0)) {
               const nextHist = hist.filter(h => h?.receiveId !== cuttingId);
               const nextRec = Math.max(0, (Number(data.totalReceived) || 0) - decQty);
               const nextAvail = Math.max(0, nextRec - (Number(data.totalDelivered) || 0));
@@ -17725,6 +18257,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteSaleInvoice = async (invoiceId: string): Promise<void> => {
+    assertCanDelete();
     let inv = invoices.find(i => i.id === invoiceId);
     if (!inv && db) {
       const snap = await getDoc(doc(db, 'sales_invoices', invoiceId));
@@ -18150,6 +18683,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deletePurchase = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const targetPurchase = purchases.find(p => p.id === id);
     if (!targetPurchase) return;
     const now = new Date().toISOString();
@@ -18284,6 +18818,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteExpense = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const targetExpense = expenses.find(e => e.id === id);
     if (!opts?.skipRecycleBin && targetExpense) {
       await archiveToRecycleBin({
@@ -18344,6 +18879,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCashbookEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
     const targetCb = cashbook.find(c => c.id === id);
     if (!opts?.skipRecycleBin && targetCb) {
       await archiveToRecycleBin({
@@ -18525,6 +19061,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const cleanupDuplicateRecords = async (groups: DuplicateGroupPreview[]): Promise<{ removedCount: number }> => {
+    assertCanDelete();
     const idsByCol = new Map<string, Set<string>>();
     let totalToRemove = 0;
     groups.forEach(g => {
@@ -18693,7 +19230,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateSettings = (newSettings: Partial<FactorySettings>) => {
-    const next = { ...settings, ...newSettings };
+    const next: FactorySettings = { ...settings, ...newSettings, companyId: activeCompanyIdRef.current };
     setSettings(next);
     if (db) {
       void setDoc(doc(db, 'settings', 'factory'), stripUndefined(next), { merge: true }).catch(err => {
@@ -18849,6 +19386,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     poId: string,
     opts?: { skipRecycleBin?: boolean; reason?: string }
   ): Promise<void> => {
+    assertCanDelete();
     const existing = purchaseOrders.find(p => p.id === poId);
     if (!opts?.skipRecycleBin && existing) {
       await archiveToRecycleBin({
@@ -19046,9 +19584,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [purchaseOrders, orders, cuttingEntries, cuttingTransactions, deliveryHistory]);
 
   const clearAllFactoryData = async (): Promise<void> => {
+    assertCanDelete();
+    if (currentUser && currentUser.role !== 'admin') {
+      throw new Error('Only Admin can clear all factory data.');
+    }
     if (typeof window !== 'undefined' && window.localStorage) {
       LEGACY_STORAGE_KEYS.forEach(k => window.localStorage.removeItem(k));
-      window.localStorage.removeItem(DELETED_PRODUCTS_STORAGE_KEY);
       window.localStorage.setItem(DEMO_SEEDED_STORAGE_KEY, 'true');
     }
 
@@ -19171,7 +19712,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('All factory records permanently deleted', 'info');
   };
 
-  // Auth, OTP Verification, Approvals, Permissions & Cloud Backup Engine
+  // Auth, Multi-Company, Company Key, Approvals, Permissions & Cloud Backup Engine
   const persistSessionToStorage = (user: ErpUserAccount | null, rememberMe: boolean) => {
     try {
       if (typeof window === 'undefined') return;
@@ -19198,7 +19739,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // Restore active session cleanly from localStorage
+  const persistGateUserToStorage = (user: ErpUserAccount | null) => {
+    try {
+      if (typeof window === 'undefined') return;
+      if (!user) {
+        window.localStorage.removeItem(AUTH_GATE_STORAGE_KEY);
+        return;
+      }
+      window.localStorage.setItem(
+        AUTH_GATE_STORAGE_KEY,
+        JSON.stringify({ userId: user.id, user })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  // Restore active session or pending/key/blocked auth gate cleanly from localStorage
   useEffect(() => {
     const restoreSession = async () => {
       try {
@@ -19209,32 +19766,67 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const rawLocal = window.localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
         const rawSession = window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
         const raw = rawLocal || rawSession;
-        if (!raw) {
-          setIsAuthLoading(false);
-          return;
-        }
-        const parsed = JSON.parse(raw);
-        if (parsed?.expiresAt && Date.now() > Number(parsed.expiresAt)) {
-          window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-          window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
-          window.localStorage.removeItem(LAST_ACTIVE_AT_KEY);
-          setIsAuthLoading(false);
-          return;
-        }
-        if (parsed?.isManagerKeySession && parsed?.managerUser) {
-          setCurrentUser(parsed.managerUser as ErpUserAccount);
-          window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
-          setIsAuthLoading(false);
-          return;
-        }
-        if (db && parsed?.userId) {
-          const snap = await getDoc(doc(db, 'erp_users', parsed.userId)).catch(() => null);
-          if (snap && snap.exists()) {
-            const usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
-            if (usr.status === 'approved') {
-              setCurrentUser(usr);
-              window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
+        const rawGate = window.localStorage.getItem(AUTH_GATE_STORAGE_KEY);
+
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.expiresAt && Date.now() > Number(parsed.expiresAt)) {
+            window.localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+            window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+            window.localStorage.removeItem(LAST_ACTIVE_AT_KEY);
+          } else if (parsed?.isManagerKeySession && parsed?.managerUser) {
+            const mUsr = parsed.managerUser as ErpUserAccount;
+            setCurrentUser({ ...mUsr, companyId: getDocCompanyId(mUsr) });
+            setAuthGateUser(null);
+            persistGateUserToStorage(null);
+            setIsAuthLoading(false);
+            return;
+          } else if (db && parsed?.userId) {
+            const snap = await getDoc(rawDoc(db, 'erp_users', parsed.userId)).catch(() => null);
+            if (snap && snap.exists()) {
+              const usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
+              if (usr.status === 'approved') {
+                const normalized = { ...usr, companyId: getDocCompanyId(usr) };
+                setCurrentUser(normalized);
+                setAuthGateUser(null);
+                persistGateUserToStorage(null);
+                window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
+                setIsAuthLoading(false);
+                return;
+              }
+              setCurrentUser(null);
+              persistSessionToStorage(null, false);
+              setAuthGateUser(usr);
+              persistGateUserToStorage(usr);
+              setIsAuthLoading(false);
+              return;
             }
+          }
+        }
+
+        if (rawGate) {
+          const parsedGate = JSON.parse(rawGate);
+          const gateUserId = parsedGate?.userId || parsedGate?.user?.id;
+          if (db && gateUserId) {
+            const snap = await getDoc(rawDoc(db, 'erp_users', gateUserId)).catch(() => null);
+            if (snap && snap.exists()) {
+              const usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
+              if (usr.status === 'approved' && usr.companyId) {
+                const normalized = { ...usr, companyId: getDocCompanyId(usr) };
+                setCurrentUser(normalized);
+                setAuthGateUser(null);
+                persistGateUserToStorage(null);
+                persistSessionToStorage(normalized, true);
+              } else {
+                setAuthGateUser(usr);
+                persistGateUserToStorage(usr);
+              }
+              setIsAuthLoading(false);
+              return;
+            }
+          }
+          if (parsedGate?.user) {
+            setAuthGateUser(parsedGate.user as ErpUserAccount);
           }
         }
       } catch {
@@ -19246,56 +19838,64 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     void restoreSession();
   }, []);
 
-  // Keep currentUser synced with live erpUsers snapshot (status/permission changes take effect immediately)
+  // Keep currentUser & authGateUser synced with live rawErpUsers snapshot (instant block, reject, & auto-approve)
   useEffect(() => {
-    if (!currentUser) return;
-    const liveMatch = erpUsers.find(u => u.id === currentUser.id);
-    if (liveMatch) {
-      if (liveMatch.status !== 'approved') {
-        setCurrentUser(null);
-        persistSessionToStorage(null, false);
-        showToast(
-          liveMatch.status === 'rejected'
-            ? 'Admin Has Rejected Your Request - Access Denied - Contact Admin.'
-            : 'Your account is blocked or pending admin approval.',
-          'error'
-        );
-      } else {
-        setCurrentUser(liveMatch);
+    if (currentUser) {
+      const liveMatch = rawErpUsers.find(u => u.id === currentUser.id);
+      if (liveMatch) {
+        if (liveMatch.status !== 'approved') {
+          setCurrentUser(null);
+          persistSessionToStorage(null, false);
+          setAuthGateUser(liveMatch);
+          persistGateUserToStorage(liveMatch);
+          showToast(
+            liveMatch.status === 'blocked'
+              ? 'You Are Blocked By Admin'
+              : liveMatch.status === 'rejected'
+                ? 'Admin Has Rejected Your Request - Access Denied'
+                : 'Your account is pending Admin approval.',
+            'error'
+          );
+        } else {
+          const normalized = { ...liveMatch, companyId: getDocCompanyId(liveMatch) };
+          if (
+            normalized.updatedAt !== currentUser.updatedAt ||
+            normalized.role !== currentUser.role ||
+            normalized.companyId !== currentUser.companyId ||
+            JSON.stringify(normalized.permissions) !== JSON.stringify(currentUser.permissions)
+          ) {
+            setCurrentUser(normalized);
+          }
+        }
+      }
+      return;
+    }
+
+    if (authGateUser) {
+      const liveMatch = rawErpUsers.find(u => u.id === authGateUser.id);
+      if (liveMatch) {
+        if (liveMatch.status === 'approved' && liveMatch.companyId) {
+          const normalized = { ...liveMatch, companyId: getDocCompanyId(liveMatch) };
+          setAuthGateUser(null);
+          persistGateUserToStorage(null);
+          setCurrentUser(normalized);
+          persistSessionToStorage(normalized, true);
+          showToast('Account approved! Welcome.', 'success');
+        } else if (
+          liveMatch.status !== authGateUser.status ||
+          liveMatch.companyId !== authGateUser.companyId ||
+          liveMatch.updatedAt !== authGateUser.updatedAt
+        ) {
+          setAuthGateUser(liveMatch);
+          persistGateUserToStorage(liveMatch);
+        }
       }
     }
-  }, [erpUsers]);
-
-  // 30-Minute Inactivity Auto-Logout
-  useEffect(() => {
-    if (!currentUser) return;
-    const touchActivity = () => {
-      try {
-        window.localStorage.setItem(LAST_ACTIVE_AT_KEY, String(Date.now()));
-      } catch {
-        // ignore
-      }
-    };
-    const events: Array<keyof WindowEventMap> = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'];
-    events.forEach(ev => window.addEventListener(ev, touchActivity, { passive: true }));
-
-    const timer = window.setInterval(() => {
-      const last = Number(window.localStorage.getItem(LAST_ACTIVE_AT_KEY) || 0);
-      if (last > 0 && Date.now() - last > INACTIVITY_TIMEOUT_MS) {
-        setCurrentUser(null);
-        persistSessionToStorage(null, false);
-        showToast('Session timed out after 30 minutes of inactivity. Please log in again.', 'info');
-      }
-    }, 30000);
-
-    return () => {
-      events.forEach(ev => window.removeEventListener(ev, touchActivity));
-      window.clearInterval(timer);
-    };
-  }, [currentUser?.id]);
+  }, [rawErpUsers, currentUser, authGateUser]);
 
   const backupFactoryDataNow = async (opts?: { silent?: boolean }): Promise<ErpCloudBackup | null> => {
     if (!db) return null;
+    const cid = activeCompanyIdRef.current;
     const adminEmail =
       currentUser?.role === 'admin'
         ? currentUser.normalizedEmail
@@ -19304,8 +19904,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const now = new Date().toISOString();
     const backup: ErpCloudBackup = {
       id: docId,
+      companyId: cid,
       adminEmail,
-      factoryName: settings.factoryName || 'Glove Factory ERP',
+      factoryName: settings.factoryName || activeCompany?.name || 'Glove Factory ERP',
       createdAt: now,
       counts: {
         orders: orders.length,
@@ -19325,9 +19926,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     await setDoc(doc(db, 'erp_cloud_backups', docId), stripUndefined(backup), { merge: true });
     setLastCloudBackupAt(now);
-    const nextSettings = { ...settings, lastAutoBackupAt: now };
+    const nextSettings: FactorySettings = { ...settings, companyId: cid, lastAutoBackupAt: now };
     setSettings(nextSettings);
-    await setDoc(doc(db, 'settings', 'factory'), stripUndefined({ lastAutoBackupAt: now }), { merge: true }).catch(() => {});
+    await setDoc(doc(db, 'settings', 'factory'), stripUndefined({ companyId: cid, lastAutoBackupAt: now }), { merge: true }).catch(() => {});
     if (!opts?.silent) {
       showToast('Cloud backup saved securely.', 'success');
     }
@@ -19353,56 +19954,27 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const slotSet = new Set<string>();
     const addEmail = (raw?: string) => {
       const norm = normalizeEmail(raw || '');
-      if (norm && slotSet.size < 2) {
-        slotSet.add(norm);
-      }
+      if (norm) slotSet.add(norm);
     };
 
     if (db) {
-      const [slotsSnap, adminSnap] = await Promise.all([
-        getDoc(doc(db, 'settings', 'admin_slots')).catch(() => null),
-        getDocs(query(collection(db, 'erp_users'), where('role', '==', 'admin'))).catch(() => null)
-      ]);
-
-      const slotOrder: string[] = [];
-      if (slotsSnap && slotsSnap.exists()) {
-        const list = slotsSnap.data()?.adminEmails;
-        if (Array.isArray(list)) {
-          list.forEach((em: unknown) => {
-            if (typeof em === 'string') {
-              const norm = normalizeEmail(em);
-              if (norm) slotOrder.push(norm);
-            }
-          });
-        }
-      }
-
+      const adminSnap = await rawGetDocs(query(rawCollection(db, 'erp_users'), where('role', '==', 'admin'))).catch(() => null);
       if (adminSnap) {
-        const approvedCloud = new Set<string>();
         adminSnap.docs.forEach(d => {
           const data = d.data() as ErpUserAccount;
           if (data.status === 'approved') {
-            const norm = normalizeEmail(data.normalizedEmail || data.email || '');
-            if (norm) approvedCloud.add(norm);
+            addEmail(data.normalizedEmail || data.email || '');
           }
         });
-
-        // Keep existing slot order only for Admins that still exist & remain approved
-        slotOrder.forEach(em => {
-          if (approvedCloud.has(em)) addEmail(em);
-        });
-        approvedCloud.forEach(em => addEmail(em));
-        return Array.from(slotSet).slice(0, 2);
+        return Array.from(slotSet);
       }
-
-      slotOrder.forEach(em => addEmail(em));
     }
 
-    erpUsers
+    rawErpUsers
       .filter(u => u.role === 'admin' && u.status === 'approved')
       .forEach(u => addEmail(u.normalizedEmail || u.email));
 
-    return Array.from(slotSet).slice(0, 2);
+    return Array.from(slotSet);
   };
 
   const sendServerOtp = async (
@@ -19449,21 +20021,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
       throw new Error('Please enter a valid Email address.');
     }
-
-    const occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
-    const isExistingAdmin = occupiedAdmins.includes(normEmail);
-
-    if (opts?.requireExistingAdmin) {
-      if (!isExistingAdmin) {
-        if (occupiedAdmins.length >= 2) {
-          throw new Error('Admin Slots Full - Only 2 Admins Allowed');
-        }
-        throw new Error('Only existing verified Admin emails can request a recovery code.');
-      }
-    } else if (!isExistingAdmin && occupiedAdmins.length >= 2) {
-      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
-    }
-
     return sendServerOtp(cleanEmail, opts?.requireExistingAdmin ? 'forgot_code' : 'admin_login');
   };
 
@@ -19477,98 +20034,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!normEmail) {
       throw new Error('Email address is required.');
     }
-
     await verifyServerOtp(cleanEmail, params.code);
-
-    const occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
-    const isExistingAdmin = occupiedAdmins.includes(normEmail);
-    if (!isExistingAdmin && occupiedAdmins.length >= 2) {
-      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
-    }
-
-    const now = new Date().toISOString();
     const userId = `usr-${emailToDocKey(normEmail)}`;
-    let userRecord = erpUsers.find(u => u.normalizedEmail === normEmail);
+    let userRecord = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (!userRecord && db) {
-      const snap = await getDoc(doc(db, 'erp_users', userId)).catch(() => null);
+      const snap = await getDoc(rawDoc(db, 'erp_users', userId)).catch(() => null);
       if (snap && snap.exists()) {
         userRecord = { ...snap.data(), id: snap.id } as ErpUserAccount;
       }
     }
-
-    if (userRecord) {
-      if (userRecord.role !== 'admin') {
-        throw new Error('This email is registered as Manager / Staff. Please use Manager / Staff Login.');
-      }
-      userRecord = {
-        ...userRecord,
-        status: 'approved',
-        permissions: {
-          canViewOrders: true,
-          canAddDelivery: true,
-          canViewBills: true,
-          canViewStaff: true,
-          canOpenSystemSettings: true,
-          canEmptyRecycleBin: true
-        },
-        lastLoginAt: now,
-        updatedAt: now
-      };
+    if (!userRecord) {
+      throw new Error('No account found with this email. Please sign up first.');
+    }
+    const now = new Date().toISOString();
+    const updatedUser: ErpUserAccount = {
+      ...userRecord,
+      companyId: getDocCompanyId(userRecord),
+      lastLoginAt: now,
+      updatedAt: now
+    };
+    if (updatedUser.status === 'approved') {
+      setCurrentUser(updatedUser);
+      setAuthGateUser(null);
+      persistGateUserToStorage(null);
+      persistSessionToStorage(updatedUser, params.rememberMe);
     } else {
-      const derivedName = cleanEmail.split('@')[0]?.replace(/[._-]+/g, ' ').trim() || 'Factory Admin';
-      userRecord = {
-        id: userId,
-        fullName: derivedName.charAt(0).toUpperCase() + derivedName.slice(1),
-        email: cleanEmail,
-        normalizedEmail: normEmail,
-        phone: settings.phone || '',
-        factoryName: settings.factoryName || 'Glove Factory ERP',
-        role: 'admin',
-        passwordHash: '',
-        passwordSalt: '',
-        status: 'approved',
-        permissions: {
-          canViewOrders: true,
-          canAddDelivery: true,
-          canViewBills: true,
-          canViewStaff: true,
-          canOpenSystemSettings: true,
-          canEmptyRecycleBin: true
-        },
-        createdAt: now,
-        updatedAt: now,
-        lastLoginAt: now
-      };
+      setCurrentUser(null);
+      setAuthGateUser(updatedUser);
+      persistGateUserToStorage(updatedUser);
     }
-
-    const updatedSlots = isExistingAdmin
-      ? occupiedAdmins
-      : [...occupiedAdmins, normEmail].slice(0, 2);
-
-    setIsRestoringCloudBackup(true);
-    try {
-      if (db) {
-        await setDoc(doc(db, 'erp_users', userId), stripUndefined(userRecord), { merge: true });
-        await setDoc(
-          doc(db, 'settings', 'admin_slots'),
-          { adminEmails: updatedSlots, updatedAt: now },
-          { merge: true }
-        );
-        const backupDocId = emailToDocKey(normEmail);
-        const backupSnap = await getDoc(doc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
-        if (backupSnap && backupSnap.exists()) {
-          const bData = backupSnap.data() as ErpCloudBackup;
-          if (bData?.createdAt) setLastCloudBackupAt(bData.createdAt);
-        }
-      }
-      setErpUsers(prev => upsertById(prev, userRecord!));
-      setCurrentUser(userRecord);
-      persistSessionToStorage(userRecord, params.rememberMe);
-      showToast('Admin verified & logged in!', 'success');
-      return userRecord;
-    } finally {
-      window.setTimeout(() => setIsRestoringCloudBackup(false), 600);
-    }
+    return updatedUser;
   };
 
   const loginWithManagerKey = async (params: {
@@ -19586,7 +20081,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       email: 'manager@factory.local',
       normalizedEmail: 'manager@factory.local',
       phone: '',
-      factoryName: settings.factoryName || 'Glove Factory ERP',
+      companyId: COMPANY_A_ID,
+      companyName: COMPANY_A_NAME,
+      factoryName: COMPANY_A_NAME,
       role: 'manager',
       passwordHash: '',
       passwordSalt: '',
@@ -19604,6 +20101,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       lastLoginAt: now
     };
     setCurrentUser(managerUser);
+    setAuthGateUser(null);
+    persistGateUserToStorage(null);
     persistSessionToStorage(managerUser, params.rememberMe);
     showToast('Logged in as Factory Manager.', 'success');
     return managerUser;
@@ -19625,13 +20124,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const pwdErr = validateStrongPassword(params.password);
     if (pwdErr) throw new Error(pwdErr);
 
-    const occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
-    const isExistingAdmin = occupiedAdmins.includes(normEmail);
-    if (!isExistingAdmin && occupiedAdmins.length >= 2) {
-      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
-    }
-
-    const existing = erpUsers.find(u => u.normalizedEmail === normEmail);
+    const existing = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (existing) throw new Error('An account with this email already exists.');
 
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
@@ -19675,7 +20168,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const pwdErr = validateStrongPassword(params.password);
     if (pwdErr) throw new Error(pwdErr);
 
-    const existing = erpUsers.find(u => u.normalizedEmail === normEmail);
+    const existing = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (existing) throw new Error('An account with this email already exists.');
 
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
@@ -19732,18 +20225,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!challenge) {
       throw new Error('Verification session expired. Please request a new code.');
     }
-
     await verifyServerOtp(challenge.email, enteredOtp);
-
     const isAdmin = challenge.kind === 'signup_admin';
-    let occupiedAdmins: string[] = [];
-    if (isAdmin) {
-      occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
-      if (!occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
-        throw new Error('Admin Slots Full - Only 2 Admins Allowed');
-      }
-    }
-
     const now = new Date().toISOString();
     const userId = `usr-${emailToDocKey(normEmail)}`;
     const userRecord: ErpUserAccount = {
@@ -19753,76 +20236,37 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       normalizedEmail: normEmail,
       phone: challenge.payload.phone,
       address: challenge.payload.address || '',
-      factoryName: isAdmin ? challenge.payload.factoryName : settings.factoryName,
+      factoryName: challenge.payload.factoryName || '',
       role: isAdmin ? 'admin' : challenge.payload.role,
       profession: challenge.payload.profession || '',
       passwordHash: challenge.payload.passwordHash,
       passwordSalt: challenge.payload.passwordSalt,
-      status: isAdmin ? 'approved' : 'pending',
-      permissions: isAdmin
-        ? {
-            canViewOrders: true,
-            canAddDelivery: true,
-            canViewBills: true,
-            canViewStaff: true,
-            canOpenSystemSettings: true,
-            canEmptyRecycleBin: true
-          }
-        : {
-            canViewOrders: true,
-            canAddDelivery: true,
-            canViewBills: false,
-            canViewStaff: false,
-            canOpenSystemSettings: false,
-            canEmptyRecycleBin: false
-          },
+      status: 'needs_company_key',
+      permissions: {
+        canViewOrders: true,
+        canAddDelivery: true,
+        canViewBills: isAdmin,
+        canViewStaff: isAdmin,
+        canOpenSystemSettings: isAdmin,
+        canEmptyRecycleBin: isAdmin
+      },
       createdAt: now,
-      updatedAt: now,
-      lastLoginAt: isAdmin ? now : undefined
+      updatedAt: now
     };
-
     if (db) {
-      await setDoc(doc(db, 'erp_users', userId), stripUndefined(userRecord));
-      if (isAdmin) {
-        const updatedSlots = occupiedAdmins.includes(normEmail)
-          ? occupiedAdmins
-          : [...occupiedAdmins, normEmail].slice(0, 2);
-        await setDoc(
-          doc(db, 'settings', 'admin_slots'),
-          { adminEmails: updatedSlots, updatedAt: now },
-          { merge: true }
-        );
-      }
-      if (!isAdmin) {
-        const notifId = uniqueId('notif');
-        const notif: ErpNotification = {
-          id: notifId,
-          recipientRole: 'admin',
-          title: 'New Staff Approval Request',
-          message: `${userRecord.fullName} (${userRecord.role.replace(/_/g, ' ')}) requested access to Glove Factory ERP.`,
-          type: 'approval_request',
-          relatedUserId: userRecord.id,
-          isRead: false,
-          createdAt: now
-        };
-        await setDoc(doc(db, 'erp_notifications', notifId), stripUndefined(notif));
-        setErpNotifications(prev => [notif, ...prev]);
-      } else if (challenge.payload.factoryName) {
-        updateSettings({ factoryName: challenge.payload.factoryName });
-      }
+      await rawSetDoc(rawDoc(db, 'erp_users', userId), stripUndefined(userRecord));
     }
-
     pendingOtpMapRef.current.delete(normEmail);
-    setErpUsers(prev => upsertById(prev, userRecord));
-
-    if (isAdmin) {
-      showToast('Admin account verified & saved! You can now log in.', 'success');
-    }
+    setRawErpUsers(prev => upsertById(prev, userRecord));
+    setAuthGateUser(userRecord);
+    persistGateUserToStorage(userRecord);
     return userRecord;
   };
 
+  // Multi-Company Signup: Step 1 -> Create account with status='needs_company_key' (never enters Home directly)
   const createAccountDirect = async (params: {
-    accountType: 'admin' | 'manager';
+    role?: 'admin' | 'manager' | 'staff';
+    accountType?: 'admin' | 'manager' | 'staff';
     fullName: string;
     email: string;
     phone: string;
@@ -19831,10 +20275,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const cleanName = params.fullName.trim();
     const cleanEmail = params.email.trim();
     const normEmail = normalizeEmail(cleanEmail);
-    const cleanPhone = params.phone.trim();
+    const cleanPhone = (params.phone || '').trim();
 
-    if (!cleanName || !normEmail || !cleanPhone || !params.password) {
-      throw new Error('All fields are required.');
+    if (!cleanName || !normEmail || !params.password) {
+      throw new Error('Full Name, Email, and Password are required.');
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
       throw new Error('Please enter a valid Email address.');
@@ -19843,27 +20287,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Password must be at least 6 characters long.');
     }
 
-    const isAdmin = params.accountType === 'admin';
-    let occupiedAdmins: string[] = [];
-    if (isAdmin) {
-      occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
-      if (!occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
-        throw new Error('Admin Slots Full - Only 2 Admins Allowed');
-      }
-    }
-
+    const chosenRole: ErpUserRole = params.role || params.accountType || 'staff';
     const userId = `usr-${emailToDocKey(normEmail)}`;
-    let existing = erpUsers.find(u => u.normalizedEmail === normEmail);
+    let existing = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (!existing && db) {
-      const snap = await getDoc(doc(db, 'erp_users', userId)).catch(() => null);
+      const snap = await getDoc(rawDoc(db, 'erp_users', userId)).catch(() => null);
       if (snap && snap.exists()) {
         existing = { ...snap.data(), id: snap.id } as ErpUserAccount;
       }
     }
 
-    // Allow setting a password only if an Admin slot already exists without a password hash
-    if (existing && !(isAdmin && existing.role === 'admin' && !existing.passwordHash)) {
-      throw new Error('An account with this email already exists.');
+    if (existing) {
+      throw new Error('An account with this email already exists. Please Sign In.');
     }
 
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
@@ -19876,75 +20311,276 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       normalizedEmail: normEmail,
       phone: cleanPhone,
       address: '',
-      factoryName: settings.factoryName || 'Gloves Factory ERP',
-      role: isAdmin ? 'admin' : 'manager',
+      factoryName: '',
+      role: chosenRole,
       profession: '',
       passwordHash,
       passwordSalt,
-      status: isAdmin ? 'approved' : 'pending',
-      permissions: isAdmin
-        ? {
-            canViewOrders: true,
-            canAddDelivery: true,
-            canViewBills: true,
-            canViewStaff: true,
-            canOpenSystemSettings: true,
-            canEmptyRecycleBin: true
-          }
-        : {
-            canViewOrders: true,
-            canAddDelivery: true,
-            canViewBills: false,
-            canViewStaff: false,
-            canOpenSystemSettings: false,
-            canEmptyRecycleBin: false
-          },
-      createdAt: existing?.createdAt || now,
-      updatedAt: now,
-      lastLoginAt: existing?.lastLoginAt
+      status: 'needs_company_key',
+      permissions:
+        chosenRole === 'admin'
+          ? {
+              canViewOrders: true,
+              canAddDelivery: true,
+              canViewBills: true,
+              canViewStaff: true,
+              canOpenSystemSettings: true,
+              canEmptyRecycleBin: true
+            }
+          : {
+              canViewOrders: true,
+              canAddDelivery: true,
+              canViewBills: chosenRole === 'manager',
+              canViewStaff: chosenRole === 'manager',
+              canOpenSystemSettings: false,
+              canEmptyRecycleBin: false
+            },
+      createdAt: now,
+      updatedAt: now
     };
 
     if (db) {
-      await setDoc(doc(db, 'erp_users', userId), stripUndefined(userRecord));
-      if (isAdmin) {
-        const updatedSlots = occupiedAdmins.includes(normEmail)
-          ? occupiedAdmins
-          : [...occupiedAdmins, normEmail].slice(0, 2);
-        await setDoc(
-          doc(db, 'settings', 'admin_slots'),
-          { adminEmails: updatedSlots, updatedAt: now },
-          { merge: true }
-        );
-      } else {
-        const notifId = uniqueId('notif');
-        const notif: ErpNotification = {
-          id: notifId,
-          recipientRole: 'admin',
-          title: 'New Staff Approval Request',
-          message: `${userRecord.fullName} requested Manager / Staff access to Gloves Factory ERP.`,
-          type: 'approval_request',
-          relatedUserId: userRecord.id,
-          isRead: false,
-          createdAt: now
-        };
-        await setDoc(doc(db, 'erp_notifications', notifId), stripUndefined(notif));
-        setErpNotifications(prev => [notif, ...prev]);
+      await rawSetDoc(rawDoc(db, 'erp_users', userId), stripUndefined(userRecord));
+    }
+
+    setRawErpUsers(prev => upsertById(prev, userRecord));
+    setCurrentUser(null);
+    persistSessionToStorage(null, false);
+    setAuthGateUser(userRecord);
+    persistGateUserToStorage(userRecord);
+    showToast('Account created! Please enter your Company Key.', 'info');
+    return userRecord;
+  };
+
+  // Multi-Company Signup: Step 2 -> Enter Company Key once -> links companyId & sets status = 'pending'
+  const submitCompanyKeyForUser = async (userId: string, companyKeyInput: string): Promise<ErpUserAccount> => {
+    const trimmedKey = (companyKeyInput || '').trim();
+    if (!trimmedKey) {
+      throw new Error('Wrong Company Key');
+    }
+
+    let companyList: ErpCompany[] = companies;
+    if (db) {
+      const snap = await rawGetDocs(rawCollection(db, 'erp_companies')).catch(() => null);
+      if (snap) {
+        const fetched = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
+        if (fetched.length > 0) {
+          const map = new Map<string, ErpCompany>();
+          companyList.forEach(c => map.set(c.id, c));
+          fetched.forEach(c => map.set(c.id, c));
+          companyList = Array.from(map.values());
+          setCompanies(companyList);
+        }
       }
     }
 
-    setErpUsers(prev => upsertById(prev, userRecord));
-    if (isAdmin) {
-      showToast('Admin account created! You can now log in.', 'success');
-    } else {
-      showToast('Account created and sent for Admin approval.', 'info');
+    let matchedCompany = companyList.find(c => (c.companyKey || '').trim() === trimmedKey);
+    if (!matchedCompany && trimmedKey === COMPANY_A_KEY) {
+      matchedCompany = {
+        id: COMPANY_A_ID,
+        name: COMPANY_A_NAME,
+        companyKey: COMPANY_A_KEY,
+        createdAt: '2026-01-01T00:00:00.000Z'
+      };
     }
-    return userRecord;
+
+    if (!matchedCompany) {
+      throw new Error('Wrong Company Key');
+    }
+
+    let target = rawErpUsers.find(u => u.id === userId) || (authGateUser?.id === userId ? authGateUser : undefined);
+    if (!target && db) {
+      const snap = await getDoc(rawDoc(db, 'erp_users', userId)).catch(() => null);
+      if (snap && snap.exists()) {
+        target = { ...snap.data(), id: snap.id } as ErpUserAccount;
+      }
+    }
+    if (!target) {
+      throw new Error('User account not found. Please sign up again.');
+    }
+
+    let allUsersList: ErpUserAccount[] = rawErpUsers;
+    if (db) {
+      const usersSnap = await rawGetDocs(rawCollection(db, 'erp_users')).catch(() => null);
+      if (usersSnap) {
+        allUsersList = usersSnap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount));
+        setRawErpUsers(allUsersList);
+      }
+    }
+
+    const hasExistingCompanyAdmin = allUsersList.some(
+      u =>
+        u.id !== target!.id &&
+        getDocCompanyId(u) === matchedCompany!.id &&
+        u.role === 'admin' &&
+        u.status === 'approved'
+    );
+    const isBootstrapFirstAdmin = target.role === 'admin' && !hasExistingCompanyAdmin;
+    const nextStatus: ErpApprovalStatus = isBootstrapFirstAdmin ? 'approved' : 'pending';
+
+    const now = new Date().toISOString();
+    const updatedUser: ErpUserAccount = {
+      ...target,
+      companyId: matchedCompany.id,
+      companyName: matchedCompany.name,
+      factoryName: matchedCompany.name,
+      status: nextStatus,
+      lastLoginAt: isBootstrapFirstAdmin ? now : target.lastLoginAt,
+      updatedAt: now
+    };
+
+    if (db) {
+      await rawSetDoc(
+        rawDoc(db, 'erp_users', target.id),
+        stripUndefined({
+          companyId: matchedCompany.id,
+          companyName: matchedCompany.name,
+          factoryName: matchedCompany.name,
+          status: nextStatus,
+          ...(isBootstrapFirstAdmin ? { lastLoginAt: now } : {}),
+          updatedAt: now
+        }),
+        { merge: true }
+      );
+      if (!isBootstrapFirstAdmin) {
+        const notifId = uniqueId('notif');
+        const notif: ErpNotification = {
+          id: notifId,
+          companyId: matchedCompany.id,
+          recipientRole: 'admin',
+          title: 'New User Approval Request',
+          message: `${updatedUser.fullName} (${updatedUser.role.toUpperCase()}) linked ${matchedCompany.name} and is waiting for Admin approval.`,
+          type: 'approval_request',
+          relatedUserId: updatedUser.id,
+          isRead: false,
+          createdAt: now
+        };
+        await rawSetDoc(rawDoc(db, 'erp_notifications', notifId), stripUndefined(notif));
+        setRawErpNotifications(prev => [notif, ...prev]);
+      }
+    }
+
+    setRawErpUsers(prev => upsertById(prev, updatedUser));
+    if (isBootstrapFirstAdmin) {
+      setAuthGateUser(null);
+      persistGateUserToStorage(null);
+      setCurrentUser(updatedUser);
+      persistSessionToStorage(updatedUser, true);
+      showToast(`Company linked! Welcome, ${updatedUser.fullName} (${matchedCompany.name} Admin).`, 'success');
+    } else {
+      setAuthGateUser(updatedUser);
+      persistGateUserToStorage(updatedUser);
+      showToast(`Linked to ${matchedCompany.name}. Waiting for Admin Approval.`, 'info');
+    }
+    return updatedUser;
+  };
+
+  const clearAuthGateUser = () => {
+    setAuthGateUser(null);
+    persistGateUserToStorage(null);
+  };
+
+  // Admin Tool: Create additional companies (Company B, Company C...) with isolated companyKey + optional initial Admin
+  const createErpCompany = async (params: {
+    name: string;
+    companyKey: string;
+    adminFullName?: string;
+    adminEmail?: string;
+    adminPhone?: string;
+    adminPassword?: string;
+  }): Promise<ErpCompany> => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Admin can create a new Company.');
+    }
+    const cleanName = params.name.trim();
+    const cleanKey = params.companyKey.trim();
+    if (!cleanName || !cleanKey) {
+      throw new Error('Company Name and Company Key are required.');
+    }
+    if (companies.some(c => (c.companyKey || '').trim().toLowerCase() === cleanKey.toLowerCase())) {
+      throw new Error('This Company Key is already in use.');
+    }
+
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'comp';
+    const companyId = `company-${slug}-${Math.random().toString(36).slice(2, 6)}`;
+    const now = new Date().toISOString();
+    const newCompany: ErpCompany = {
+      id: companyId,
+      name: cleanName,
+      companyKey: cleanKey,
+      createdBy: currentUser.id,
+      createdAt: now
+    };
+
+    const hasAdminCreds = Boolean(params.adminEmail?.trim() && params.adminPassword);
+    let initialAdmin: ErpUserAccount | null = null;
+    if (hasAdminCreds) {
+      const admEmail = params.adminEmail!.trim();
+      const normAdmEmail = normalizeEmail(admEmail);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normAdmEmail)) {
+        throw new Error('Please enter a valid Admin Email address.');
+      }
+      if ((params.adminPassword || '').length < 6) {
+        throw new Error('Admin password must be at least 6 characters.');
+      }
+      const admId = `usr-${emailToDocKey(normAdmEmail)}`;
+      if (rawErpUsers.some(u => u.normalizedEmail === normAdmEmail)) {
+        throw new Error('An account with that Admin Email already exists.');
+      }
+      const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.adminPassword!);
+      initialAdmin = {
+        id: admId,
+        fullName: (params.adminFullName || '').trim() || `${cleanName} Admin`,
+        email: admEmail,
+        normalizedEmail: normAdmEmail,
+        phone: (params.adminPhone || '').trim(),
+        companyId,
+        companyName: cleanName,
+        factoryName: cleanName,
+        role: 'admin',
+        passwordHash,
+        passwordSalt,
+        status: 'approved',
+        permissions: {
+          canViewOrders: true,
+          canAddDelivery: true,
+          canViewBills: true,
+          canViewStaff: true,
+          canOpenSystemSettings: true,
+          canEmptyRecycleBin: true
+        },
+        createdAt: now,
+        updatedAt: now
+      };
+    }
+
+    if (db) {
+      await rawSetDoc(rawDoc(db, 'erp_companies', companyId), stripUndefined(newCompany));
+      await rawSetDoc(
+        rawDoc(db, 'settings', toCompanyScopedDocId('factory', companyId)),
+        stripUndefined({
+          ...defaultFactorySettings,
+          companyId,
+          factoryName: cleanName
+        })
+      );
+      if (initialAdmin) {
+        await rawSetDoc(rawDoc(db, 'erp_users', initialAdmin.id), stripUndefined(initialAdmin));
+      }
+    }
+
+    setCompanies(prev => [...prev.filter(c => c.id !== companyId), newCompany]);
+    if (initialAdmin) {
+      setRawErpUsers(prev => upsertById(prev, initialAdmin!));
+    }
+    showToast(`Company "${cleanName}" created with Key "${cleanKey}".`, 'success');
+    return newCompany;
   };
 
   const loginUserAccount = async (params: {
     email: string;
     password: string;
-    expectedTab: 'admin' | 'manager';
+    expectedTab?: 'admin' | 'manager';
     rememberMe: boolean;
   }): Promise<ErpUserAccount> => {
     const normEmail = normalizeEmail(params.email);
@@ -19952,34 +20588,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Email and password are required.');
     }
 
-    let occupiedAdmins: string[] = [];
-    if (params.expectedTab === 'admin') {
-      occupiedAdmins = await getOccupiedAdminEmailsFromCloud();
-      if (!occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
-        throw new Error('Admin Slots Full - Only 2 Admins Allowed');
-      }
-    }
-
-    let user = erpUsers.find(u => u.normalizedEmail === normEmail);
+    let user = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (!user && db) {
-      const directSnap = await getDoc(doc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
+      const directSnap = await getDoc(rawDoc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
       if (directSnap && directSnap.exists()) {
         user = { ...directSnap.data(), id: directSnap.id } as ErpUserAccount;
       }
     }
     if (!user) {
       throw new Error('No account found with this email. Please create an account first.');
-    }
-
-    if (params.expectedTab === 'admin' && user.role !== 'admin') {
-      throw new Error('This account is a Manager / Staff account. Use the Manager / Staff Login tab.');
-    }
-    if (params.expectedTab === 'manager' && user.role === 'admin') {
-      throw new Error('This is an Admin account. Use the Admin Login tab.');
-    }
-
-    if (params.expectedTab === 'admin' && !occupiedAdmins.includes(normEmail) && occupiedAdmins.length >= 2) {
-      throw new Error('Admin Slots Full - Only 2 Admins Allowed');
     }
 
     if (!user.passwordHash || !user.passwordSalt) {
@@ -19991,39 +20608,42 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Incorrect password. Please try again.');
     }
 
-    if (user.status === 'pending') {
-      throw new Error('Your request is pending Admin approval - Please wait for Admin approval');
+    // Legacy Company A accounts created before multi-company had status='approved' & no companyId: keep in Company A automatically.
+    // New accounts with status='needs_company_key' or missing companyId while not approved must enter Company Key first time only.
+    if (user.status === 'needs_company_key' || (!user.companyId && user.status !== 'approved')) {
+      const gateUser: ErpUserAccount = { ...user, status: 'needs_company_key' };
+      setCurrentUser(null);
+      persistSessionToStorage(null, false);
+      setAuthGateUser(gateUser);
+      persistGateUserToStorage(gateUser);
+      return gateUser;
     }
-    if (user.status === 'rejected') {
-      throw new Error('Admin Has Rejected Your Request - Access Denied - Contact Admin');
-    }
-    if (user.status === 'blocked') {
-      throw new Error('Your account has been blocked by Admin. Access Denied.');
+
+    if (user.status === 'pending' || user.status === 'blocked' || user.status === 'rejected') {
+      const gateUser: ErpUserAccount = { ...user, companyId: getDocCompanyId(user) };
+      setCurrentUser(null);
+      persistSessionToStorage(null, false);
+      setAuthGateUser(gateUser);
+      persistGateUserToStorage(gateUser);
+      return gateUser;
     }
 
     setIsRestoringCloudBackup(true);
     try {
       const now = new Date().toISOString();
-      const updatedUser: ErpUserAccount = { ...user, lastLoginAt: now, updatedAt: now };
+      const cid = getDocCompanyId(user);
+      const updatedUser: ErpUserAccount = { ...user, companyId: cid, lastLoginAt: now, updatedAt: now };
       if (db) {
-        await setDoc(doc(db, 'erp_users', user.id), { lastLoginAt: now, updatedAt: now }, { merge: true }).catch(() => {});
-        if (user.role === 'admin') {
-          const updatedSlots = occupiedAdmins.includes(normEmail)
-            ? occupiedAdmins
-            : [...occupiedAdmins, normEmail].slice(0, 2);
-          await setDoc(
-            doc(db, 'settings', 'admin_slots'),
-            { adminEmails: updatedSlots, updatedAt: now },
-            { merge: true }
-          ).catch(() => {});
-        }
-        const backupDocId = emailToDocKey(user.role === 'admin' ? normEmail : (erpUsers.find(u => u.role === 'admin')?.normalizedEmail || 'factory-admin'));
-        const backupSnap = await getDoc(doc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
+        await rawSetDoc(rawDoc(db, 'erp_users', user.id), { companyId: cid, lastLoginAt: now, updatedAt: now }, { merge: true }).catch(() => {});
+        const backupDocId = toCompanyScopedDocId(emailToDocKey(user.role === 'admin' ? normEmail : (rawErpUsers.find(u => u.role === 'admin' && isSameCompany(u, cid))?.normalizedEmail || 'factory-admin')), cid);
+        const backupSnap = await getDoc(rawDoc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
         if (backupSnap && backupSnap.exists()) {
           const bData = backupSnap.data() as ErpCloudBackup;
           if (bData?.createdAt) setLastCloudBackupAt(bData.createdAt);
         }
       }
+      setAuthGateUser(null);
+      persistGateUserToStorage(null);
       setCurrentUser(updatedUser);
       persistSessionToStorage(updatedUser, params.rememberMe);
       return updatedUser;
@@ -20035,9 +20655,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const requestPasswordResetOtp = async (email: string) => {
     const normEmail = normalizeEmail(email);
     if (!normEmail) throw new Error('Enter your registered email address.');
-    let user = erpUsers.find(u => u.normalizedEmail === normEmail);
+    let user = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (!user && db) {
-      const snap = await getDoc(doc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
+      const snap = await getDoc(rawDoc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
       if (snap && snap.exists()) user = { ...snap.data(), id: snap.id } as ErpUserAccount;
     }
     if (!user) throw new Error('No account registered with this email address.');
@@ -20074,13 +20694,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.newPassword);
     const now = new Date().toISOString();
     if (db && challenge.payload?.userId) {
-      await setDoc(
-        doc(db, 'erp_users', challenge.payload.userId),
+      await rawSetDoc(
+        rawDoc(db, 'erp_users', challenge.payload.userId),
         { passwordHash, passwordSalt, updatedAt: now },
         { merge: true }
       );
     }
-    setErpUsers(prev =>
+    setRawErpUsers(prev =>
       prev.map(u => (u.normalizedEmail === normEmail ? { ...u, passwordHash, passwordSalt, updatedAt: now } : u))
     );
     pendingOtpMapRef.current.delete(normEmail);
@@ -20088,7 +20708,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const resetPasswordDirect = async (params: {
-    expectedTab: 'admin' | 'manager';
+    expectedTab?: 'admin' | 'manager';
     email: string;
     phone: string;
     newPassword: string;
@@ -20102,21 +20722,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Password must be at least 6 characters long.');
     }
 
-    let user = erpUsers.find(u => u.normalizedEmail === normEmail);
+    let user = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (!user && db) {
-      const snap = await getDoc(doc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
+      const snap = await getDoc(rawDoc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
       if (snap && snap.exists()) {
         user = { ...snap.data(), id: snap.id } as ErpUserAccount;
       }
     }
     if (!user) {
       throw new Error('No account registered with this email address.');
-    }
-    if (params.expectedTab === 'admin' && user.role !== 'admin') {
-      throw new Error('This account is a Manager / Staff account. Use the Manager / Staff Login tab.');
-    }
-    if (params.expectedTab === 'manager' && user.role === 'admin') {
-      throw new Error('This is an Admin account. Use the Admin Login tab.');
     }
 
     const storedPhoneDigits = (user.phone || '').replace(/\D/g, '');
@@ -20130,13 +20744,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.newPassword);
     const now = new Date().toISOString();
     if (db) {
-      await setDoc(
-        doc(db, 'erp_users', user.id),
+      await rawSetDoc(
+        rawDoc(db, 'erp_users', user.id),
         { passwordHash, passwordSalt, updatedAt: now },
         { merge: true }
       );
     }
-    setErpUsers(prev =>
+    setRawErpUsers(prev =>
       prev.map(u => (u.id === user!.id ? { ...u, passwordHash, passwordSalt, updatedAt: now } : u))
     );
     showToast('Password updated successfully. You can now log in.', 'success');
@@ -20153,123 +20767,151 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const now = new Date().toISOString();
     const updatedUser: ErpUserAccount = { ...currentUser, passwordHash, passwordSalt, updatedAt: now };
     if (db) {
-      await setDoc(doc(db, 'erp_users', currentUser.id), { passwordHash, passwordSalt, updatedAt: now }, { merge: true });
+      await rawSetDoc(rawDoc(db, 'erp_users', currentUser.id), { passwordHash, passwordSalt, updatedAt: now }, { merge: true });
     }
     setCurrentUser(updatedUser);
-    setErpUsers(prev => upsertById(prev, updatedUser));
+    setRawErpUsers(prev => upsertById(prev, updatedUser));
     showToast('Password changed successfully.', 'success');
   };
 
   const logoutUserAccount = (reason?: string) => {
     setCurrentUser(null);
+    setAuthGateUser(null);
     persistSessionToStorage(null, false);
+    persistGateUserToStorage(null);
+    setActiveModule('dashboard');
     if (reason) showToast(reason, 'info');
   };
 
   const approveManagerUser = async (userId: string, permissions?: Partial<ErpStaffPermissions>) => {
-    const target = erpUsers.find(u => u.id === userId);
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Admin can approve users.');
+    }
+    const cid = activeCompanyIdRef.current;
+    const target = rawErpUsers.find(u => u.id === userId && isSameCompany(u, cid));
     if (!target) return;
+    const isTargetAdmin = target.role === 'admin';
     const mergedPerms: ErpStaffPermissions = {
       canViewOrders: permissions?.canViewOrders ?? target.permissions?.canViewOrders ?? true,
       canAddDelivery: permissions?.canAddDelivery ?? target.permissions?.canAddDelivery ?? true,
-      canViewBills: permissions?.canViewBills ?? target.permissions?.canViewBills ?? false,
-      canViewStaff: permissions?.canViewStaff ?? target.permissions?.canViewStaff ?? false,
-      canOpenSystemSettings: false,
-      canEmptyRecycleBin: false
+      canViewBills: isTargetAdmin ? true : (permissions?.canViewBills ?? target.permissions?.canViewBills ?? true),
+      canViewStaff: isTargetAdmin ? true : (permissions?.canViewStaff ?? target.permissions?.canViewStaff ?? true),
+      canOpenSystemSettings: isTargetAdmin,
+      canEmptyRecycleBin: isTargetAdmin
     };
     const now = new Date().toISOString();
     const updated: ErpUserAccount = {
       ...target,
+      companyId: cid,
       status: 'approved',
       permissions: mergedPerms,
       updatedAt: now
     };
     if (db) {
-      await setDoc(doc(db, 'erp_users', userId), stripUndefined(updated), { merge: true });
+      await rawSetDoc(rawDoc(db, 'erp_users', userId), stripUndefined(updated), { merge: true });
       const relatedNotifs = erpNotifications.filter(n => n.relatedUserId === userId && !n.isRead);
       await Promise.allSettled(
-        relatedNotifs.map(n => setDoc(doc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
+        relatedNotifs.map(n => rawSetDoc(rawDoc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
       );
       const userNotifId = uniqueId('notif');
-      await setDoc(
-        doc(db, 'erp_notifications', userNotifId),
-        stripUndefined({
-          id: userNotifId,
-          recipientRole: 'user',
-          recipientEmail: target.normalizedEmail,
-          title: 'Account Approved',
-          message: 'Your Manager/Staff account was approved by Admin.',
-          type: 'approval_accepted',
-          relatedUserId: userId,
-          isRead: false,
-          createdAt: now
-        })
-      );
+      const approvedNotif: ErpNotification = {
+        id: userNotifId,
+        companyId: cid,
+        recipientRole: 'user',
+        recipientEmail: target.normalizedEmail,
+        title: 'Account Approved',
+        message: 'Your account was approved by Admin.',
+        type: 'approval_accepted',
+        relatedUserId: userId,
+        isRead: false,
+        createdAt: now
+      };
+      await rawSetDoc(rawDoc(db, 'erp_notifications', userNotifId), stripUndefined(approvedNotif));
     }
-    setErpUsers(prev => upsertById(prev, updated));
+    setRawErpUsers(prev => upsertById(prev, updated));
     showToast(`${target.fullName} approved for access.`, 'success');
   };
 
   const rejectManagerUser = async (userId: string) => {
-    const target = erpUsers.find(u => u.id === userId);
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Admin can reject users.');
+    }
+    const cid = activeCompanyIdRef.current;
+    const target = rawErpUsers.find(u => u.id === userId && isSameCompany(u, cid));
     if (!target) return;
+    if (target.id === currentUser.id) {
+      throw new Error('You cannot reject your own active Admin account.');
+    }
     const now = new Date().toISOString();
     const updated: ErpUserAccount = { ...target, status: 'rejected', updatedAt: now };
     if (db) {
-      await setDoc(doc(db, 'erp_users', userId), { status: 'rejected', updatedAt: now }, { merge: true });
+      await rawSetDoc(rawDoc(db, 'erp_users', userId), { status: 'rejected', updatedAt: now }, { merge: true });
       const relatedNotifs = erpNotifications.filter(n => n.relatedUserId === userId && !n.isRead);
       await Promise.allSettled(
-        relatedNotifs.map(n => setDoc(doc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
+        relatedNotifs.map(n => rawSetDoc(rawDoc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
       );
     }
-    setErpUsers(prev => upsertById(prev, updated));
+    setRawErpUsers(prev => upsertById(prev, updated));
     showToast(`${target.fullName} request rejected.`, 'info');
   };
 
   const blockManagerUser = async (userId: string, blocked: boolean) => {
-    const target = erpUsers.find(u => u.id === userId);
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Admin can block or unblock users.');
+    }
+    const cid = activeCompanyIdRef.current;
+    const target = rawErpUsers.find(u => u.id === userId && isSameCompany(u, cid));
     if (!target) return;
+    if (target.id === currentUser.id && blocked) {
+      throw new Error('You cannot block your own active Admin account.');
+    }
     const nextStatus: ErpApprovalStatus = blocked ? 'blocked' : 'approved';
     const now = new Date().toISOString();
     const updated: ErpUserAccount = { ...target, status: nextStatus, updatedAt: now };
     if (db) {
-      await setDoc(doc(db, 'erp_users', userId), { status: nextStatus, updatedAt: now }, { merge: true });
+      await rawSetDoc(rawDoc(db, 'erp_users', userId), { status: nextStatus, updatedAt: now }, { merge: true });
     }
-    setErpUsers(prev => upsertById(prev, updated));
+    setRawErpUsers(prev => upsertById(prev, updated));
     showToast(`${target.fullName} ${blocked ? 'blocked' : 'unblocked'}.`, 'info');
   };
 
   const updateManagerPermissions = async (userId: string, permissions: Partial<ErpStaffPermissions>) => {
-    const target = erpUsers.find(u => u.id === userId);
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Admin can update user permissions.');
+    }
+    const cid = activeCompanyIdRef.current;
+    const target = rawErpUsers.find(u => u.id === userId && isSameCompany(u, cid));
     if (!target) return;
+    const isTargetAdmin = target.role === 'admin';
     const merged: ErpStaffPermissions = {
       ...target.permissions,
       ...permissions,
-      canOpenSystemSettings: false,
-      canEmptyRecycleBin: false
+      canOpenSystemSettings: isTargetAdmin,
+      canEmptyRecycleBin: isTargetAdmin
     };
     const now = new Date().toISOString();
     const updated: ErpUserAccount = { ...target, permissions: merged, updatedAt: now };
     if (db) {
-      await setDoc(doc(db, 'erp_users', userId), { permissions: merged, updatedAt: now }, { merge: true });
+      await rawSetDoc(rawDoc(db, 'erp_users', userId), { permissions: merged, updatedAt: now }, { merge: true });
     }
-    setErpUsers(prev => upsertById(prev, updated));
+    setRawErpUsers(prev => upsertById(prev, updated));
     showToast(`Permissions updated for ${target.fullName}.`, 'success');
   };
 
   const markNotificationRead = async (notifId: string) => {
-    setErpNotifications(prev => prev.map(n => (n.id === notifId ? { ...n, isRead: true } : n)));
+    setRawErpNotifications(prev => prev.map(n => (n.id === notifId ? { ...n, isRead: true } : n)));
     if (db) {
-      await setDoc(doc(db, 'erp_notifications', notifId), { isRead: true }, { merge: true }).catch(() => {});
+      await rawSetDoc(rawDoc(db, 'erp_notifications', notifId), { isRead: true }, { merge: true }).catch(() => {});
     }
   };
 
   const markAllNotificationsRead = async () => {
     const unread = erpNotifications.filter(n => !n.isRead);
-    setErpNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+    const unreadIds = new Set(unread.map(u => u.id));
+    setRawErpNotifications(prev => prev.map(n => (unreadIds.has(n.id) ? { ...n, isRead: true } : n)));
     if (db && unread.length > 0) {
       await Promise.allSettled(
-        unread.map(n => setDoc(doc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
+        unread.map(n => rawSetDoc(rawDoc(db!, 'erp_notifications', n.id), { isRead: true }, { merge: true }))
       );
     }
   };
@@ -20343,9 +20985,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         restoreFromRecycleBin,
         deleteForeverFromRecycleBin,
         emptyRecycleBin,
+        companies,
+        activeCompanyId,
+        activeCompany,
         erpUsers,
         erpNotifications,
         currentUser,
+        authGateUser,
+        canDeleteRecords,
+        canManageUsers,
         isAuthLoading,
         isRestoringCloudBackup,
         lastCloudBackupAt,
@@ -20357,6 +21005,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         verifySignupOtpAndCreateAccount,
         resendSignupOtp,
         createAccountDirect,
+        submitCompanyKeyForUser,
+        clearAuthGateUser,
+        createErpCompany,
         loginUserAccount,
         requestPasswordResetOtp,
         verifyResetOtpAndChangePassword,

@@ -25,7 +25,7 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   onClose,
   onConfirm
 }) => {
-  const { settings } = useFactory();
+  const { settings, canDeleteRecords } = useFactory();
   const [enteredKey, setEnteredKey] = useState('');
   const [reason, setReason] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -55,6 +55,35 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   }, [isOpen, isProcessing, onClose]);
 
   if (!isOpen) return null;
+
+  if (!canDeleteRecords) {
+    return (
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+      >
+        <div
+          onClick={e => e.stopPropagation()}
+          className="w-full max-w-md rounded-2xl border border-rose-200 bg-white shadow-2xl p-6 text-center space-y-3"
+        >
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
+            <ShieldAlert className="h-6 w-6" />
+          </div>
+          <h3 className="text-base font-black text-rose-800">Delete Not Allowed for Staff</h3>
+          <p className="text-xs text-slate-600">
+            Staff accounts can view and enter data only. Contact a Manager or Admin to delete records.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

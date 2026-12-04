@@ -16,7 +16,8 @@ import {
   ShieldCheck,
   PackageCheck,
   Shirt,
-  Trash2
+  Trash2,
+  UserCheck
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
@@ -35,10 +36,13 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     orders,
     recycleBin,
     settings,
-    currentUser
+    currentUser,
+    activeCompany,
+    erpUsers = []
   } = useFactory();
 
   const activeOrdersCount = (orders || []).filter(o => o.status !== 'Completed').length;
+  const pendingUsersCount = (erpUsers || []).filter(u => u.id !== currentUser?.id && u.status === 'pending').length;
 
   const navItems: {
     id: FactoryModule;
@@ -58,6 +62,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     { id: 'staff', labelEn: 'Factory Staff', description: 'Cutters, Wages & Attendance', icon: Users },
     { id: 'expense', labelEn: 'Factory Expenses', description: 'Daily Factory Overheads', icon: TrendingDown },
     { id: 'recycle_bin', labelEn: 'Recycle Bin', description: 'Restore Deleted Items', icon: Trash2, badge: (recycleBin || []).length > 0 ? (recycleBin || []).length : undefined, badgeColor: 'bg-rose-600' },
+    { id: 'users', labelEn: 'Admin Users & Keys', description: 'Approve, Block & Companies', icon: UserCheck, badge: pendingUsersCount > 0 ? pendingUsersCount : undefined, badgeColor: 'bg-amber-600' },
     { id: 'settings', labelEn: 'System Settings', description: 'Company Profile & Preferences', icon: Settings }
   ];
 
@@ -67,7 +72,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
   const visibleNavItems = navItems.filter(item => {
     if (item.id === 'stitching' && settings.moduleVisibility?.stitching === false) return false;
     if (item.id === 'cuttings' && settings.moduleVisibility?.cutting === false) return false;
-    if (isManager && item.id === 'settings') return false;
+    if (isManager && (item.id === 'settings' || item.id === 'users')) return false;
     return true;
   });
 
@@ -127,10 +132,10 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
         </div>
 
         {/* Factory Quick Header Bar */}
-        <div className="px-4 py-2.5 bg-blue-50/70 border-b border-blue-100 flex items-center justify-between text-xs">
-          <span className="font-bold text-blue-950 truncate">{settings.factoryName}</span>
-          <span className="text-[10px] bg-blue-200/80 text-blue-900 px-2 py-0.5 rounded-full font-bold">
-            Sialkot
+        <div className="px-4 py-2.5 bg-blue-50/70 border-b border-blue-100 flex items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-blue-950 truncate">{activeCompany?.name || settings.factoryName}</span>
+          <span className="text-[10px] bg-blue-200/80 text-blue-900 px-2 py-0.5 rounded-full font-bold uppercase shrink-0">
+            {currentUser?.role || 'Sialkot'}
           </span>
         </div>
 

@@ -32,7 +32,7 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
   selectedCategory,
   onSelectCategory
 }) => {
-  const { cutters = [], cuttingEntries = [], cuttingTransactions = [], deletedCuttingIdsList = [] } = useFactory();
+  const { cutters = [], cuttingEntries = [], cuttingTransactions = [], deletedCuttingIdsList = [], canDeleteRecords } = useFactory();
   const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'deactive'>('all');
@@ -332,7 +332,7 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
                         <Power className="h-4 w-4" />
                       </button>
                     )}
-                    {onDeleteCutter && (
+                    {canDeleteRecords && onDeleteCutter && (
                       <button
                         type="button"
                         onClick={(e) => {

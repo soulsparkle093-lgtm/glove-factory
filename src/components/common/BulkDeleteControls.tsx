@@ -1,5 +1,6 @@
 import React from 'react';
 import { Trash2, CheckSquare, Square } from 'lucide-react';
+import { useFactory } from '../../context/FactoryContext';
 
 interface BulkDeleteBarProps {
   selectedCount: number;
@@ -22,7 +23,8 @@ export const BulkDeleteBar: React.FC<BulkDeleteBarProps> = ({
   deleteButtonLabel,
   itemLabel = 'items'
 }) => {
-  if (totalCount === 0) return null;
+  const { canDeleteRecords } = useFactory();
+  if (!canDeleteRecords || totalCount === 0) return null;
   const allSelected = allSelectedProp ?? (selectedCount > 0 && selectedCount === totalCount);
 
   return (

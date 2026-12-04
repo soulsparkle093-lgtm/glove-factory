@@ -35,6 +35,7 @@ export const StockPage: React.FC = () => {
     restoreArticle,
     deletedProductsList = [],
     loadFactoryPresets, 
+    canDeleteRecords,
     settings 
   } = useFactory();
 
@@ -343,13 +344,15 @@ export const StockPage: React.FC = () => {
                             >
                               <Edit className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              onClick={() => handleRequestDelete(p)}
-                              className="p-1.5 rounded-lg bg-rose-50 text-rose-600 cursor-pointer"
-                              title="Delete Model"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canDeleteRecords && (
+                              <button
+                                onClick={() => handleRequestDelete(p)}
+                                className="p-1.5 rounded-lg bg-rose-50 text-rose-600 cursor-pointer"
+                                title="Delete Model"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -421,13 +424,15 @@ export const StockPage: React.FC = () => {
                                 >
                                   <Edit className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  onClick={() => handleRequestDelete(p)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                                  title="Delete Model"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    onClick={() => handleRequestDelete(p)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                    title="Delete Model"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>

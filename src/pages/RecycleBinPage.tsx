@@ -25,8 +25,11 @@ export const RecycleBinPage: React.FC = () => {
     deleteForeverFromRecycleBin,
     emptyRecycleBin,
     settings,
-    showToast
+    showToast,
+    currentUser,
+    canDeleteRecords
   } = useFactory();
+  const isAdminUser = !currentUser || currentUser.role === 'admin';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [moduleFilter, setModuleFilter] = useState<string>('ALL');
@@ -172,7 +175,7 @@ export const RecycleBinPage: React.FC = () => {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {recycleBin.length > 0 && (
+          {isAdminUser && recycleBin.length > 0 && (
             <button
               type="button"
               onClick={() => {
@@ -287,7 +290,7 @@ export const RecycleBinPage: React.FC = () => {
                     By: <strong>{item.deletedBy || 'Admin'}</strong>
                     {item.reason ? ` • ${item.reason}` : ''}
                   </div>
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className={`grid ${canDeleteRecords ? 'grid-cols-2' : 'grid-cols-1'} gap-2 pt-1`}>
                     <button
                       type="button"
                       disabled={restoringId === item.id}
@@ -297,15 +300,17 @@ export const RecycleBinPage: React.FC = () => {
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>{restoringId === item.id ? 'Restoring...' : 'Restore'}</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={restoringId === item.id}
-                      onClick={() => setItemToDeleteForever(item)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
-                    >
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                      <span>Delete Forever</span>
-                    </button>
+                    {canDeleteRecords && (
+                      <button
+                        type="button"
+                        disabled={restoringId === item.id}
+                        onClick={() => setItemToDeleteForever(item)}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        <span>Delete Forever</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -386,15 +391,17 @@ export const RecycleBinPage: React.FC = () => {
                             <RotateCcw className="h-3.5 w-3.5" />
                             <span>{restoringId === item.id ? 'Restoring...' : 'Restore'}</span>
                           </button>
-                          <button
-                            type="button"
-                            disabled={restoringId === item.id}
-                            onClick={() => setItemToDeleteForever(item)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
-                          >
-                            <AlertTriangle className="h-3.5 w-3.5" />
-                            <span>Delete Forever</span>
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              disabled={restoringId === item.id}
+                              onClick={() => setItemToDeleteForever(item)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-black text-rose-700 hover:bg-rose-100 cursor-pointer disabled:opacity-50"
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              <span>Delete Forever</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

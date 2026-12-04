@@ -356,7 +356,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     return getAutoTableFinalY() + 6;
   };
 
-  // Helper: Render Order Summary Section (No Balance column per specification)
+  // Helper: Render Order Summary Section (2-line Cutting Received & Delivered with Remaining in Red / Complete in Green)
   const renderSummarySection = (startY: number, sectionHeading: string): number => {
     let curY = drawSubHeading('Order Summary — Article Totals, Cutting & Delivered', startY, sectionHeading);
 
@@ -366,6 +366,12 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       list.push(r);
       byArticle.set(r.article, list);
     });
+
+    const formatTwoLineCell = (qty: number, ordered: number): string => {
+      const rem = ordered - qty;
+      const line2 = rem > 0 ? `Rem: ${rem.toLocaleString()}` : 'Complete';
+      return `${qty.toLocaleString()}\n${line2}`;
+    };
 
     const body: Array<Array<string | number>> = [];
     byArticle.forEach((rows, artName) => {
@@ -380,37 +386,29 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
           idx === 0 ? artName : '',
           `Size ${r.size}`,
           r.ordered.toLocaleString(),
-          r.cuttingReceived.toLocaleString(),
-          r.cuttingBalance.toLocaleString(),
-          r.extraCutting > 0 ? r.extraCutting.toLocaleString() : '-',
-          r.delivered.toLocaleString()
+          formatTwoLineCell(r.cuttingReceived, r.ordered),
+          formatTwoLineCell(r.delivered, r.ordered)
         ]);
       });
-      const artCutBal = Math.max(0, artOrd - artCut);
-      const artExtra = Math.max(0, artCut - artOrd);
       body.push([
         `TOTAL - ${artName}`,
         `${rows.length} Size${rows.length > 1 ? 's' : ''}`,
         artOrd.toLocaleString(),
-        artCut.toLocaleString(),
-        artCutBal.toLocaleString(),
-        artExtra > 0 ? artExtra.toLocaleString() : '-',
-        artDel.toLocaleString()
+        formatTwoLineCell(artCut, artOrd),
+        formatTwoLineCell(artDel, artOrd)
       ]);
     });
 
     if (body.length === 0) {
-      body.push(['No summary data available', '-', '0', '0', '0', '-', '0']);
+      body.push(['No summary data available', '-', '0', '0\nComplete', '0\nComplete']);
     }
 
     body.push([
       'GRAND TOTAL',
       'All Articles',
       totals.totalOriginalPairs.toLocaleString(),
-      totals.cuttingReceivedPairs.toLocaleString(),
-      totals.cuttingBalancePairs.toLocaleString(),
-      totals.extraCuttingPairs > 0 ? totals.extraCuttingPairs.toLocaleString() : '-',
-      totals.totalDeliveredPairs.toLocaleString()
+      formatTwoLineCell(totals.cuttingReceivedPairs, totals.totalOriginalPairs),
+      formatTwoLineCell(totals.totalDeliveredPairs, totals.totalOriginalPairs)
     ]);
 
     const startPage = doc.getNumberOfPages();
@@ -418,17 +416,22 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       startY: curY,
       margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
       theme: 'grid',
-      head: [['Article', 'Size', 'Ordered Qty', 'Cutting Recv', 'Cutting Bal', 'Extra Cut', 'Delivered']],
+      head: [['ARTICLE', 'SIZE', 'ORDERED QTY', 'CUTTING RECEIVED', 'DELIVERED']],
       body,
-      styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
-      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      styles: {
+        fontSize: 8.5,
+        cellPadding: 2.8,
+        minCellHeight: 11,
+        valign: 'middle',
+        textColor: [15, 23, 42],
+        lineColor: [203, 213, 225]
+      },
+      headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold', fontSize: 8.5 },
       columnStyles: {
         0: { fontStyle: 'bold' },
-        2: { halign: 'right' },
+        2: { halign: 'right', fontStyle: 'bold' },
         3: { halign: 'right' },
-        4: { halign: 'right' },
-        5: { halign: 'right' },
-        6: { halign: 'right', fontStyle: 'bold' }
+        4: { halign: 'right' }
       },
       didParseCell: data => {
         const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
@@ -440,6 +443,36 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
           data.cell.styles.fillColor = [226, 232, 240];
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.textColor = [15, 23, 42];
+        }
+      },
+      willDrawCell: data => {
+        if (data.section === 'body' && (data.column.index === 3 || data.column.index === 4)) {
+          if (String(data.cell.raw ?? '').includes('\n')) {
+            data.cell.text = [];
+          }
+        }
+      },
+      didDrawCell: data => {
+        if (data.section === 'body' && (data.column.index === 3 || data.column.index === 4)) {
+          const rawStr = String(data.cell.raw ?? '');
+          if (!rawStr.includes('\n')) return;
+          const [line1, line2] = rawStr.split('\n');
+          const rightX = data.cell.x + data.cell.width - data.cell.padding('right');
+          const centerY = data.cell.y + data.cell.height / 2;
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.5);
+          doc.setTextColor(15, 23, 42);
+          doc.text(line1, rightX, centerY - 0.6, { align: 'right' });
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.5);
+          if (line2 === 'Complete') {
+            doc.setTextColor(5, 150, 105);
+          } else {
+            doc.setTextColor(220, 38, 38);
+          }
+          doc.text(line2, rightX, centerY + 3.4, { align: 'right' });
         }
       }
     });

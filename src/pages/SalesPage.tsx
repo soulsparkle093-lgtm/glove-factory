@@ -20,6 +20,7 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
     setSelectedInvoiceId, 
     requestBillUnlock,
     settings,
+    canDeleteRecords,
     showToast
   } = useFactory();
 
@@ -226,13 +227,15 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                           <Printer className="w-3.5 h-3.5" />
                           <span>Print</span>
                         </button>
-                        <button
-                          onClick={() => setInvoiceToDelete(inv)}
-                          className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
-                          title="Delete Invoice"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            onClick={() => setInvoiceToDelete(inv)}
+                            className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                            title="Delete Invoice"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -335,12 +338,15 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                             <Printer className="w-3.5 h-3.5" />
                             <span>Print</span>
                           </button>
-                          <button
-                            onClick={() => setInvoiceToDelete(inv)}
-                            className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              onClick={() => setInvoiceToDelete(inv)}
+                              className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
+                              title="Delete Invoice"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

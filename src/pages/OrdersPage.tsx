@@ -133,7 +133,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     setSelectedCompanyName,
     activeModule,
     setActiveModule,
-    showToast
+    showToast,
+    canDeleteRecords
   } = useFactory();
 
   // Dual View Mode: Default is 'all_orders' (Mixed All Orders); can toggle to 'by_companies'
@@ -1088,14 +1089,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     <Pencil className="w-3.5 h-3.5" />
                     <span>Edit Company</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRequestDeleteCompany(compStats)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                    <span>Delete</span>
-                  </button>
+                  {canDeleteRecords && (
+                    <button
+                      type="button"
+                      onClick={() => handleRequestDeleteCompany(compStats)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                      <span>Delete</span>
+                    </button>
+                  )}
                 </>
               )}
               <button
@@ -1432,14 +1435,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             <span>{isExpanded ? 'Hide' : 'Summary'}</span>
                             {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setOrderToDelete(ord)}
-                            className={`p-1.5 rounded-lg transition cursor-pointer ${isOrdClosed ? 'text-rose-400 hover:bg-slate-800' : 'text-rose-600 hover:bg-rose-100'}`}
-                            title="Delete Order"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => setOrderToDelete(ord)}
+                              className={`p-1.5 rounded-lg transition cursor-pointer ${isOrdClosed ? 'text-rose-400 hover:bg-slate-800' : 'text-rose-600 hover:bg-rose-100'}`}
+                              title="Delete Order"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -2651,15 +2656,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           <Pencil className="w-3.5 h-3.5 text-slate-500" />
                           <span>Edit</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRequestDeleteCompany(comp)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 cursor-pointer"
-                          title="Delete Company"
-                        >
-                          <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                          <span>Delete</span>
-                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteCompany(comp)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 cursor-pointer"
+                            title="Delete Company"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                            <span>Delete</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => toggleCompanyComplete(comp.name, !comp.isCompleted)}
@@ -2925,20 +2932,23 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             </button>
           )}
 
-          <div className="my-1 border-t border-slate-100" />
-
-          <button
-            type="button"
-            onClick={() => {
-              const ord = openOrderMenu.order;
-              setOpenOrderMenu(null);
-              setOrderToDelete(ord);
-            }}
-            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-            <span>Delete</span>
-          </button>
+          {canDeleteRecords && (
+            <>
+              <div className="my-1 border-t border-slate-100" />
+              <button
+                type="button"
+                onClick={() => {
+                  const ord = openOrderMenu.order;
+                  setOpenOrderMenu(null);
+                  setOrderToDelete(ord);
+                }}
+                className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                <span>Delete</span>
+              </button>
+            </>
+          )}
         </div>
       )}
 

@@ -29,6 +29,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
     activeModule,
     setActiveModule,
     currentUser,
+    activeCompany,
     erpNotifications = [],
     markNotificationRead,
     markAllNotificationsRead,
@@ -102,6 +103,8 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
         return { en: 'Factory Expenses', sub: 'Operational Overheads' };
       case 'recycle_bin':
         return { en: 'Recycle Bin', sub: 'Restore or Permanently Delete Records' };
+      case 'users':
+        return { en: 'Admin Users & Keys', sub: 'Approve, Reject, Block & Multi-Company' };
       case 'settings':
         return { en: 'System Settings', sub: 'Factory Profile, Security & Access' };
       default:
@@ -157,7 +160,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                 </span>
               </div>
               <p className="text-[10px] sm:text-[11px] text-slate-500 font-medium truncate">
-                Leather Gloves Manufacturing ERP System
+                {activeCompany?.name || 'Leather Gloves Manufacturing ERP System'}
               </p>
             </div>
           </div>
@@ -235,7 +238,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                             onClick={() => {
                               void markNotificationRead(n.id);
                               if (n.type === 'approval_request' && currentUser.role === 'admin') {
-                                setActiveModule('dashboard');
+                                setActiveModule('users');
                                 setIsNotifOpen(false);
                               }
                             }}
@@ -280,12 +283,32 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                     <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-0.5">
                       <div className="font-black text-slate-900 truncate">{currentUser.fullName}</div>
                       <div className="text-[11px] text-slate-500 truncate">{currentUser.email}</div>
-                      <div className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black uppercase">
-                        <Shield className="w-3 h-3" />
-                        <span>{currentUser.role.replace(/_/g, ' ')}</span>
+                      <div className="flex flex-wrap items-center gap-1 mt-1">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black uppercase">
+                          <Shield className="w-3 h-3" />
+                          <span>{currentUser.role.replace(/_/g, ' ')}</span>
+                        </span>
+                        {activeCompany?.name && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold truncate max-w-[130px]">
+                            {activeCompany.name}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="p-1.5 space-y-1">
+                      {currentUser.role === 'admin' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsProfileOpen(false);
+                            setActiveModule('users');
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-blue-50 font-bold text-blue-700 cursor-pointer"
+                        >
+                          <Shield className="w-3.5 h-3.5 text-blue-600" />
+                          <span>Admin Users &amp; Company Keys</span>
+                        </button>
+                      )}
                       {currentUser.passwordHash && (
                         <button
                           type="button"

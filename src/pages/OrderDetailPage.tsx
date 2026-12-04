@@ -43,7 +43,6 @@ import { CustomerOrder, ExportBill, OrderItem, SizeMatrix } from '../types/facto
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
 import { useDragToScroll, DragScrollDiv } from '../hooks/useDragToScroll';
 import {
-  generateOrderBillsPdfDocument,
   generateOrderPdfDocument,
   GeneratedOrderPdfResult,
   OrderPdfCuttingGroup,
@@ -237,6 +236,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     setSelectedOrderId,
     setSelectedCompanyName,
     currentUser,
+    canDeleteRecords,
     showToast
   } = useFactory();
 
@@ -3282,24 +3282,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     setPdfPreviewResult(null);
   };
 
-  const handleGenerateBillsPdf = (billsSubset?: ExportBill[]) => {
-    if (!order) return;
-    const billsToExport = billsSubset && billsSubset.length > 0 ? billsSubset : orderExportBills;
-    const result = generateOrderBillsPdfDocument({
-      order,
-      factoryName: settings.factoryName || 'Glove Factory ERP',
-      bills: billsToExport,
-      currency: settings.currency
-    });
-    try {
-      window.open(result.blobUrl, '_blank', 'noopener,noreferrer');
-    } catch {
-      // Fallback: user can open/download in the PDF modal below
-    }
-    setPdfPreviewResult(result);
-    showToast('Bills PDF generated successfully.');
-  };
-
   const handleGenerateOrderPdf = (overrideSections?: OrderPdfSectionKey[]) => {
     const sectionsToExport = overrideSections && overrideSections.length > 0 ? overrideSections : selectedPdfSections;
     if (sectionsToExport.length === 0) {
@@ -3384,7 +3366,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         if (r.type === 'RETURN') return sum - r.qty;
         return sum;
       }, 0);
-      row.cuttingReceived += recv;
+      const grpTransferredOut = extraCuttingTransfers
+        .filter(
+          t =>
+            t.sourceOrderId === order.id &&
+            t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
+            normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
+        )
+        .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+      row.cuttingReceived += Math.max(0, recv - grpTransferredOut);
     });
 
     orderDeliveryRecords.forEach(d => {
@@ -3766,7 +3756,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     <span className="truncate">Edit Order</span>
                   </button>
                 )}
-                {onRequestDeleteOrder && (
+                {canDeleteRecords && onRequestDeleteOrder && (
                   <button
                     type="button"
                     onClick={() => onRequestDeleteOrder(order)}
@@ -4343,7 +4333,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         >
                           <span className="font-mono font-black text-blue-700">{bt.qty.toLocaleString()} Pairs</span> ({bt.sourceArticle} Size {bt.sourceSize}) &rarr; Order #{bt.targetOrderNo} ({bt.targetCustomerName}, Size {bt.targetSize}) &bull; {formatDate(bt.date)}
                         </button>
-                        {deleteBalanceTransfer && (
+                        {canDeleteRecords && deleteBalanceTransfer && (
                           <button
                             type="button"
                             onClick={() => deleteBalanceTransfer(bt.id)}
@@ -4378,7 +4368,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         >
                           Received from Order #{bt.sourceOrderNo} &minus; {bt.qty.toLocaleString()} Pairs &minus; Size {bt.targetSize} &minus; Balance Transfer &minus; {bt.sourceCustomerName} &bull; {formatDate(bt.date)}
                         </button>
-                        {deleteBalanceTransfer && (
+                        {canDeleteRecords && deleteBalanceTransfer && (
                           <button
                             type="button"
                             onClick={() => deleteBalanceTransfer(bt.id)}
@@ -4697,23 +4687,25 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 <Pencil className="w-3 h-3" />
                                 <span>Edit</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setPendingDeleteSizeRow({
-                                  itemId: item.id,
-                                  itemIndex: resolvedItemIdx,
-                                  article: itemArticle,
-                                  sizeIndex: sr.origIdx ?? sIdx,
-                                  sizeName: sr.size,
-                                  orderedQty: sr.quantity,
-                                  deliveredQty: deliveredForSize
-                                })}
-                                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
-                                title={`Delete Size ${sr.size}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Delete</span>
-                              </button>
+                              {canDeleteRecords && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteSizeRow({
+                                    itemId: item.id,
+                                    itemIndex: resolvedItemIdx,
+                                    article: itemArticle,
+                                    sizeIndex: sr.origIdx ?? sIdx,
+                                    sizeName: sr.size,
+                                    orderedQty: sr.quantity,
+                                    deliveredQty: deliveredForSize
+                                  })}
+                                  className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
+                                  title={`Delete Size ${sr.size}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Delete</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -4953,26 +4945,28 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       <Pencil className="w-3 h-3 text-blue-600" />
                                       <span>Edit</span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setPendingDeleteSizeRow({
-                                          itemId: item.id,
-                                          itemIndex: resolvedItemIdx,
-                                          article: itemArticle,
-                                          sizeIndex: sr.origIdx ?? sIdx,
-                                          sizeName: sr.size,
-                                          orderedQty: sr.quantity,
-                                          deliveredQty: deliveredForSize
-                                        });
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-300 hover:bg-rose-100 transition active:scale-95 cursor-pointer"
-                                      title={`Delete Size ${sr.size}`}
-                                    >
-                                      <Trash2 className="w-3 h-3 text-rose-600" />
-                                      <span>Delete</span>
-                                    </button>
+                                    {canDeleteRecords && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setPendingDeleteSizeRow({
+                                            itemId: item.id,
+                                            itemIndex: resolvedItemIdx,
+                                            article: itemArticle,
+                                            sizeIndex: sr.origIdx ?? sIdx,
+                                            sizeName: sr.size,
+                                            orderedQty: sr.quantity,
+                                            deliveredQty: deliveredForSize
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-300 hover:bg-rose-100 transition active:scale-95 cursor-pointer"
+                                        title={`Delete Size ${sr.size}`}
+                                      >
+                                        <Trash2 className="w-3 h-3 text-rose-600" />
+                                        <span>Delete</span>
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -5161,7 +5155,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         onTransferExtraRow={(row) => {
           handleOpenDirectExtraTransfer(row.article, row.size, row.availableExtra);
         }}
-        onExportBillsPdf={() => handleGenerateBillsPdf()}
+        onExportSummaryPdf={() => handleGenerateOrderPdf(['summary'])}
       />
 
       {/* =========================================================================
@@ -5667,7 +5661,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             {isExtra ? 'Normal Extra Cutting' : row.status}
                                           </div>
                                         )}
-                                        {isTransferOut ? (
+                                        {canDeleteRecords && (isTransferOut ? (
                                           <button
                                             type="button"
                                             onClick={(e) => {
@@ -5695,7 +5689,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             <Trash2 className="w-3 h-3" />
                                             <span>Delete</span>
                                           </button>
-                                        )}
+                                        ))}
                                       </div>
                                     </div>
                                   );
@@ -5865,7 +5859,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           )}
                                         </td>
                                         <td className="border border-slate-200 px-3 py-2 text-center">
-                                          {isTransferOut ? (
+                                          {canDeleteRecords ? (isTransferOut ? (
                                             <button
                                               type="button"
                                               onClick={(e) => {
@@ -5893,6 +5887,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                               <Trash2 className="w-3 h-3" />
                                               <span>Delete</span>
                                             </button>
+                                          )) : (
+                                            <span className="text-[10px] font-bold text-slate-400">Locked</span>
                                           )}
                                         </td>
                                       </tr>
@@ -6157,27 +6153,29 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           <Printer className="w-3.5 h-3.5" />
                           <span>{isReturn ? 'Print Return Slip' : 'Print GP'}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPendingDeletePass({
-                              isBulk: grp.isBulk,
-                              entryType: grp.entryType,
-                              deliveryIds: grp.isBulk ? grp.items.map(i => i.id) : [row.id],
-                              gatePassNo: grp.gatePassNo,
-                              billNo: grp.billNo,
-                              customerName: grp.deliveredTo || order.customerName,
-                              date: grp.date,
-                              totalQty: grp.totalQty,
-                              summaryLabel: grp.isBulk
-                                ? `${uniqueArticles.join(', ')} (${grp.items.length} size entries)`
-                                : `${row.article} (Size ${row.size})`
-                            })
-                          }
-                          className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingDeletePass({
+                                isBulk: grp.isBulk,
+                                entryType: grp.entryType,
+                                deliveryIds: grp.isBulk ? grp.items.map(i => i.id) : [row.id],
+                                gatePassNo: grp.gatePassNo,
+                                billNo: grp.billNo,
+                                customerName: grp.deliveredTo || order.customerName,
+                                date: grp.date,
+                                totalQty: grp.totalQty,
+                                summaryLabel: grp.isBulk
+                                  ? `${uniqueArticles.join(', ')} (${grp.items.length} size entries)`
+                                  : `${row.article} (Size ${row.size})`
+                              })
+                            }
+                            className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -6334,27 +6332,29 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   <Pencil className="w-3.5 h-3.5 text-blue-600" />
                                   <span>Edit</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPendingDeletePass({
-                                      isBulk: false,
-                                      entryType: row.entryType,
-                                      deliveryIds: [row.id],
-                                      gatePassNo: row.gatePassNo,
-                                      billNo: row.billNo,
-                                      customerName: row.deliveredTo || order.customerName,
-                                      date: row.date,
-                                      totalQty: row.qty,
-                                      summaryLabel: `${row.article} (Size ${row.size})`
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 border border-rose-600 shadow-2xs cursor-pointer"
-                                  title="Delete Entry (Private Key Required)"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Delete</span>
-                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPendingDeletePass({
+                                        isBulk: false,
+                                        entryType: row.entryType,
+                                        deliveryIds: [row.id],
+                                        gatePassNo: row.gatePassNo,
+                                        billNo: row.billNo,
+                                        customerName: row.deliveredTo || order.customerName,
+                                        date: row.date,
+                                        totalQty: row.qty,
+                                        summaryLabel: `${row.article} (Size ${row.size})`
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 border border-rose-600 shadow-2xs cursor-pointer"
+                                    title="Delete Entry (Private Key Required)"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setSelectedGatePass(row)}
@@ -6499,27 +6499,29 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                                   <span>{isExpanded ? 'Hide' : 'Details'}</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPendingDeletePass({
-                                      isBulk: true,
-                                      entryType: grp.entryType,
-                                      deliveryIds: grp.items.map(i => i.id),
-                                      gatePassNo: grp.gatePassNo,
-                                      billNo: grp.billNo,
-                                      customerName: grp.deliveredTo || order.customerName,
-                                      date: grp.date,
-                                      totalQty: grp.totalQty,
-                                      summaryLabel: `${uniqueArticles.join(', ')} (${grp.items.length} size entries)`
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 border border-rose-600 shadow-2xs cursor-pointer"
-                                  title="Delete Entry (Private Key Required)"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Delete</span>
-                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPendingDeletePass({
+                                        isBulk: true,
+                                        entryType: grp.entryType,
+                                        deliveryIds: grp.items.map(i => i.id),
+                                        gatePassNo: grp.gatePassNo,
+                                        billNo: grp.billNo,
+                                        customerName: grp.deliveredTo || order.customerName,
+                                        date: grp.date,
+                                        totalQty: grp.totalQty,
+                                        summaryLabel: `${uniqueArticles.join(', ')} (${grp.items.length} size entries)`
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 border border-rose-600 shadow-2xs cursor-pointer"
+                                    title="Delete Entry (Private Key Required)"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setSelectedGatePass(bulkRowForPass)}
@@ -10052,14 +10054,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleGenerateBillsPdf(displayedBills)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-xs font-bold text-white cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>PDF - Bill</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setIsOrderBillsModalOpen(false)}
                     className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
                   >
@@ -10477,14 +10471,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   )}
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleGenerateBillsPdf([b])}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer inline-flex items-center gap-1.5"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>PDF - Bill</span>
-                  </button>
                   <button
                     type="button"
                     onClick={() => {

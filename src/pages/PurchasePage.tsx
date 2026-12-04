@@ -19,7 +19,7 @@ const RAW_MATERIAL_PRESETS = [
 ];
 
 export const PurchasePage: React.FC = () => {
-  const { purchases, rawMaterials, parties, createPurchase, updatePurchase, deletePurchase, settings } = useFactory();
+  const { purchases, rawMaterials, parties, createPurchase, updatePurchase, deletePurchase, settings, canDeleteRecords } = useFactory();
 
   const suppliers = parties.filter(p => p.type === 'supplier');
 
@@ -395,14 +395,16 @@ export const PurchasePage: React.FC = () => {
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRequestDelete(pur)}
-                        className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
-                        title="Delete Purchase"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() => handleRequestDelete(pur)}
+                          className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                          title="Delete Purchase"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -469,14 +471,16 @@ export const PurchasePage: React.FC = () => {
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRequestDelete(pur)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                            title="Delete Purchase"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleRequestDelete(pur)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                              title="Delete Purchase"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
