@@ -413,12 +413,15 @@ export const RecycleBinPage: React.FC = () => {
         )}
       </div>
 
-      {/* Private Key Confirmation for Single Delete Forever */}
+      {/* Admin Key Confirmation for Single Delete Forever */}
       <PrivateKeyDeleteModal
         isOpen={Boolean(itemToDeleteForever)}
-        title="Permanently Delete Forever?"
+        title="Enter Admin Key To Delete"
         itemLabel={itemToDeleteForever?.whatWasDeleted}
         description="Once deleted forever, this record will be permanently removed from the Recycle Bin and cannot be restored."
+        inputLabel="Admin Key *"
+        placeholder="Enter Admin Key..."
+        acceptAdminKey={true}
         confirmButtonLabel="Delete Forever"
         wrongKeyMessage="Wrong Key"
         onClose={() => setItemToDeleteForever(null)}
@@ -429,14 +432,17 @@ export const RecycleBinPage: React.FC = () => {
         }}
       />
 
-      {/* Private Key Confirmation for Bulk Delete Forever */}
+      {/* Admin Key Confirmation for Bulk Delete Forever */}
       <PrivateKeyDeleteModal
         isOpen={isBulkDeleteOpen}
-        title="Delete Selected Items?"
+        title="Enter Admin Key To Delete"
         itemLabel={`${selectedVisibleIds.length} Recycle Bin item(s)`}
-        description={`You have selected ${selectedVisibleIds.length} items. Are you sure you want to permanently delete them forever? (Enter Delete Key)`}
+        description={`You have selected ${selectedVisibleIds.length} items. Enter your Admin Key to permanently delete them forever.`}
+        inputLabel="Admin Key *"
+        placeholder="Enter Admin Key..."
+        acceptAdminKey={true}
         confirmButtonLabel="Delete Forever"
-        wrongKeyMessage="Wrong Delete Key"
+        wrongKeyMessage="Wrong Key"
         onClose={() => setIsBulkDeleteOpen(false)}
         onConfirm={async () => {
           const count = selectedVisibleIds.length;

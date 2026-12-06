@@ -8161,7 +8161,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   )}
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Company / Customer</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Customer</span>
                   <span className="font-bold text-slate-900 text-sm mt-0.5 block">{order.customerName}</span>
                 </div>
                 <div>
@@ -8301,7 +8301,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <span className="font-mono font-black text-blue-700">#{order.orderNo}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Company</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Customer</span>
                   <span className="font-bold text-slate-900 truncate block">{order.customerName}</span>
                 </div>
                 <div>
@@ -8473,10 +8473,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             <div className="p-5 space-y-3 text-xs">
               <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 block">
-                  Per-Company Order Numbering
+                  Per-Customer Order Numbering
                 </span>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  Each company maintains its own sequence (e.g. Order 1, Order 2).
+                  Each customer maintains its own sequence (e.g. Order 1, Order 2).
                 </p>
               </div>
 
@@ -8677,7 +8677,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                 <div>
                   <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                    Company
+                    Customer
                   </label>
                   <input
                     readOnly
@@ -10620,7 +10620,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Customer / Company Name</label>
+                    <label className="block font-bold text-slate-700 mb-1">Customer Name</label>
                     <input
                       type="text"
                       required

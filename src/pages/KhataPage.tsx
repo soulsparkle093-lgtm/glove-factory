@@ -124,16 +124,22 @@ export const KhataPage: React.FC = () => {
     setSelectedExportBillId,
     requestBillUnlock,
     verifyLocalManagerKey,
+    verifyExportLedgerKey,
     isManagerKeyValue,
     settings,
     canDeleteRecords,
     showToast
   } = useFactory();
 
-  // Top-level Ledger Mode: Home (2 cards) -> Local Ledger -> Export Ledger (Direct Open)
+  // Top-level Ledger Mode: Home (2 cards) -> Local Ledger (Direct Open) / Export Ledger (Key Locked)
   const [ledgerMode, setLedgerMode] = useState<'home' | 'local' | 'export'>('home');
   const [isLocalUnlocked] = useState(true);
-  const [isExportUnlocked] = useState(true);
+  const [isExportUnlocked, setIsExportUnlocked] = useState(false);
+  const [isExportLockModalOpen, setIsExportLockModalOpen] = useState(false);
+  const [exportLockKeyInput, setExportLockKeyInput] = useState('');
+  const [showExportLockKey, setShowExportLockKey] = useState(false);
+  const [exportLockError, setExportLockError] = useState('');
+  const [pendingExportBillId, setPendingExportBillId] = useState<string | null>(null);
 
   // Local Ledger State
   const [localMainTab, setLocalMainTab] = useState<'party' | 'bill'>('party');
@@ -432,6 +438,15 @@ export const KhataPage: React.FC = () => {
   // Deep link to specific Export Bill (e.g. from Order Detail header badge)
   useEffect(() => {
     if (!selectedExportBillId) return;
+    if (!isExportUnlocked) {
+      setPendingExportBillId(selectedExportBillId);
+      setSelectedExportBillId(null);
+      setExportLockKeyInput('');
+      setShowExportLockKey(false);
+      setExportLockError('');
+      setIsExportLockModalOpen(true);
+      return;
+    }
     const matched = exportBills.find(b => b.id === selectedExportBillId);
     setLedgerMode('export');
     setExportTab('bill');
@@ -444,11 +459,12 @@ export const KhataPage: React.FC = () => {
       setExportView('list');
     }
     setSelectedExportBillId(null);
-  }, [selectedExportBillId, exportBills, setSelectedExportBillId]);
+  }, [selectedExportBillId, exportBills, setSelectedExportBillId, isExportUnlocked]);
 
   // Close open modals on Escape key
   useEffect(() => {
     const hasModal =
+      isExportLockModalOpen ||
       isAddOpen ||
       isAddExportCompanyOpen ||
       isAddExportBillOpen ||
@@ -467,7 +483,12 @@ export const KhataPage: React.FC = () => {
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isConfirmSaveExportBillOpen) setIsConfirmSaveExportBillOpen(false);
+        if (isExportLockModalOpen) {
+          setIsExportLockModalOpen(false);
+          setExportLockKeyInput('');
+          setExportLockError('');
+          setPendingExportBillId(null);
+        } else if (isConfirmSaveExportBillOpen) setIsConfirmSaveExportBillOpen(false);
         else if (billToCancel) setBillToCancel(null);
         else if (billToMove) setBillToMove(null);
         else if (localEntryModalKind) setLocalEntryModalKind(null);
@@ -488,6 +509,7 @@ export const KhataPage: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    isExportLockModalOpen,
     isAddOpen,
     isAddExportCompanyOpen,
     isAddExportBillOpen,
@@ -1095,14 +1117,15 @@ export const KhataPage: React.FC = () => {
 
   // Local Card Click Handler (Opens directly without key popup)
   const handleOpenLocalLedger = () => {
+    setIsExportUnlocked(false);
     setLedgerMode('local');
   };
 
-  // Export Card Click Handler (Opens directly without key popup)
-  const handleOpenExportLedger = () => {
+  const openExportLedgerView = (billIdToOpen?: string | null) => {
     setLedgerMode('export');
-    if (selectedExportBillId) {
-      const matched = exportBills.find(b => b.id === selectedExportBillId);
+    const targetBillId = billIdToOpen ?? selectedExportBillId;
+    if (targetBillId) {
+      const matched = exportBills.find(b => b.id === targetBillId);
       setExportTab('bill');
       if (matched) {
         setSelectedBillDetail(matched);
@@ -1112,10 +1135,47 @@ export const KhataPage: React.FC = () => {
       } else {
         setExportView('list');
       }
-      setSelectedExportBillId(null);
+      if (selectedExportBillId) setSelectedExportBillId(null);
     } else {
       setExportView('list');
     }
+  };
+
+  // Export Card Click Handler (Protected by Export Ledger Key / PIN)
+  const handleOpenExportLedger = () => {
+    if (!isExportUnlocked) {
+      setExportLockKeyInput('');
+      setShowExportLockKey(false);
+      setExportLockError('');
+      setIsExportLockModalOpen(true);
+      return;
+    }
+    openExportLedgerView();
+  };
+
+  const handleSubmitExportLock = (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = verifyExportLedgerKey(exportLockKeyInput);
+    if (!ok) {
+      setExportLockError('Incorrect Export Ledger Key. Access Denied.');
+      return;
+    }
+    const pendingId = pendingExportBillId;
+    setIsExportUnlocked(true);
+    setIsExportLockModalOpen(false);
+    setExportLockKeyInput('');
+    setShowExportLockKey(false);
+    setExportLockError('');
+    setPendingExportBillId(null);
+    openExportLedgerView(pendingId);
+  };
+
+  const handleCancelExportLock = () => {
+    setIsExportLockModalOpen(false);
+    setExportLockKeyInput('');
+    setShowExportLockKey(false);
+    setExportLockError('');
+    setPendingExportBillId(null);
   };
 
   // Local Party Handlers
@@ -2811,7 +2871,7 @@ export const KhataPage: React.FC = () => {
                 </div>
               </button>
 
-              {/* Card 2: EXPORT LEDGER (Direct Open) */}
+              {/* Card 2: EXPORT LEDGER (Protected by Export Ledger Key) */}
               <button
                 type="button"
                 onClick={handleOpenExportLedger}
@@ -2821,6 +2881,10 @@ export const KhataPage: React.FC = () => {
                   <div className="w-14 h-14 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors">
                     <Globe2 className="w-7 h-7" />
                   </div>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-black uppercase tracking-wide">
+                    <Lock className="w-3 h-3" />
+                    <span>Key Locked</span>
+                  </span>
                 </div>
 
                 <div>
@@ -2834,7 +2898,7 @@ export const KhataPage: React.FC = () => {
 
                 <div className="grid grid-cols-2 gap-3 pt-4 border-t border-slate-100">
                   <div className="rounded-xl bg-slate-50 px-3 py-2 border border-slate-200/70">
-                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Export Companies</span>
+                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Export Parties</span>
                     <span className="text-sm font-black font-mono text-slate-900">
                       {exportParties.length}
                     </span>
@@ -3774,7 +3838,7 @@ export const KhataPage: React.FC = () => {
                             </th>
                             <th className="py-3 px-4">Bill No</th>
                             <th className="py-3 px-4">Date</th>
-                            <th className="py-3 px-4">Party / Company</th>
+                            <th className="py-3 px-4">Party</th>
                             <th className="py-3 px-4 text-right">Qty</th>
                             <th className="py-3 px-4 text-right">Amount</th>
                             <th className="py-3 px-4 text-right">Paid</th>
@@ -3903,16 +3967,14 @@ export const KhataPage: React.FC = () => {
                                       </button>
                                     )}
                                     {canDeleteRecords && (
-                                      {canDeleteRecords && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setBillToDelete(bill)}
-                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                          title="Delete Bill"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => setBillToDelete(bill)}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                        title="Delete Bill"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
                                     )}
                                   </div>
                                 </td>
@@ -3996,7 +4058,7 @@ export const KhataPage: React.FC = () => {
                                 </th>
                                 <th className="py-2.5 px-3">Bill No.</th>
                                 <th className="py-2.5 px-3">Date</th>
-                                <th className="py-2.5 px-3">Company / Party</th>
+                                <th className="py-2.5 px-3">Party</th>
                                 <th className="py-2.5 px-3">Order No.</th>
                                 <th className="py-2.5 px-3 text-right">Total Pairs</th>
                                 <th className="py-2.5 px-3 text-right">Bill Amount</th>
@@ -4096,14 +4158,17 @@ export const KhataPage: React.FC = () => {
         {/* =====================================================================
             EXPORT LEDGER VIEW (LIGHT / BLUE / WHITE THEME • 4-PAGE FLOW)
             ===================================================================== */}
-        {ledgerMode === 'export' && (
+        {ledgerMode === 'export' && isExportUnlocked && (
           <div className="space-y-4">
             {/* Persistent Top Ready Buttons Bar */}
             <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setLedgerMode('home')}
+                  onClick={() => {
+                    setLedgerMode('home');
+                    setIsExportUnlocked(false);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer whitespace-nowrap"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -4138,7 +4203,7 @@ export const KhataPage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Export Company</span>
+                  <span>Add Export Party</span>
                 </button>
                 <button
                   type="button"
@@ -4312,7 +4377,7 @@ export const KhataPage: React.FC = () => {
                         <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                         <input
                           type="text"
-                          placeholder="Search bill no, company, order..."
+                          placeholder="Search bill no, party, order..."
                           value={exportSearch}
                           onChange={e => setExportSearch(e.target.value)}
                           className="w-full pl-10 pr-4 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
@@ -4355,7 +4420,7 @@ export const KhataPage: React.FC = () => {
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100">
                         <div>
-                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">By Company</label>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">By Party</label>
                           <select
                             value={billFilterCompanyId}
                             onChange={e => setBillFilterCompanyId(e.target.value)}
@@ -4452,7 +4517,7 @@ export const KhataPage: React.FC = () => {
                           onClick={handleOpenAddExportCompany}
                           className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
                         >
-                          + Add Export Company / Party
+                          + Add Export Party
                         </button>
                       </div>
                     ) : (
@@ -4593,7 +4658,7 @@ export const KhataPage: React.FC = () => {
                               </th>
                               <th className="py-3 px-4">Bill No.</th>
                               <th className="py-3 px-4">Date</th>
-                              <th className="py-3 px-4">Company</th>
+                              <th className="py-3 px-4">Party</th>
                               <th className="py-3 px-4">Order No.</th>
                               <th className="py-3 px-4 text-right">Total Pairs</th>
                               <th className="py-3 px-4 text-right">Bill Amount</th>
@@ -4790,7 +4855,7 @@ export const KhataPage: React.FC = () => {
                                 </th>
                                 <th className="py-2.5 px-3">Bill No.</th>
                                 <th className="py-2.5 px-3">Date</th>
-                                <th className="py-2.5 px-3">Company</th>
+                                <th className="py-2.5 px-3">Party</th>
                                 <th className="py-2.5 px-3">Order No.</th>
                                 <th className="py-2.5 px-3 text-right">Total Pairs</th>
                                 <th className="py-2.5 px-3 text-right">Bill Amount</th>
@@ -5929,7 +5994,7 @@ export const KhataPage: React.FC = () => {
               </div>
               <div className="p-6 space-y-4 text-xs">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Party / Company Name *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Party Name *</label>
                   <input
                     type="text"
                     required
@@ -6294,7 +6359,7 @@ export const KhataPage: React.FC = () => {
               className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden my-auto border border-slate-200"
             >
               <div className="px-6 py-4 bg-blue-600 text-white flex items-center justify-between">
-                <h3 className="font-bold text-base">Add Export Company / Party</h3>
+                <h3 className="font-bold text-base">Add Export Party</h3>
                 <button type="button" disabled={isSavingExportCompany} onClick={() => setIsAddExportCompanyOpen(false)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
                   <X className="w-5 h-5" />
                 </button>
@@ -6313,7 +6378,7 @@ export const KhataPage: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Company / Party Name *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Party Name *</label>
                   <input
                     type="text"
                     required
@@ -6362,7 +6427,7 @@ export const KhataPage: React.FC = () => {
                   Cancel
                 </button>
                 <button type="submit" disabled={isSavingExportCompany} className="px-5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50">
-                  {isSavingExportCompany ? 'Saving...' : 'Save Export Company'}
+                  {isSavingExportCompany ? 'Saving...' : 'Save Export Party'}
                 </button>
               </div>
             </form>
@@ -6638,7 +6703,7 @@ export const KhataPage: React.FC = () => {
                       <div>
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <label className="block font-bold text-slate-700">
-                            {billModalScope === 'local' ? 'Local Party / Company' : 'Export Company / Party'}
+                            {billModalScope === 'local' ? 'Local Party' : 'Export Party'}
                           </label>
                           <div className="flex items-center gap-1.5">
                             <button
@@ -8029,7 +8094,7 @@ export const KhataPage: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
-                      Receive Company / Party
+                      Receive Party
                     </label>
                     <select
                       value={rcvPartyId}
@@ -10164,6 +10229,97 @@ export const KhataPage: React.FC = () => {
               </div>
             );
           })()}
+        </div>
+      )}
+
+      {/* Export Ledger Key Verification Modal */}
+      {isExportLockModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="export-ledger-lock-title"
+        >
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-gradient-to-r from-blue-700 to-indigo-900 px-6 py-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+                  <Lock className="w-4.5 h-4.5 text-white" />
+                </div>
+                <div>
+                  <h3 id="export-ledger-lock-title" className="text-sm font-black tracking-tight">
+                    Export Ledger Locked
+                  </h3>
+                  <p className="text-[11px] text-blue-100">
+                    Enter Export Ledger Key to continue
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelExportLock}
+                className="p-1.5 rounded-lg hover:bg-white/15 text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitExportLock} className="p-6 space-y-4">
+              {exportLockError && (
+                <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{exportLockError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Export Ledger Key / PIN *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showExportLockKey ? 'text' : 'password'}
+                    required
+                    autoFocus
+                    autoComplete="off"
+                    value={exportLockKeyInput}
+                    onChange={e => {
+                      setExportLockKeyInput(e.target.value);
+                      if (exportLockError) setExportLockError('');
+                    }}
+                    placeholder="Enter Export Ledger Key"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none text-sm font-mono font-bold tracking-wider"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowExportLockKey(prev => !prev)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showExportLockKey ? 'Hide key' : 'Show key'}
+                  >
+                    {showExportLockKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCancelExportLock}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-black text-white shadow-sm cursor-pointer transition active:scale-95"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>Unlock Export Ledger</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </>

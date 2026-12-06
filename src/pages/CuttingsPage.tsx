@@ -1139,7 +1139,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         return null;
       }
       if (deliveryToNewOrder && !newOrderCustomerName.trim()) {
-        showToast('Please enter a customer/company name for the new order.', 'error');
+        showToast('Please enter a customer name for the new order.', 'error');
         return null;
       }
     }
@@ -5708,7 +5708,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 {
                   key: 'deleteOrderCutting' as const,
                   title: "Delete Cutter's Cutting from Orders",
-                  subtitle: 'Removes this cutter’s cutting entries from Customer Orders; linked Stock IN stays as Company Stock if Stock box is unticked.'
+                  subtitle: 'Removes this cutter’s cutting entries from Customer Orders; linked Stock IN stays as Factory Stock if Stock box is unticked.'
                 },
                 {
                   key: 'deleteStockDetail' as const,

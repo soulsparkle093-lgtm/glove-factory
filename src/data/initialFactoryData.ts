@@ -36,7 +36,9 @@ export interface FactorySettings {
   deletePin?: string;
   deleteKey?: string;
   exportLedgerKey?: string;
+  exportLedgerKeyCustomized?: boolean;
   settingsAdminKey?: string;
+  localManagerKey?: string;
   lastAutoBackupAt?: string;
   moduleVisibility?: ModuleVisibilitySettings;
 }
@@ -55,7 +57,7 @@ export const defaultFactorySettings: FactorySettings = {
   cuttingPrefix: "CUT-",
   deletePin: "1234",
   deleteKey: "junnaid34",
-  exportLedgerKey: "1234",
+  exportLedgerKey: "12345",
   settingsAdminKey: "1234",
   moduleVisibility: {
     stitching: true,

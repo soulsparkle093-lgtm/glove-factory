@@ -44,7 +44,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setSelectedOrderId,
     setSelectedCompanyName,
     currentUser,
-    activeCompany,
     erpUsers = [],
     approveManagerUser,
     rejectManagerUser
@@ -125,14 +124,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-2">
               <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-blue-200 text-[10px] sm:text-xs font-bold uppercase tracking-wider">
-                {activeCompany?.name || 'Industrial Safety & Leather Gloves ERP'}
+                Industrial Safety &amp; Leather Gloves ERP
               </span>
               <span className="text-[10px] sm:text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-2 py-0.5 rounded-full font-semibold">
                 Auto Stock Sync
               </span>
             </div>
             <h1 className="text-xl sm:text-3xl font-black tracking-tight erp-wrap-text">
-              {activeCompany && activeCompany.id !== 'company-a' ? activeCompany.name : settings.factoryName}
+              {settings.factoryName}
             </h1>
             <p className="text-blue-100 text-xs sm:text-sm mt-1 max-w-2xl">
               Automated cutting records, live order production tracking, and integrated financial ledgers.
@@ -188,19 +187,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 key={user.id}
                 className="rounded-xl border border-amber-200 bg-white p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-black text-sm text-slate-900 truncate">
-                    {user.fullName}{' '}
-                    <span className="text-[11px] font-bold uppercase text-blue-700">
-                      ({user.role.replace(/_/g, ' ')})
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-black text-sm text-slate-900">
+                      {user.name || user.fullName}
                     </span>
+                    <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-black uppercase">
+                      {user.category || (user.role === 'admin' ? 'Owner / Admin' : user.role === 'manager' ? 'Manager' : 'Staff')}
+                    </span>
+                    {user.profession && (
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-black uppercase">
+                        {user.profession}
+                      </span>
+                    )}
                   </div>
-                  <div className="text-xs text-slate-600 truncate">
-                    {user.email} &bull; {user.phone}
+                  <div className="text-xs text-slate-600 erp-wrap-text">
+                    <span className="font-semibold">Email:</span> {user.email} &bull; <span className="font-semibold">Phone:</span> {user.phone || '—'}
                   </div>
-                  {user.profession && (
-                    <div className="text-[11px] text-slate-500 truncate">
-                      Department: {user.profession}
+                  {user.address && (
+                    <div className="text-[11px] text-slate-600 erp-wrap-text">
+                      <span className="font-semibold">Address:</span> {user.address}
                     </div>
                   )}
                 </div>

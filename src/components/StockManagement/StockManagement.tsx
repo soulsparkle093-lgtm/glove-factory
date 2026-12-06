@@ -786,7 +786,7 @@ export const StockManagement: React.FC = () => {
       const rawOrderNo = isCompanyFromCutterDel ? '' : (item.orderNo && item.orderNo !== '-' ? item.orderNo : raw?.orderNo || '').trim();
       const hasOrder = !isCompanyFromCutterDel && (Boolean(rawOrderNo) || Boolean(item.orderId || raw?.orderId));
       const customer = isCompanyFromCutterDel
-        ? 'Company Stock - Not Linked to Any Customer Order'
+        ? 'Factory Stock - Not Linked to Any Customer Order'
         : rawCustomer && !rawCustomer.toLowerCase().includes('stock')
           ? rawCustomer
           : (hasOrder ? (rawCustomer || 'Customer Order') : 'Direct Stock IN - No Order');
@@ -796,7 +796,7 @@ export const StockManagement: React.FC = () => {
       const size = (item.size || raw?.sizeName || raw?.size || 'Standard').trim() || 'Standard';
 
       const orderLink = isCompanyFromCutterDel
-        ? 'Company Stock - Not Linked to Any Customer Order'
+        ? 'Factory Stock - Not Linked to Any Customer Order'
         : rawOrderNo
           ? `Against Order: ${customer !== 'Direct Stock IN - No Order' ? `${customer} ` : ''}(${rawOrderNo})`
           : (raw?.customerOrder ? `Against Order: ${raw.customerOrder}` : 'Direct Stock IN - No Order');
@@ -821,7 +821,7 @@ export const StockManagement: React.FC = () => {
         qtyOut: isReturn ? Math.abs(item.quantity) : undefined,
         type: isReturn ? 'RETURN' : 'IN',
         typeLabel: isCompanyFromCutterDel
-          ? 'IN - Company Stock'
+          ? 'IN - Factory Stock'
           : isReturn
             ? 'RETURN - Cutting'
             : (raw?.cutterName || (item.source || '').toLowerCase().includes('cutting') ? 'IN - Cutting Received' : 'IN - Stock Receipt'),
@@ -3203,7 +3203,7 @@ export const StockManagement: React.FC = () => {
                       <td className="px-4 py-3 font-mono whitespace-nowrap">
                         {entry.isCompanyStockFromCutterDelete ? (
                           <span className="inline-flex rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                            Company Stock - Not Linked to Any Customer Order
+                            Factory Stock - Not Linked to Any Customer Order
                           </span>
                         ) : entry.isDirectNoOrder ? (
                           <span className="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
@@ -3217,7 +3217,7 @@ export const StockManagement: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 font-semibold text-slate-800">
                         {entry.isCompanyStockFromCutterDelete ? (
-                          <span className="text-rose-700 font-bold">Company Stock - Not Linked to Any Customer Order</span>
+                          <span className="text-rose-700 font-bold">Factory Stock - Not Linked to Any Customer Order</span>
                         ) : entry.isDirectNoOrder ? (
                           <span className="text-slate-500">Direct Stock IN - No Order</span>
                         ) : (
@@ -4176,7 +4176,7 @@ export const StockManagement: React.FC = () => {
                             {row.type !== 'OUT' && (
                               <div className="text-[11px] text-slate-500">
                                 {row.isCompanyStockFromCutterDelete ? (
-                                  <span className="text-rose-700 font-bold">Company Stock - Not Linked to Any Customer Order</span>
+                                  <span className="text-rose-700 font-bold">Factory Stock - Not Linked to Any Customer Order</span>
                                 ) : row.isDirectNoOrder ? (
                                   <span>Direct Stock IN - No Order</span>
                                 ) : (
@@ -6060,7 +6060,7 @@ export const StockManagement: React.FC = () => {
                         onChange={() => setBulkCustomerType('new')}
                         className="text-blue-600"
                       />
-                      <span>Direct Company</span>
+                      <span>Direct Factory</span>
                     </label>
                   </div>
                   {bulkCustomerType === 'existing' ? (

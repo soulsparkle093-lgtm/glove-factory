@@ -979,6 +979,7 @@ export type RecycleBinItemType =
   | 'nasim_payment'
   | 'party'
   | 'staff'
+  | 'erp_user'
   | 'stitcher'
   | 'stitching_history'
   | 'stitcher_khata'
@@ -1117,6 +1118,7 @@ export interface ErpUserAccount {
   id: string;
   companyId?: string;
   companyName?: string;
+  name?: string;
   fullName: string;
   email: string;
   normalizedEmail: string;
@@ -1124,6 +1126,7 @@ export interface ErpUserAccount {
   address?: string;
   factoryName?: string;
   role: ErpUserRole;
+  category?: 'Staff' | 'Manager' | 'Owner / Admin' | string;
   profession?: string;
   passwordHash: string;
   passwordSalt: string;
@@ -1162,5 +1165,35 @@ export interface ErpCloudBackup {
     cuttingEntries: number;
   };
   snapshot: Record<string, any>;
+}
+
+export type SecurityKeyId =
+  | 'companyKey'
+  | 'deleteKey'
+  | 'exportLedgerKey'
+  | 'settingsAdminKey'
+  | 'deletePin'
+  | 'localManagerKey';
+
+export interface KeyChangeHistoryEntry {
+  id: string;
+  keyId: SecurityKeyId;
+  keyLabel: string;
+  changedAt: string;
+  changedBy?: string;
+}
+
+export interface AdminSecuritySettings {
+  id: string;
+  companyId: string;
+  companyKey: string;
+  deleteKey: string;
+  exportLedgerKey: string;
+  settingsAdminKey: string;
+  deletePin: string;
+  localManagerKey?: string;
+  keysHistory: KeyChangeHistoryEntry[];
+  updatedAt: string;
+  updatedBy?: string;
 }
 

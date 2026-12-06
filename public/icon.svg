@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="96" fill="#000000" />
+  <rect x="28" y="28" width="456" height="456" rx="76" fill="none" stroke="#2563eb" stroke-width="14" />
+  <path d="M256 92L388 144V248C388 336 329 406 256 428C183 406 124 336 124 248V144L256 92Z" fill="#1e3a8a" stroke="#60a5fa" stroke-width="12" />
+  <text x="256" y="286" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="136" font-weight="900" fill="#ffffff" letter-spacing="-4">GF</text>
+  <text x="256" y="346" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="38" font-weight="800" fill="#93c5fd" letter-spacing="6">ERP</text>
+</svg>

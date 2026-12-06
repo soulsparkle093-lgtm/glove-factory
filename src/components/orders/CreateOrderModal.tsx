@@ -461,7 +461,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Order No. <span className="text-slate-400 font-normal">(Per Company)</span>
+                  Order No. <span className="text-slate-400 font-normal">(Per Customer)</span>
                 </label>
                 <input
                   type="text"

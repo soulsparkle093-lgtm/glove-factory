@@ -420,7 +420,7 @@ export const downloadAllExportBillsPdf = (params: {
     startY: 47,
     margin: { left: 14, right: 14, bottom: 18 },
     theme: 'grid',
-    head: [['#', 'Date', 'Bill No', 'Party / Company', 'Items / Description', 'Pairs', 'Bill Amount', 'Status']],
+    head: [['#', 'Date', 'Bill No', 'Party', 'Items / Description', 'Pairs', 'Bill Amount', 'Status']],
     body: bills.map((b, idx) => {
       const desc =
         b.items && b.items.length > 0

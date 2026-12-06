@@ -391,7 +391,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
             <button
               onClick={onBack}
               className="p-2.5 rounded-xl text-slate-600 hover:text-blue-700 hover:bg-slate-100 transition shrink-0 cursor-pointer"
-              title="Back to Order Companies"
+              title="Back to Customers"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -401,7 +401,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   <Building2 className="w-4 h-4" />
                 </span>
                 <span className="text-xs font-bold text-blue-700 uppercase tracking-wider">
-                  Company Order History
+                  Customer Order History
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-black text-slate-900 mt-0.5">
@@ -453,7 +453,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mt-6 pt-5 border-t border-slate-100">
           <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-              Total Company Orders
+              Total Customer Orders
             </span>
             <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
               {companyStats.totalOrdersCount} Orders
@@ -535,7 +535,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
             </div>
             <h4 className="font-bold text-slate-800 text-sm">No Active Orders for {companyStats.name}</h4>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              All previous orders for this company have been fully delivered and completed! Click below to create a new order.
+              All previous orders for this customer have been fully delivered and completed! Click below to create a new order.
             </p>
             <button
               onClick={() => onOpenCreateOrder(companyStats.name)}

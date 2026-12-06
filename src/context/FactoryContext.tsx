@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import { 
   Party, 
   Staff, 
@@ -56,7 +57,10 @@ import {
   ErpUserAccount,
   ErpNotification,
   ErpCloudBackup,
-  ErpCompany
+  ErpCompany,
+  SecurityKeyId,
+  KeyChangeHistoryEntry,
+  AdminSecuritySettings
 } from '../types/factory';
 import { 
   defaultFactorySettings, 
@@ -143,7 +147,7 @@ const DEFAULT_MANAGER_KEY_SHA256 =
   '5d8d5f6cc2bf90e2c3d5f683b5f84284c2b03bef0eedb884ba14e15bebaccbbb';
 
 export const COMPANY_A_ID = 'company-a';
-export const COMPANY_A_KEY = 'step_highaims/786';
+export const COMPANY_A_KEY = 'HIGH-AIMS_8989';
 export const COMPANY_A_NAME = 'Company A (Step Highaims)';
 
 const DETERMINISTIC_COMPANY_SCOPED_COLLECTIONS = new Set<string>([
@@ -473,11 +477,16 @@ interface FactoryContextType {
   resendSignupOtp: (email: string) => Promise<{ expiresAt: number; resendAvailableAt: number; message: string }>;
   createAccountDirect: (params: {
     role?: 'admin' | 'manager' | 'staff';
-    accountType?: 'admin' | 'manager' | 'staff';
-    fullName: string;
+    accountType?: 'admin' | 'manager' | 'staff' | 'manager_staff';
+    fullName?: string;
+    name?: string;
     email: string;
     phone: string;
     password: string;
+    companyKey: string;
+    category?: 'Staff' | 'Manager' | 'Owner / Admin' | string;
+    profession?: string;
+    address?: string;
   }) => Promise<ErpUserAccount>;
   submitCompanyKeyForUser: (userId: string, companyKeyInput: string) => Promise<ErpUserAccount>;
   clearAuthGateUser: () => void;
@@ -492,6 +501,7 @@ interface FactoryContextType {
   loginUserAccount: (params: {
     email: string;
     password: string;
+    companyKey: string;
     expectedTab?: 'admin' | 'manager';
     rememberMe: boolean;
   }) => Promise<ErpUserAccount>;
@@ -513,9 +523,24 @@ interface FactoryContextType {
   rejectManagerUser: (userId: string) => Promise<void>;
   blockManagerUser: (userId: string, blocked: boolean) => Promise<void>;
   updateManagerPermissions: (userId: string, permissions: Partial<ErpStaffPermissions>) => Promise<void>;
+  deleteErpUser: (userId: string) => Promise<void>;
   markNotificationRead: (notifId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   backupFactoryDataNow: (opts?: { silent?: boolean }) => Promise<ErpCloudBackup | null>;
+  downloadFullExcelBackup: () => void;
+  isBackupReminderOpen: boolean;
+  dismissBackupReminder: () => void;
+  keysHistory: KeyChangeHistoryEntry[];
+  verifyExportLedgerKey: (enteredKey: string) => boolean;
+  revealSecurityKeyForAdmin: (keyId: SecurityKeyId) => Promise<string>;
+  verifySecurityKey: (keyId: SecurityKeyId, oldKeyInput: string) => Promise<{ ok: boolean; error?: string }>;
+  updateSecurityKey: (params: {
+    keyId: SecurityKeyId;
+    keyLabel: string;
+    oldKey: string;
+    newKey: string;
+    confirmKey: string;
+  }) => Promise<void>;
 
   // Cutting Module & Dual-Entry Batched Operations
   addCutter: (data: { name: string; khataName?: string; phone?: string; address?: string; perPairRate?: number; cutterType: CutterCategory }) => Promise<Cutter>;
@@ -1200,11 +1225,28 @@ const rawAddDoc = addDoc;
 const rawWriteBatch = writeBatch;
 
 export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [activeModule, setActiveModule] = useState<FactoryModule>(() =>
-    typeof window !== 'undefined' && window.location.pathname.startsWith('/stitching')
-      ? 'stitching'
-      : 'dashboard'
-  );
+  const resolveModuleFromUrl = (): FactoryModule | null => {
+    if (typeof window === 'undefined') return null;
+    const path = (window.location.pathname || '').toLowerCase();
+    const hash = (window.location.hash || '').toLowerCase();
+    const params = new URLSearchParams(window.location.search || '');
+    const modParam = (params.get('module') || params.get('page') || '').toLowerCase();
+    if (
+      path.startsWith('/settings') ||
+      path.startsWith('/system-settings') ||
+      hash.startsWith('#/settings') ||
+      hash.startsWith('#/system-settings') ||
+      modParam === 'settings' ||
+      modParam === 'system-settings'
+    ) {
+      return 'settings';
+    }
+    if (path.startsWith('/stitching')) return 'stitching';
+    if (path.startsWith('/stock-management')) return 'stock_management';
+    return null;
+  };
+
+  const [activeModule, setActiveModule] = useState<FactoryModule>(() => resolveModuleFromUrl() || 'dashboard');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [selectedCompanyName, setSelectedCompanyName] = useState<string | null>(null);
@@ -1225,7 +1267,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
   const [isRestoringCloudBackup, setIsRestoringCloudBackup] = useState<boolean>(false);
   const [lastCloudBackupAt, setLastCloudBackupAt] = useState<string | null>(null);
+  const [isBackupReminderOpen, setIsBackupReminderOpen] = useState<boolean>(false);
+  const [keysHistory, setKeysHistory] = useState<KeyChangeHistoryEntry[]>([]);
   const pendingOtpMapRef = useRef<Map<string, PendingOtpChallenge>>(new Map());
+
+  useEffect(() => {
+    const syncModuleOnNavigation = () => {
+      const target = resolveModuleFromUrl();
+      if (target) {
+        setActiveModule(target);
+      }
+    };
+    window.addEventListener('popstate', syncModuleOnNavigation);
+    window.addEventListener('hashchange', syncModuleOnNavigation);
+    return () => {
+      window.removeEventListener('popstate', syncModuleOnNavigation);
+      window.removeEventListener('hashchange', syncModuleOnNavigation);
+    };
+  }, []);
 
   const activeCompanyId = useMemo(
     () => getDocCompanyId(currentUser || authGateUser),
@@ -1750,6 +1809,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const isManagerKeyValue = async (enteredKey: string): Promise<boolean> => {
     const trimmed = (enteredKey || '').trim();
     if (!trimmed) return false;
+    const overrideMgrKey = (settings.localManagerKey || '').trim();
+    if (overrideMgrKey) {
+      return trimmed === overrideMgrKey;
+    }
     try {
       const resp = await fetch('/api/ledger/is-manager-key', {
         method: 'POST',
@@ -1767,13 +1830,33 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return candidateHash === DEFAULT_MANAGER_KEY_SHA256;
   };
 
+  const resolveEffectiveExportLedgerKey = (s: Partial<FactorySettings>): string => {
+    if (s.exportLedgerKeyCustomized) {
+      return (s.exportLedgerKey || '12345').trim();
+    }
+    const raw = (s.exportLedgerKey || '').trim();
+    if (!raw || raw === '1234') return '12345';
+    return raw;
+  };
+
+  const verifyExportLedgerKey = (enteredKey: string): boolean => {
+    const trimmed = (enteredKey || '').trim();
+    if (!trimmed) return false;
+    return trimmed === resolveEffectiveExportLedgerKey(settings);
+  };
+
   const verifyLocalManagerKey = async (enteredKey: string): Promise<boolean> => {
     const trimmed = (enteredKey || '').trim();
     if (!trimmed) return false;
     const adminKeys = [
-      (settings.exportLedgerKey || '1234').trim(),
+      resolveEffectiveExportLedgerKey(settings),
       (settings.settingsAdminKey || '1234').trim()
     ].filter(Boolean);
+    const overrideMgrKey = (settings.localManagerKey || '').trim();
+    if (overrideMgrKey) {
+      if (adminKeys.includes(trimmed) && trimmed !== overrideMgrKey) return false;
+      return trimmed === overrideMgrKey;
+    }
 
     try {
       const resp = await fetch('/api/ledger/verify-local-key', {
@@ -1813,7 +1896,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (billUnlockScope === 'local') {
       ok = await verifyLocalManagerKey(trimmed);
     } else {
-      const expectedAdminKey = (settings.exportLedgerKey || '1234').trim();
+      const expectedAdminKey = resolveEffectiveExportLedgerKey(settings);
       const isMgr = await isManagerKeyValue(trimmed);
       ok = !isMgr && trimmed === expectedAdminKey;
     }
@@ -2070,10 +2153,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const unsubs: (() => void)[] = [];
     try {
-      // 0. erp_companies: ensure Company A exists and sync all registered companies
+      // 0. erp_companies: ensure Company A exists and sync its key without touching old data
       unsubs.push(onSnapshot(rawCollection(db, 'erp_companies'), snap => {
         const docsList = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
-        if (!docsList.some(c => c.id === COMPANY_A_ID) && db) {
+        const existingCompAIndex = docsList.findIndex(c => c.id === COMPANY_A_ID);
+        if (existingCompAIndex === -1 && db) {
           const compA: ErpCompany = {
             id: COMPANY_A_ID,
             name: COMPANY_A_NAME,
@@ -2082,6 +2166,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
           void rawSetDoc(rawDoc(db, 'erp_companies', COMPANY_A_ID), compA, { merge: true }).catch(() => {});
           docsList.unshift(compA);
+        } else if (existingCompAIndex !== -1 && !docsList[existingCompAIndex].companyKey && db) {
+          docsList[existingCompAIndex] = {
+            ...docsList[existingCompAIndex],
+            companyKey: COMPANY_A_KEY
+          };
+          void rawSetDoc(
+            rawDoc(db, 'erp_companies', COMPANY_A_ID),
+            { companyKey: COMPANY_A_KEY },
+            { merge: true }
+          ).catch(() => {});
         }
         docsList.sort((a, b) => safeStringCompare(a.createdAt, b.createdAt));
         setCompanies(dedupeById(docsList));
@@ -2721,10 +2815,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const list = dedupeById(
           snap.docs.map(d => {
             const data = d.data();
+            const resolvedName = String(data.name || data.fullName || '').trim();
+            const resolvedCategory =
+              data.category ||
+              (data.role === 'admin'
+                ? 'Owner / Admin'
+                : data.role === 'manager'
+                  ? 'Manager'
+                  : 'Staff');
+            const rawStatus = data.status as ErpApprovalStatus | undefined;
+            const isStuckAdmin =
+              data.role === 'admin' &&
+              (rawStatus === 'pending' || rawStatus === 'needs_company_key' || !rawStatus);
+            const resolvedStatus: ErpApprovalStatus = isStuckAdmin
+              ? 'approved'
+              : (rawStatus || 'approved');
+            const resolvedCompanyId =
+              data.companyId ||
+              (resolvedStatus === 'needs_company_key' ? undefined : COMPANY_A_ID);
+
+            if (isStuckAdmin && db) {
+              void rawSetDoc(
+                rawDoc(db, 'erp_users', d.id),
+                {
+                  status: 'approved',
+                  companyId: resolvedCompanyId,
+                  updatedAt: new Date().toISOString()
+                },
+                { merge: true }
+              ).catch(() => {});
+            }
+
             return {
               ...data,
               id: d.id,
-              companyId: data.companyId || (data.status === 'needs_company_key' ? undefined : COMPANY_A_ID)
+              name: resolvedName,
+              fullName: String(data.fullName || data.name || '').trim(),
+              category: resolvedCategory,
+              status: resolvedStatus,
+              companyId: resolvedCompanyId
             } as ErpUserAccount;
           })
         );
@@ -2759,12 +2888,88 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } else {
         setSettings({
           ...defaultFactorySettings,
-          factoryName: activeCompany?.name || defaultFactorySettings.factoryName
+          factoryName: defaultFactorySettings.factoryName
         });
       }
     }, err => console.error('Firestore onSnapshot error (settings):', err));
     return () => unsub();
   }, [activeCompanyId]);
+
+  // Admin-Only Security Settings listener (`admin_settings` collection scoped by activeCompanyId)
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      setKeysHistory([]);
+      return;
+    }
+    if (!isFirebaseOnline || !db) return;
+
+    const adminSettingsDocId = toCompanyScopedDocId('security', activeCompanyId);
+    const unsub = onSnapshot(
+      rawDoc(db, 'admin_settings', adminSettingsDocId),
+      snap => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<AdminSecuritySettings>;
+          const historyList = Array.isArray(data.keysHistory) ? data.keysHistory : [];
+          const hasExportKeyChange = historyList.some(h => h.keyId === 'exportLedgerKey');
+          setKeysHistory(historyList);
+          setSettings(prev => {
+            const nextDeleteKey = data.deleteKey
+              ? data.deleteKey === 'JUNAID34'
+                ? 'junnaid34'
+                : data.deleteKey
+              : prev.deleteKey;
+            const resolvedExportCustomized = Boolean(
+              prev.exportLedgerKeyCustomized ||
+                hasExportKeyChange ||
+                (data.exportLedgerKey && data.exportLedgerKey !== '1234')
+            );
+            return {
+              ...prev,
+              ...(nextDeleteKey ? { deleteKey: nextDeleteKey } : {}),
+              ...(data.exportLedgerKey ? { exportLedgerKey: data.exportLedgerKey } : {}),
+              ...(resolvedExportCustomized ? { exportLedgerKeyCustomized: true } : {}),
+              ...(data.settingsAdminKey ? { settingsAdminKey: data.settingsAdminKey } : {}),
+              ...(data.deletePin ? { deletePin: data.deletePin } : {}),
+              ...(data.localManagerKey ? { localManagerKey: data.localManagerKey } : {})
+            };
+          });
+        } else {
+          setKeysHistory([]);
+          void (async () => {
+            try {
+              const [compSnap, settingsSnap] = await Promise.all([
+                getDoc(rawDoc(db!, 'erp_companies', activeCompanyId)).catch(() => null),
+                getDoc(rawDoc(db!, 'settings', toCompanyScopedDocId('factory', activeCompanyId))).catch(() => null)
+              ]);
+              const compData = compSnap && compSnap.exists() ? (compSnap.data() as Partial<ErpCompany>) : {};
+              const setData = settingsSnap && settingsSnap.exists() ? (settingsSnap.data() as Partial<FactorySettings>) : {};
+              const resolvedDeleteKey =
+                !setData.deleteKey || setData.deleteKey === 'JUNAID34' ? 'junnaid34' : setData.deleteKey;
+              const now = new Date().toISOString();
+              const initDoc: AdminSecuritySettings = stripUndefined({
+                id: adminSettingsDocId,
+                companyId: activeCompanyId,
+                companyKey: (compData.companyKey || (activeCompanyId === COMPANY_A_ID ? COMPANY_A_KEY : '')).trim(),
+                deleteKey: resolvedDeleteKey,
+                exportLedgerKey: resolveEffectiveExportLedgerKey(setData),
+                settingsAdminKey: (setData.settingsAdminKey || defaultFactorySettings.settingsAdminKey || '1234').trim(),
+                deletePin: (setData.deletePin || defaultFactorySettings.deletePin || '1234').trim(),
+                ...(setData.localManagerKey ? { localManagerKey: setData.localManagerKey } : {}),
+                keysHistory: [],
+                updatedAt: now,
+                updatedBy: currentUser.fullName || currentUser.name || 'Admin'
+              });
+              await rawSetDoc(rawDoc(db!, 'admin_settings', adminSettingsDocId), initDoc, { merge: true });
+            } catch (initErr) {
+              console.warn('Note initializing admin_settings:', initErr);
+            }
+          })();
+        }
+      },
+      err => console.error('Firestore onSnapshot error (admin_settings):', err)
+    );
+    return () => unsub();
+  }, [activeCompanyId, currentUser?.id, currentUser?.role]);
 
   // Idempotent one-time backfill: ensure any existing Cutting RECEIVE entry that shows in
   // Order Detail / Cutting History but is missing in Stock Management is synced cleanly once.
@@ -16140,6 +16345,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           break;
         }
+        case 'erp_user': {
+          if (orig?.id) {
+            const restoredUser: ErpUserAccount = {
+              ...orig,
+              updatedAt: now
+            };
+            if (db) {
+              await rawSetDoc(rawDoc(db, 'erp_users', orig.id), stripUndefined(restoredUser), { merge: true });
+            }
+            setRawErpUsers(prev => upsertById(prev, restoredUser));
+          }
+          break;
+        }
         case 'product': {
           if (orig?.gloveName) await unmarkDeletedArticle(orig.gloveName);
           if (orig?.id) {
@@ -16628,7 +16846,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return list;
     });
 
-    showToast(`Company "${rawName}" saved.`);
+    showToast(`Customer "${rawName}" saved.`);
   };
 
   const updateCompanyAndSyncOrders = async (oldName: string, updates: Partial<OrderCompany>): Promise<void> => {
@@ -16671,7 +16889,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }));
     }
 
-    showToast(`Company details updated.`);
+    showToast(`Customer details updated.`);
   };
 
   const toggleCompanyComplete = async (companyName: string, isCompleted: boolean): Promise<void> => {
@@ -16733,7 +16951,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         p => p.type === 'customer' && (p.name || '').trim().toLowerCase() === norm
       );
       await archiveToRecycleBin({
-        whatWasDeleted: `Company: ${companyName.trim()}${deleteOrders ? ` (+ ${matchingOrdersSnapshot.length} orders)` : ''}`,
+        whatWasDeleted: `Customer: ${companyName.trim()}${deleteOrders ? ` (+ ${matchingOrdersSnapshot.length} orders)` : ''}`,
         module: 'Customer Orders',
         itemType: 'order_company',
         deletedBy: 'Admin',
@@ -16849,7 +17067,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setDeletedCompanyNorms(prev => (prev.includes(norm) ? prev : [...prev, norm]));
     }
 
-    showToast(`Company "${companyName.trim()}" deleted permanently.`);
+    showToast(`Customer "${companyName.trim()}" deleted permanently.`);
   };
 
   const deleteCuttingTransaction = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
@@ -19230,6 +19448,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateSettings = (newSettings: Partial<FactorySettings>) => {
+    if (currentUser && currentUser.role !== 'admin') {
+      showToast('Access Denied - Admin Only', 'error');
+      throw new Error('Access Denied - Admin Only');
+    }
     const next: FactorySettings = { ...settings, ...newSettings, companyId: activeCompanyIdRef.current };
     setSettings(next);
     if (db) {
@@ -19238,6 +19460,263 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     }
     showToast('Factory settings saved successfully');
+  };
+
+  const revealSecurityKeyForAdmin = async (keyId: SecurityKeyId): Promise<string> => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Access Denied - Admin Only');
+    }
+    switch (keyId) {
+      case 'companyKey':
+        return (
+          activeCompany?.companyKey ||
+          (activeCompanyIdRef.current === COMPANY_A_ID ? COMPANY_A_KEY : '')
+        ).trim();
+      case 'deleteKey': {
+        const rawDel = (settings.deleteKey || 'junnaid34').trim();
+        return rawDel === 'JUNAID34' ? 'junnaid34' : rawDel;
+      }
+      case 'exportLedgerKey':
+        return resolveEffectiveExportLedgerKey(settings);
+      case 'settingsAdminKey':
+        return (settings.settingsAdminKey || '1234').trim();
+      case 'deletePin':
+        return (settings.deletePin || '1234').trim();
+      case 'localManagerKey':
+        return (settings.localManagerKey || '').trim() || 'Default (Server Protected)';
+      default:
+        return '';
+    }
+  };
+
+  const verifySecurityKey = async (
+    keyId: SecurityKeyId,
+    oldKeyInput: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      return { ok: false, error: 'Access Denied - Admin Only' };
+    }
+    const candidate = (oldKeyInput || '').trim();
+    if (!candidate) {
+      return { ok: false, error: 'Old Key is required.' };
+    }
+
+    if (keyId === 'companyKey') {
+      const currentCompanyKey = (
+        activeCompany?.companyKey ||
+        (activeCompanyIdRef.current === COMPANY_A_ID ? COMPANY_A_KEY : '')
+      ).trim();
+      if (candidate !== currentCompanyKey) {
+        return { ok: false, error: 'Old Key is incorrect.' };
+      }
+      return { ok: true };
+    }
+
+    if (keyId === 'deleteKey') {
+      const rawDel = (settings.deleteKey || 'junnaid34').trim();
+      const expected = rawDel === 'JUNAID34' ? 'junnaid34' : rawDel;
+      if (candidate !== expected) {
+        return { ok: false, error: 'Old Key is incorrect.' };
+      }
+      return { ok: true };
+    }
+
+    if (keyId === 'exportLedgerKey') {
+      const expected = resolveEffectiveExportLedgerKey(settings);
+      if (candidate !== expected) {
+        return { ok: false, error: 'Old Key is incorrect.' };
+      }
+      return { ok: true };
+    }
+
+    if (keyId === 'settingsAdminKey') {
+      const expected = (settings.settingsAdminKey || '1234').trim();
+      if (candidate !== expected) {
+        return { ok: false, error: 'Old Key is incorrect.' };
+      }
+      return { ok: true };
+    }
+
+    if (keyId === 'deletePin') {
+      const expected = (settings.deletePin || '1234').trim();
+      if (candidate !== expected) {
+        return { ok: false, error: 'Old Key is incorrect.' };
+      }
+      return { ok: true };
+    }
+
+    if (keyId === 'localManagerKey') {
+      const overrideMgrKey = (settings.localManagerKey || '').trim();
+      if (overrideMgrKey) {
+        return candidate === overrideMgrKey
+          ? { ok: true }
+          : { ok: false, error: 'Old Key is incorrect.' };
+      }
+      const matchesDefault = await isManagerKeyValue(candidate);
+      return matchesDefault
+        ? { ok: true }
+        : { ok: false, error: 'Old Key is incorrect.' };
+    }
+
+    return { ok: false, error: 'Unsupported key type.' };
+  };
+
+  const updateSecurityKey = async (params: {
+    keyId: SecurityKeyId;
+    keyLabel: string;
+    oldKey: string;
+    newKey: string;
+    confirmKey: string;
+  }): Promise<void> => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Access Denied - Admin Only');
+    }
+    const { keyId, keyLabel } = params;
+    const oldTrimmed = (params.oldKey || '').trim();
+    const newTrimmed = (params.newKey || '').trim();
+    const confirmTrimmed = (params.confirmKey || '').trim();
+
+    const oldCheck = await verifySecurityKey(keyId, oldTrimmed);
+    if (!oldCheck.ok) {
+      throw new Error(oldCheck.error || 'Old Key is incorrect.');
+    }
+    if (!newTrimmed || newTrimmed.length < 4) {
+      throw new Error('New Key must be at least 4 characters long.');
+    }
+    if (newTrimmed !== confirmTrimmed) {
+      throw new Error('New Key and Confirm New Key do not match.');
+    }
+
+    const cid = activeCompanyIdRef.current;
+    const now = new Date().toISOString();
+
+    if (keyId === 'exportLedgerKey' || keyId === 'settingsAdminKey') {
+      if (await isManagerKeyValue(newTrimmed)) {
+        throw new Error('Admin Key must be different from the Local Manager Key.');
+      }
+    }
+    if (keyId === 'localManagerKey') {
+      if (
+        newTrimmed === resolveEffectiveExportLedgerKey(settings) ||
+        newTrimmed === (settings.settingsAdminKey || '1234').trim()
+      ) {
+        throw new Error('Local Manager Key must be different from Admin Keys.');
+      }
+    }
+    if (keyId === 'companyKey') {
+      let allCompanies = companies;
+      if (db) {
+        const snap = await rawGetDocs(rawCollection(db, 'erp_companies')).catch(() => null);
+        if (snap) {
+          allCompanies = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
+        }
+      }
+      const conflict = allCompanies.find(
+        c => c.id !== cid && (c.companyKey || '').trim().toLowerCase() === newTrimmed.toLowerCase()
+      );
+      if (conflict) {
+        throw new Error('This Access Key is already assigned.');
+      }
+    }
+
+    // Store Date & Time metadata ONLY in Keys History — never store old or new keys
+    const historyEntry: KeyChangeHistoryEntry = {
+      id: uniqueId('khist'),
+      keyId,
+      keyLabel,
+      changedAt: now,
+      changedBy: currentUser.fullName || currentUser.name || 'Admin'
+    };
+    const nextHistory = [historyEntry, ...keysHistory].slice(0, 100);
+
+    const currentCompanyKey =
+      keyId === 'companyKey'
+        ? newTrimmed
+        : (activeCompany?.companyKey || (cid === COMPANY_A_ID ? COMPANY_A_KEY : '')).trim();
+    const currentDeleteKey =
+      keyId === 'deleteKey'
+        ? newTrimmed
+        : (settings.deleteKey && settings.deleteKey !== 'JUNAID34' ? settings.deleteKey : 'junnaid34').trim();
+    const currentExportLedgerKey =
+      keyId === 'exportLedgerKey' ? newTrimmed : resolveEffectiveExportLedgerKey(settings);
+    const nextExportCustomized = Boolean(
+      keyId === 'exportLedgerKey' || settings.exportLedgerKeyCustomized
+    );
+    const currentSettingsAdminKey =
+      keyId === 'settingsAdminKey' ? newTrimmed : (settings.settingsAdminKey || '1234').trim();
+    const currentDeletePin =
+      keyId === 'deletePin' ? newTrimmed : (settings.deletePin || '1234').trim();
+    const currentLocalManagerKey =
+      keyId === 'localManagerKey' ? newTrimmed : (settings.localManagerKey || '').trim();
+
+    const adminSettingsDocId = toCompanyScopedDocId('security', cid);
+    const adminSettingsPayload: AdminSecuritySettings = stripUndefined({
+      id: adminSettingsDocId,
+      companyId: cid,
+      companyKey: currentCompanyKey,
+      deleteKey: currentDeleteKey,
+      exportLedgerKey: currentExportLedgerKey,
+      settingsAdminKey: currentSettingsAdminKey,
+      deletePin: currentDeletePin,
+      ...(currentLocalManagerKey ? { localManagerKey: currentLocalManagerKey } : {}),
+      keysHistory: nextHistory,
+      updatedAt: now,
+      updatedBy: currentUser.fullName || currentUser.name || 'Admin'
+    });
+
+    if (db) {
+      await rawSetDoc(rawDoc(db, 'admin_settings', adminSettingsDocId), adminSettingsPayload, { merge: true });
+
+      if (keyId === 'companyKey') {
+        await rawSetDoc(
+          rawDoc(db, 'erp_companies', cid),
+          {
+            companyKey: newTrimmed,
+            normalizedKey: newTrimmed.toLowerCase(),
+            updatedAt: now
+          },
+          { merge: true }
+        );
+      } else {
+        await rawSetDoc(
+          rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+          stripUndefined({
+            companyId: cid,
+            deleteKey: currentDeleteKey,
+            exportLedgerKey: currentExportLedgerKey,
+            ...(nextExportCustomized ? { exportLedgerKeyCustomized: true } : {}),
+            settingsAdminKey: currentSettingsAdminKey,
+            deletePin: currentDeletePin,
+            ...(currentLocalManagerKey ? { localManagerKey: currentLocalManagerKey } : {}),
+            updatedAt: now
+          }),
+          { merge: true }
+        );
+      }
+    }
+
+    if (keyId === 'companyKey') {
+      setCompanies(prev =>
+        prev.map(c =>
+          c.id === cid
+            ? { ...c, companyKey: newTrimmed, normalizedKey: newTrimmed.toLowerCase(), updatedAt: now }
+            : c
+        )
+      );
+    } else {
+      setSettings(prev => ({
+        ...prev,
+        deleteKey: currentDeleteKey,
+        exportLedgerKey: currentExportLedgerKey,
+        ...(nextExportCustomized ? { exportLedgerKeyCustomized: true } : {}),
+        settingsAdminKey: currentSettingsAdminKey,
+        deletePin: currentDeletePin,
+        ...(currentLocalManagerKey ? { localManagerKey: currentLocalManagerKey } : {})
+      }));
+    }
+
+    setKeysHistory(nextHistory);
+    showToast('Key Changed Successfully', 'success');
   };
 
   // --- Customer PO Orders Management & Auto-Sync ---
@@ -19784,7 +20263,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           } else if (db && parsed?.userId) {
             const snap = await getDoc(rawDoc(db, 'erp_users', parsed.userId)).catch(() => null);
             if (snap && snap.exists()) {
-              const usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
+              let usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
+              const isStuckAdmin =
+                usr.role === 'admin' &&
+                (usr.status === 'pending' || usr.status === 'needs_company_key' || !usr.status);
+              if (isStuckAdmin) {
+                const fixedCompanyId = getDocCompanyId(usr);
+                usr = { ...usr, status: 'approved', companyId: fixedCompanyId };
+                await rawSetDoc(
+                  rawDoc(db, 'erp_users', usr.id),
+                  { status: 'approved', companyId: fixedCompanyId, updatedAt: new Date().toISOString() },
+                  { merge: true }
+                ).catch(() => {});
+              }
               if (usr.status === 'approved') {
                 const normalized = { ...usr, companyId: getDocCompanyId(usr) };
                 setCurrentUser(normalized);
@@ -19810,8 +20301,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if (db && gateUserId) {
             const snap = await getDoc(rawDoc(db, 'erp_users', gateUserId)).catch(() => null);
             if (snap && snap.exists()) {
-              const usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
-              if (usr.status === 'approved' && usr.companyId) {
+              let usr = { ...snap.data(), id: snap.id } as ErpUserAccount;
+              const isStuckAdmin =
+                usr.role === 'admin' &&
+                (usr.status === 'pending' || usr.status === 'needs_company_key' || !usr.status);
+              if (isStuckAdmin) {
+                const fixedCompanyId = getDocCompanyId(usr);
+                usr = { ...usr, status: 'approved', companyId: fixedCompanyId };
+                await rawSetDoc(
+                  rawDoc(db, 'erp_users', usr.id),
+                  { status: 'approved', companyId: fixedCompanyId, updatedAt: new Date().toISOString() },
+                  { merge: true }
+                ).catch(() => {});
+              }
+              if (usr.status === 'approved' && (usr.companyId || usr.role === 'admin')) {
                 const normalized = { ...usr, companyId: getDocCompanyId(usr) };
                 setCurrentUser(normalized);
                 setAuthGateUser(null);
@@ -19826,7 +20329,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }
           }
           if (parsedGate?.user) {
-            setAuthGateUser(parsedGate.user as ErpUserAccount);
+            const cachedGateUser = parsedGate.user as ErpUserAccount;
+            if (
+              cachedGateUser.role === 'admin' &&
+              (cachedGateUser.status === 'pending' || cachedGateUser.status === 'needs_company_key' || !cachedGateUser.status)
+            ) {
+              const normalized = { ...cachedGateUser, status: 'approved' as ErpApprovalStatus, companyId: getDocCompanyId(cachedGateUser) };
+              setCurrentUser(normalized);
+              setAuthGateUser(null);
+              persistGateUserToStorage(null);
+              persistSessionToStorage(normalized, true);
+            } else {
+              setAuthGateUser(cachedGateUser);
+            }
           }
         }
       } catch {
@@ -19843,6 +20358,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (currentUser) {
       const liveMatch = rawErpUsers.find(u => u.id === currentUser.id);
       if (liveMatch) {
+        if (liveMatch.role === 'admin' && (liveMatch.status === 'pending' || liveMatch.status === 'needs_company_key')) {
+          return;
+        }
         if (liveMatch.status !== 'approved') {
           setCurrentUser(null);
           persistSessionToStorage(null, false);
@@ -19874,7 +20392,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (authGateUser) {
       const liveMatch = rawErpUsers.find(u => u.id === authGateUser.id);
       if (liveMatch) {
-        if (liveMatch.status === 'approved' && liveMatch.companyId) {
+        if (
+          liveMatch.role === 'admin' &&
+          (liveMatch.status === 'approved' || liveMatch.status === 'pending' || liveMatch.status === 'needs_company_key')
+        ) {
+          const normalized = {
+            ...liveMatch,
+            status: 'approved' as ErpApprovalStatus,
+            companyId: getDocCompanyId(liveMatch)
+          };
+          if (liveMatch.status !== 'approved' && db) {
+            void rawSetDoc(
+              rawDoc(db, 'erp_users', liveMatch.id),
+              { status: 'approved', companyId: normalized.companyId, updatedAt: new Date().toISOString() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          setAuthGateUser(null);
+          persistGateUserToStorage(null);
+          setCurrentUser(normalized);
+          persistSessionToStorage(normalized, true);
+          showToast('Welcome, Admin!', 'success');
+        } else if (liveMatch.status === 'approved' && liveMatch.companyId) {
           const normalized = { ...liveMatch, companyId: getDocCompanyId(liveMatch) };
           setAuthGateUser(null);
           persistGateUserToStorage(null);
@@ -19892,6 +20431,228 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
   }, [rawErpUsers, currentUser, authGateUser]);
+
+  const getLocalDateKey = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const downloadFullExcelBackup = () => {
+    try {
+      const wb = XLSX.utils.book_new();
+
+      const ordersRows = orders.map(o => {
+        const metrics = getOrderDerivedMetrics({
+          order: o,
+          deliveryHistory,
+          orderDispatchHistory,
+          deletedDeliveryIds: deletedDeliveryIdSet,
+          cuttingEntries,
+          cuttingTransactions,
+          cuttings,
+          deletedCuttingIds: deletedCuttingIdSet,
+          extraCuttingTransfers,
+          exportBills
+        });
+        const itemsSummary = (o.items || [])
+          .map(it => `${it.title || it.gloveType || it.article || ''} (${it.qty || it.totalPairs || 0})`)
+          .join('; ');
+        return {
+          'Order No': o.orderNo || o.id,
+          'Customer': o.customerName || '',
+          'Order Date': o.orderDate || o.createdAt || '',
+          'Delivery Date': o.deliveryDate || '',
+          'Status': o.status || '',
+          'Total Qty': metrics.orderedQty,
+          'Cutting Received': metrics.cuttingReceived,
+          'Delivered Qty': metrics.delivered,
+          'Pending Qty': metrics.remainingToDeliver,
+          'Total Amount': o.totalAmount ?? 0,
+          'Items': itemsSummary,
+          'Notes': o.notes || '',
+          'Created At': o.createdAt || ''
+        };
+      });
+
+      const cuttingRows = [
+        ...cuttingTransactions.map(t => ({
+          'Source': 'Cutting Ledger',
+          'Date': t.date || '',
+          'Type': t.type || '',
+          'Cutter': t.cutterName || '',
+          'Order No': t.orderNo || t.customerOrder || '',
+          'Customer': t.customerName || '',
+          'Article': t.article || t.articleTitle || '',
+          'Size': t.size || t.sizeName || '',
+          'Qty': t.totalQty ?? t.qty ?? 0,
+          'Rate': t.rate ?? 0,
+          'Remarks': t.remarks || t.notes || ''
+        })),
+        ...cuttingEntries.map(e => ({
+          'Source': 'Cutting Entry',
+          'Date': e.date || '',
+          'Type': e.type || 'RECEIVE',
+          'Cutter': e.cutterName || '',
+          'Order No': e.orderNo || '',
+          'Customer': e.customerName || '',
+          'Article': e.article || '',
+          'Size': e.size || '',
+          'Qty': e.pairs ?? 0,
+          'Rate': e.rate ?? 0,
+          'Remarks': e.remarks || ''
+        })),
+        ...cuttings.map(c => ({
+          'Source': 'Legacy Cutting',
+          'Date': c.date || c.createdAt || '',
+          'Type': c.status || '',
+          'Cutter': c.personName || '',
+          'Order No': c.orderNo || '',
+          'Customer': '',
+          'Article': c.gloveType || '',
+          'Size': c.size || 'Mixed',
+          'Qty': c.qty ?? 0,
+          'Rate': c.rate ?? 0,
+          'Remarks': c.notes || ''
+        }))
+      ];
+
+      const ledgerRows = [
+        ...partyTransactions.map(p => ({
+          'Ledger Type': 'Party Khata',
+          'Date': p.date || '',
+          'Party / Title': p.partyName || '',
+          'Entry Type': p.type || '',
+          'Debit / Bill': p.type === 'debit' ? p.amount : 0,
+          'Credit / Paid': p.type === 'credit' ? p.amount : 0,
+          'Amount': p.amount ?? 0,
+          'Notes': p.description || ''
+        })),
+        ...exportBills.map(b => ({
+          'Ledger Type': 'Export Bill',
+          'Date': b.date || '',
+          'Party / Title': b.companyName || b.billNo || '',
+          'Entry Type': b.ledgerScope || 'export',
+          'Debit / Bill': b.billAmount ?? 0,
+          'Credit / Paid': b.paidAmount ?? 0,
+          'Amount': (b.billAmount ?? 0) - (b.paidAmount ?? 0),
+          'Notes': `Bill #${b.billNo || b.id}${b.description ? ` - ${b.description}` : ''}`
+        })),
+        ...receiveBills.map(b => ({
+          'Ledger Type': 'Receive Bill',
+          'Date': b.date || '',
+          'Party / Title': b.partyName || b.billNo || '',
+          'Entry Type': 'RECEIVE',
+          'Debit / Bill': b.amount ?? 0,
+          'Credit / Paid': b.paidAmount ?? 0,
+          'Amount': (b.amount ?? 0) - (b.paidAmount ?? 0),
+          'Notes': `Bill #${b.billNo || b.id}${b.description ? ` - ${b.description}` : ''}`
+        })),
+        ...cashbook.map(c => ({
+          'Ledger Type': 'Cashbook',
+          'Date': c.date || '',
+          'Party / Title': c.category || '',
+          'Entry Type': c.type || '',
+          'Debit / Bill': c.type === 'out' ? c.amount : 0,
+          'Credit / Paid': c.type === 'in' ? c.amount : 0,
+          'Amount': c.amount ?? 0,
+          'Notes': c.description || ''
+        })),
+        ...expenses.map(ex => ({
+          'Ledger Type': 'Expense',
+          'Date': ex.date || '',
+          'Party / Title': ex.category || ex.title || '',
+          'Entry Type': 'EXPENSE',
+          'Debit / Bill': ex.amount ?? 0,
+          'Credit / Paid': 0,
+          'Amount': ex.amount ?? 0,
+          'Notes': ex.notes || ''
+        }))
+      ];
+
+      const stockRows = [
+        ...stockManagement.map(s => ({
+          'Stock Type': 'Factory Stock',
+          'Article': s.article || s.articleName || '',
+          'Size': s.size || '',
+          'Available Qty': s.balance ?? s.qty ?? 0,
+          'Total In': s.totalCuttingReceived ?? s.totalStock ?? 0,
+          'Total Out': s.totalDelivered ?? 0,
+          'Unit / Rate': s.rate ?? '',
+          'Updated At': s.updatedAt || ''
+        })),
+        ...articleStock.map(a => ({
+          'Stock Type': 'Article Stock',
+          'Article': a.articleName || '',
+          'Size': 'All Sizes',
+          'Available Qty': a.totalAvailable ?? 0,
+          'Total In': a.totalReceived ?? 0,
+          'Total Out': a.totalDelivered ?? 0,
+          'Unit / Rate': '',
+          'Updated At': typeof a.lastUpdated === 'string' ? a.lastUpdated : ''
+        })),
+        ...rawMaterials.map(r => ({
+          'Stock Type': 'Raw Material',
+          'Article': r.material || '',
+          'Size': r.unit || '',
+          'Available Qty': r.currentStock ?? 0,
+          'Total In': r.currentStock ?? 0,
+          'Total Out': 0,
+          'Unit / Rate': r.lastPurchaseRate ?? '',
+          'Updated At': r.updatedAt || ''
+        }))
+      ];
+
+      const userRows = erpUsers.map(u => ({
+        'User ID': u.id,
+        'Name': u.name || u.fullName || '',
+        'Email': u.email || '',
+        'Phone': u.phone || '',
+        'Role': u.role || '',
+        'Category': u.category || '',
+        'Profession': u.profession || '',
+        'Address': u.address || '',
+        'Status': u.status || '',
+        'Company ID': u.companyId || activeCompanyIdRef.current,
+        'Created At': u.createdAt || ''
+      }));
+
+      const appendSheetSafe = (sheetName: string, rows: Record<string, any>[], emptyNote: string) => {
+        const ws = XLSX.utils.json_to_sheet(
+          rows.length > 0 ? rows : [{ Info: emptyNote }]
+        );
+        XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      };
+
+      appendSheetSafe('Orders', ordersRows, 'No orders recorded yet');
+      appendSheetSafe('Cutting', cuttingRows, 'No cutting records yet');
+      appendSheetSafe('Ledger', ledgerRows, 'No ledger entries yet');
+      appendSheetSafe('Stock', stockRows, 'No stock records yet');
+      appendSheetSafe('Users', userRows, 'No users recorded yet');
+
+      const todayKey = getLocalDateKey();
+      const fileName = `Gloves-Factory-Backup-${todayKey}.xlsx`;
+      XLSX.writeFile(wb, fileName);
+
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(`gferp_last_excel_backup_date_${activeCompanyIdRef.current}`, todayKey);
+      }
+      setIsBackupReminderOpen(false);
+      showToast(`Backup downloaded: ${fileName}`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not generate Excel backup.', 'error');
+    }
+  };
+
+  const dismissBackupReminder = () => {
+    const todayKey = getLocalDateKey();
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`gferp_backup_reminder_dismissed_${activeCompanyIdRef.current}`, todayKey);
+    }
+    setIsBackupReminderOpen(false);
+  };
 
   const backupFactoryDataNow = async (opts?: { silent?: boolean }): Promise<ErpCloudBackup | null> => {
     if (!db) return null;
@@ -19934,6 +20695,53 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     return backup;
   };
+
+  // Daily 8:00 PM Excel Backup Reminder for Admin ("Aaj ka Backup Download kar lein?")
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      setIsBackupReminderOpen(false);
+      return;
+    }
+    const checkBackupReminder = () => {
+      const now = new Date();
+      if (now.getHours() < 20) return;
+      const todayKey = getLocalDateKey();
+      const cid = activeCompanyIdRef.current;
+      const downloadedToday =
+        typeof window !== 'undefined' &&
+        window.localStorage?.getItem(`gferp_last_excel_backup_date_${cid}`) === todayKey;
+      const dismissedToday =
+        typeof window !== 'undefined' &&
+        window.localStorage?.getItem(`gferp_backup_reminder_dismissed_${cid}`) === todayKey;
+      if (!downloadedToday && !dismissedToday) {
+        setIsBackupReminderOpen(true);
+      }
+    };
+    checkBackupReminder();
+    const interval = window.setInterval(checkBackupReminder, 60000);
+    return () => window.clearInterval(interval);
+  }, [currentUser?.id, currentUser?.role, activeCompanyId]);
+
+  // Auto-purge Trash / Recycle Bin items older than 30 days (Admin session)
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'admin' || recycleBin.length === 0) return;
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const expiredItems = recycleBin.filter(item => {
+      if (!item.deletedAt) return false;
+      const deletedMs = new Date(item.deletedAt).getTime();
+      if (Number.isNaN(deletedMs)) return false;
+      return nowMs - deletedMs >= THIRTY_DAYS_MS;
+    });
+    if (expiredItems.length === 0) return;
+    const expiredIds = new Set(expiredItems.map(i => i.id));
+    setRecycleBin(prev => prev.filter(r => !expiredIds.has(r.id)));
+    if (db) {
+      void Promise.allSettled(
+        expiredItems.map(item => deleteDoc(doc(db!, 'recycle_bin', item.id)))
+      );
+    }
+  }, [currentUser?.id, currentUser?.role, recycleBin]);
 
   // Daily Auto-Backup at 11:00 PM (23:00) local time
   useEffect(() => {
@@ -20263,22 +21071,85 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return userRecord;
   };
 
-  // Multi-Company Signup: Step 1 -> Create account with status='needs_company_key' (never enters Home directly)
+  const resolveCompanyByKey = async (companyKeyInput: string): Promise<ErpCompany> => {
+    const trimmedKey = (companyKeyInput || '').trim();
+    if (!trimmedKey) {
+      throw new Error('Wrong Access Key');
+    }
+
+    let companyList: ErpCompany[] = companies;
+    if (db) {
+      const snap = await rawGetDocs(rawCollection(db, 'erp_companies')).catch(() => null);
+      if (snap) {
+        const fetched = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
+        if (fetched.length > 0) {
+          const map = new Map<string, ErpCompany>();
+          companyList.forEach(c => map.set(c.id, c));
+          fetched.forEach(c => map.set(c.id, c));
+          companyList = Array.from(map.values());
+          setCompanies(companyList);
+        }
+      }
+    }
+
+    let matchedCompany = companyList.find(c => (c.companyKey || '').trim() === trimmedKey);
+    const hasCompanyAWithKey = companyList.some(
+      c => c.id === COMPANY_A_ID && Boolean((c.companyKey || '').trim())
+    );
+    if (!matchedCompany && !hasCompanyAWithKey && trimmedKey === COMPANY_A_KEY) {
+      matchedCompany = {
+        id: COMPANY_A_ID,
+        name: COMPANY_A_NAME,
+        companyKey: COMPANY_A_KEY,
+        createdAt: '2026-01-01T00:00:00.000Z'
+      };
+    }
+
+    if (!matchedCompany) {
+      throw new Error('Wrong Access Key');
+    }
+
+    return matchedCompany;
+  };
+
+  // Role-based Signup with Company Key verification:
+  // - Owner / Admin: Name + Email + Phone + Password + Company Key -> APPROVED immediately -> Direct to Dashboard
+  // - Manager / Staff: Full Name + Email + Phone + Password + Category + Profession + Address + Company Key -> PENDING approval
   const createAccountDirect = async (params: {
     role?: 'admin' | 'manager' | 'staff';
-    accountType?: 'admin' | 'manager' | 'staff';
-    fullName: string;
+    accountType?: 'admin' | 'manager' | 'staff' | 'manager_staff';
+    fullName?: string;
+    name?: string;
     email: string;
     phone: string;
     password: string;
+    companyKey: string;
+    category?: 'Staff' | 'Manager' | 'Owner / Admin' | string;
+    profession?: string;
+    address?: string;
   }): Promise<ErpUserAccount> => {
-    const cleanName = params.fullName.trim();
-    const cleanEmail = params.email.trim();
+    const isOwnerAdmin = params.role === 'admin' || params.accountType === 'admin';
+    const cleanEmail = (params.email || '').trim();
     const normEmail = normalizeEmail(cleanEmail);
     const cleanPhone = (params.phone || '').trim();
+    const cleanCategory = isOwnerAdmin
+      ? 'Owner / Admin'
+      : (params.category || (params.role === 'manager' ? 'Manager' : 'Staff')).trim();
+    const cleanProfession = isOwnerAdmin ? 'Owner / Admin' : (params.profession || '').trim();
+    const cleanAddress = isOwnerAdmin ? '' : (params.address || '').trim();
+    const cleanName = (params.fullName || params.name || '').trim();
 
-    if (!cleanName || !normEmail || !params.password) {
-      throw new Error('Full Name, Email, and Password are required.');
+    if (!cleanName || !normEmail || !cleanPhone || !params.password || !(params.companyKey || '').trim()) {
+      throw new Error(
+        isOwnerAdmin
+          ? 'Name, Email, Phone Number, Password, and Access Key are required.'
+          : 'All Manager / Staff fields (Full Name, Email, Phone, Password, Category, Profession, Address, Access Key) are required.'
+      );
+    }
+    if (!isOwnerAdmin) {
+      if (!cleanCategory || !cleanProfession || !cleanAddress) {
+        throw new Error('All Manager / Staff fields (Full Name, Email, Phone, Password, Category, Profession, Address, Access Key) are required.');
+      }
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
       throw new Error('Please enter a valid Email address.');
@@ -20287,7 +21158,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Password must be at least 6 characters long.');
     }
 
-    const chosenRole: ErpUserRole = params.role || params.accountType || 'staff';
+    const matchedCompany = await resolveCompanyByKey(params.companyKey);
+
+    const chosenRole: ErpUserRole = isOwnerAdmin
+      ? 'admin'
+      : cleanCategory.toLowerCase() === 'manager'
+        ? 'manager'
+        : 'staff';
+
     const userId = `usr-${emailToDocKey(normEmail)}`;
     let existing = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (!existing && db) {
@@ -20304,19 +21182,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
     const now = new Date().toISOString();
 
+    const targetCompanyId = matchedCompany.id;
+    const targetCompanyName = matchedCompany.name;
+    const initialStatus: ErpApprovalStatus = isOwnerAdmin ? 'approved' : 'pending';
+
     const userRecord: ErpUserAccount = {
       id: userId,
+      companyId: targetCompanyId,
+      companyName: targetCompanyName,
+      factoryName: targetCompanyName,
+      name: cleanName,
       fullName: cleanName,
       email: cleanEmail,
       normalizedEmail: normEmail,
       phone: cleanPhone,
-      address: '',
-      factoryName: '',
+      address: cleanAddress,
       role: chosenRole,
-      profession: '',
+      category: cleanCategory,
+      profession: cleanProfession,
       passwordHash,
       passwordSalt,
-      status: 'needs_company_key',
+      status: initialStatus,
+      ...(isOwnerAdmin ? { lastLoginAt: now } : {}),
       permissions:
         chosenRole === 'admin'
           ? {
@@ -20341,52 +21228,44 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (db) {
       await rawSetDoc(rawDoc(db, 'erp_users', userId), stripUndefined(userRecord));
-    }
-
-    setRawErpUsers(prev => upsertById(prev, userRecord));
-    setCurrentUser(null);
-    persistSessionToStorage(null, false);
-    setAuthGateUser(userRecord);
-    persistGateUserToStorage(userRecord);
-    showToast('Account created! Please enter your Company Key.', 'info');
-    return userRecord;
-  };
-
-  // Multi-Company Signup: Step 2 -> Enter Company Key once -> links companyId & sets status = 'pending'
-  const submitCompanyKeyForUser = async (userId: string, companyKeyInput: string): Promise<ErpUserAccount> => {
-    const trimmedKey = (companyKeyInput || '').trim();
-    if (!trimmedKey) {
-      throw new Error('Wrong Company Key');
-    }
-
-    let companyList: ErpCompany[] = companies;
-    if (db) {
-      const snap = await rawGetDocs(rawCollection(db, 'erp_companies')).catch(() => null);
-      if (snap) {
-        const fetched = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
-        if (fetched.length > 0) {
-          const map = new Map<string, ErpCompany>();
-          companyList.forEach(c => map.set(c.id, c));
-          fetched.forEach(c => map.set(c.id, c));
-          companyList = Array.from(map.values());
-          setCompanies(companyList);
-        }
+      if (!isOwnerAdmin) {
+        const notifId = uniqueId('notif');
+        const notif: ErpNotification = {
+          id: notifId,
+          companyId: targetCompanyId,
+          recipientRole: 'admin',
+          title: 'New Staff / Manager Approval Request',
+          message: `${cleanName} (${cleanCategory} - ${cleanProfession}) requested access and is waiting for Admin approval.`,
+          type: 'approval_request',
+          relatedUserId: userId,
+          isRead: false,
+          createdAt: now
+        };
+        await rawSetDoc(rawDoc(db, 'erp_notifications', notifId), stripUndefined(notif));
+        setRawErpNotifications(prev => [notif, ...prev]);
       }
     }
 
-    let matchedCompany = companyList.find(c => (c.companyKey || '').trim() === trimmedKey);
-    if (!matchedCompany && trimmedKey === COMPANY_A_KEY) {
-      matchedCompany = {
-        id: COMPANY_A_ID,
-        name: COMPANY_A_NAME,
-        companyKey: COMPANY_A_KEY,
-        createdAt: '2026-01-01T00:00:00.000Z'
-      };
+    setRawErpUsers(prev => upsertById(prev, userRecord));
+    if (isOwnerAdmin) {
+      setAuthGateUser(null);
+      persistGateUserToStorage(null);
+      setCurrentUser(userRecord);
+      persistSessionToStorage(userRecord, true);
+      showToast(`Welcome, ${cleanName}! Admin account created and approved.`, 'success');
+    } else {
+      setCurrentUser(null);
+      persistSessionToStorage(null, false);
+      setAuthGateUser(userRecord);
+      persistGateUserToStorage(userRecord);
+      showToast('Account created! Waiting for Owner / Admin approval.', 'info');
     }
+    return userRecord;
+  };
 
-    if (!matchedCompany) {
-      throw new Error('Wrong Company Key');
-    }
+  // Multi-Company Company Key Gate: Admin ALWAYS becomes APPROVED immediately; Manager/Staff go to PENDING
+  const submitCompanyKeyForUser = async (userId: string, companyKeyInput: string): Promise<ErpUserAccount> => {
+    const matchedCompany = await resolveCompanyByKey(companyKeyInput);
 
     let target = rawErpUsers.find(u => u.id === userId) || (authGateUser?.id === userId ? authGateUser : undefined);
     if (!target && db) {
@@ -20399,24 +21278,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('User account not found. Please sign up again.');
     }
 
-    let allUsersList: ErpUserAccount[] = rawErpUsers;
-    if (db) {
-      const usersSnap = await rawGetDocs(rawCollection(db, 'erp_users')).catch(() => null);
-      if (usersSnap) {
-        allUsersList = usersSnap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount));
-        setRawErpUsers(allUsersList);
-      }
-    }
-
-    const hasExistingCompanyAdmin = allUsersList.some(
-      u =>
-        u.id !== target!.id &&
-        getDocCompanyId(u) === matchedCompany!.id &&
-        u.role === 'admin' &&
-        u.status === 'approved'
-    );
-    const isBootstrapFirstAdmin = target.role === 'admin' && !hasExistingCompanyAdmin;
-    const nextStatus: ErpApprovalStatus = isBootstrapFirstAdmin ? 'approved' : 'pending';
+    const isTargetAdmin = target.role === 'admin';
+    const nextStatus: ErpApprovalStatus = isTargetAdmin ? 'approved' : 'pending';
 
     const now = new Date().toISOString();
     const updatedUser: ErpUserAccount = {
@@ -20425,7 +21288,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       companyName: matchedCompany.name,
       factoryName: matchedCompany.name,
       status: nextStatus,
-      lastLoginAt: isBootstrapFirstAdmin ? now : target.lastLoginAt,
+      lastLoginAt: isTargetAdmin ? now : target.lastLoginAt,
       updatedAt: now
     };
 
@@ -20437,12 +21300,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           companyName: matchedCompany.name,
           factoryName: matchedCompany.name,
           status: nextStatus,
-          ...(isBootstrapFirstAdmin ? { lastLoginAt: now } : {}),
+          ...(isTargetAdmin ? { lastLoginAt: now } : {}),
           updatedAt: now
         }),
         { merge: true }
       );
-      if (!isBootstrapFirstAdmin) {
+      if (!isTargetAdmin) {
         const notifId = uniqueId('notif');
         const notif: ErpNotification = {
           id: notifId,
@@ -20461,12 +21324,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     setRawErpUsers(prev => upsertById(prev, updatedUser));
-    if (isBootstrapFirstAdmin) {
+    if (isTargetAdmin) {
       setAuthGateUser(null);
       persistGateUserToStorage(null);
       setCurrentUser(updatedUser);
       persistSessionToStorage(updatedUser, true);
-      showToast(`Company linked! Welcome, ${updatedUser.fullName} (${matchedCompany.name} Admin).`, 'success');
+      showToast(`Workspace verified! Welcome, ${updatedUser.fullName} (Admin).`, 'success');
     } else {
       setAuthGateUser(updatedUser);
       persistGateUserToStorage(updatedUser);
@@ -20573,20 +21436,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (initialAdmin) {
       setRawErpUsers(prev => upsertById(prev, initialAdmin!));
     }
-    showToast(`Company "${cleanName}" created with Key "${cleanKey}".`, 'success');
+    showToast(`Company "${cleanName}" created successfully.`, 'success');
     return newCompany;
   };
 
   const loginUserAccount = async (params: {
     email: string;
     password: string;
+    companyKey: string;
     expectedTab?: 'admin' | 'manager';
     rememberMe: boolean;
   }): Promise<ErpUserAccount> => {
     const normEmail = normalizeEmail(params.email);
-    if (!normEmail || !params.password) {
-      throw new Error('Email and password are required.');
+    if (!normEmail || !params.password || !(params.companyKey || '').trim()) {
+      throw new Error('Email, Password, and Access Key are required.');
     }
+
+    const matchedCompany = await resolveCompanyByKey(params.companyKey);
 
     let user = rawErpUsers.find(u => u.normalizedEmail === normEmail);
     if (!user && db) {
@@ -20599,6 +21465,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('No account found with this email. Please create an account first.');
     }
 
+    if (params.expectedTab === 'admin' && user.role !== 'admin') {
+      throw new Error('This is a Manager / Staff account. Please use Manager / Staff Login.');
+    }
+    if (params.expectedTab === 'manager' && user.role === 'admin') {
+      throw new Error('This is an Owner / Admin account. Please use Admin Login.');
+    }
+
     if (!user.passwordHash || !user.passwordSalt) {
       throw new Error('No password set for this account yet. Use Create Account to set your password.');
     }
@@ -20608,19 +21481,29 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Incorrect password. Please try again.');
     }
 
-    // Legacy Company A accounts created before multi-company had status='approved' & no companyId: keep in Company A automatically.
-    // New accounts with status='needs_company_key' or missing companyId while not approved must enter Company Key first time only.
-    if (user.status === 'needs_company_key' || (!user.companyId && user.status !== 'approved')) {
-      const gateUser: ErpUserAccount = { ...user, status: 'needs_company_key' };
-      setCurrentUser(null);
-      persistSessionToStorage(null, false);
-      setAuthGateUser(gateUser);
-      persistGateUserToStorage(gateUser);
-      return gateUser;
+    if (user.companyId && getDocCompanyId(user) !== matchedCompany.id) {
+      throw new Error('Wrong Access Key for this account.');
     }
 
-    if (user.status === 'pending' || user.status === 'blocked' || user.status === 'rejected') {
-      const gateUser: ErpUserAccount = { ...user, companyId: getDocCompanyId(user) };
+    // Admin NEVER waits for approval; automatically upgrade stuck pending/needs_company_key Admin accounts to approved
+    const isAdminUser = user.role === 'admin';
+    if (!isAdminUser) {
+      if (user.status === 'pending' || user.status === 'blocked' || user.status === 'rejected' || user.status === 'needs_company_key') {
+        const gateUser: ErpUserAccount = {
+          ...user,
+          status: user.status === 'needs_company_key' ? 'pending' : user.status,
+          companyId: matchedCompany.id,
+          companyName: matchedCompany.name,
+          factoryName: matchedCompany.name
+        };
+        setCurrentUser(null);
+        persistSessionToStorage(null, false);
+        setAuthGateUser(gateUser);
+        persistGateUserToStorage(gateUser);
+        return gateUser;
+      }
+    } else if (user.status === 'blocked' || user.status === 'rejected') {
+      const gateUser: ErpUserAccount = { ...user, companyId: matchedCompany.id };
       setCurrentUser(null);
       persistSessionToStorage(null, false);
       setAuthGateUser(gateUser);
@@ -20631,17 +21514,44 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setIsRestoringCloudBackup(true);
     try {
       const now = new Date().toISOString();
-      const cid = getDocCompanyId(user);
-      const updatedUser: ErpUserAccount = { ...user, companyId: cid, lastLoginAt: now, updatedAt: now };
+      const cid = matchedCompany.id;
+      const updatedUser: ErpUserAccount = {
+        ...user,
+        status: 'approved',
+        companyId: cid,
+        companyName: matchedCompany.name,
+        factoryName: matchedCompany.name,
+        lastLoginAt: now,
+        updatedAt: now
+      };
       if (db) {
-        await rawSetDoc(rawDoc(db, 'erp_users', user.id), { companyId: cid, lastLoginAt: now, updatedAt: now }, { merge: true }).catch(() => {});
-        const backupDocId = toCompanyScopedDocId(emailToDocKey(user.role === 'admin' ? normEmail : (rawErpUsers.find(u => u.role === 'admin' && isSameCompany(u, cid))?.normalizedEmail || 'factory-admin')), cid);
+        await rawSetDoc(
+          rawDoc(db, 'erp_users', user.id),
+          {
+            status: 'approved',
+            companyId: cid,
+            companyName: matchedCompany.name,
+            factoryName: matchedCompany.name,
+            lastLoginAt: now,
+            updatedAt: now
+          },
+          { merge: true }
+        ).catch(() => {});
+        const backupDocId = toCompanyScopedDocId(
+          emailToDocKey(
+            user.role === 'admin'
+              ? normEmail
+              : rawErpUsers.find(u => u.role === 'admin' && isSameCompany(u, cid))?.normalizedEmail || 'factory-admin'
+          ),
+          cid
+        );
         const backupSnap = await getDoc(rawDoc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
         if (backupSnap && backupSnap.exists()) {
           const bData = backupSnap.data() as ErpCloudBackup;
           if (bData?.createdAt) setLastCloudBackupAt(bData.createdAt);
         }
       }
+      setRawErpUsers(prev => upsertById(prev, updatedUser));
       setAuthGateUser(null);
       persistGateUserToStorage(null);
       setCurrentUser(updatedUser);
@@ -20898,6 +21808,38 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(`Permissions updated for ${target.fullName}.`, 'success');
   };
 
+  const deleteErpUser = async (userId: string): Promise<void> => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Admin can delete users.');
+    }
+    const cid = activeCompanyIdRef.current;
+    const target = rawErpUsers.find(u => u.id === userId && isSameCompany(u, cid));
+    if (!target) return;
+    if (target.id === currentUser.id) {
+      throw new Error('You cannot delete your own active Admin account.');
+    }
+    const displayName = target.name || target.fullName || target.email || 'User';
+    const roleLabel =
+      target.category ||
+      (target.role === 'admin' ? 'Owner / Admin' : target.role === 'manager' ? 'Manager' : 'Staff');
+    await archiveToRecycleBin({
+      companyId: cid,
+      whatWasDeleted: `${displayName} (${roleLabel}${target.profession ? ` • ${target.profession}` : ''}) - ${target.email}`,
+      module: 'Admin Users & Approvals',
+      itemType: 'erp_user',
+      deletedBy: currentUser.fullName || currentUser.name || 'Admin',
+      reason: 'Moved to Recycle Bin from Staff / Users Management',
+      originalData: target
+    });
+    setRawErpUsers(prev => prev.filter(u => u.id !== userId));
+    if (db) {
+      await deleteDoc(rawDoc(db, 'erp_users', userId)).catch(err => {
+        console.error('Error moving erp_user to recycle bin:', err);
+      });
+    }
+    showToast(`${displayName} moved to Recycle Bin.`, 'info');
+  };
+
   const markNotificationRead = async (notifId: string) => {
     setRawErpNotifications(prev => prev.map(n => (n.id === notifId ? { ...n, isRead: true } : n)));
     if (db) {
@@ -21018,9 +21960,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         rejectManagerUser,
         blockManagerUser,
         updateManagerPermissions,
+        deleteErpUser,
         markNotificationRead,
         markAllNotificationsRead,
         backupFactoryDataNow,
+        downloadFullExcelBackup,
+        isBackupReminderOpen,
+        dismissBackupReminder,
+        keysHistory,
+        verifyExportLedgerKey,
+        revealSecurityKeyForAdmin,
+        verifySecurityKey,
+        updateSecurityKey,
         addCutter,
         updateCutter,
         setCutterActive,

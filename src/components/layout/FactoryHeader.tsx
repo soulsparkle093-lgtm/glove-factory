@@ -12,6 +12,7 @@ import {
   Shield
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
+import { PWAInstallButton } from '../common/PWAInstallButton';
 
 interface FactoryHeaderProps {
   onOpenMobileMenu: () => void;
@@ -29,7 +30,6 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
     activeModule,
     setActiveModule,
     currentUser,
-    activeCompany,
     erpNotifications = [],
     markNotificationRead,
     markAllNotificationsRead,
@@ -82,7 +82,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
       case 'orders':
       case 'order_companies':
       case 'company_detail':
-        return { en: 'Customer Orders', sub: 'Companies, Orders & Production' };
+        return { en: 'Customer Orders', sub: 'Customers, Orders & Production' };
       case 'po_orders':
         return { en: 'Purchase Orders (PO)', sub: 'Customer PO Intake & Conversion' };
       case 'order_detail':
@@ -104,7 +104,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
       case 'recycle_bin':
         return { en: 'Recycle Bin', sub: 'Restore or Permanently Delete Records' };
       case 'users':
-        return { en: 'Admin Users & Keys', sub: 'Approve, Reject, Block & Multi-Company' };
+        return { en: 'Admin Users & Approvals', sub: 'Approve, Reject & Block Users' };
       case 'settings':
         return { en: 'System Settings', sub: 'Factory Profile, Security & Access' };
       default:
@@ -159,14 +159,17 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                   {title.sub}
                 </span>
               </div>
-              <p className="text-[10px] sm:text-[11px] text-slate-500 font-medium truncate">
-                {activeCompany?.name || 'Leather Gloves Manufacturing ERP System'}
-              </p>
+              {activeModule !== 'settings' && activeModule !== 'users' && (
+                <p className="text-[10px] sm:text-[11px] text-slate-500 font-medium truncate">
+                  Leather Gloves Manufacturing ERP System
+                </p>
+              )}
             </div>
           </div>
 
           {/* Right: Actions + Bell + User Profile */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <PWAInstallButton compact />
             {activeModule === 'stitching' && (
               <button
                 onClick={onOpenNewStitching}
@@ -275,7 +278,9 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
                 >
                   <UserCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span className="hidden md:inline max-w-[110px] truncate">{currentUser.fullName}</span>
+                  {activeModule !== 'settings' && (
+                    <span className="hidden md:inline max-w-[110px] truncate">{currentUser.fullName}</span>
+                  )}
                 </button>
 
                 {isProfileOpen && (
@@ -288,11 +293,6 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                           <Shield className="w-3 h-3" />
                           <span>{currentUser.role.replace(/_/g, ' ')}</span>
                         </span>
-                        {activeCompany?.name && (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold truncate max-w-[130px]">
-                            {activeCompany.name}
-                          </span>
-                        )}
                       </div>
                     </div>
                     <div className="p-1.5 space-y-1">
@@ -306,7 +306,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                           className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-blue-50 font-bold text-blue-700 cursor-pointer"
                         >
                           <Shield className="w-3.5 h-3.5 text-blue-600" />
-                          <span>Admin Users &amp; Company Keys</span>
+                          <span>Admin Users &amp; Approvals</span>
                         </button>
                       )}
                       {currentUser.passwordHash && (

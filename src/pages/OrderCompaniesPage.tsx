@@ -169,10 +169,10 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                 </span>
               </div>
               <h1 className="text-xl sm:text-2xl font-black text-slate-900 mt-0.5">
-                Order Companies
+                Customers
               </h1>
               <p className="text-xs text-slate-500">
-                Company-wise order pipelines, lifetime pairs, and order histories
+                Customer-wise order pipelines, lifetime pairs, and order histories
               </p>
             </div>
           </div>
@@ -184,7 +184,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Add New Company</span>
+              <span>+ Add New Customer</span>
             </button>
           </div>
         </div>
@@ -193,17 +193,17 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mt-6 pt-5 border-t border-slate-100">
           <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-              Total Companies
+              Total Customers
             </span>
             <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
               {totalCompaniesCount}
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">All registered buyers & clients</p>
+            <p className="text-[11px] text-slate-500 mt-0.5">All registered buyers &amp; clients</p>
           </div>
 
           <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
-              Active Companies
+              Active Customers
             </span>
             <div className="text-xl sm:text-2xl font-black text-emerald-800 mt-1 flex items-center gap-2">
               <span>{activeCompaniesCount}</span>
@@ -214,7 +214,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
 
           <div className="bg-slate-100/80 border border-slate-200 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block">
-              Completed Companies
+              Completed Customers
             </span>
             <div className="text-xl sm:text-2xl font-black text-slate-700 mt-1">
               {completedCompaniesCount}
@@ -243,7 +243,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
             <input
               type="text"
-              placeholder="Search company by name (e.g. traders, best way, Burlas)..."
+              placeholder="Search customer by name (e.g. traders, best way, Burlas)..."
               value={search}
               onChange={e => setSearch(e.target.value)}
               className="w-full pl-10 pr-4 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-white"
@@ -300,25 +300,25 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
         <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
           <span>
             Showing <strong className="text-slate-700">{filteredCompanies.length}</strong> of{' '}
-            {allCompanyStats.length} companies
+            {allCompanyStats.length} customers
           </span>
           <span className="font-medium text-slate-400">
-            Rule: Companies with Active Orders stay on top &bull; Completed at bottom
+            Rule: Customers with Active Orders stay on top &bull; Completed at bottom
           </span>
         </div>
       </div>
 
-      {/* Grid of Company Cards */}
+      {/* Grid of Customer Cards */}
       {filteredCompanies.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center mb-3">
             <Building2 className="w-7 h-7" />
           </div>
-          <h3 className="font-bold text-slate-800 text-base">No companies found</h3>
+          <h3 className="font-bold text-slate-800 text-base">No customers found</h3>
           <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
             {search
-              ? `No companies matching "${search}". Try searching for another name like "traders" or "best way".`
-              : 'No company records found. Click "+ Add New Company" or create a customer order to get started.'}
+              ? `No customers matching "${search}". Try searching for another name like "traders" or "best way".`
+              : 'No customer records found. Click "+ Add New Customer" or create a customer order to get started.'}
           </p>
           {search && (
             <button
@@ -351,12 +351,12 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                         {isCompleted ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700 border border-slate-300">
                             <CheckCircle2 className="w-3 h-3 text-slate-500" />
-                            <span>Completed Company</span>
+                            <span>Completed Customer</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            <span>Active Company</span>
+                            <span>Active Customer</span>
                           </span>
                         )}
                         <span className="text-[11px] font-mono text-slate-400">
@@ -478,7 +478,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                       type="button"
                       onClick={() => handleOpenEdit(stat.company)}
                       className="py-2 px-3 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 shadow-2xs transition active:scale-95 flex items-center gap-1 cursor-pointer"
-                      title="Edit Company Details"
+                      title="Edit Customer Details"
                     >
                       <Pencil className="w-3.5 h-3.5 text-slate-500" />
                       <span>Edit</span>
@@ -503,7 +503,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                       ) : (
                         <>
                           <CheckCircle2 className="w-3 h-3 text-slate-500" />
-                          <span>Mark Company Complete</span>
+                          <span>Mark Customer Complete</span>
                         </>
                       )}
                     </button>
@@ -516,7 +516,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
       )}
 
       {/* =========================================================================
-          EDIT COMPANY MODAL (Synchronizes past orders on name edit)
+          EDIT CUSTOMER MODAL (Synchronizes past orders on name edit)
           ========================================================================= */}
       {editingCompany && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
@@ -524,7 +524,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
             <div className="p-4 sm:p-5 bg-gradient-to-r from-blue-700 to-indigo-800 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Building2 className="w-5 h-5 text-blue-200" />
-                <h3 className="font-black text-base">Edit Company Details</h3>
+                <h3 className="font-black text-base">Edit Customer Details</h3>
               </div>
               <button
                 type="button"
@@ -538,7 +538,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
             <form onSubmit={handleSaveEdit} className="p-5 space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Company / Buyer Name <span className="text-red-500">*</span>
+                  Customer / Buyer Name <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -549,7 +549,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                   placeholder="e.g. traders, best way, Burlas"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Note: If you change the company name, all its past orders and history records will automatically be updated.
+                  Note: If you change the customer name, all its past orders and history records will automatically be updated.
                 </p>
               </div>
 
@@ -628,7 +628,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
             <div className="p-4 sm:p-5 bg-gradient-to-r from-blue-700 to-indigo-800 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Building2 className="w-5 h-5 text-blue-200" />
-                <h3 className="font-black text-base">Register New Order Company</h3>
+                <h3 className="font-black text-base">Register New Customer</h3>
               </div>
               <button
                 type="button"
@@ -642,7 +642,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
             <form onSubmit={handleSaveAdd} className="p-5 space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Company / Buyer Name <span className="text-red-500">*</span>
+                  Customer / Buyer Name <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -712,7 +712,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                   disabled={isSavingAdd || !addForm.name.trim()}
                   className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold transition shadow-xs disabled:opacity-50 cursor-pointer"
                 >
-                  {isSavingAdd ? 'Creating...' : '+ Create Company'}
+                  {isSavingAdd ? 'Creating...' : '+ Create Customer'}
                 </button>
               </div>
             </form>

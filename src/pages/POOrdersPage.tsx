@@ -430,7 +430,7 @@ export const POOrdersPage: React.FC = () => {
       return;
     }
     if (!cleanCompany) {
-      setFormError('Please select a Company / Customer.');
+      setFormError('Please select a Customer.');
       return;
     }
     if (!poDate) {
@@ -717,7 +717,7 @@ export const POOrdersPage: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                Select Company / Customer <span className="text-rose-500">*</span>
+                Select Customer <span className="text-rose-500">*</span>
               </label>
               <select
                 required
@@ -728,7 +728,7 @@ export const POOrdersPage: React.FC = () => {
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
               >
-                <option value="">-- Select Company / Customer --</option>
+                <option value="">-- Select Customer --</option>
                 {companyOptions.map(comp => (
                   <option key={comp} value={comp}>
                     {comp}
@@ -1025,7 +1025,7 @@ export const POOrdersPage: React.FC = () => {
                 type="text"
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
-                placeholder="Search PO No, Company, Article..."
+                placeholder="Search PO No, Customer, Article..."
                 className="w-full sm:w-64 pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
             </div>
@@ -1062,7 +1062,7 @@ export const POOrdersPage: React.FC = () => {
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-black uppercase tracking-wider text-slate-500">
                     <th className="py-3 px-4">PO No</th>
-                    <th className="py-3 px-4">Company Name</th>
+                    <th className="py-3 px-4">Customer Name</th>
                     <th className="py-3 px-4">PO Date</th>
                     <th className="py-3 px-4">Delivery Date</th>
                     <th className="py-3 px-4">Article</th>

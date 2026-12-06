@@ -10,6 +10,9 @@ interface PrivateKeyDeleteModalProps {
   requireReason?: boolean;
   confirmButtonLabel?: string;
   wrongKeyMessage?: string;
+  inputLabel?: string;
+  placeholder?: string;
+  acceptAdminKey?: boolean;
   onClose: () => void;
   onConfirm: (reason?: string) => Promise<void> | void;
 }
@@ -22,6 +25,9 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   requireReason = false,
   confirmButtonLabel = 'OK - Delete',
   wrongKeyMessage = 'Incorrect Private Key. Deletion cancelled.',
+  inputLabel = 'Private Key *',
+  placeholder = 'Enter Private Key...',
+  acceptAdminKey = false,
   onClose,
   onConfirm
 }) => {
@@ -33,7 +39,8 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
 
   const rawKey = (settings.deleteKey || 'junnaid34').trim();
-  const expectedKey = rawKey === 'JUNAID34' ? 'junnaid34' : rawKey;
+  const expectedDeleteKey = rawKey === 'JUNAID34' ? 'junnaid34' : rawKey;
+  const expectedAdminKey = (settings.settingsAdminKey || '1234').trim();
 
   useEffect(() => {
     if (isOpen) {
@@ -87,7 +94,11 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (enteredKey.trim() !== expectedKey) {
+    const trimmed = enteredKey.trim();
+    const isValid = acceptAdminKey
+      ? trimmed === expectedAdminKey || trimmed === expectedDeleteKey
+      : trimmed === expectedDeleteKey;
+    if (!isValid) {
       setErrorMsg(wrongKeyMessage);
       return;
     }
@@ -148,7 +159,7 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
 
           <div>
             <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1.5">
-              Private Key *
+              {inputLabel}
             </label>
             <div className="relative">
               <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -160,7 +171,7 @@ export const PrivateKeyDeleteModal: React.FC<PrivateKeyDeleteModalProps> = ({
                   setEnteredKey(e.target.value);
                   if (errorMsg) setErrorMsg('');
                 }}
-                placeholder="Enter Private Key..."
+                placeholder={placeholder}
                 className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-slate-300 text-sm font-mono font-bold text-slate-900 focus:border-rose-500 focus:outline-hidden focus:ring-2 focus:ring-rose-500/20"
               />
               <button

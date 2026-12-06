@@ -16,8 +16,7 @@ import {
   ShieldCheck,
   PackageCheck,
   Shirt,
-  Trash2,
-  UserCheck
+  Trash2
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
@@ -36,13 +35,10 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     orders,
     recycleBin,
     settings,
-    currentUser,
-    activeCompany,
-    erpUsers = []
+    currentUser
   } = useFactory();
 
   const activeOrdersCount = (orders || []).filter(o => o.status !== 'Completed').length;
-  const pendingUsersCount = (erpUsers || []).filter(u => u.id !== currentUser?.id && u.status === 'pending').length;
 
   const navItems: {
     id: FactoryModule;
@@ -53,7 +49,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     badgeColor?: string;
   }[] = [
     { id: 'dashboard', labelEn: 'Dashboard', description: 'Overview & Analytics', icon: LayoutDashboard },
-    { id: 'orders', labelEn: 'Customer Orders', description: 'Companies, Orders & Production', icon: FileText, badge: activeOrdersCount > 0 ? activeOrdersCount : undefined, badgeColor: 'bg-blue-600' },
+    { id: 'orders', labelEn: 'Customer Orders', description: 'Customers, Orders & Production', icon: FileText, badge: activeOrdersCount > 0 ? activeOrdersCount : undefined, badgeColor: 'bg-blue-600' },
     { id: 'cuttings', labelEn: 'Cutting Management', description: 'Worker & Contractor Cutting', icon: Scissors },
     { id: 'stitching', labelEn: 'Stitching Management', description: 'Stitching Orders & Stitcher Ledger', icon: Shirt, badge: undefined },
     { id: 'stock_management', labelEn: 'Stock Management', description: 'Cutting Stock & Deliveries', icon: PackageCheck },
@@ -62,17 +58,15 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     { id: 'staff', labelEn: 'Factory Staff', description: 'Cutters, Wages & Attendance', icon: Users },
     { id: 'expense', labelEn: 'Factory Expenses', description: 'Daily Factory Overheads', icon: TrendingDown },
     { id: 'recycle_bin', labelEn: 'Recycle Bin', description: 'Restore Deleted Items', icon: Trash2, badge: (recycleBin || []).length > 0 ? (recycleBin || []).length : undefined, badgeColor: 'bg-rose-600' },
-    { id: 'users', labelEn: 'Admin Users & Keys', description: 'Approve, Block & Companies', icon: UserCheck, badge: pendingUsersCount > 0 ? pendingUsersCount : undefined, badgeColor: 'bg-amber-600' },
-    { id: 'settings', labelEn: 'System Settings', description: 'Company Profile & Preferences', icon: Settings }
+    { id: 'settings', labelEn: 'System Settings', description: 'Factory Profile & Preferences', icon: Settings }
   ];
 
-  const isManager = Boolean(currentUser && currentUser.role !== 'admin');
-  const perms = currentUser?.permissions;
+  const isAdmin = currentUser?.role === 'admin';
 
   const visibleNavItems = navItems.filter(item => {
     if (item.id === 'stitching' && settings.moduleVisibility?.stitching === false) return false;
     if (item.id === 'cuttings' && settings.moduleVisibility?.cutting === false) return false;
-    if (isManager && (item.id === 'settings' || item.id === 'users')) return false;
+    if (!isAdmin && item.id === 'settings') return false;
     return true;
   });
 
@@ -85,7 +79,11 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     setActiveModule(mod);
     if (mod === 'stock_management') {
       window.history.pushState({}, '', '/stock-management');
-    } else if (window.location.pathname === '/stock-management') {
+    } else if (
+      window.location.pathname === '/stock-management' ||
+      window.location.pathname.startsWith('/settings') ||
+      window.location.pathname.startsWith('/system-settings')
+    ) {
       window.history.pushState({}, '', '/');
     }
     onClose();
@@ -133,7 +131,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
 
         {/* Factory Quick Header Bar */}
         <div className="px-4 py-2.5 bg-blue-50/70 border-b border-blue-100 flex items-center justify-between gap-2 text-xs">
-          <span className="font-bold text-blue-950 truncate">{activeCompany?.name || settings.factoryName}</span>
+          <span className="font-bold text-blue-950 truncate">{settings.factoryName}</span>
           <span className="text-[10px] bg-blue-200/80 text-blue-900 px-2 py-0.5 rounded-full font-bold uppercase shrink-0">
             {currentUser?.role || 'Sialkot'}
           </span>

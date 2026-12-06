@@ -384,17 +384,21 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
+        "name": { "type": "string" },
         "fullName": { "type": "string" },
         "email": { "type": "string" },
         "normalizedEmail": { "type": "string" },
         "phone": { "type": "string" },
+        "category": { "type": "string" },
+        "profession": { "type": "string" },
+        "address": { "type": "string" },
         "role": { "type": "string" },
         "status": { "type": "string" },
         "permissions": { "type": "object" },
         "createdAt": { "type": "string" },
         "lastLoginAt": { "type": "string" }
       },
-      "required": ["id", "fullName", "email", "normalizedEmail", "role", "status"]
+      "required": ["id", "name", "email", "normalizedEmail", "role", "status"]
     },
     "ErpNotification": {
       "title": "ERP Notification",
@@ -435,6 +439,25 @@
         "factoryName": { "type": "string" },
         "updatedAt": { "type": "string" }
       }
+    },
+    "AdminSettings": {
+      "title": "Admin Security Settings",
+      "description": "Admin-only security keys, privacy keys, Company Key link, and date/time-only key change history",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "companyKey": { "type": "string" },
+        "deleteKey": { "type": "string" },
+        "exportLedgerKey": { "type": "string" },
+        "settingsAdminKey": { "type": "string" },
+        "deletePin": { "type": "string" },
+        "localManagerKey": { "type": "string" },
+        "keysHistory": { "type": "array" },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "companyId", "companyKey", "updatedAt"]
     }
   },
   "firestore": {
@@ -529,6 +552,10 @@
     "/settings/{settingId}": {
       "schema": "FactorySettingsDoc",
       "description": "Factory settings and Admin 2-slot email reservation state"
+    },
+    "/admin_settings/{settingId}": {
+      "schema": "AdminSettings",
+      "description": "Admin-only security keys, privacy keys, Company Key binding, and date/time key change history"
     }
   }
 }

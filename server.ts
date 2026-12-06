@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import nodemailer from 'nodemailer';
@@ -287,13 +288,35 @@ async function startServer() {
     res.json({ ok: true, verified: true, email: rawEmail });
   });
 
+  const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(import.meta.dirname, 'dist');
+  const disableHmr = process.env.DISABLE_HMR === 'true';
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: disableHmr
+        ? [
+            {
+              name: 'disable-vite-ws-when-hmr-off',
+              transform(code, id) {
+                const cleanId = id.split('?')[0];
+                if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
+                  return code.replace(
+                    /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?send\(data\)\s*\{\s*wsTransport\.send\(data\);\s*\}\s*\};\s*\}\)\(\)\);/,
+                    'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });'
+                  );
+                }
+              },
+            },
+          ]
+        : [],
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : { server: httpServer },
+        ...(disableHmr ? { ws: false } : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -304,7 +327,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  httpServer.listen(PORT, HOST, () => {
     console.log(`Gloves Factory ERP server running on http://${HOST}:${PORT}`);
   });
 }

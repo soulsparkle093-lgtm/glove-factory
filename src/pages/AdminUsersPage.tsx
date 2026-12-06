@@ -1,34 +1,33 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Users,
   Check,
   XCircle,
   Ban,
-  ShieldCheck,
-  Building2,
-  KeyRound,
-  Plus,
-  Copy,
   Search,
   Lock,
-  Clock,
-  CheckCircle2
+  Trash2,
+  ArrowLeft,
+  CheckSquare,
+  Square
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { ErpApprovalStatus, ErpStaffPermissions } from '../types/factory';
+import {
+  ErpApprovalStatus,
+  ErpStaffPermissions,
+  ErpUserAccount
+} from '../types/factory';
+import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
 export const AdminUsersPage: React.FC = () => {
   const {
     currentUser,
-    activeCompanyId,
-    activeCompany,
-    companies,
     erpUsers,
     approveManagerUser,
     rejectManagerUser,
     blockManagerUser,
     updateManagerPermissions,
-    createErpCompany,
+    deleteErpUser,
     setActiveModule,
     showToast
   } = useFactory();
@@ -36,15 +35,10 @@ export const AdminUsersPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | ErpApprovalStatus>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
-
-  // Create New Company (Company B, Company C...) Form
-  const [newCompanyName, setNewCompanyName] = useState('');
-  const [newCompanyKey, setNewCompanyKey] = useState('');
-  const [newAdminName, setNewAdminName] = useState('');
-  const [newAdminEmail, setNewAdminEmail] = useState('');
-  const [newAdminPhone, setNewAdminPhone] = useState('');
-  const [newAdminPassword, setNewAdminPassword] = useState('');
-  const [isCreatingCompany, setIsCreatingCompany] = useState(false);
+  const [userToDelete, setUserToDelete] = useState<ErpUserAccount | null>(null);
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
+  const [isEmptyAllOpen, setIsEmptyAllOpen] = useState(false);
 
   if (currentUser && currentUser.role !== 'admin') {
     return (
@@ -54,7 +48,7 @@ export const AdminUsersPage: React.FC = () => {
         </div>
         <h2 className="text-xl font-black text-rose-700">Access Denied - Admin Only</h2>
         <p className="text-xs text-slate-600">
-          Only the Company Admin can approve, reject, block users, or manage Company Keys.
+          Only the Admin can approve, reject, block users, or manage Keys.
         </p>
         <button
           type="button"
@@ -81,9 +75,12 @@ export const AdminUsersPage: React.FC = () => {
         if (statusFilter !== 'all' && u.status !== statusFilter) return false;
         if (!q) return true;
         return (
-          (u.fullName || '').toLowerCase().includes(q) ||
+          (u.name || u.fullName || '').toLowerCase().includes(q) ||
           (u.email || '').toLowerCase().includes(q) ||
           (u.phone || '').toLowerCase().includes(q) ||
+          (u.category || '').toLowerCase().includes(q) ||
+          (u.profession || '').toLowerCase().includes(q) ||
+          (u.address || '').toLowerCase().includes(q) ||
           (u.role || '').toLowerCase().includes(q)
         );
       })
@@ -95,48 +92,38 @@ export const AdminUsersPage: React.FC = () => {
       });
   }, [erpUsers, statusFilter, searchTerm]);
 
-  const counts = useMemo(() => {
-    return {
-      all: erpUsers.length,
-      pending: erpUsers.filter(u => u.status === 'pending').length,
-      approved: erpUsers.filter(u => u.status === 'approved').length,
-      blocked: erpUsers.filter(u => u.status === 'blocked').length,
-      rejected: erpUsers.filter(u => u.status === 'rejected').length
-    };
-  }, [erpUsers]);
 
-  const copyKey = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(`Copied Company Key: ${text}`, 'info');
-    } catch {
-      showToast(`Company Key: ${text}`, 'info');
-    }
-  };
+  const deletableVisibleUsers = useMemo(
+    () => companyUsers.filter(u => u.id !== currentUser?.id),
+    [companyUsers, currentUser?.id]
+  );
 
-  const handleCreateCompany = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isCreatingCompany) return;
-    setIsCreatingCompany(true);
-    try {
-      await createErpCompany({
-        name: newCompanyName,
-        companyKey: newCompanyKey,
-        adminFullName: newAdminName,
-        adminEmail: newAdminEmail,
-        adminPhone: newAdminPhone,
-        adminPassword: newAdminPassword
-      });
-      setNewCompanyName('');
-      setNewCompanyKey('');
-      setNewAdminName('');
-      setNewAdminEmail('');
-      setNewAdminPhone('');
-      setNewAdminPassword('');
-    } catch (err: any) {
-      showToast(err?.message || 'Could not create company.', 'error');
-    } finally {
-      setIsCreatingCompany(false);
+  const selectedDeletableIds = useMemo(
+    () =>
+      selectedUserIds.filter(id =>
+        deletableVisibleUsers.some(u => u.id === id)
+      ),
+    [selectedUserIds, deletableVisibleUsers]
+  );
+
+  useEffect(() => {
+    const validIds = new Set(erpUsers.map(u => u.id));
+    setSelectedUserIds(prev => prev.filter(id => validIds.has(id) && id !== currentUser?.id));
+  }, [erpUsers, currentUser?.id]);
+
+  const allVisibleSelected =
+    deletableVisibleUsers.length > 0 &&
+    selectedDeletableIds.length === deletableVisibleUsers.length;
+
+  const handleToggleSelectAll = () => {
+    if (deletableVisibleUsers.length === 0) return;
+    if (allVisibleSelected) {
+      const visibleSet = new Set(deletableVisibleUsers.map(u => u.id));
+      setSelectedUserIds(prev => prev.filter(id => !visibleSet.has(id)));
+    } else {
+      setSelectedUserIds(prev =>
+        Array.from(new Set([...prev, ...deletableVisibleUsers.map(u => u.id)]))
+      );
     }
   };
 
@@ -153,68 +140,33 @@ export const AdminUsersPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 sm:space-y-6 max-w-6xl mx-auto">
-      {/* Top Active Company & Summary Banner */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[11px] font-black uppercase">
-                <Building2 className="w-3.5 h-3.5" />
-                <span>{activeCompany?.name || 'Company A (Step Highaims)'}</span>
-              </span>
-              {activeCompany?.companyKey && (
-                <button
-                  type="button"
-                  onClick={() => void copyKey(activeCompany.companyKey)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-mono font-bold hover:bg-emerald-100 cursor-pointer"
-                  title="Click to copy Company Key"
-                >
-                  <KeyRound className="w-3 h-3" />
-                  <span>Key: {activeCompany.companyKey}</span>
-                  <Copy className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-            <h2 className="text-lg sm:text-xl font-black text-slate-900 mt-2">
-              Admin Users &amp; Approval Control
-            </h2>
-            <p className="text-xs text-slate-500">
-              Only users linked to your Company ({activeCompanyId}) appear here. Approve, Reject, or Block/Unblock accounts anytime.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
-            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-center">
-              <div className="text-[10px] font-bold uppercase text-amber-800">Pending</div>
-              <div className="text-base font-black text-amber-900">{counts.pending}</div>
-            </div>
-            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-center">
-              <div className="text-[10px] font-bold uppercase text-emerald-800">Approved</div>
-              <div className="text-base font-black text-emerald-900">{counts.approved}</div>
-            </div>
-            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-center">
-              <div className="text-[10px] font-bold uppercase text-rose-800">Blocked</div>
-              <div className="text-base font-black text-rose-900">{counts.blocked}</div>
-            </div>
-            <div className="rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-center">
-              <div className="text-[10px] font-bold uppercase text-slate-600">Total Users</div>
-              <div className="text-base font-black text-slate-900">{counts.all}</div>
-            </div>
-          </div>
-        </div>
+    <div className="space-y-4 sm:space-y-5 max-w-6xl mx-auto">
+      {/* Heading with Back button to System Settings */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setActiveModule('settings')}
+          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          title="Back to System Settings"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Back</span>
+        </button>
+        <h2 className="text-lg sm:text-xl font-black text-slate-900">
+          Admin Users &amp; Approval Control
+        </h2>
       </div>
 
-      {/* Company Users List */}
+      {/* Users List */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {([
-              { id: 'all', label: `All (${counts.all})` },
-              { id: 'pending', label: `Pending (${counts.pending})` },
-              { id: 'approved', label: `Approved (${counts.approved})` },
-              { id: 'blocked', label: `Blocked (${counts.blocked})` },
-              { id: 'rejected', label: `Rejected (${counts.rejected})` }
+              { id: 'all', label: 'All' },
+              { id: 'pending', label: 'Pending' },
+              { id: 'approved', label: 'Approved' },
+              { id: 'blocked', label: 'Blocked' },
+              { id: 'rejected', label: 'Rejected' }
             ] as const).map(tab => (
               <button
                 key={tab.id}
@@ -243,6 +195,68 @@ export const AdminUsersPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Select All, Delete Selected & Empty All Toolbar */}
+        {companyUsers.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleSelectAll}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer transition"
+              >
+                {allVisibleSelected ? (
+                  <CheckSquare className="w-4 h-4 text-blue-600" />
+                ) : (
+                  <Square className="w-4 h-4 text-slate-400" />
+                )}
+                <span>{allVisibleSelected ? 'Unselect All' : 'Select All'}</span>
+              </button>
+
+              {selectedDeletableIds.length > 0 && (
+                <span className="text-xs font-bold text-blue-700 px-2">
+                  {selectedDeletableIds.length} selected
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedDeletableIds.length === 0) {
+                    showToast('Please select at least one user first.', 'error');
+                    return;
+                  }
+                  setIsBulkDeleteOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-xs cursor-pointer transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {selectedDeletableIds.length > 0
+                    ? `Delete Selected (${selectedDeletableIds.length})`
+                    : 'Delete Selected'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (deletableVisibleUsers.length === 0) {
+                    showToast('No other users available to delete.', 'error');
+                    return;
+                  }
+                  setIsEmptyAllOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black cursor-pointer transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Empty All</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {companyUsers.length === 0 ? (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
             <Users className="w-8 h-8 text-slate-300 mx-auto mb-2" />
@@ -263,6 +277,14 @@ export const AdminUsersPage: React.FC = () => {
                 void updateManagerPermissions(u.id, { [key]: nextVal });
               };
 
+              const roleLabel =
+                u.role === 'admin'
+                  ? 'ADMIN'
+                  : u.role === 'manager'
+                    ? 'MANAGER'
+                    : 'STAFF';
+              const displayName = (u.name || u.fullName || 'User').trim();
+
               return (
                 <div
                   key={u.id}
@@ -275,47 +297,55 @@ export const AdminUsersPage: React.FC = () => {
                   }`}
                 >
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-black text-sm sm:text-base text-slate-900 erp-wrap-text">
-                          {u.fullName}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-black uppercase">
-                          {u.role === 'admin' ? 'Owner / Admin' : u.role === 'manager' ? 'Manager' : 'Staff'}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                            u.status === 'approved'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : u.status === 'pending'
-                                ? 'bg-amber-200 text-amber-950'
-                                : 'bg-rose-100 text-rose-800'
-                          }`}
-                        >
-                          {u.status === 'pending' && <Clock className="w-3 h-3" />}
-                          {u.status === 'approved' && <CheckCircle2 className="w-3 h-3" />}
-                          {u.status === 'blocked' && <Ban className="w-3 h-3" />}
-                          <span>{u.status}</span>
-                        </span>
-                        {isSelf && (
-                          <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold">
-                            You (Active)
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        checked={selectedUserIds.includes(u.id)}
+                        disabled={isSelf || isBusy}
+                        onChange={() =>
+                          setSelectedUserIds(prev =>
+                            prev.includes(u.id) ? prev.filter(id => id !== u.id) : [...prev, u.id]
+                          )
+                        }
+                        title={isSelf ? 'Cannot delete your own active account' : `Select ${displayName}`}
+                        aria-label={`Select ${displayName}`}
+                        className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-black text-sm sm:text-base text-slate-900 erp-wrap-text">
+                            {displayName} - {roleLabel}
                           </span>
+                        </div>
+
+                        {u.role !== 'admin' && (
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                            {u.profession && (
+                              <span>
+                                <strong className="text-slate-700">Profession:</strong> {u.profession}
+                              </span>
+                            )}
+                            {u.phone && (
+                              <span>
+                                <strong className="text-slate-700">Phone:</strong> {u.phone}
+                              </span>
+                            )}
+                            {u.email && (
+                              <span>
+                                <strong className="text-slate-700">Email:</strong> {u.email}
+                              </span>
+                            )}
+                            {u.address && (
+                              <span className="erp-wrap-text">
+                                <strong className="text-slate-700">Address:</strong> {u.address}
+                              </span>
+                            )}
+                          </div>
                         )}
-                      </div>
-                      <div className="text-xs text-slate-600 erp-wrap-text">
-                        {u.email} {u.phone ? `• ${u.phone}` : ''}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {u.role === 'admin'
-                          ? 'Permissions: Full Access (Approve, Block, Edit, Delete, Settings)'
-                          : u.role === 'manager'
-                            ? 'Permissions: View, Data Entry & Delete (Cannot Approve/Block users or open Settings)'
-                            : 'Permissions: View & Data Entry Only (Delete is Blocked)'}
                       </div>
                     </div>
 
-                    {/* Explicit 3 Action Buttons per User: APPROVE / REJECT / BLOCK - UNBLOCK */}
+                    {/* Action Buttons per User: APPROVE / REJECT / BLOCK - UNBLOCK / DELETE */}
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
@@ -349,6 +379,17 @@ export const AdminUsersPage: React.FC = () => {
                       >
                         <Ban className="w-3.5 h-3.5" />
                         <span>{isBlocked ? 'UNBLOCK' : 'BLOCK'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy || isSelf}
+                        onClick={() => setUserToDelete(u)}
+                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center p-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 shadow-xs cursor-pointer transition disabled:opacity-45 disabled:cursor-not-allowed"
+                        title={isSelf ? 'Cannot delete your own active account' : 'Move to Recycle Bin'}
+                        aria-label={`Delete ${displayName}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -384,142 +425,69 @@ export const AdminUsersPage: React.FC = () => {
         )}
       </div>
 
-      {/* Multi-Company Keys Management (Company A, Company B, ...) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-blue-600" />
-            <div>
-              <h3 className="font-black text-slate-900 text-sm">Registered Companies &amp; Keys</h3>
-              <p className="text-[11px] text-slate-500">
-                Every company uses a unique key and isolated database workspace.
-              </p>
-            </div>
-          </div>
+      {/* Enter Admin Key To Delete User -> Move to Recycle Bin */}
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(userToDelete)}
+        title="Enter Admin Key To Delete"
+        itemLabel={
+          userToDelete
+            ? `${userToDelete.name || userToDelete.fullName} - ${userToDelete.role === 'admin' ? 'ADMIN' : userToDelete.role.toUpperCase()}`
+            : undefined
+        }
+        description="Enter your Admin Key to move this user account to the Recycle Bin."
+        inputLabel="Admin Key *"
+        placeholder="Enter Admin Key..."
+        acceptAdminKey={true}
+        confirmButtonLabel="Delete User"
+        wrongKeyMessage="Wrong Key"
+        onClose={() => setUserToDelete(null)}
+        onConfirm={async () => {
+          if (!userToDelete) return;
+          await deleteErpUser(userToDelete.id);
+        }}
+      />
 
-          <div className="space-y-2.5">
-            {companies.map(comp => {
-              const isCurrent = comp.id === activeCompanyId;
-              return (
-                <div
-                  key={comp.id}
-                  className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                    isCurrent ? 'border-blue-300 bg-blue-50/60' : 'border-slate-200 bg-slate-50'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-black text-sm text-slate-900 truncate">{comp.name}</span>
-                      {isCurrent && (
-                        <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-black">
-                          Current
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 font-mono">
-                      ID: {comp.id}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void copyKey(comp.companyKey)}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-mono font-bold text-slate-800 cursor-pointer shrink-0"
-                  >
-                    <KeyRound className="w-3.5 h-3.5 text-blue-600" />
-                    <span>{comp.companyKey}</span>
-                    <Copy className="w-3 h-3 text-slate-400" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+      {/* Enter Admin Key To Delete Selected Users -> Move to Recycle Bin */}
+      <PrivateKeyDeleteModal
+        isOpen={isBulkDeleteOpen}
+        title="Enter Admin Key To Delete"
+        itemLabel={`${selectedDeletableIds.length} selected user(s)`}
+        description="Enter your Admin Key to move all selected users to the Recycle Bin."
+        inputLabel="Admin Key *"
+        placeholder="Enter Admin Key..."
+        acceptAdminKey={true}
+        confirmButtonLabel="Delete Selected"
+        wrongKeyMessage="Wrong Key"
+        onClose={() => setIsBulkDeleteOpen(false)}
+        onConfirm={async () => {
+          const ids = [...selectedDeletableIds];
+          for (const id of ids) {
+            await deleteErpUser(id);
+          }
+          setSelectedUserIds([]);
+        }}
+      />
 
-        {/* Create New Company (Company B, C, etc.) */}
-        <form
-          onSubmit={handleCreateCompany}
-          className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4"
-        >
-          <div className="flex items-center gap-2">
-            <Plus className="w-5 h-5 text-emerald-600" />
-            <div>
-              <h3 className="font-black text-slate-900 text-sm">Add New Company (Company B / Branch)</h3>
-              <p className="text-[11px] text-slate-500">
-                Create an isolated company workspace with its own Company Key and optional initial Admin login.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Company Name *</label>
-              <input
-                type="text"
-                required
-                value={newCompanyName}
-                onChange={e => setNewCompanyName(e.target.value)}
-                placeholder="e.g. Company B"
-                className="w-full px-3 py-2 min-h-[42px] rounded-xl border border-slate-300 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Unique Company Key *</label>
-              <input
-                type="text"
-                required
-                value={newCompanyKey}
-                onChange={e => setNewCompanyKey(e.target.value)}
-                placeholder="e.g. company_b/786"
-                className="w-full px-3 py-2 min-h-[42px] rounded-xl border border-slate-300 text-xs font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-slate-100 space-y-2.5">
-            <p className="text-[11px] font-bold text-slate-600">
-              Initial Approved Admin for this Company (Optional)
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input
-                type="text"
-                value={newAdminName}
-                onChange={e => setNewAdminName(e.target.value)}
-                placeholder="Admin Full Name"
-                className="px-3 py-2 min-h-[40px] rounded-xl border border-slate-300 text-xs"
-              />
-              <input
-                type="tel"
-                value={newAdminPhone}
-                onChange={e => setNewAdminPhone(e.target.value)}
-                placeholder="Admin Phone"
-                className="px-3 py-2 min-h-[40px] rounded-xl border border-slate-300 text-xs"
-              />
-              <input
-                type="email"
-                value={newAdminEmail}
-                onChange={e => setNewAdminEmail(e.target.value)}
-                placeholder="Admin Email (optional)"
-                className="px-3 py-2 min-h-[40px] rounded-xl border border-slate-300 text-xs"
-              />
-              <input
-                type="password"
-                value={newAdminPassword}
-                onChange={e => setNewAdminPassword(e.target.value)}
-                placeholder="Admin Password (min 6 chars)"
-                className="px-3 py-2 min-h-[40px] rounded-xl border border-slate-300 text-xs"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={isCreatingCompany}
-            className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer disabled:opacity-50"
-          >
-            {isCreatingCompany ? 'Creating Company...' : 'Create Isolated Company'}
-          </button>
-        </form>
-      </div>
+      {/* Enter Admin Key To Empty All Users -> Move all deletable users to Recycle Bin */}
+      <PrivateKeyDeleteModal
+        isOpen={isEmptyAllOpen}
+        title="Enter Admin Key"
+        itemLabel={`All ${deletableVisibleUsers.length} user(s)`}
+        description="Enter your Admin Key to delete all users in this list and move them to the Recycle Bin."
+        inputLabel="Admin Key *"
+        placeholder="Enter Admin Key..."
+        acceptAdminKey={true}
+        confirmButtonLabel="Empty All"
+        wrongKeyMessage="Wrong Key"
+        onClose={() => setIsEmptyAllOpen(false)}
+        onConfirm={async () => {
+          const ids = deletableVisibleUsers.map(u => u.id);
+          for (const id of ids) {
+            await deleteErpUser(id);
+          }
+          setSelectedUserIds([]);
+        }}
+      />
     </div>
   );
 };
