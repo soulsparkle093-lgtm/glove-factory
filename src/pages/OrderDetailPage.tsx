@@ -8457,7 +8457,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <span>Edit Order Number</span>
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  Company: {order.customerName}
+                  Customer: {order.customerName}
                 </p>
               </div>
               <button

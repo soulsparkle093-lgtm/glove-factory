@@ -108,7 +108,7 @@ const FactoryAppContent: React.FC = () => {
   const [settingsKeyError, setSettingsKeyError] = useState('');
 
   useEffect(() => {
-    if (activeModule !== 'settings') {
+    if (activeModule !== 'settings' && activeModule !== 'users') {
       setIsSettingsUnlocked(false);
       setSettingsKeyInput('');
       setShowSettingsKey(false);

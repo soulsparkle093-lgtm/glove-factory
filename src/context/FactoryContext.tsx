@@ -148,7 +148,7 @@ const DEFAULT_MANAGER_KEY_SHA256 =
 
 export const COMPANY_A_ID = 'company-a';
 export const COMPANY_A_KEY = 'HIGH-AIMS_8989';
-export const COMPANY_A_NAME = 'Company A (Step Highaims)';
+export const COMPANY_A_NAME = 'Step Highaims';
 
 const DETERMINISTIC_COMPANY_SCOPED_COLLECTIONS = new Set<string>([
   'stock_management',
@@ -2153,9 +2153,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const unsubs: (() => void)[] = [];
     try {
-      // 0. erp_companies: ensure Company A exists and sync its key without touching old data
+      // 0. erp_companies: ensure primary workspace exists and sync its key without touching old data
       unsubs.push(onSnapshot(rawCollection(db, 'erp_companies'), snap => {
-        const docsList = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
+        const docsList = snap.docs.map(d => {
+          const data = d.data();
+          const cleanName =
+            typeof data?.name === 'string' && data.name.trim() === 'Company A (Step Highaims)'
+              ? COMPANY_A_NAME
+              : data?.name;
+          return { ...data, id: d.id, ...(cleanName !== undefined ? { name: cleanName } : {}) } as ErpCompany;
+        });
         const existingCompAIndex = docsList.findIndex(c => c.id === COMPANY_A_ID);
         if (existingCompAIndex === -1 && db) {
           const compA: ErpCompany = {
@@ -2884,7 +2891,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const data = snap.data() as Partial<FactorySettings>;
         const normalizedDeleteKey =
           !data.deleteKey || data.deleteKey === 'JUNAID34' ? 'junnaid34' : data.deleteKey;
-        setSettings({ ...defaultFactorySettings, ...data, deleteKey: normalizedDeleteKey } as FactorySettings);
+        const cleanFactoryName =
+          data.factoryName && data.factoryName.trim() === 'Company A (Step Highaims)'
+            ? COMPANY_A_NAME
+            : data.factoryName;
+        setSettings({
+          ...defaultFactorySettings,
+          ...data,
+          ...(cleanFactoryName !== undefined ? { factoryName: cleanFactoryName } : {}),
+          deleteKey: normalizedDeleteKey
+        } as FactorySettings);
       } else {
         setSettings({
           ...defaultFactorySettings,
@@ -5135,7 +5151,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let targetIsNewOrder = false;
     if (params.targetMode === 'new') {
       const custName = (params.newCustomerName || sourceOrder.customerName || '').trim();
-      if (!custName) throw new Error('Customer/Company name required for new order.');
+      if (!custName) throw new Error('Customer name required for new order.');
       targetOrder = await createCustomerOrder({
         customerName: custName,
         orderDate: transferDate,
@@ -9473,7 +9489,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
     } else if (options.deleteOrderCutting && !options.deleteStockDetail) {
-      // Case B: Remove from Order ONLY, keep as Company Stock in Stock Management
+      // Case B: Remove from Order ONLY, keep as Factory Stock in Stock Management
       matchedEntryDocs.forEach(d => {
         ops.push(b =>
           b.set(
@@ -9481,8 +9497,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             stripUndefined({
               orderId: '',
               orderNo: '',
-              customerName: 'Company Stock',
-              customerOrder: 'Company Stock',
+              customerName: 'Factory Stock',
+              customerOrder: 'Factory Stock',
               hideInOrder: true,
               hideInStock: false,
               isDirectStock: true,
@@ -9501,8 +9517,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             stripUndefined({
               orderId: '',
               orderNo: '',
-              customerName: 'Company Stock',
-              customerOrder: 'Company Stock',
+              customerName: 'Factory Stock',
+              customerOrder: 'Factory Stock',
               hideInOrder: true,
               hideInStock: false,
               isDirectStock: true,
@@ -9616,8 +9632,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 ...e,
                 orderId: '',
                 orderNo: '',
-                customerName: 'Company Stock',
-                customerOrder: 'Company Stock',
+                customerName: 'Factory Stock',
+                customerOrder: 'Factory Stock',
                 hideInOrder: true,
                 hideInStock: false,
                 isDirectStock: true,
@@ -9634,8 +9650,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 ...tx,
                 orderId: '',
                 orderNo: '',
-                customerName: 'Company Stock',
-                customerOrder: 'Company Stock',
+                customerName: 'Factory Stock',
+                customerOrder: 'Factory Stock',
                 hideInOrder: true,
                 hideInStock: false,
                 isDirectStock: true,
@@ -11785,7 +11801,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // Fallback order matching by customerName if still no order matched
     if (affectedOrderIds.size === 0 && current?.customerName) {
       const cName = String(current.customerName).trim().toLowerCase();
-      if (!cName.includes('direct') && !cName.includes('no order') && !cName.includes('company stock')) {
+      if (!cName.includes('direct') && !cName.includes('no order') && !cName.includes('company stock') && !cName.includes('factory stock')) {
         orders.forEach(o => {
           if (o.customerName && o.customerName.trim().toLowerCase() === cName) {
             affectedOrderIds.add(o.id);
@@ -15530,7 +15546,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const seenIds = new Set<string>();
 
     const formatCustomerLabel = (rawCustomer?: string, orderNo?: string, isCompanyFromDel?: boolean): string => {
-      if (isCompanyFromDel) return 'Company Stock - Not Linked to Any Customer Order';
+      if (isCompanyFromDel) return 'Factory Stock - Not Linked to Any Customer Order';
       const cleaned = (rawCustomer || '').trim();
       const lower = cleaned.toLowerCase();
       if (!orderNo || orderNo === '-') {
@@ -16195,7 +16211,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         typeLabel: isReturn
           ? 'CUTTING RETURN'
           : i.isCompanyStockFromCutterDelete
-            ? 'Company Stock'
+            ? 'Factory Stock'
             : (hasOrder ? 'RECEIVE' : 'STOCK IN'),
         orderNo: i.orderNo || '-',
         orderId: i.orderId,
@@ -20615,7 +20631,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         'Profession': u.profession || '',
         'Address': u.address || '',
         'Status': u.status || '',
-        'Company ID': u.companyId || activeCompanyIdRef.current,
         'Created At': u.createdAt || ''
       }));
 
@@ -21353,15 +21368,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     adminPassword?: string;
   }): Promise<ErpCompany> => {
     if (!currentUser || currentUser.role !== 'admin') {
-      throw new Error('Only Admin can create a new Company.');
+      throw new Error('Only Admin can create a new Factory.');
     }
     const cleanName = params.name.trim();
     const cleanKey = params.companyKey.trim();
     if (!cleanName || !cleanKey) {
-      throw new Error('Company Name and Company Key are required.');
+      throw new Error('Factory Name and Access Key are required.');
     }
     if (companies.some(c => (c.companyKey || '').trim().toLowerCase() === cleanKey.toLowerCase())) {
-      throw new Error('This Company Key is already in use.');
+      throw new Error('This Access Key is already in use.');
     }
 
     const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'comp';
@@ -21436,7 +21451,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (initialAdmin) {
       setRawErpUsers(prev => upsertById(prev, initialAdmin!));
     }
-    showToast(`Company "${cleanName}" created successfully.`, 'success');
+    showToast(`Factory "${cleanName}" created successfully.`, 'success');
     return newCompany;
   };
 
