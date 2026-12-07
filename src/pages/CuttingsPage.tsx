@@ -27,7 +27,8 @@ import {
   Loader2,
   RotateCcw,
   Minus,
-  AlertTriangle
+  AlertTriangle,
+  Download
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { addDaysToYMD, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../utils/factoryFormatters';
@@ -38,6 +39,7 @@ import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModa
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
+import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExport';
 
 const formatConfirmationDate = (value: string): string => {
   const clean = toPlainDateYMD(value);
@@ -1454,8 +1456,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       size: entry.sizeName || entry.size || '',
       average: entry.average || '',
       remarks: entry.remarks || '',
-      pairs: Math.abs(entry.pairs ?? (entry as any).totalQty ?? 0) > 0 ? String(Math.abs(entry.pairs ?? (entry as any).totalQty ?? 0)) : '',
-      rate: entry.rate && Number(entry.rate) !== 0 ? String(entry.rate) : '',
+      pairs: (entry.pairs ?? (entry as any).totalQty ?? (entry as any).qty) !== undefined && (entry.pairs ?? (entry as any).totalQty ?? (entry as any).qty) !== null
+        ? String(Math.abs(Number(entry.pairs ?? (entry as any).totalQty ?? (entry as any).qty ?? 0)))
+        : '',
+      rate: entry.rate !== undefined && entry.rate !== null ? String(entry.rate) : '',
       billNo: entry.billNo || '',
       cutterId: matchedCutter?.id || entry.cutterId || activeCutterId || ''
     });
@@ -1503,8 +1507,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       size: editingEntry.sizeName || editingEntry.size || '',
       average: editingEntry.average || '',
       remarks: editingEntry.remarks || '',
-      pairs: Math.abs(editingEntry.pairs ?? (editingEntry as any).totalQty ?? 0) > 0 ? String(Math.abs(editingEntry.pairs ?? (editingEntry as any).totalQty ?? 0)) : '',
-      rate: editingEntry.rate && Number(editingEntry.rate) !== 0 ? String(editingEntry.rate) : '',
+      pairs: (editingEntry.pairs ?? (editingEntry as any).totalQty ?? (editingEntry as any).qty) !== undefined && (editingEntry.pairs ?? (editingEntry as any).totalQty ?? (editingEntry as any).qty) !== null
+        ? String(Math.abs(Number(editingEntry.pairs ?? (editingEntry as any).totalQty ?? (editingEntry as any).qty ?? 0)))
+        : '',
+      rate: editingEntry.rate !== undefined && editingEntry.rate !== null ? String(editingEntry.rate) : '',
       billNo: editingEntry.billNo || '',
       cutterId: matchedCutter?.id || editingEntry.cutterId || activeCutterId || ''
     });
@@ -1525,8 +1531,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       return;
     }
 
-    if (!editForm.date || !Number.isFinite(pairs) || pairs <= 0 || !Number.isFinite(rate) || rate < 0) {
-      showToast('Date, valid pair quantity, and rate are required.', 'error');
+    if (!editForm.date || !Number.isFinite(pairs) || pairs < 0 || !Number.isFinite(rate) || rate < 0) {
+      showToast('Date, valid pair quantity (0 or more), and rate are required.', 'error');
       return;
     }
 
@@ -1615,16 +1621,13 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       if (editingEntry.type === 'RETURN') {
         await updateCuttingReturn(editingEntry.id, {
           date: updates.date || editingEntry.date,
-          remarks: updates.remarks || '',
-          pairs: Number(updates.pairs) || Number(editingEntry.pairs),
-          rate: Number(updates.rate) || Number(editingEntry.rate)
+          remarks: updates.remarks !== undefined ? updates.remarks : '',
+          pairs: updates.pairs !== undefined ? Number(updates.pairs) : Number(editingEntry.pairs),
+          rate: updates.rate !== undefined ? Number(updates.rate) : Number(editingEntry.rate)
         });
         showToast('Cutting Entry Updated Successfully.');
       } else {
         await updateCuttingEntry(editingEntry.id, updates);
-        if (wasOrphan && targetOrderNo) {
-          showToast(`Entry Linked to ${targetOrderNo} Successfully`);
-        }
       }
 
       setEditConfirmedWrongArticle(null);
@@ -1861,8 +1864,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const saveInlineEdit = async () => {
     if (!inlineEdit) return;
     const nextValue = Number(inlineEdit.value);
-    if (!Number.isFinite(nextValue) || (inlineEdit.field === 'pairs' ? nextValue <= 0 : nextValue < 0)) {
-      showToast('Please enter a valid value.', 'error');
+    if (!Number.isFinite(nextValue) || nextValue < 0) {
+      showToast('Please enter a valid value (0 or more).', 'error');
       setInlineEdit(null);
       return;
     }
@@ -1878,7 +1881,6 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         rate: inlineEdit.field === 'rate' ? nextValue : inlineEdit.entry.rate,
         billNo: inlineEdit.entry.billNo || ''
       });
-      showToast('Cutting entry updated successfully.');
     } catch (err) {
       console.error('Error saving inline cutting edit:', err);
       showToast('The cutting entry could not be updated. Please try again.', 'error');
@@ -2000,6 +2002,103 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       `Cutting_FullLedger_${filterName}_${dateSuffix}.pdf`,
       formatLedgerRange(ledgerDateFilter, filterFromDate, filterToDate)
     );
+  };
+
+  const handleFullLedgerExcel = async () => {
+    if (!activeCutter) return;
+    const filterName = ledgerDateFilter === 'Others'
+      ? `${filterFromDate || 'start'}-to-${filterToDate || 'end'}`
+      : ledgerDateFilter.replace(/\s+/g, '_');
+    const dateSuffix = getTodayKarachiDate();
+    const rangeLabel = formatLedgerRange(ledgerDateFilter, filterFromDate, filterToDate);
+
+    let totalPairsCount = 0;
+    const excelRows: StyledExcelRow[] = unifiedLedgerRows.map(row => {
+      const isCutting = row.kind === 'cutting';
+      const isReturn = isCutting && row.type === 'RETURN';
+      const isPayment = row.kind === 'payment';
+      const isCashOut = isPayment && row.paymentType === 'cash_out';
+
+      if (isCutting) {
+        const pairs = Number(row.pairs) || 0;
+        totalPairsCount += isReturn ? -Math.abs(pairs) : Math.abs(pairs);
+      }
+
+      const pairsStr = isCutting
+        ? (isReturn ? `-${Math.abs(Number(row.pairs) || 0)}` : Number(row.pairs) || 0)
+        : '-';
+
+      const rateStr = row.rate !== '—' && row.rate !== undefined && row.rate !== '' && row.rate !== 0
+        ? `Rs. ${row.rate}`
+        : (isCutting ? 'Rs. 0' : '-');
+
+      const amountStr = isPayment
+        ? (isCashOut ? `-Rs. ${Math.abs(row.amount).toLocaleString()}` : `+Rs. ${row.amount.toLocaleString()}`)
+        : isReturn
+          ? `-Rs. ${Math.abs(row.amount).toLocaleString()}`
+          : `Rs. ${row.amount.toLocaleString()}`;
+
+      const cellStyles: StyledExcelRow['cellStyles'] = {
+        3: { bold: true, align: 'left' },
+        9: { bold: true, align: 'center' }
+      };
+      if (isReturn || isCashOut) {
+        cellStyles[5] = { bold: true, color: 'FFDC2626', align: 'center' };
+        cellStyles[8] = { bold: true, color: 'FFDC2626', align: 'center' };
+      }
+
+      return {
+        values: [
+          formatDate(row.date),
+          row.customer || '-',
+          row.orderNo || (row.kind === 'payment' ? '-' : 'Stock - No Order'),
+          row.article || '-',
+          row.size || '-',
+          pairsStr,
+          row.average || '-',
+          rateStr,
+          amountStr,
+          `Rs. ${row.runningBal.toLocaleString()}`
+        ],
+        cellStyles
+      };
+    });
+
+    try {
+      await exportStyledExcelTable({
+        fileName: `${activeCutter.name.replace(/[^a-z0-9]+/gi, '-')}-cutting-ledger-${filterName}-${dateSuffix}.xlsx`,
+        sheetName: 'Cutting Ledger',
+        title: `Cutting Ledger - ${activeCutter.name}`,
+        subtitle: `${rangeLabel} | Filter: ${ledgerSearch.trim() || 'All'}`,
+        columns: [
+          { header: 'Date', width: 12, align: 'center' },
+          { header: 'Customer', width: 18, align: 'left' },
+          { header: 'Order No / PO No', width: 16, align: 'center' },
+          { header: 'Article', width: 20, align: 'left' },
+          { header: 'Size', width: 8, align: 'center' },
+          { header: 'Pairs', width: 12, align: 'center' },
+          { header: 'Average', width: 10, align: 'center' },
+          { header: 'Rate', width: 12, align: 'center' },
+          { header: 'Amount', width: 14, align: 'center' },
+          { header: 'Balance', width: 14, align: 'center' }
+        ],
+        rows: excelRows,
+        totalRow: {
+          mergeCols: 5,
+          label: 'TOTAL',
+          cells: {
+            5: { value: totalPairsCount, align: 'center' },
+            6: { value: '', align: 'center' },
+            7: { value: '', align: 'center' },
+            8: { value: `Rs. ${cuttingEntriesBillsTotal.toLocaleString()}`, align: 'center' },
+            9: { value: `Rs. ${remainingBalance.toLocaleString()}`, align: 'center' }
+          }
+        }
+      });
+    } catch (error) {
+      console.error('Cutting Excel export error:', error);
+      showToast('Could not export cutting Excel file.', 'error');
+    }
   };
 
   const handleCashbookPdf = () => {
@@ -2940,6 +3039,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <div className="flex flex-wrap gap-2">
                 <button onClick={handleDateWisePdf} className="rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer">Date-Range Ledger PDF</button>
                 <button onClick={handleFullLedgerPdf} className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer">Full Ledger PDF</button>
+                <button onClick={() => void handleFullLedgerExcel()} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"><Download className="w-3.5 h-3.5" />Excel</button>
                 <button onClick={handleCashbookPdf} className="rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer">Cashbook PDF</button>
                 <button onClick={() => openPaymentModal('cash_out')} className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-700 transition shadow-xs cursor-pointer">
                   <Minus className="w-3.5 h-3.5" />
@@ -3253,7 +3353,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                 <input
                                   autoFocus
                                   type="number"
-                                  min="1"
+                                  min="0"
                                   placeholder="Pairs"
                                   value={inlineEdit.value}
                                   onFocus={e => e.target.select()}
@@ -5360,7 +5460,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   <input
                     required
                     type="number"
-                    min="1"
+                    min="0"
                     placeholder="Pairs quantity"
                     value={editForm.pairs}
                     onFocus={e => e.target.select()}

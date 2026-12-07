@@ -57,7 +57,7 @@ import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../components/common/ExtraDeliveryConfirmModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { useSubmitLock } from '../utils/formHelpers';
-import { computeOrderBillSummary } from '../utils/orderBillCalculations';
+import { computeOrderBillSummary, doesBillBelongToOrder } from '../utils/orderBillCalculations';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import { LocalBillSummaryBox, computeBillSummaryData } from '../components/bills/LocalBillSummaryBox';
 import {
@@ -1486,7 +1486,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const orderExportBills = useMemo(() => {
     if (!order) return [];
     return exportBills
-      .filter(b => b.orderId === order.id || (Boolean(order.orderNo) && b.orderNo === order.orderNo))
+      .filter(b => doesBillBelongToOrder(b, order))
       .sort((a, b) => (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || ''));
   }, [exportBills, order]);
 
@@ -3999,7 +3999,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Billed:</span>
                   <span className="text-slate-900">{orderBillSummary.billedPairs.toLocaleString()} Pairs</span>
                 </button>
-                {orderBillSummary.billSummaries.length > 0 && (
+                {orderBillSummary.billSummaries.length > 0 ? (
                   <span className="text-[11px] text-blue-700">
                     (Bill No:{' '}
                     {orderBillSummary.billSummaries.map((bs, idx) => (
@@ -4016,7 +4016,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     ))}
                     )
                   </span>
-                )}
+                ) : orderBillSummary.cancelledBills.length === 0 ? (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                    No Bill Yet
+                  </span>
+                ) : null}
               </div>
 
               {orderBillSummary.cancelledBills.length > 0 && (
@@ -4058,13 +4062,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 className={`${itemBase} transition cursor-pointer border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700`}
                 title="Click to open Bills for this Order"
               >
-                <span className="text-[11px] font-sans uppercase tracking-wide text-rose-600">Bill Remaining:</span>
+                <span className="text-[11px] font-sans uppercase tracking-wide text-rose-600">Pending:</span>
                 <span className="text-slate-900">
                   {billRehGayaQty < 0
                     ? `${billRehGayaQty.toLocaleString()} Pairs (Extra)`
                     : `${billRehGayaQty.toLocaleString()} Pairs`}
                 </span>
-                {billRehGayaQty === 0 ? (
+                {orderBillSummary.billedPairs === 0 && totalDeliveredPairs === 0 && orderBillSummary.cancelledBills.length === 0 ? (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                    No Bill Yet
+                  </span>
+                ) : billRehGayaQty === 0 ? (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">
                     {orderBillSummary.billedPairs > 0 ? 'All Delivered Qty Billed' : 'Fully Billed'}
                   </span>
@@ -4625,12 +4633,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     </div>
                                   )}
                                   <div className="text-[11px] font-bold text-rose-600 leading-snug">
-                                    Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
-                                    {pendingBillQty === 0 && (
+                                    Pending: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                                    {billedQty === 0 && deliveredForSize === 0 && (!billRow?.billEntries || billRow.billEntries.length === 0) && (!billRow?.cancelledBillEntries || billRow.cancelledBillEntries.length === 0) ? (
+                                      <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                                        No Bill Yet
+                                      </span>
+                                    ) : pendingBillQty === 0 ? (
                                       <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
                                         Fully Billed
                                       </span>
-                                    )}
+                                    ) : null}
                                   </div>
                                 </div>
                               </div>
@@ -4869,12 +4881,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       </div>
                                     )}
                                     <div className="font-bold text-rose-600 mt-0.5 leading-snug">
-                                      Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
-                                      {pendingBillQty === 0 && (
+                                      Pending: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                                      {billedQty === 0 && deliveredForSize === 0 && (!billRow?.billEntries || billRow.billEntries.length === 0) && (!billRow?.cancelledBillEntries || billRow.cancelledBillEntries.length === 0) ? (
+                                        <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                                          No Bill Yet
+                                        </span>
+                                      ) : pendingBillQty === 0 ? (
                                         <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
                                           Fully Billed
                                         </span>
-                                      )}
+                                      ) : null}
                                     </div>
                                   </div>
                                   <div className="mt-1 flex items-center justify-end gap-1">
@@ -5041,17 +5057,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           )}
                                         </div>
                                         <div className="text-xs text-rose-600 mt-0.5">
-                                          Remaining:{' '}
+                                          Pending:{' '}
                                           <span className="text-slate-900">
                                             {artPendingBillQty < 0
                                               ? `${artPendingBillQty.toLocaleString()} Pairs (Extra)`
                                               : `${artPendingBillQty.toLocaleString()} Pairs`}
                                           </span>
-                                          {artPendingBillQty === 0 && (
+                                          {artBilledQty === 0 && articleTotalDelivered === 0 && artBillRefs.length === 0 ? (
+                                            <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                                              No Bill Yet
+                                            </span>
+                                          ) : artPendingBillQty === 0 ? (
                                             <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
                                               Fully Billed
                                             </span>
-                                          )}
+                                          ) : null}
                                         </div>
                                       </div>
                                     );

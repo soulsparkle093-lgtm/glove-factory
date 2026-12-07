@@ -749,14 +749,33 @@ interface FactoryContextType {
   createStitchingOrder: (data: Omit<StitchingOrder, 'id' | 'createdAt' | 'updatedAt'>) => Promise<StitchingOrder>;
   updateStitchingOrderStatus: (id: string, status: StitchingOrderStatus) => Promise<void>;
   receiveStitchingOrder: (data: {
-    stitchingOrderId: string;
+    stitchingOrderId?: string;
+    stitcherId?: string;
+    orderId?: string;
+    groupId?: string;
+    article?: string;
+    size?: string;
     date: string;
     receivedQuantity: number;
-    lossQuantity: number;
+    lossQuantity?: number;
+    rate?: number;
     remarks?: string;
-  }) => Promise<void>;
-  updateStitchingHistoryEntry: (id: string, updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'>) => Promise<void>;
+  }) => Promise<StitchingHistoryEntry>;
+  returnStitchingOrder: (data: {
+    stitcherId: string;
+    linkedReceiveId?: string;
+    groupId?: string;
+    date: string;
+    quantity: number;
+    rate?: number;
+    article?: string;
+    size?: string;
+    returnReason?: string;
+    remarks?: string;
+  }) => Promise<StitchingHistoryEntry>;
+  updateStitchingHistoryEntry: (id: string, updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'> & { size?: string; returnReason?: string }) => Promise<void>;
   deleteStitchingHistoryEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
+  bulkDeleteStitchingHistoryEntries: (ids: string[], opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<number>;
   addStitcherKhataPayment: (data: {
     stitcherId: string;
     stitchingOrderId?: string;
@@ -2500,7 +2519,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unsubs.push(onSnapshot(rawCollection(db, 'stitching_history'), snap => {
         const list = snap.docs.flatMap(d => {
           const data = d.data();
-          if (data.type !== 'ISSUE' && data.type !== 'RECEIVE' && data.type !== 'STATUS') return [];
+          if (data.type !== 'ISSUE' && data.type !== 'RECEIVE' && data.type !== 'RETURN' && data.type !== 'STATUS') return [];
           return [{ ...data, id: d.id, companyId: getDocCompanyId(data) } as StitchingHistoryEntry];
         });
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
@@ -2530,16 +2549,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       // 7. cuttingEntries: editable notebook ledger - Single Source of Truth
       unsubs.push(onSnapshot(rawCollection(db, 'cuttingEntries'), snap => {
+        const pickNum = (...vals: unknown[]): number | undefined => {
+          for (const v of vals) {
+            if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) {
+              return Number(v);
+            }
+          }
+          return undefined;
+        };
         const rawList: CuttingEntry[] = [];
         snap.docs.forEach(d => {
           const data = d.data();
           if (data.isDeleted) return;
-          const rawPairs = Number(data.pairs) || Number(data.quantity) || Number(data.totalQty) || Number(data.qty) || 0;
-          if (data.type !== 'RETURN' && rawPairs <= 0) return;
-          if (data.type === 'RETURN' && Math.abs(rawPairs) <= 0) return;
+          const rawPairs = pickNum(data.pairs, data.totalQty, data.quantity, data.qty) ?? 0;
+          if (data.type !== 'RETURN' && rawPairs < 0) return;
+          if (data.type === 'RETURN' && Math.abs(rawPairs) < 0) return;
           const pairs = data.type === 'RETURN' ? -Math.abs(rawPairs) : Math.abs(rawPairs);
-          const rate = Number(data.rate) || Number(data.boxRate) || 0;
-          const rawTotal = Number(data.totalBalance) || Number(data.lotTotal) || Math.abs(pairs) * rate;
+          const rate = pickNum(data.rate, data.boxRate) ?? 0;
+          const rawTotal = pickNum(data.totalBalance, data.lotTotal) ?? (Math.abs(pairs) * rate);
           const totalBalance = data.type === 'RETURN' ? -Math.abs(rawTotal) : Math.abs(rawTotal);
 
           const orderId = data.orderId || '';
@@ -10365,7 +10392,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!original) throw new Error('The original cutting entry no longer exists.');
     const quantity = Math.abs(Number(updates.pairs));
     const rate = Number(updates.rate);
-    if (!updates.date || !Number.isInteger(quantity) || quantity <= 0 || !Number.isFinite(rate) || rate < 0) {
+    if (!updates.date || !Number.isInteger(quantity) || quantity < 0 || !Number.isFinite(rate) || rate < 0) {
       throw new Error('Enter a valid return date, whole-number quantity, and rate.');
     }
 
@@ -10847,9 +10874,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (current.type === 'RETURN') {
       await updateCuttingReturn(id, {
         date: updates.date || current.date,
-        remarks: updates.remarks || current.remarks || '',
-        pairs: Number(updates.pairs) || Number(current.pairs),
-        rate: Number(updates.rate) || Number(current.rate)
+        remarks: updates.remarks !== undefined ? updates.remarks : (current.remarks || ''),
+        pairs: updates.pairs !== undefined ? Number(updates.pairs) : Number(current.pairs),
+        rate: updates.rate !== undefined ? Number(updates.rate) : Number(current.rate)
       });
       return;
     }
@@ -10918,8 +10945,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       remarks: updates.remarks !== undefined ? updates.remarks : (current.remarks || ''),
       billNo: updates.billNo !== undefined ? updates.billNo : (current.billNo || ''),
       pairs: newPairs,
+      quantity: newPairs,
       totalQty: newPairs,
       rate: newRate,
+      boxRate: newRate,
       lotTotal: newPairs * newRate,
       totalBalance: newPairs * newRate,
       editedAt: now,
@@ -11457,10 +11486,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (e.id === id) finalUpdatedRunningBalance = cBal;
         if (e.id !== id) {
           if (existingEntryIdsInDb.has(e.id)) {
-            batch.update(doc(db, 'cuttingEntries', e.id), { runningBalance: cBal });
+            batch.set(doc(db, 'cuttingEntries', e.id), { runningBalance: cBal }, { merge: true });
           }
           if (existingTxIdsInDb.has(e.id)) {
-            batch.update(doc(db, 'cutting_transactions', e.id), { runningBalance: cBal });
+            batch.set(doc(db, 'cutting_transactions', e.id), { runningBalance: cBal }, { merge: true });
           }
         }
       });
@@ -11502,7 +11531,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (data.partyId) touchedPartyIds.add(String(data.partyId));
         const patch: Partial<PartyTransaction> = { amount: nextAmount, date: updated.date, description: nextDesc };
         updatedPartyTxsMap.set(d.id, patch);
-        batch.update(doc(db, 'party_transactions', d.id), patch);
+        batch.set(doc(db, 'party_transactions', d.id), patch, { merge: true });
         return { ...data, ...patch, id: d.id } as PartyTransaction;
       }
       return { ...data, id: d.id } as PartyTransaction;
@@ -11512,7 +11541,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (!touchedPartyIds.has(pDoc.id)) return;
         const liveBal = computePartyBalanceFromLedger({ ...pDoc.data(), id: pDoc.id } as Party, patchedPtxList);
         updatedPartyBalancesMap.set(pDoc.id, liveBal);
-        batch.update(doc(db, 'parties', pDoc.id), { currentBalance: liveBal, updatedAt: now });
+        batch.set(doc(db, 'parties', pDoc.id), { currentBalance: liveBal, updatedAt: now }, { merge: true });
       });
     }
 
@@ -11528,7 +11557,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           description: `Cutting ${current.type === 'GIVE' ? 'assigned' : 'received'}: ${newPairs} pairs ${newArticle}${newOrderNo ? ` (${newOrderNo})` : ''}`
         };
         updatedStaffLedgerMap.set(d.id, patch);
-        batch.update(doc(db, 'staff_ledger', d.id), patch);
+        batch.set(doc(db, 'staff_ledger', d.id), patch, { merge: true });
         return { ...data, ...patch, id: d.id } as StaffLedgerEntry;
       }
       return { ...data, id: d.id } as StaffLedgerEntry;
@@ -11540,19 +11569,74 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .filter(sl => sl.staffId === sDoc.id)
           .reduce((sum, sl) => sum + (sl.type === 'credit' ? (Number(sl.amount) || 0) : -(Number(sl.amount) || 0)), 0));
         updatedStaffBalancesMap.set(sDoc.id, liveBal);
-        batch.update(doc(db, 'staff', sDoc.id), { currentBalance: liveBal, updatedAt: now });
+        batch.set(doc(db, 'staff', sDoc.id), { currentBalance: liveBal, updatedAt: now }, { merge: true });
       });
     }
 
-    // 5. Update cuttingEntries and cutting_transactions
-    batch.set(doc(db, 'cuttingEntries', id), stripUndefined(finalUpdated), { merge: true });
+    // 5. Update cuttingEntries and cutting_transactions with SAME Cutting Entry ID
+    batch.set(doc(db, 'cuttingEntries', id), stripUndefined({ ...finalUpdated, qty: newPairs }), { merge: true });
     batch.set(doc(db, 'cutting_transactions', id), stripUndefined({
       ...finalUpdated,
       qty: newPairs,
+      quantity: newPairs,
       totalQty: newPairs
     }), { merge: true });
 
     await batch.commit();
+
+    // Immediately re-fetch Cutting list from cuttingEntries in Firestore and update React state in-place
+    try {
+      const freshSnap = await getDocs(collection(db, 'cuttingEntries'));
+      const pickFreshNum = (...vals: unknown[]): number | undefined => {
+        for (const v of vals) {
+          if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) return Number(v);
+        }
+        return undefined;
+      };
+      const refreshedEntries: CuttingEntry[] = [];
+      freshSnap.docs.forEach(d => {
+        const data = d.data();
+        if (data.isDeleted || creditedCuttingIdsToDelete.has(d.id)) return;
+        const rawPairs = pickFreshNum(data.pairs, data.totalQty, data.quantity, data.qty) ?? 0;
+        const pairs = data.type === 'RETURN' ? -Math.abs(rawPairs) : Math.abs(rawPairs);
+        const rate = pickFreshNum(data.rate, data.boxRate) ?? 0;
+        const rawTotal = pickFreshNum(data.totalBalance, data.lotTotal) ?? (Math.abs(pairs) * rate);
+        const totalBalance = data.type === 'RETURN' ? -Math.abs(rawTotal) : Math.abs(rawTotal);
+        refreshedEntries.push({
+          ...data,
+          id: d.id,
+          companyId: getDocCompanyId(data),
+          customerName: data.customerName || data.customerOrder || 'Direct',
+          orderId: data.orderId || '',
+          orderNo: data.orderNo || '',
+          article: data.article || data.articleTitle || '',
+          size: data.size || data.sizeName || '',
+          pairs,
+          quantity: pairs,
+          totalQty: pairs,
+          rate,
+          boxRate: rate,
+          lotTotal: totalBalance,
+          totalBalance,
+          average: data.average || '',
+          runningBalance: Number(data.runningBalance) || 0,
+          createdAt: toComparableString(data.createdAt) || new Date().toISOString()
+        } as CuttingEntry);
+      });
+      if (!refreshedEntries.some(e => e.id === id)) {
+        refreshedEntries.push(finalUpdated);
+      }
+      refreshedEntries.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+      setCuttingEntries(refreshedEntries);
+    } catch {
+      setCuttingEntries(prev => {
+        const exists = prev.some(e => e.id === id);
+        const cleaned = prev.filter(e => !creditedCuttingIdsToDelete.has(e.id));
+        return exists
+          ? cleaned.map(e => (e.id === id ? finalUpdated : e))
+          : [finalUpdated, ...cleaned];
+      });
+    }
 
     // Immediate local React state updates across ALL screens (Cutting, Order, Stock, Khata)
     if (updatedPartyTxsMap.size > 0) {
@@ -11567,14 +11651,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (updatedStaffBalancesMap.size > 0) {
       setStaff(prev => prev.map(s => updatedStaffBalancesMap.has(s.id) ? { ...s, currentBalance: updatedStaffBalancesMap.get(s.id)!, updatedAt: now } : s));
     }
-    setCuttingEntries(prev => {
-      const filtered = prev.filter(e => e.id !== id && !creditedCuttingIdsToDelete.has(e.id));
-      return [finalUpdated, ...filtered];
-    });
     setCuttingTransactions(prev => {
-      const filtered = prev.filter(t => t.id !== id && !creditedCuttingIdsToDelete.has(t.id));
-      const txPatch = { ...finalUpdated, type: current.type === 'GIVE' ? 'GIVE' : 'RECEIVE', qty: newPairs, totalQty: newPairs } as any;
-      return [txPatch, ...filtered];
+      const exists = prev.some(t => t.id === id);
+      const cleaned = prev.filter(t => !creditedCuttingIdsToDelete.has(t.id));
+      const txPatch = { ...finalUpdated, type: current.type === 'GIVE' ? 'GIVE' : 'RECEIVE', qty: newPairs, quantity: newPairs, totalQty: newPairs } as any;
+      return exists
+        ? cleaned.map(t => (t.id === id ? txPatch : t))
+        : [txPatch, ...cleaned];
     });
     if (deletedExtraTransferIds.size > 0) {
       setExtraCuttingTransfers(prev => prev.filter(t => !deletedExtraTransferIds.has(t.id)));
@@ -15579,10 +15662,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       let runningBalance = 0;
       const result = combined.map(entry => {
         const isRet = entry.type === 'RETURN';
-        const absPairs = Math.abs(Number(entry.pairs ?? entry.totalQty) || 0);
+        const rawP = entry.pairs !== undefined && entry.pairs !== null
+          ? Number(entry.pairs)
+          : entry.totalQty !== undefined && entry.totalQty !== null
+            ? Number(entry.totalQty)
+            : Number((entry as any).quantity ?? 0);
+        const absPairs = Math.abs(Number.isFinite(rawP) ? rawP : 0);
         const pairs = isRet ? -absPairs : absPairs;
         const rate = Number(entry.rate) || 0;
-        const absLot = Math.abs(Number(entry.totalBalance) || Number(entry.lotTotal) || absPairs * rate);
+        const rawLot = entry.totalBalance !== undefined && entry.totalBalance !== null
+          ? Number(entry.totalBalance)
+          : entry.lotTotal !== undefined && entry.lotTotal !== null
+            ? Number(entry.lotTotal)
+            : absPairs * rate;
+        const absLot = Math.abs(Number.isFinite(rawLot) ? rawLot : 0);
         const lotTotal = isRet ? -absLot : absLot;
         runningBalance += lotTotal;
         return { ...entry, pairs, rate, lotTotal, totalBalance: lotTotal, runningBalance };
@@ -16722,6 +16815,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           break;
         }
+        case 'stitching_cashbook': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'stitching_cashbook', orig.id), stripUndefined(orig), { merge: true });
+          }
+          break;
+        }
         case 'purchase': {
           if (orig?.id) {
             if (db) await setDoc(doc(db, 'purchases', orig.id), stripUndefined(orig), { merge: true });
@@ -17241,103 +17340,73 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setStitchers(next);
   };
 
+  const recentStitchingOpRef = useRef<Map<string, number>>(new Map());
+  const isRecentDuplicateStitchingOp = (fingerprint: string, windowMs = 4000): boolean => {
+    const nowMs = Date.now();
+    const prevMs = recentStitchingOpRef.current.get(fingerprint);
+    if (prevMs && nowMs - prevMs < windowMs) return true;
+    recentStitchingOpRef.current.set(fingerprint, nowMs);
+    if (recentStitchingOpRef.current.size > 100) {
+      for (const [k, ts] of recentStitchingOpRef.current.entries()) {
+        if (nowMs - ts > 10000) recentStitchingOpRef.current.delete(k);
+      }
+    }
+    return false;
+  };
+  const withFirestoreTimeout = async <T,>(promise: Promise<T>, ms = 5000): Promise<T | undefined> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<undefined>(resolve => {
+          timer = setTimeout(() => resolve(undefined), ms);
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   const createStitchingOrder = async (
     data: Omit<StitchingOrder, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<StitchingOrder> => {
-    const order = orders.find(item => item.id === data.orderId);
+    const order = data.orderId ? orders.find(item => item.id === data.orderId) : undefined;
     const stitcher = stitchers.find(item => item.id === data.stitcherId);
-    if (!order) throw new Error('The selected customer order no longer exists.');
     if (!stitcher) throw new Error('Select a valid stitcher.');
-    if (!Number.isFinite(data.qty) || data.qty <= 0 || !Number.isFinite(data.rate) || data.rate < 0) {
-      throw new Error('Quantity must be greater than zero and rate cannot be negative.');
+    const qty = Number(data.qty) || 0;
+    const rate = Math.max(0, Number(data.rate) || 0);
+    const advancePaid = Math.max(0, Number(data.advancePaid) || 0);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error('Quantity must be greater than zero.');
     }
-    if (!Number.isFinite(data.advancePaid) || data.advancePaid < 0 || data.advancePaid > data.qty * data.rate) {
-      throw new Error('Advance paid must be non-negative and cannot exceed the stitching total.');
-    }
-    if (data.size) {
-      const normalize = (value: string | undefined) => {
-        const normalized = (value || '').trim().toLocaleLowerCase();
-        const aliases: Record<string, string> = {
-          small: 's',
-          medium: 'm',
-          large: 'l',
-          'extra large': 'xl',
-          xlarge: 'xl',
-          '2xl': 'xxl',
-          'xx-large': 'xxl'
-        };
-        return aliases[normalized] || normalized;
-      };
-      const article = data.article.trim().toLocaleLowerCase();
-      const selectedSize = normalize(data.size);
-      const cuttingRows = new Map<string, { type: 'GIVE' | 'RECEIVE' | 'RETURN'; qty: number }>();
-      cuttingTransactions
-        .filter(entry => !entry.isDeleted && !deletedCuttingIdsRef.current.has(entry.id) && entry.orderId === order.id)
-        .forEach(entry => cuttingRows.set(entry.id, {
-          type: entry.type,
-          qty: Math.abs(Number(entry.totalQty) || Number(entry.qty) || 0)
-        }));
-      cuttingEntries
-        .filter(entry => !entry.isDeleted && !deletedCuttingIdsRef.current.has(entry.id) && entry.orderId === order.id)
-        .forEach(entry => cuttingRows.set(entry.id, {
-          type: entry.type,
-          qty: Math.abs(Number(entry.totalQty) || Number(entry.quantity) || Number(entry.pairs) || 0)
-        }));
-      cuttings
-        .filter(entry => !(entry as any).isDeleted && !deletedCuttingIdsRef.current.has(entry.id) && entry.orderId === order.id)
-        .forEach(entry => {
-          if (cuttingRows.has(entry.id)) return;
-          cuttingRows.set(entry.id, {
-            type: entry.status === 'Received' ? 'RECEIVE' : 'GIVE',
-            qty: Math.abs(Number(entry.qty) || 0)
-          });
-        });
-      const cuttingById = new Map<string, CuttingTransaction | CuttingEntry | Cutting>();
-      [...cuttingTransactions, ...cuttingEntries, ...cuttings].forEach(entry => {
-        if (entry.orderId === order.id) cuttingById.set(entry.id, entry);
-      });
-      const receivedPairs = Math.max(0, [...cuttingRows.entries()].reduce((total, [id, row]) => {
-        if (row.type !== 'RECEIVE' && row.type !== 'RETURN') return total;
-        const entry = cuttingById.get(id);
-        const rowArticle = entry && 'article' in entry
-          ? (('articleTitle' in entry && entry.articleTitle) || entry.article)
-          : entry && 'gloveType' in entry
-            ? entry.gloveType
-            : '';
-        const rowSize = entry && ('sizeName' in entry || 'size' in entry)
-          ? (('sizeName' in entry && entry.sizeName) || ('size' in entry ? entry.size : ''))
-          : '';
-        if (
-          (rowArticle || '').trim().toLocaleLowerCase() === article &&
-          normalize(rowSize) === selectedSize
-        ) {
-          return total + (row.type === 'RETURN' ? -row.qty : row.qty);
-        }
-        return total;
-      }, 0));
-      const alreadyStitched = stitchingOrders
-        .filter(existing =>
-          existing.orderId === order.id &&
-          existing.article.trim().toLocaleLowerCase() === article &&
-          normalize(existing.size) === selectedSize
-        )
-        .reduce((total, existing) => total + (Number(existing.qty) || 0), 0);
-      const availablePairs = Math.max(0, receivedPairs - alreadyStitched);
-      if (data.qty > availablePairs) {
-        throw new Error(`Stitching quantity cannot exceed Cutting Received. ${availablePairs} pairs are available for ${data.article} / ${data.size}.`);
-      }
+    if (advancePaid > 0 && rate > 0 && advancePaid > qty * rate) {
+      throw new Error('Advance paid cannot exceed the stitching total.');
     }
     const now = new Date().toISOString();
     const id = `stitch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const resolvedOrderNo = order?.orderNo || (data.orderNo || '').trim() || 'Direct / Stock';
+    const resolvedCustomer = order?.customerName || (data.customerName || '').trim() || 'Direct / Stock';
+    const resolvedArticle = (data.article || '').trim() || 'General';
+    const resolvedSize = (data.size || '').trim();
+    const totalAmount = qty * rate;
     const stitchingOrder: StitchingOrder = {
       ...data,
       id,
-      orderNo: order.orderNo,
-      customerName: order.customerName,
+      groupId: data.groupId || '',
+      orderId: order?.id || data.orderId || '',
+      orderNo: resolvedOrderNo,
+      orderItemId: data.orderItemId || '',
+      article: resolvedArticle,
+      customerName: resolvedCustomer,
+      stitcherId: stitcher.id,
       stitcherName: stitcher.name,
       stitcherPhone: stitcher.phone || '',
-      totalAmount: data.qty * data.rate,
-      remainingBalance: Math.max(0, data.qty * data.rate - data.advancePaid),
+      size: resolvedSize,
+      qty,
+      rate,
+      advancePaid,
+      totalAmount,
+      remainingBalance: Math.max(0, totalAmount - advancePaid),
       createdAt: now,
       updatedAt: now
     };
@@ -17345,62 +17414,60 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       id: `${id}-work`,
       stitcherId: stitcher.id,
       stitcherName: stitcher.name,
-      orderId: order.id,
+      orderId: order?.id || '',
       stitchingOrderId: id,
       type: 'WORK',
       date: data.issueDate,
-      amount: stitchingOrder.totalAmount,
-      qty: data.qty,
-      rate: data.rate,
-      description: `Stitching work: ${data.article} (${order.orderNo})`,
+      amount: totalAmount,
+      qty,
+      rate,
+      description: `Stitching issued: ${resolvedArticle}${resolvedOrderNo !== 'Direct / Stock' ? ` (${resolvedOrderNo})` : ''}`,
       createdAt: now
     };
     const historyEntry: StitchingHistoryEntry = {
       id: `${id}-issue`,
+      groupId: data.groupId || '',
       stitchingOrderId: id,
-      orderId: order.id,
-      orderNo: order.orderNo,
+      orderId: order?.id || '',
+      orderNo: resolvedOrderNo,
       stitcherId: stitcher.id,
       stitcherName: stitcher.name,
-      customerName: order.customerName,
-      article: data.article,
-      size: data.size,
+      customerName: resolvedCustomer,
+      article: resolvedArticle,
+      size: resolvedSize,
       type: 'ISSUE',
       date: data.issueDate,
-      quantity: data.qty,
-      rate: data.rate,
-      amount: stitchingOrder.totalAmount,
-      remarks: data.remarks || '',
+      quantity: qty,
+      rate,
+      amount: totalAmount,
+      remarks: data.remarks?.trim() || '',
       createdAt: now
     };
     const transactions = [workTx];
-    if (data.advancePaid > 0) {
+    if (advancePaid > 0) {
       transactions.push({
         id: `${id}-advance`,
         stitcherId: stitcher.id,
         stitcherName: stitcher.name,
-        orderId: order.id,
+        orderId: order?.id || '',
         stitchingOrderId: id,
         type: 'ADVANCE',
         date: data.issueDate,
-        amount: data.advancePaid,
-        description: `Advance paid for ${order.orderNo}`,
+        amount: advancePaid,
+        description: `Advance paid${resolvedOrderNo !== 'Direct / Stock' ? ` for ${resolvedOrderNo}` : ''}`,
         createdAt: now
       });
     }
+    setStitchingOrders(prev => [stitchingOrder, ...prev]);
+    setStitcherKhataTransactions(prev => [...transactions, ...prev]);
+    setStitchingHistory(prev => [historyEntry, ...prev]);
     if (db) {
       const batch = writeBatch(db);
-      batch.set(doc(db, 'stitching_orders', id), stitchingOrder);
-      batch.set(doc(db, 'stitching_history', historyEntry.id), historyEntry);
-      transactions.forEach(tx => batch.set(doc(db, 'stitcher_khata_transactions', tx.id), tx));
-      await batch.commit();
+      batch.set(doc(db, 'stitching_orders', id), stripUndefined(stitchingOrder));
+      batch.set(doc(db, 'stitching_history', historyEntry.id), stripUndefined(historyEntry));
+      transactions.forEach(tx => batch.set(doc(db, 'stitcher_khata_transactions', tx.id), stripUndefined(tx)));
+      await withFirestoreTimeout(batch.commit());
     }
-    const nextOrders = [stitchingOrder, ...stitchingOrders];
-    const nextTransactions = [...transactions, ...stitcherKhataTransactions];
-    setStitchingOrders(nextOrders);
-    setStitcherKhataTransactions(nextTransactions);
-    const nextHistory = [historyEntry, ...stitchingHistory];
-    setStitchingHistory(nextHistory);
     return stitchingOrder;
   };
 
@@ -17409,7 +17476,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!existing) throw new Error('Stitching order not found.');
     if (existing.status === status) return;
     const now = new Date().toISOString();
-    const updated = { ...existing, status, updatedAt: new Date().toISOString() };
+    const updated = { ...existing, status, updatedAt: now };
     const historyEntry: StitchingHistoryEntry = {
       id: `stitch-history-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       stitchingOrderId: existing.id,
@@ -17419,6 +17486,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       stitcherName: existing.stitcherName,
       customerName: existing.customerName,
       article: existing.article,
+      size: existing.size || '',
       type: 'STATUS',
       date: now.slice(0, 10),
       quantity: existing.receivedQuantity || existing.qty,
@@ -17428,238 +17496,539 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       remarks: `Status changed to ${status}`,
       createdAt: now
     };
+    setStitchingOrders(prev => prev.map(item => item.id === id ? updated : item));
+    setStitchingHistory(prev => [historyEntry, ...prev]);
     if (db) {
       const batch = writeBatch(db);
-      batch.update(doc(db, 'stitching_orders', id), { status, updatedAt: updated.updatedAt });
-      batch.set(doc(db, 'stitching_history', historyEntry.id), historyEntry);
-      await batch.commit();
+      batch.set(doc(db, 'stitching_orders', id), stripUndefined(updated), { merge: true });
+      batch.set(doc(db, 'stitching_history', historyEntry.id), stripUndefined(historyEntry));
+      await withFirestoreTimeout(batch.commit());
     }
-    const next = stitchingOrders.map(item => item.id === id ? updated : item);
-    const nextHistory = [historyEntry, ...stitchingHistory];
-    setStitchingOrders(next);
-    setStitchingHistory(nextHistory);
   };
 
   const receiveStitchingOrder = async (data: {
-    stitchingOrderId: string;
+    stitchingOrderId?: string;
+    stitcherId?: string;
+    orderId?: string;
+    groupId?: string;
+    article?: string;
+    size?: string;
     date: string;
     receivedQuantity: number;
-    lossQuantity: number;
+    lossQuantity?: number;
+    rate?: number;
     remarks?: string;
-  }): Promise<void> => {
-    const current = stitchingOrders.find(item => item.id === data.stitchingOrderId);
-    if (!current) throw new Error('Stitching order not found.');
-    if (!Number.isFinite(data.receivedQuantity) || data.receivedQuantity < 0 ||
-        !Number.isFinite(data.lossQuantity) || data.lossQuantity < 0 ||
-        data.receivedQuantity + data.lossQuantity > current.qty) {
-      throw new Error('Received and loss quantities must be valid and cannot exceed the issued quantity.');
+  }): Promise<StitchingHistoryEntry> => {
+    const current = data.stitchingOrderId
+      ? stitchingOrders.find(item => item.id === data.stitchingOrderId)
+      : undefined;
+    const stitcher = stitchers.find(item => item.id === (data.stitcherId || current?.stitcherId));
+    if (!stitcher) throw new Error('Select a valid stitcher.');
+    const receivedQty = Number(data.receivedQuantity) || 0;
+    const lossQty = Math.max(0, Number(data.lossQuantity) || 0);
+    if (!Number.isFinite(receivedQty) || receivedQty <= 0) {
+      throw new Error('Received quantity must be greater than zero.');
     }
+    const resolvedArticle = (data.article || '').trim() || current?.article || 'General';
+    const resolvedSize = (data.size || '').trim() || current?.size || '';
+    const opKey = `REC|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${receivedQty}|${data.groupId || ''}`;
+    if (isRecentDuplicateStitchingOp(opKey)) {
+      throw new Error('Duplicate receive prevented. Entry already saved.');
+    }
+    const linkedCustomerOrder = data.orderId
+      ? orders.find(o => o.id === data.orderId)
+      : current?.orderId
+        ? orders.find(o => o.id === current.orderId)
+        : undefined;
+    const rate = data.rate !== undefined && Number.isFinite(Number(data.rate))
+      ? Math.max(0, Number(data.rate))
+      : Math.max(0, Number(current?.rate) || 0);
     const now = new Date().toISOString();
-    const receivedQuantity = (current.receivedQuantity || 0) + data.receivedQuantity;
-    const lossQuantity = (current.lossQuantity || 0) + data.lossQuantity;
-    if (receivedQuantity + lossQuantity > current.qty) {
-      throw new Error('Cumulative received and loss quantities cannot exceed the issued quantity.');
+    const resolvedOrderNo = linkedCustomerOrder?.orderNo || current?.orderNo || 'Direct / Stock';
+    const resolvedCustomer = linkedCustomerOrder?.customerName || current?.customerName || 'Direct / Stock';
+
+    let updatedOrder: StitchingOrder | undefined;
+    if (current) {
+      const nextReceived = (current.receivedQuantity || 0) + receivedQty;
+      const nextLoss = (current.lossQuantity || 0) + lossQty;
+      updatedOrder = {
+        ...current,
+        receivedQuantity: nextReceived,
+        lossQuantity: nextLoss,
+        receivedDate: data.date,
+        status: nextReceived + nextLoss >= current.qty ? 'Received' : 'In Progress',
+        remarks: [current.remarks, data.remarks?.trim()].filter(Boolean).join(' | '),
+        updatedAt: now
+      };
     }
-    const updated: StitchingOrder = {
-      ...current,
-      receivedQuantity,
-      lossQuantity,
-      receivedDate: data.date,
-      status: 'Received',
-      remarks: [current.remarks, data.remarks?.trim()].filter(Boolean).join(' | '),
-      updatedAt: now
-    };
+
     const historyEntry: StitchingHistoryEntry = {
       id: `stitch-history-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      stitchingOrderId: current.id,
-      orderId: current.orderId,
-      orderNo: current.orderNo,
-      stitcherId: current.stitcherId,
-      stitcherName: current.stitcherName,
-      customerName: current.customerName,
-      article: current.article,
+      groupId: data.groupId || '',
+      stitchingOrderId: current?.id || '',
+      orderId: linkedCustomerOrder?.id || current?.orderId || '',
+      orderNo: resolvedOrderNo,
+      stitcherId: stitcher.id,
+      stitcherName: stitcher.name,
+      customerName: resolvedCustomer,
+      article: resolvedArticle,
+      size: resolvedSize,
       type: 'RECEIVE',
       date: data.date,
-      quantity: data.receivedQuantity,
-      lossQuantity: data.lossQuantity,
-      rate: current.rate,
-      amount: data.receivedQuantity * current.rate,
+      quantity: receivedQty,
+      lossQuantity: lossQty,
+      rate,
+      amount: receivedQty * rate,
       remarks: data.remarks?.trim() || '',
       createdAt: now
     };
+    if (updatedOrder) {
+      setStitchingOrders(prev => prev.map(item => item.id === updatedOrder!.id ? updatedOrder! : item));
+    }
+    setStitchingHistory(prev => [historyEntry, ...prev]);
     if (db) {
       const batch = writeBatch(db);
-      batch.update(doc(db, 'stitching_orders', current.id), {
-        receivedQuantity,
-        lossQuantity,
-        receivedDate: data.date,
-        status: 'Received',
-        remarks: updated.remarks || '',
-        updatedAt: now
-      });
-      batch.set(doc(db, 'stitching_history', historyEntry.id), historyEntry);
-      await batch.commit();
+      if (updatedOrder) {
+        batch.set(doc(db, 'stitching_orders', updatedOrder.id), stripUndefined({
+          receivedQuantity: updatedOrder.receivedQuantity,
+          lossQuantity: updatedOrder.lossQuantity,
+          receivedDate: updatedOrder.receivedDate,
+          status: updatedOrder.status,
+          remarks: updatedOrder.remarks || '',
+          updatedAt: now
+        }), { merge: true });
+      }
+      batch.set(doc(db, 'stitching_history', historyEntry.id), stripUndefined(historyEntry));
+      await withFirestoreTimeout(batch.commit());
     }
-    const nextOrders = stitchingOrders.map(item => item.id === current.id ? updated : item);
-    const nextHistory = [historyEntry, ...stitchingHistory];
-    setStitchingOrders(nextOrders);
-    setStitchingHistory(nextHistory);
+    return historyEntry;
+  };
+
+  const returnStitchingOrder = async (data: {
+    stitcherId: string;
+    linkedReceiveId?: string;
+    groupId?: string;
+    date: string;
+    quantity: number;
+    rate?: number;
+    article?: string;
+    size?: string;
+    returnReason?: string;
+    remarks?: string;
+  }): Promise<StitchingHistoryEntry> => {
+    const stitcher = stitchers.find(item => item.id === data.stitcherId);
+    if (!stitcher) throw new Error('Select a valid stitcher.');
+    const qty = Number(data.quantity) || 0;
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error('Return quantity must be greater than zero.');
+    }
+    const linkedReceive = data.linkedReceiveId
+      ? stitchingHistory.find(entry => entry.id === data.linkedReceiveId && entry.type === 'RECEIVE')
+      : undefined;
+    const resolvedArticle = (data.article || '').trim() || linkedReceive?.article || 'General';
+    const resolvedSize = (data.size || '').trim() || linkedReceive?.size || '';
+    const opKey = `RET|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${qty}|${linkedReceive?.id || ''}|${data.groupId || ''}`;
+    if (isRecentDuplicateStitchingOp(opKey)) {
+      throw new Error('Duplicate return prevented. Return already saved.');
+    }
+    if (linkedReceive) {
+      const alreadyReturned = stitchingHistory
+        .filter(entry => entry.type === 'RETURN' && entry.linkedReceiveId === linkedReceive.id)
+        .reduce((sum, entry) => sum + (Number(entry.quantity) || 0), 0);
+      const available = Math.max(0, (Number(linkedReceive.quantity) || 0) - alreadyReturned);
+      if (qty > available) {
+        throw new Error(`Cannot return more than ${available} pairs remaining on that Receive entry.`);
+      }
+    }
+    const rate = data.rate !== undefined && Number.isFinite(Number(data.rate))
+      ? Math.max(0, Number(data.rate))
+      : 0;
+    const now = new Date().toISOString();
+    const linkedOrder = linkedReceive?.stitchingOrderId
+      ? stitchingOrders.find(item => item.id === linkedReceive.stitchingOrderId)
+      : undefined;
+
+    const historyEntry: StitchingHistoryEntry = {
+      id: `stitch-return-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      groupId: data.groupId || '',
+      stitchingOrderId: linkedReceive?.stitchingOrderId || '',
+      orderId: linkedReceive?.orderId || '',
+      orderNo: linkedReceive?.orderNo || 'Direct / Stock',
+      stitcherId: stitcher.id,
+      stitcherName: stitcher.name,
+      customerName: linkedReceive?.customerName || 'Direct / Stock',
+      article: resolvedArticle,
+      size: resolvedSize,
+      type: 'RETURN',
+      date: data.date,
+      quantity: qty,
+      rate,
+      amount: qty * rate,
+      linkedReceiveId: linkedReceive?.id || '',
+      linkedReceiveLabel: linkedReceive
+        ? `Receive ${linkedReceive.quantity} pairs · ${linkedReceive.article || 'General'} · ${linkedReceive.date}`
+        : '',
+      returnReason: (data.returnReason || 'Damage').trim(),
+      remarks: data.remarks?.trim() || '',
+      createdAt: now
+    };
+
+    const updatedOrder = linkedOrder
+      ? {
+          ...linkedOrder,
+          returnedQuantity: (linkedOrder.returnedQuantity || 0) + qty,
+          updatedAt: now
+        }
+      : undefined;
+
+    if (updatedOrder) {
+      setStitchingOrders(prev => prev.map(item => item.id === updatedOrder.id ? updatedOrder : item));
+    }
+    setStitchingHistory(prev => [historyEntry, ...prev]);
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'stitching_history', historyEntry.id), stripUndefined(historyEntry));
+      if (updatedOrder) {
+        batch.set(doc(db, 'stitching_orders', updatedOrder.id), stripUndefined({
+          returnedQuantity: updatedOrder.returnedQuantity,
+          updatedAt: now
+        }), { merge: true });
+      }
+      await withFirestoreTimeout(batch.commit());
+    }
+    return historyEntry;
   };
 
   const updateStitchingHistoryEntry = async (
     id: string,
-    updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'>
+    updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'> & { size?: string; returnReason?: string }
   ): Promise<void> => {
     const current = stitchingHistory.find(entry => entry.id === id);
     if (!current) throw new Error('Stitching ledger entry no longer exists.');
     if (current.type === 'STATUS') throw new Error('Status audit entries cannot be edited.');
-    if (!updates.date || !updates.article.trim() || !Number.isFinite(updates.quantity) || updates.quantity <= 0 ||
-        !Number.isFinite(updates.rate) || updates.rate < 0) {
-      throw new Error('Enter a valid date, article, quantity, and non-negative rate.');
+    const qty = Number(updates.quantity) || 0;
+    const rate = Math.max(0, Number(updates.rate) || 0);
+    if (!updates.date || !Number.isFinite(qty) || qty <= 0) {
+      throw new Error('Enter a valid date and quantity greater than zero.');
     }
-    const order = stitchingOrders.find(item => item.id === current.stitchingOrderId);
-    if (!order) throw new Error('The linked stitching order no longer exists.');
+    const order = current.stitchingOrderId
+      ? stitchingOrders.find(item => item.id === current.stitchingOrderId)
+      : undefined;
 
     const now = new Date().toISOString();
+    const resolvedArticle = (updates.article || '').trim() || current.article || 'General';
     const updatedEntry: StitchingHistoryEntry = {
       ...current,
-      ...updates,
-      article: updates.article.trim(),
+      date: updates.date,
+      quantity: qty,
+      rate,
+      article: resolvedArticle,
+      size: updates.size !== undefined ? updates.size.trim() : current.size,
+      returnReason: updates.returnReason !== undefined ? updates.returnReason.trim() : current.returnReason,
       remarks: updates.remarks?.trim() || '',
-      amount: updates.quantity * updates.rate,
+      amount: qty * rate,
       updatedAt: now
-    } as StitchingHistoryEntry;
-    let updatedOrder: StitchingOrder;
+    };
+    let updatedOrder: StitchingOrder | undefined;
     let updatedTransactions = stitcherKhataTransactions;
 
-    if (current.type === 'ISSUE') {
-      const received = stitchingHistory
-        .filter(entry => entry.stitchingOrderId === order.id && entry.type === 'RECEIVE' && entry.id !== current.id)
-        .reduce((sum, entry) => sum + entry.quantity + (entry.lossQuantity || 0), 0);
-      if (updates.quantity < received) {
-        throw new Error('Issued quantity cannot be less than the quantity already received or marked as loss.');
+    if (order) {
+      if (current.type === 'ISSUE') {
+        updatedOrder = {
+          ...order,
+          issueDate: updates.date,
+          article: resolvedArticle,
+          size: updatedEntry.size || order.size,
+          qty,
+          rate,
+          totalAmount: qty * rate,
+          remainingBalance: Math.max(0, qty * rate - order.advancePaid),
+          remarks: updates.remarks?.trim() || '',
+          updatedAt: now
+        };
+        updatedTransactions = stitcherKhataTransactions.map(tx => tx.stitchingOrderId === order.id && tx.type === 'WORK'
+          ? { ...tx, date: updates.date, qty, rate, amount: updatedOrder!.totalAmount, description: `Stitching work: ${updatedOrder!.article} (${order.orderNo})` }
+          : tx);
+      } else if (current.type === 'RECEIVE') {
+        const otherReceipts = stitchingHistory
+          .filter(entry => entry.stitchingOrderId === order.id && entry.type === 'RECEIVE' && entry.id !== current.id)
+          .reduce((sum, entry) => sum + entry.quantity, 0);
+        const receivedQuantity = otherReceipts + qty;
+        const latestReceipt = [...stitchingHistory.filter(entry => entry.stitchingOrderId === order.id && entry.type === 'RECEIVE' && entry.id !== current.id), updatedEntry]
+          .sort((a, b) => safeStringCompare(b.date, a.date))[0];
+        updatedOrder = {
+          ...order,
+          article: resolvedArticle,
+          receivedQuantity,
+          receivedDate: latestReceipt?.date,
+          status: receivedQuantity + (order.lossQuantity || 0) >= order.qty ? 'Received' : order.status === 'Received' ? 'In Progress' : order.status,
+          updatedAt: now
+        };
+      } else if (current.type === 'RETURN') {
+        const otherReturns = stitchingHistory
+          .filter(entry => entry.stitchingOrderId === order.id && entry.type === 'RETURN' && entry.id !== current.id)
+          .reduce((sum, entry) => sum + entry.quantity, 0);
+        updatedOrder = {
+          ...order,
+          returnedQuantity: otherReturns + qty,
+          updatedAt: now
+        };
       }
-      updatedOrder = {
-        ...order,
-        issueDate: updates.date,
-        article: updates.article.trim(),
-        qty: updates.quantity,
-        rate: updates.rate,
-        totalAmount: updates.quantity * updates.rate,
-        remainingBalance: Math.max(0, updates.quantity * updates.rate - order.advancePaid),
-        remarks: updates.remarks,
-        updatedAt: now
-      };
-      updatedTransactions = stitcherKhataTransactions.map(tx => tx.stitchingOrderId === order.id && tx.type === 'WORK'
-        ? { ...tx, date: updates.date, qty: updates.quantity, rate: updates.rate, amount: updatedOrder.totalAmount, description: `Stitching work: ${updatedOrder.article} (${order.orderNo})` }
-        : tx);
-    } else {
-      const otherReceipts = stitchingHistory
-        .filter(entry => entry.stitchingOrderId === order.id && entry.type === 'RECEIVE' && entry.id !== current.id)
-        .reduce((sum, entry) => sum + entry.quantity, 0);
-      const receivedQuantity = otherReceipts + updates.quantity;
-      const lossQuantity = Math.max(0, (order.lossQuantity || 0) - (current.lossQuantity || 0));
-      if (receivedQuantity + lossQuantity > order.qty) {
-        throw new Error('Received and loss quantities cannot exceed the issued quantity.');
-      }
-      const latestReceipt = [...stitchingHistory.filter(entry => entry.stitchingOrderId === order.id && entry.type === 'RECEIVE' && entry.id !== current.id), updatedEntry]
-        .sort((a, b) => safeStringCompare(b.date, a.date))[0];
-      updatedOrder = {
-        ...order,
-        article: updates.article.trim(),
-        receivedQuantity,
-        lossQuantity,
-        receivedDate: latestReceipt?.date,
-        status: receivedQuantity + lossQuantity >= order.qty ? 'Received' : order.status === 'Received' ? 'In Progress' : order.status,
-        updatedAt: now
-      };
     }
+
+    setStitchingHistory(prev => prev.map(entry => entry.id === id ? updatedEntry : entry));
+    if (updatedOrder) {
+      setStitchingOrders(prev => prev.map(item => item.id === updatedOrder!.id ? updatedOrder! : item));
+    }
+    setStitcherKhataTransactions(updatedTransactions);
 
     if (db) {
       const batch = writeBatch(db);
-      batch.update(doc(db, 'stitching_history', id), updatedEntry);
-      batch.update(doc(db, 'stitching_orders', order.id), updatedOrder);
-      updatedTransactions.filter(tx => tx.stitchingOrderId === order.id && tx.type === 'WORK').forEach(tx => {
-        batch.update(doc(db, 'stitcher_khata_transactions', tx.id), tx);
-      });
-      await batch.commit();
+      batch.set(doc(db, 'stitching_history', id), stripUndefined(updatedEntry), { merge: true });
+      if (updatedOrder) batch.set(doc(db, 'stitching_orders', updatedOrder.id), stripUndefined(updatedOrder), { merge: true });
+      if (order) {
+        updatedTransactions.filter(tx => tx.stitchingOrderId === order.id && tx.type === 'WORK').forEach(tx => {
+          batch.set(doc(db, 'stitcher_khata_transactions', tx.id), stripUndefined(tx), { merge: true });
+        });
+      }
+      await withFirestoreTimeout(batch.commit());
     }
-    const nextHistory = stitchingHistory.map(entry => entry.id === id ? updatedEntry : entry);
-    const nextOrders = stitchingOrders.map(item => item.id === order.id ? updatedOrder : item);
-    setStitchingHistory(nextHistory);
-    setStitchingOrders(nextOrders);
-    setStitcherKhataTransactions(updatedTransactions);
   };
 
   const deleteStitchingHistoryEntry = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
     assertCanDelete();
     const entry = stitchingHistory.find(item => item.id === id);
-    if (!entry) throw new Error('Stitching ledger entry no longer exists.');
-    if (entry.type === 'STATUS') throw new Error('Status audit entries cannot be deleted.');
-    const order = stitchingOrders.find(item => item.id === entry.stitchingOrderId);
-    if (!order) throw new Error('The linked stitching order no longer exists.');
+    const fallbackOrder = !entry ? stitchingOrders.find(item => item.id === id) : undefined;
+    if (!entry && !fallbackOrder) throw new Error('Stitching ledger entry no longer exists.');
+    if (entry?.type === 'STATUS') throw new Error('Status audit entries cannot be deleted.');
+
+    const order = entry
+      ? (entry.stitchingOrderId ? stitchingOrders.find(item => item.id === entry.stitchingOrderId) : undefined)
+      : fallbackOrder;
+
+    const now = new Date().toISOString();
+    const targetEntryId = entry?.id;
+    const nextHistory: StitchingHistoryEntry[] = targetEntryId
+      ? stitchingHistory.filter(item => item.id !== targetEntryId)
+      : [...stitchingHistory];
+
+    const childHistoryToDetach = order
+      ? stitchingHistory.filter(item => item.id !== targetEntryId && item.stitchingOrderId === order.id)
+      : [];
+    const linkedKhataToDelete = order && (!entry || entry.type === 'ISSUE')
+      ? stitcherKhataTransactions.filter(item => item.stitchingOrderId === order.id)
+      : [];
+    let updatedOrder: StitchingOrder | undefined;
+
+    if (entry && entry.type === 'RECEIVE') {
+      if (order) {
+        const receivedQuantity = Math.max(0, (order.receivedQuantity || 0) - entry.quantity);
+        const lossQuantity = Math.max(0, (order.lossQuantity || 0) - (entry.lossQuantity || 0));
+        const remainingReceipts = nextHistory.filter(item => item.stitchingOrderId === order.id && item.type === 'RECEIVE');
+        const latestReceipt = remainingReceipts.sort((a, b) => safeStringCompare(b.date, a.date))[0];
+        updatedOrder = {
+          ...order,
+          receivedQuantity,
+          lossQuantity,
+          receivedDate: latestReceipt?.date,
+          status: receivedQuantity + lossQuantity >= order.qty ? 'Received' : 'In Progress',
+          updatedAt: now
+        };
+      }
+    } else if (entry && entry.type === 'RETURN') {
+      if (order) {
+        const returnedQuantity = Math.max(0, (order.returnedQuantity || 0) - entry.quantity);
+        updatedOrder = {
+          ...order,
+          returnedQuantity,
+          updatedAt: now
+        };
+      }
+    }
+
+    // Update UI state with functional updaters so sequential bulk deletes never overwrite prior deletions
+    setStitchingHistory(prev => {
+      let updated = targetEntryId ? prev.filter(item => item.id !== targetEntryId) : [...prev];
+      if ((!entry || entry.type === 'ISSUE') && order) {
+        updated = updated.map(item =>
+          item.stitchingOrderId === order.id ? { ...item, stitchingOrderId: '' } : item
+        );
+      }
+      return updated;
+    });
+    if ((!entry || entry.type === 'ISSUE') && order) {
+      setStitchingOrders(prev => prev.filter(item => item.id !== order.id));
+      setStitcherKhataTransactions(prev => prev.filter(item => item.stitchingOrderId !== order.id));
+    } else if (updatedOrder) {
+      setStitchingOrders(prev => prev.map(item => item.id === updatedOrder!.id ? updatedOrder! : item));
+    }
+
     if (!opts?.skipRecycleBin) {
-      await archiveToRecycleBin({
-        whatWasDeleted: `Stitching ${entry.type}: ${entry.quantity} pairs ${entry.article} (${entry.stitcherName})`,
-        module: 'Stitching Management',
-        itemType: 'stitching_history',
-        deletedBy: 'Admin',
-        reason: opts?.reason,
-        originalData: entry,
-        relatedRecords: {
-          stitchingOrders: [order],
-          stitcherKhataTransactions: entry.type === 'ISSUE'
-            ? stitcherKhataTransactions.filter(k => k.stitchingOrderId === order.id)
-            : []
+      const targetSummary = entry
+        ? `Stitching ${entry.type}: ${entry.quantity} pairs ${entry.article} (${entry.stitcherName})`
+        : `Stitching Order: ${fallbackOrder!.qty} pairs ${fallbackOrder!.article} (${fallbackOrder!.stitcherName})`;
+      void withFirestoreTimeout(
+        archiveToRecycleBin({
+          whatWasDeleted: targetSummary,
+          module: 'Stitching Management',
+          itemType: 'stitching_history',
+          deletedBy: 'Admin',
+          reason: opts?.reason,
+          originalData: entry || fallbackOrder,
+          relatedRecords: order ? {
+            stitchingOrders: [order],
+            stitcherKhataTransactions: linkedKhataToDelete
+          } : undefined
+        })
+      ).catch(err => console.error('Recycle bin archive warning (stitching):', err));
+    }
+
+    if (db) {
+      try {
+        const batch = writeBatch(db);
+        if (targetEntryId) {
+          batch.delete(doc(db, 'stitching_history', targetEntryId));
+          batch.delete(rawDoc(db, 'stitching_history', targetEntryId));
+        }
+        if (!entry || entry.type === 'ISSUE') {
+          if (order) {
+            batch.delete(doc(db, 'stitching_orders', order.id));
+            batch.delete(rawDoc(db, 'stitching_orders', order.id));
+            linkedKhataToDelete.forEach(item => {
+              batch.delete(doc(db!, 'stitcher_khata_transactions', item.id));
+              batch.delete(rawDoc(db!, 'stitcher_khata_transactions', item.id));
+            });
+            childHistoryToDetach.forEach(item => {
+              batch.set(doc(db!, 'stitching_history', item.id), { stitchingOrderId: '' }, { merge: true });
+            });
+          }
+        } else if (updatedOrder) {
+          batch.set(doc(db, 'stitching_orders', updatedOrder.id), stripUndefined(updatedOrder), { merge: true });
+        }
+        await withFirestoreTimeout(batch.commit());
+      } catch (err) {
+        console.error('Firestore stitching delete sync warning:', err);
+      }
+    }
+  };
+
+  const bulkDeleteStitchingHistoryEntries = async (
+    ids: string[],
+    opts?: { skipRecycleBin?: boolean; reason?: string }
+  ): Promise<number> => {
+    assertCanDelete();
+    const idSet = new Set(ids.filter(Boolean));
+    if (idSet.size === 0) return 0;
+
+    const targetEntries = stitchingHistory.filter(item => idSet.has(item.id) && item.type !== 'STATUS');
+    const unmatchedOrderIds = new Set(
+      ids.filter(id => !stitchingHistory.some(h => h.id === id) && stitchingOrders.some(o => o.id === id))
+    );
+    const issueOrderIdsToDelete = new Set<string>([
+      ...targetEntries.filter(e => e.type === 'ISSUE' && e.stitchingOrderId).map(e => e.stitchingOrderId),
+      ...Array.from(unmatchedOrderIds)
+    ]);
+
+    const affectedOrders = new Map<string, StitchingOrder>();
+    stitchingOrders.forEach(order => {
+      if (issueOrderIdsToDelete.has(order.id)) return;
+      const relatedDeletes = targetEntries.filter(e => e.stitchingOrderId === order.id);
+      if (relatedDeletes.length === 0) return;
+
+      let receivedQuantity = order.receivedQuantity || 0;
+      let lossQuantity = order.lossQuantity || 0;
+      let returnedQuantity = order.returnedQuantity || 0;
+      relatedDeletes.forEach(e => {
+        if (e.type === 'RECEIVE') {
+          receivedQuantity = Math.max(0, receivedQuantity - e.quantity);
+          lossQuantity = Math.max(0, lossQuantity - (e.lossQuantity || 0));
+        } else if (e.type === 'RETURN') {
+          returnedQuantity = Math.max(0, returnedQuantity - e.quantity);
         }
       });
-    }
-    const now = new Date().toISOString();
-    let nextHistory: StitchingHistoryEntry[];
-    let nextOrders: StitchingOrder[];
-    let nextTransactions: StitcherKhataTransaction[];
-
-    if (entry.type === 'ISSUE') {
-      if (stitchingHistory.some(item => item.stitchingOrderId === order.id && item.type === 'RECEIVE')) {
-        throw new Error('This issue has receiving entries. Delete the receiving entries first.');
-      }
-      nextHistory = stitchingHistory.filter(item => item.stitchingOrderId !== order.id);
-      nextOrders = stitchingOrders.filter(item => item.id !== order.id);
-      nextTransactions = stitcherKhataTransactions.filter(item => item.stitchingOrderId !== order.id);
-      if (db) {
-        const batch = writeBatch(db);
-        nextHistory.length !== stitchingHistory.length &&
-          stitchingHistory.filter(item => item.stitchingOrderId === order.id).forEach(item => batch.delete(doc(db, 'stitching_history', item.id)));
-        batch.delete(doc(db, 'stitching_orders', order.id));
-        stitcherKhataTransactions.filter(item => item.stitchingOrderId === order.id).forEach(item => batch.delete(doc(db, 'stitcher_khata_transactions', item.id)));
-        await batch.commit();
-      }
-    } else {
-      const receivedQuantity = Math.max(0, (order.receivedQuantity || 0) - entry.quantity);
-      const lossQuantity = Math.max(0, (order.lossQuantity || 0) - (entry.lossQuantity || 0));
-      const remainingReceipts = stitchingHistory.filter(item => item.stitchingOrderId === order.id && item.type === 'RECEIVE' && item.id !== entry.id);
-      const latestReceipt = remainingReceipts.sort((a, b) => safeStringCompare(b.date, a.date))[0];
-      const updatedOrder: StitchingOrder = {
+      const remainingReceipts = stitchingHistory
+        .filter(item => !idSet.has(item.id) && item.stitchingOrderId === order.id && item.type === 'RECEIVE')
+        .sort((a, b) => safeStringCompare(b.date, a.date));
+      affectedOrders.set(order.id, {
         ...order,
         receivedQuantity,
         lossQuantity,
-        receivedDate: latestReceipt?.date,
+        returnedQuantity,
+        receivedDate: remainingReceipts[0]?.date,
         status: receivedQuantity + lossQuantity >= order.qty ? 'Received' : 'In Progress',
-        updatedAt: now
-      };
-      nextHistory = stitchingHistory.filter(item => item.id !== entry.id);
-      nextOrders = stitchingOrders.map(item => item.id === order.id ? updatedOrder : item);
-      nextTransactions = stitcherKhataTransactions;
-      if (db) {
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'stitching_history', entry.id));
-        batch.update(doc(db, 'stitching_orders', order.id), updatedOrder);
-        await batch.commit();
+        updatedAt: new Date().toISOString()
+      });
+    });
+
+    const khataIdsToDelete = new Set(
+      stitcherKhataTransactions
+        .filter(tx => tx.stitchingOrderId && issueOrderIdsToDelete.has(tx.stitchingOrderId))
+        .map(tx => tx.id)
+    );
+
+    setStitchingHistory(prev =>
+      prev
+        .filter(item => !idSet.has(item.id))
+        .map(item =>
+          item.stitchingOrderId && issueOrderIdsToDelete.has(item.stitchingOrderId)
+            ? { ...item, stitchingOrderId: '' }
+            : item
+        )
+    );
+    setStitchingOrders(prev =>
+      prev
+        .filter(order => !issueOrderIdsToDelete.has(order.id))
+        .map(order => affectedOrders.get(order.id) || order)
+    );
+    if (khataIdsToDelete.size > 0) {
+      setStitcherKhataTransactions(prev => prev.filter(tx => !khataIdsToDelete.has(tx.id)));
+    }
+
+    if (!opts?.skipRecycleBin) {
+      for (const entry of targetEntries) {
+        void withFirestoreTimeout(
+          archiveToRecycleBin({
+            whatWasDeleted: `Stitching ${entry.type}: ${entry.quantity} pairs ${entry.article} (${entry.stitcherName})`,
+            module: 'Stitching Management',
+            itemType: 'stitching_history',
+            deletedBy: 'Admin',
+            reason: opts?.reason,
+            originalData: entry
+          })
+        ).catch(err => console.error('Recycle bin archive warning (stitching bulk):', err));
       }
     }
-    setStitchingHistory(nextHistory);
-    setStitchingOrders(nextOrders);
-    setStitcherKhataTransactions(nextTransactions);
+
+    if (db) {
+      try {
+        const batch = writeBatch(db);
+        targetEntries.forEach(entry => {
+          batch.delete(doc(db!, 'stitching_history', entry.id));
+          batch.delete(rawDoc(db!, 'stitching_history', entry.id));
+        });
+        issueOrderIdsToDelete.forEach(orderId => {
+          batch.delete(doc(db!, 'stitching_orders', orderId));
+          batch.delete(rawDoc(db!, 'stitching_orders', orderId));
+        });
+        khataIdsToDelete.forEach(khataId => {
+          batch.delete(doc(db!, 'stitcher_khata_transactions', khataId));
+          batch.delete(rawDoc(db!, 'stitcher_khata_transactions', khataId));
+        });
+        stitchingHistory.forEach(item => {
+          if (!idSet.has(item.id) && item.stitchingOrderId && issueOrderIdsToDelete.has(item.stitchingOrderId)) {
+            batch.set(doc(db!, 'stitching_history', item.id), { stitchingOrderId: '' }, { merge: true });
+          }
+        });
+        affectedOrders.forEach(updatedOrder => {
+          batch.set(doc(db!, 'stitching_orders', updatedOrder.id), stripUndefined(updatedOrder), { merge: true });
+        });
+        await withFirestoreTimeout(batch.commit());
+      } catch (err) {
+        console.error('Firestore stitching bulk delete sync warning:', err);
+      }
+    }
+
+    return targetEntries.length + unmatchedOrderIds.size;
   };
 
   const addStitcherKhataPayment = async (data: {
@@ -17686,36 +18055,32 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const linkedOrder = data.stitchingOrderId
       ? stitchingOrders.find(item => item.id === data.stitchingOrderId && item.stitcherId === stitcher.id)
       : undefined;
-    if (data.stitchingOrderId && !linkedOrder) throw new Error('The linked stitching order was not found.');
-    if (linkedOrder && data.type === 'ADVANCE' && tx.amount > linkedOrder.remainingBalance) {
-      throw new Error('Advance payment cannot exceed the linked order balance.');
-    }
-    if (linkedOrder && data.type === 'PAYMENT_RETURN' && tx.amount > linkedOrder.advancePaid) {
-      throw new Error('Payment return cannot exceed the advance paid on the linked order.');
-    }
-    const updatedOrder = linkedOrder ? {
-      ...linkedOrder,
-      advancePaid: Math.max(0, linkedOrder.advancePaid + (data.type === 'ADVANCE' ? tx.amount : -tx.amount)),
-      remainingBalance: Math.max(0, linkedOrder.totalAmount - Math.max(0, linkedOrder.advancePaid + (data.type === 'ADVANCE' ? tx.amount : -tx.amount))),
-      updatedAt: now
-    } : undefined;
-    if (db) {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'stitcher_khata_transactions', id), tx);
-      if (updatedOrder) {
-        batch.update(doc(db, 'stitching_orders', updatedOrder.id), {
-          advancePaid: updatedOrder.advancePaid,
-          remainingBalance: updatedOrder.remainingBalance,
-          updatedAt: now
-        });
-      }
-      await batch.commit();
-    }
+    const updatedOrder = linkedOrder ? (() => {
+      const nextAdv = Math.max(0, (linkedOrder.advancePaid || 0) + (data.type === 'ADVANCE' ? tx.amount : -tx.amount));
+      return {
+        ...linkedOrder,
+        advancePaid: nextAdv,
+        remainingBalance: Math.max(0, (linkedOrder.totalAmount || 0) - nextAdv),
+        updatedAt: now
+      };
+    })() : undefined;
+
     const nextTransactions = [tx, ...stitcherKhataTransactions];
     setStitcherKhataTransactions(nextTransactions);
     if (updatedOrder) {
-      const nextOrders = stitchingOrders.map(item => item.id === updatedOrder.id ? updatedOrder : item);
-      setStitchingOrders(nextOrders);
+      setStitchingOrders(stitchingOrders.map(item => item.id === updatedOrder.id ? updatedOrder : item));
+    }
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'stitcher_khata_transactions', id), stripUndefined(tx));
+      if (updatedOrder) {
+        batch.set(doc(db, 'stitching_orders', updatedOrder.id), stripUndefined({
+          advancePaid: updatedOrder.advancePaid,
+          remainingBalance: updatedOrder.remainingBalance,
+          updatedAt: now
+        }), { merge: true });
+      }
+      await withFirestoreTimeout(batch.commit());
     }
     return tx;
   };
@@ -17741,28 +18106,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (order) {
       const previousContribution = current.type === 'ADVANCE' ? current.amount : -current.amount;
       const nextContribution = updates.type === 'ADVANCE' ? updates.amount : -updates.amount;
-      const advancePaid = order.advancePaid - previousContribution + nextContribution;
-      if (advancePaid < 0 || advancePaid > order.totalAmount) {
-        throw new Error('The changed payment would place the linked order advance outside its valid range.');
-      }
+      const advancePaid = Math.max(0, (order.advancePaid || 0) - previousContribution + nextContribution);
       updatedOrder = {
         ...order,
         advancePaid,
-        remainingBalance: Math.max(0, order.totalAmount - advancePaid),
+        remainingBalance: Math.max(0, (order.totalAmount || 0) - advancePaid),
         updatedAt: new Date().toISOString()
       };
     }
+    setStitcherKhataTransactions(stitcherKhataTransactions.map(item => item.id === id ? updated : item));
+    if (updatedOrder) {
+      setStitchingOrders(stitchingOrders.map(item => item.id === updatedOrder?.id ? updatedOrder : item));
+    }
     if (db) {
       const batch = writeBatch(db);
-      batch.update(doc(db, 'stitcher_khata_transactions', id), updated);
-      if (updatedOrder) batch.update(doc(db, 'stitching_orders', updatedOrder.id), updatedOrder);
-      await batch.commit();
-    }
-    const nextTransactions = stitcherKhataTransactions.map(item => item.id === id ? updated : item);
-    setStitcherKhataTransactions(nextTransactions);
-    if (updatedOrder) {
-      const nextOrders = stitchingOrders.map(item => item.id === updatedOrder?.id ? updatedOrder : item);
-      setStitchingOrders(nextOrders);
+      batch.set(doc(db, 'stitcher_khata_transactions', id), stripUndefined(updated), { merge: true });
+      if (updatedOrder) batch.set(doc(db, 'stitching_orders', updatedOrder.id), stripUndefined(updatedOrder), { merge: true });
+      await withFirestoreTimeout(batch.commit());
     }
   };
 
@@ -17773,42 +18133,46 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const order = transaction.stitchingOrderId
       ? stitchingOrders.find(item => item.id === transaction.stitchingOrderId)
       : undefined;
-    if (!opts?.skipRecycleBin) {
-      await archiveToRecycleBin({
-        whatWasDeleted: `Stitcher Khata (${transaction.type}): ${transaction.amount} (${transaction.stitcherName})`,
-        module: 'Stitching Management',
-        itemType: 'stitcher_khata',
-        deletedBy: 'Admin',
-        reason: opts?.reason,
-        originalData: transaction,
-        relatedRecords: order ? { stitchingOrders: [order] } : undefined
-      });
-    }
     let updatedOrder: StitchingOrder | undefined;
     if (order) {
       const contribution = transaction.type === 'ADVANCE' ? transaction.amount : -transaction.amount;
-      const advancePaid = order.advancePaid - contribution;
-      if (advancePaid < 0 || advancePaid > order.totalAmount) {
-        throw new Error('The linked order balance cannot be reconciled after removing this payment.');
-      }
+      const advancePaid = Math.max(0, (order.advancePaid || 0) - contribution);
       updatedOrder = {
         ...order,
         advancePaid,
-        remainingBalance: Math.max(0, order.totalAmount - advancePaid),
+        remainingBalance: Math.max(0, (order.totalAmount || 0) - advancePaid),
         updatedAt: new Date().toISOString()
       };
     }
-    if (db) {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'stitcher_khata_transactions', id));
-      if (updatedOrder) batch.update(doc(db, 'stitching_orders', updatedOrder.id), updatedOrder);
-      await batch.commit();
-    }
-    const nextTransactions = stitcherKhataTransactions.filter(item => item.id !== id);
-    setStitcherKhataTransactions(nextTransactions);
+
+    setStitcherKhataTransactions(stitcherKhataTransactions.filter(item => item.id !== id));
     if (updatedOrder) {
-      const nextOrders = stitchingOrders.map(item => item.id === updatedOrder?.id ? updatedOrder : item);
-      setStitchingOrders(nextOrders);
+      setStitchingOrders(stitchingOrders.map(item => item.id === updatedOrder?.id ? updatedOrder : item));
+    }
+
+    if (!opts?.skipRecycleBin) {
+      void withFirestoreTimeout(
+        archiveToRecycleBin({
+          whatWasDeleted: `Stitcher Khata (${transaction.type}): ${transaction.amount} (${transaction.stitcherName})`,
+          module: 'Stitching Management',
+          itemType: 'stitcher_khata',
+          deletedBy: 'Admin',
+          reason: opts?.reason,
+          originalData: transaction,
+          relatedRecords: order ? { stitchingOrders: [order] } : undefined
+        })
+      ).catch(err => console.error('Recycle bin archive warning (stitcher payment):', err));
+    }
+    if (db) {
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'stitcher_khata_transactions', id));
+        batch.delete(rawDoc(db, 'stitcher_khata_transactions', id));
+        if (updatedOrder) batch.set(doc(db, 'stitching_orders', updatedOrder.id), stripUndefined(updatedOrder), { merge: true });
+        await withFirestoreTimeout(batch.commit());
+      } catch (err) {
+        console.error('Firestore stitcher payment delete sync warning:', err);
+      }
     }
   };
 
@@ -22411,8 +22775,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createStitchingOrder,
         updateStitchingOrderStatus,
         receiveStitchingOrder,
+        returnStitchingOrder,
         updateStitchingHistoryEntry,
         deleteStitchingHistoryEntry,
+        bulkDeleteStitchingHistoryEntries,
         addStitcherKhataPayment,
         updateStitcherKhataPayment,
         deleteStitcherKhataPayment,

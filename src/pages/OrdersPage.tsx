@@ -34,6 +34,7 @@ import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModa
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { useSubmitLock } from '../utils/formHelpers';
 import { getOrderDeliveryBreakdown, normalizeSizeKey } from '../utils/deliveryCalculations';
+import { doesBillBelongToOrder } from '../utils/orderBillCalculations';
 
 interface OrdersPageProps {
   initialCompanyName?: string;
@@ -464,10 +465,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const isCuttingDone = live.isCuttingDone;
     const isDeliveredDone = live.isDeliveredDone;
     const linkedBills = (exportBills || []).filter(
-      b =>
-        !b.isCancelled &&
-        b.ledgerScope !== 'local' &&
-        (b.orderId === ord.id || (ord.orderNo && b.orderNo === ord.orderNo && normalizeKey(b.companyName) === normalizeKey(ord.customerName)))
+      b => !b.isCancelled && doesBillBelongToOrder(b, ord)
     );
     const isBillDone = linkedBills.length > 0;
     const billNos = linkedBills.map(b => b.billNo).filter(Boolean).join(', ');

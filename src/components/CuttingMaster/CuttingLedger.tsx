@@ -110,7 +110,12 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
     return ledgerData.reduce((sum, entry) => {
       const p = Math.abs(Number(entry.pairs ?? entry.totalQty) || 0);
       const r = Number(entry.rate) || 0;
-      const amt = Math.abs(Number(entry.totalBalance) || Number(entry.lotTotal) || p * r);
+      const rawLot = entry.totalBalance !== undefined && entry.totalBalance !== null
+        ? Number(entry.totalBalance)
+        : entry.lotTotal !== undefined && entry.lotTotal !== null
+          ? Number(entry.lotTotal)
+          : p * r;
+      const amt = Math.abs(Number.isFinite(rawLot) ? rawLot : 0);
       return sum + (entry.type === 'RETURN' ? -amt : amt);
     }, 0);
   }, [ledgerData]);

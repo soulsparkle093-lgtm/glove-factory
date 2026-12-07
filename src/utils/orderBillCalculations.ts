@@ -1,4 +1,25 @@
-import { ExportBill, OrderItem } from '../types/factory';
+import { CustomerOrder, ExportBill, OrderItem } from '../types/factory';
+
+/**
+ * Strict bill-to-order matcher:
+ * - If `bill.orderId` is set, ONLY match that exact `order.id` (never leak via `orderNo` to another order).
+ * - Only if `bill.orderId` is missing/empty (legacy records), require BOTH `orderNo` AND `customerName` to match
+ *   and exclude local-scope bills.
+ */
+export function doesBillBelongToOrder(bill: ExportBill, order: CustomerOrder): boolean {
+  if (!bill || !order) return false;
+  if (bill.orderId) {
+    return bill.orderId === order.id;
+  }
+  if (bill.ledgerScope === 'local') return false;
+  const ordNoNorm = (order.orderNo || '').trim().toLowerCase();
+  const billNoNorm = (bill.orderNo || '').trim().toLowerCase();
+  if (!ordNoNorm || billNoNorm !== ordNoNorm) return false;
+  const ordCustNorm = (order.customerName || '').trim().toLowerCase();
+  const billCustNorm = (bill.companyName || '').trim().toLowerCase();
+  if (!ordCustNorm || !billCustNorm) return false;
+  return billCustNorm === ordCustNorm;
+}
 
 export interface OrderBillCatalogRow {
   article: string;

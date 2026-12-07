@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { ArrowRightLeft, FileText } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
-import { computeOrderBillSummary } from '../../utils/orderBillCalculations';
+import { computeOrderBillSummary, doesBillBelongToOrder } from '../../utils/orderBillCalculations';
 import { getOrderDeliveryBreakdown } from '../../utils/deliveryCalculations';
 
 interface OrderSummaryRow {
@@ -344,7 +344,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
   const orderExportBills = useMemo(() => {
     if (!order) return [];
     return exportBills
-      .filter(b => b.orderId === order.id || (Boolean(order.orderNo) && b.orderNo === order.orderNo))
+      .filter(b => doesBillBelongToOrder(b, order))
       .sort((a, b) => (b.date || b.createdAt || '').localeCompare(a.date || a.createdAt || ''));
   }, [exportBills, order]);
 
@@ -627,12 +627,16 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                                 </div>
                               )}
                               <div className="text-[11px] font-bold text-rose-600 leading-snug">
-                                Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
-                                {pendingBillQty === 0 && (
+                                Pending: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                                {billedQty === 0 && row.delivered === 0 && (!billRow?.billEntries || billRow.billEntries.length === 0) ? (
+                                  <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                                    No Bill Yet
+                                  </span>
+                                ) : pendingBillQty === 0 ? (
                                   <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
                                     Fully Billed
                                   </span>
-                                )}
+                                ) : null}
                               </div>
                             </div>
                             {orderBalance > 0 && onTransferBalanceRow && (
@@ -784,17 +788,21 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       )}
                     </div>
                     <div className="text-[12px] font-bold text-rose-600">
-                      Remaining:{' '}
+                      Pending:{' '}
                       <span className="text-slate-900">
                         {billSummary.netBalanceBillPairs < 0
                           ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
                           : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
                       </span>
-                      {billSummary.netBalanceBillPairs === 0 && (
+                      {billSummary.billedPairs === 0 && totals.delivered === 0 && billSummary.cancelledBills.length === 0 ? (
+                        <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                          No Bill Yet
+                        </span>
+                      ) : billSummary.netBalanceBillPairs === 0 ? (
                         <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
                           Fully Billed
                         </span>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 </div>
@@ -955,12 +963,16 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                             </div>
                           )}
                           <div className="font-bold text-rose-600 mt-0.5 leading-snug">
-                            Remaining: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
-                            {pendingBillQty === 0 && (
+                            Pending: <span className="text-slate-900">{pendingBillQty.toLocaleString()} Pairs</span>
+                            {billedQty === 0 && row.delivered === 0 && (!billRow?.billEntries || billRow.billEntries.length === 0) ? (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                                No Bill Yet
+                              </span>
+                            ) : pendingBillQty === 0 ? (
                               <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
                                 Fully Billed
                               </span>
-                            )}
+                            ) : null}
                           </div>
                         </div>
                         {orderBalance > 0 && onTransferBalanceRow && (
@@ -1122,17 +1134,21 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       )}
                     </div>
                     <div className="font-bold text-rose-600 mt-0.5">
-                      Remaining:{' '}
+                      Pending:{' '}
                       <span className="text-slate-900">
                         {billSummary.netBalanceBillPairs < 0
                           ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
                           : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
                       </span>
-                      {billSummary.netBalanceBillPairs === 0 && (
+                      {billSummary.billedPairs === 0 && totals.delivered === 0 && billSummary.cancelledBills.length === 0 ? (
+                        <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold">
+                          No Bill Yet
+                        </span>
+                      ) : billSummary.netBalanceBillPairs === 0 ? (
                         <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
                           {billSummary.billedPairs > 0 ? 'All Delivered Qty Billed' : 'Fully Billed'}
                         </span>
-                      )}
+                      ) : null}
                     </div>
                     {billSummary.cancelledBills.length > 0 && (
                       <div className="text-[10px] font-bold text-rose-700 mt-0.5">

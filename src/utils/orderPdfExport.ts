@@ -604,7 +604,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
           formatDate(h.date),
           h.stitcherName || '-',
           h.article || '-',
-          h.type === 'ISSUE' ? 'Issued' : h.type === 'STATUS' ? 'Status Update' : 'Received',
+          h.type === 'ISSUE' ? 'Issued' : h.type === 'RETURN' ? 'Returned' : h.type === 'STATUS' ? 'Status Update' : 'Received',
           (Number(h.quantity) || 0).toLocaleString(),
           h.remarks || '-'
         ]);

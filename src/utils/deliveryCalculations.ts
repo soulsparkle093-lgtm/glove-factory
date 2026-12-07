@@ -9,6 +9,7 @@ import {
   OrderDispatchHistory
 } from '../types/factory';
 import { getTodayKarachiDate, toPlainDateYMD } from './factoryFormatters';
+import { doesBillBelongToOrder } from './orderBillCalculations';
 
 export const normalizeTextKey = (value?: string | null): string =>
   (value || '').trim().toLowerCase();
@@ -433,16 +434,10 @@ export function getOrderDerivedMetrics(params: {
   });
   const delivered = delBreakdown.netDeliveredPairs;
 
-  // 4. Bills linked strictly to this Order + Party
+  // 4. Bills linked strictly to this Order
   const matchingBills = (exportBills || []).filter(b => {
     if (b.isCancelled) return false;
-    const orderMatches =
-      b.orderId === order.id || (!b.orderId && order.orderNo && b.orderNo === order.orderNo);
-    if (!orderMatches) return false;
-    if (ordCustNorm && b.companyName) {
-      return normalizeTextKey(b.companyName) === ordCustNorm;
-    }
-    return true;
+    return doesBillBelongToOrder(b, order);
   });
   const billCompleted = matchingBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
   const billRemaining = Math.max(0, delivered - billCompleted);

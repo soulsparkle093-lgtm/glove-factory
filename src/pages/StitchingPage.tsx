@@ -1,58 +1,175 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import * as XLSX from 'xlsx';
+import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExport';
 import {
   ArrowDownLeft, ArrowLeft, ArrowUpRight, BookOpen, Boxes, Building, CheckCircle2, Clock3,
-  Download, FileText, Pencil, Phone, Plus, Printer, Search, Scissors, Shirt, Trash2, UserRound, Wallet, X
+  Download, FileSpreadsheet, FileText, Minus, Pencil, Phone, Plus, Printer, RotateCcw, Search,
+  Shirt, Trash2, UserRound, X, AlertTriangle
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { Stitcher, StitcherCategory, StitchingHistoryEntry, StitchingOrder, StitchingOrderStatus } from '../types/factory';
 import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
-import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
-import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
+import { useSubmitLock } from '../utils/formHelpers';
+import { collection, db, deleteDoc, doc, onSnapshot, setDoc } from '../firebase';
 
 type StitchingView = 'dashboard' | 'orders' | 'ready' | 'khata';
+type HistoryViewMode = 'ALL' | 'ISSUE' | 'RECEIVE';
+type StitchingDateFilter =
+  | 'All Time'
+  | 'Today'
+  | 'Yesterday'
+  | 'Last 7 Days'
+  | 'Last 30 Days'
+  | 'This Month'
+  | 'This Year'
+  | 'Custom Date Range';
+
+const STITCHING_DATE_FILTERS: StitchingDateFilter[] = [
+  'All Time',
+  'Today',
+  'Yesterday',
+  'Last 7 Days',
+  'Last 30 Days',
+  'This Month',
+  'This Year',
+  'Custom Date Range'
+];
+
+interface StitchingCashbookEntry {
+  id: string;
+  companyId?: string;
+  stitcherId: string;
+  stitcherName: string;
+  type: 'cash_in' | 'cash_out';
+  date: string;
+  amount: number;
+  article?: string;
+  note?: string;
+  createdAt: string;
+}
+
+interface SizeTableRow {
+  id: string;
+  size: string;
+  qty: string;
+  rate: string;
+}
+
+const SIZE_SUGGESTIONS = ['9', '10', '11', 'S', 'M', 'L', 'XL', 'XXL', '8', '10.5'];
+const RETURN_REASON_OPTIONS = ['Damage', 'Cutting Mistake', 'Other'];
 
 const today = () => getTodayKarachiDate();
 const numberValue = (value: string) => Number(value) || 0;
+const normArticle = (art?: string) => (art || '').trim().toLowerCase() || 'general';
+const newSizeRow = (): SizeTableRow => ({
+  id: `sr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  size: '',
+  qty: '',
+  rate: ''
+});
+
 const getStitcherIdFromPath = () => {
   if (typeof window === 'undefined') return null;
   const match = window.location.pathname.match(/^\/stitching\/khata\/([^/]+)$/);
   return match ? decodeURIComponent(match[1]) : null;
 };
 
+const addDaysYmd = (ymd: string, deltaDays: number): string => {
+  const parts = ymd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return ymd;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return dt.toISOString().slice(0, 10);
+};
+
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[character] || character));
 
+const getStitchingDateRange = (
+  filter: StitchingDateFilter,
+  customFrom: string,
+  customTo: string
+): { from: string; to: string } | null => {
+  if (filter === 'All Time') return null;
+  const nowYmd = getTodayKarachiDate();
+  if (filter === 'Today') return { from: nowYmd, to: nowYmd };
+  if (filter === 'Yesterday') {
+    const y = addDaysYmd(nowYmd, -1);
+    return { from: y, to: y };
+  }
+  if (filter === 'Last 7 Days') return { from: addDaysYmd(nowYmd, -6), to: nowYmd };
+  if (filter === 'Last 30 Days') return { from: addDaysYmd(nowYmd, -29), to: nowYmd };
+  if (filter === 'This Month') return { from: `${nowYmd.slice(0, 7)}-01`, to: nowYmd };
+  if (filter === 'This Year') return { from: `${nowYmd.slice(0, 4)}-01-01`, to: nowYmd };
+  return { from: customFrom || '', to: customTo || '' };
+};
+
+const isStitchingDateInRange = (
+  dateVal: string,
+  filter: StitchingDateFilter,
+  customFrom: string,
+  customTo: string
+): boolean => {
+  const range = getStitchingDateRange(filter, customFrom, customTo);
+  if (!range) return true;
+  const d = toPlainDateYMD(dateVal) || dateVal;
+  if (range.from && d < range.from) return false;
+  if (range.to && d > range.to) return false;
+  return true;
+};
+
+const formatStitchingDateRange = (
+  filter: StitchingDateFilter,
+  customFrom: string,
+  customTo: string
+): string => {
+  if (filter === 'All Time') return 'All Time';
+  if (filter !== 'Custom Date Range') return filter;
+  if (!customFrom && !customTo) return 'Custom Date Range';
+  return `${customFrom ? formatDate(customFrom) : 'Start'} to ${customTo ? formatDate(customTo) : 'Today'}`;
+};
+
 interface StitcherLedgerRow {
   id: string;
+  groupId?: string;
   date: string;
+  stitcherName: string;
+  orderNo: string;
   description: string;
   article: string;
   size: string;
   issueQty: number;
   receiveQty: number;
+  returnQty: number;
   rate: number;
+  amount: number;
   debit: number;
   credit: number;
   balance: number;
+  articlePending: number;
+  articleHasIssue: boolean;
   customerName: string;
-  type: 'issue' | 'receiving' | 'payment' | 'status';
+  returnReason?: string;
+  linkedReceiveId?: string;
+  remarks?: string;
+  type: 'issue' | 'receiving' | 'return' | 'payment' | 'status';
 }
 
 export const StitchingPage: React.FC = () => {
   const {
-    orders, cuttings, cuttingTransactions, stitchers, stitchingOrders, stitcherKhataTransactions, stitchingHistory,
+    orders, products, articlesMaster, cuttings, cuttingTransactions, stitchers, stitchingOrders,
+    stitchingHistory, activeCompanyId, archiveToRecycleBin,
     addStitcher, updateStitcher, deleteStitcher, createStitchingOrder, updateStitchingOrderStatus,
-    receiveStitchingOrder, updateStitchingHistoryEntry, deleteStitchingHistoryEntry,
-    addStitcherKhataPayment, updateStitcherKhataPayment, deleteStitcherKhataPayment, showToast, canDeleteRecords
+    receiveStitchingOrder, returnStitchingOrder, updateStitchingHistoryEntry, deleteStitchingHistoryEntry,
+    bulkDeleteStitchingHistoryEntries,
+    showToast, canDeleteRecords
   } = useFactory();
 
-  const [view, setView] = useState<StitchingView>(() => 'khata');
+  const [view, setView] = useState<StitchingView>('khata');
   const [search, setSearch] = useState('');
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [stitcherSearch, setStitcherSearch] = useState('');
@@ -61,45 +178,124 @@ export const StitchingPage: React.FC = () => {
   const [articleFilter, setArticleFilter] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
-  const [isStitcherModalOpen, setIsStitcherModalOpen] = useState(false);
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+
+  // Date filters (Matching Cutting Management: All Time, Today, Yesterday, Last 7 Days, Last 30 Days, This Month, This Year, Custom Date Range)
+  const [mainDateFilter, setMainDateFilter] = useState<StitchingDateFilter>('All Time');
+  const [mainFromDate, setMainFromDate] = useState('');
+  const [mainToDate, setMainToDate] = useState('');
+  const [orderDateFilter, setOrderDateFilter] = useState<StitchingDateFilter>('All Time');
+  const [ledgerDateFilter, setLedgerDateFilter] = useState<StitchingDateFilter>('All Time');
+  const [ledgerFromDate, setLedgerFromDate] = useState('');
+  const [ledgerToDate, setLedgerToDate] = useState('');
+
+  // Modal states
+  const [isGiveModalOpen, setIsGiveModalOpen] = useState(false);
   const [isReceiveModalOpen, setIsReceiveModalOpen] = useState(false);
+  const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
+  const [isStitcherModalOpen, setIsStitcherModalOpen] = useState(false);
+  const [pendingStitcherTargetModal, setPendingStitcherTargetModal] = useState<'give' | 'receive' | 'return' | null>(null);
+
   const [editingLedgerRow, setEditingLedgerRow] = useState<StitcherLedgerRow | null>(null);
   const [deletingLedgerRow, setDeletingLedgerRow] = useState<StitcherLedgerRow | null>(null);
-  const [showStitcherModal, setShowStitcherModal] = useState(false);
-  const [selectedStitcherForActions, setSelectedStitcherForActions] = useState<Stitcher | null>(null);
   const [editingStitcher, setEditingStitcher] = useState<Stitcher | null>(null);
   const [deleteStitcherTarget, setDeleteStitcherTarget] = useState<Stitcher | null>(null);
   const [selectedStitcherId, setSelectedStitcherId] = useState<string | null>(getStitcherIdFromPath);
+  const [historyViewMode, setHistoryViewMode] = useState<HistoryViewMode>('ALL');
+
+  // Summary view state
+  const [isSummaryViewOpen, setIsSummaryViewOpen] = useState(false);
+  const [summaryDateFilter, setSummaryDateFilter] = useState<StitchingDateFilter>('All Time');
+  const [summarySearch, setSummarySearch] = useState('');
+  const [summaryFromDate, setSummaryFromDate] = useState('');
+  const [summaryToDate, setSummaryToDate] = useState('');
+  const [summaryArticleFilter, setSummaryArticleFilter] = useState('all');
+
+  // Bulk Select & Bulk Delete state
+  const [selectedMainStitcherIds, setSelectedMainStitcherIds] = useState<string[]>([]);
+  const [isBulkMainStitcherDeleteOpen, setIsBulkMainStitcherDeleteOpen] = useState(false);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [isBulkOrderDeleteOpen, setIsBulkOrderDeleteOpen] = useState(false);
+  const [selectedLedgerIds, setSelectedLedgerIds] = useState<string[]>([]);
+  const [isBulkLedgerDeleteOpen, setIsBulkLedgerDeleteOpen] = useState(false);
+  const [selectedSummaryIds, setSelectedSummaryIds] = useState<string[]>([]);
+  const [isBulkSummaryDeleteOpen, setIsBulkSummaryDeleteOpen] = useState(false);
+  const [selectedCashbookIds, setSelectedCashbookIds] = useState<string[]>([]);
+  const [isBulkCashbookDeleteOpen, setIsBulkCashbookDeleteOpen] = useState(false);
+  const [deletingCashbookEntry, setDeletingCashbookEntry] = useState<StitchingCashbookEntry | null>(null);
+
+  // Stitching Cash Book state (Kept strictly separate from Giving / Receive / Return pairs)
+  const [cashbookEntries, setCashbookEntries] = useState<StitchingCashbookEntry[]>([]);
+  const [cashbookModalType, setCashbookModalType] = useState<'cash_in' | 'cash_out' | null>(null);
+  const [cashbookForm, setCashbookForm] = useState({
+    date: today(),
+    amount: '',
+    stitcherId: '',
+    article: '',
+    note: ''
+  });
+
   const [saving, setSaving] = useState(false);
+  const submitBusyRef = useRef(false);
   const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
-  const [duplicatePayPrompt, setDuplicatePayPrompt] = useState<{
-    message: string;
-    onConfirm: () => Promise<void>;
-  } | null>(null);
-  const [khataTypeFilter, setKhataTypeFilter] = useState<'all' | 'issue' | 'receiving' | 'payment'>('all');
-  const [khataCustomerFilter, setKhataCustomerFilter] = useState('all');
-  const [khataFromDate, setKhataFromDate] = useState('');
-  const [khataToDate, setKhataToDate] = useState('');
+
   const [isDatePdfModalOpen, setIsDatePdfModalOpen] = useState(false);
   const [pdfFromDate, setPdfFromDate] = useState('');
   const [pdfToDate, setPdfToDate] = useState('');
   const [stitcherCategory, setStitcherCategory] = useState<StitcherCategory>('factory_worker');
   const [stitcherStatusFilter, setStitcherStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
 
-  const [form, setForm] = useState({
-    orderId: '', orderItemId: '', stitcherId: '', qty: '', small: '', medium: '', large: '', xl: '',
-    issueDate: today(), dueDate: '', rate: '', advancePaid: '', status: 'Pending' as StitchingOrderStatus, remarks: ''
+  // Give Stitching Form + Multi-Size Table
+  const [giveForm, setGiveForm] = useState({
+    stitcherId: '',
+    issueDate: today(),
+    orderId: '',
+    article: '',
+    customArticle: '',
+    remarks: ''
   });
-  const [stitcherForm, setStitcherForm] = useState({ name: '', phone: '', city: '', perPairRate: '', stitcherType: 'factory_worker' as StitcherCategory, isActive: true });
-  const [receiveForm, setReceiveForm] = useState({ stitchingOrderId: '', date: today(), receivedQuantity: '', lossQuantity: '', remarks: '' });
-  const [paymentForm, setPaymentForm] = useState({
-    type: 'ADVANCE' as 'ADVANCE' | 'PAYMENT_RETURN', date: today(), amount: '', description: '', stitchingOrderId: ''
+  const [giveSizeRows, setGiveSizeRows] = useState<SizeTableRow[]>([newSizeRow()]);
+
+  // Receive Stitching Form + Multi-Size Table
+  const [receiveForm, setReceiveForm] = useState({
+    stitcherId: '',
+    stitchingOrderId: '',
+    date: today(),
+    article: '',
+    customArticle: '',
+    lossQuantity: '',
+    remarks: ''
   });
+  const [receiveSizeRows, setReceiveSizeRows] = useState<SizeTableRow[]>([newSizeRow()]);
+
+  // Return Stitching Form + Multi-Size Table
+  const [returnForm, setReturnForm] = useState({
+    stitcherId: '',
+    linkedReceiveId: '',
+    date: today(),
+    article: '',
+    customArticle: '',
+    returnReason: 'Damage',
+    remarks: ''
+  });
+  const [returnSizeRows, setReturnSizeRows] = useState<SizeTableRow[]>([newSizeRow()]);
+
+  const [stitcherForm, setStitcherForm] = useState({
+    name: '',
+    phone: '',
+    city: '',
+    perPairRate: '',
+    stitcherType: 'factory_worker' as StitcherCategory,
+    isActive: true
+  });
+
   const [ledgerEditForm, setLedgerEditForm] = useState({
-    date: today(), quantity: '', rate: '', article: '', remarks: '',
-    amount: '', description: '', paymentType: 'ADVANCE' as 'ADVANCE' | 'PAYMENT_RETURN'
+    date: today(),
+    quantity: '',
+    rate: '',
+    article: '',
+    size: '',
+    returnReason: 'Damage',
+    remarks: ''
   });
 
   useEffect(() => {
@@ -107,38 +303,292 @@ export const StitchingPage: React.FC = () => {
       const stitcherId = getStitcherIdFromPath();
       setView('khata');
       setSelectedStitcherId(stitcherId);
+      setIsSummaryViewOpen(false);
+      setHistoryViewMode('ALL');
     };
     window.addEventListener('popstate', restoreStitcherRoute);
     return () => window.removeEventListener('popstate', restoreStitcherRoute);
   }, []);
 
-  // Close any open modal on Escape key
   useEffect(() => {
-    const hasAnyModal = isOrderModalOpen || isStitcherModalOpen || isPaymentModalOpen || 
-      isReceiveModalOpen || Boolean(editingLedgerRow) || Boolean(deletingLedgerRow) || 
-      showStitcherModal || Boolean(deleteStitcherTarget) || isDatePdfModalOpen;
+    const companyTarget = activeCompanyId || 'company-a';
+    if (!db) return;
+    const unsub = onSnapshot(collection(db, 'stitching_cashbook'), snap => {
+      const list: StitchingCashbookEntry[] = [];
+      snap.forEach(docSnap => {
+        const data = docSnap.data() as Record<string, any>;
+        const recCompany = (typeof data.companyId === 'string' && data.companyId.trim()) ? data.companyId.trim() : 'company-a';
+        if (recCompany !== companyTarget) return;
+        list.push({
+          id: docSnap.id,
+          companyId: recCompany,
+          stitcherId: String(data.stitcherId || ''),
+          stitcherName: String(data.stitcherName || '-'),
+          type: data.type === 'cash_in' ? 'cash_in' : 'cash_out',
+          date: String(data.date || today()),
+          amount: Number(data.amount) || 0,
+          article: data.article ? String(data.article) : '',
+          note: data.note ? String(data.note) : '',
+          createdAt: String(data.createdAt || '')
+        });
+      });
+      list.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
+      setCashbookEntries(list);
+    }, err => {
+      console.error('Stitching cashbook snapshot error:', err);
+    });
+    return () => unsub();
+  }, [activeCompanyId]);
+
+  useEffect(() => {
+    const hasAnyModal = isGiveModalOpen || isReceiveModalOpen || isReturnModalOpen ||
+      isStitcherModalOpen || Boolean(editingLedgerRow) || Boolean(cashbookModalType) ||
+      Boolean(deletingLedgerRow) || Boolean(deleteStitcherTarget) || Boolean(deletingCashbookEntry) || isDatePdfModalOpen;
     if (!hasAnyModal) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsOrderModalOpen(false);
+        setIsGiveModalOpen(false);
+        setIsReceiveModalOpen(false);
+        setIsReturnModalOpen(false);
         setIsStitcherModalOpen(false);
         setEditingStitcher(null);
-        setIsPaymentModalOpen(false);
-        setIsReceiveModalOpen(false);
+        setPendingStitcherTargetModal(null);
         setEditingLedgerRow(null);
         setDeletingLedgerRow(null);
-        setShowStitcherModal(false);
         setDeleteStitcherTarget(null);
+        setDeletingCashbookEntry(null);
+        setCashbookModalType(null);
         setIsDatePdfModalOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    isOrderModalOpen, isStitcherModalOpen, isPaymentModalOpen, isReceiveModalOpen,
-    editingLedgerRow, deletingLedgerRow, showStitcherModal, deleteStitcherTarget, isDatePdfModalOpen
+    isGiveModalOpen, isReceiveModalOpen, isReturnModalOpen, isStitcherModalOpen,
+    editingLedgerRow, deletingLedgerRow, deleteStitcherTarget, deletingCashbookEntry, cashbookModalType, isDatePdfModalOpen
   ]);
+
+  // Distinct Article / Style No. options from Products, ArticlesMaster, Orders, and existing Stitching entries
+  const articleOptions = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach(p => {
+      const label = (p.gloveName || '').trim();
+      if (label) set.add(label);
+    });
+    articlesMaster.forEach(a => {
+      const label = (a.articleName || '').trim();
+      if (label) set.add(label);
+    });
+    orders.forEach(o => {
+      if (o.article?.trim()) set.add(o.article.trim());
+      o.items.forEach(item => {
+        const label = (item.article || item.title || item.gloveType || '').trim();
+        if (label) set.add(label);
+      });
+    });
+    stitchingHistory.forEach(h => {
+      if (h.article?.trim() && h.article.trim() !== 'General') set.add(h.article.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [products, articlesMaster, orders, stitchingHistory]);
+
+  const sortedStitchers = useMemo(
+    () => [...stitchers].sort((a, b) => {
+      if ((a.isActive !== false) !== (b.isActive !== false)) {
+        return a.isActive !== false ? -1 : 1;
+      }
+      return (a.name || '').localeCompare(b.name || '');
+    }),
+    [stitchers]
+  );
+
+  // Per-stitcher & per-article statistics computed strictly by stitcherId (ZERO cross-stitcher or cross-article mixing)
+  const getStitcherPairStats = useMemo(() => {
+    const issueOrderIdsInHistory = new Set(
+      stitchingHistory.filter(h => h.type === 'ISSUE' && h.stitchingOrderId).map(h => h.stitchingOrderId)
+    );
+    const returnedByReceiveId: Record<string, number> = {};
+    stitchingHistory.forEach(h => {
+      if (h.type === 'RETURN' && h.linkedReceiveId) {
+        returnedByReceiveId[h.linkedReceiveId] = (returnedByReceiveId[h.linkedReceiveId] || 0) + (Number(h.quantity) || 0);
+      }
+    });
+
+    interface ArticleBucket {
+      issue: number;
+      receive: number;
+      ret: number;
+      netReceive: number;
+      pending: number;
+    }
+
+    const statsByStitcher: Record<string, {
+      totalIssued: number;
+      totalReceived: number;
+      totalReturned: number;
+      netReceived: number;
+      pendingBalance: number;
+      byArticle: Record<string, ArticleBucket>;
+      lastWorkDate?: string;
+    }> = {};
+
+    const ensureStitcher = (id: string) => {
+      if (!statsByStitcher[id]) {
+        statsByStitcher[id] = {
+          totalIssued: 0,
+          totalReceived: 0,
+          totalReturned: 0,
+          netReceived: 0,
+          pendingBalance: 0,
+          byArticle: {}
+        };
+      }
+      return statsByStitcher[id];
+    };
+
+    const ensureArticle = (s: ReturnType<typeof ensureStitcher>, artKey: string) => {
+      if (!s.byArticle[artKey]) {
+        s.byArticle[artKey] = { issue: 0, receive: 0, ret: 0, netReceive: 0, pending: 0 };
+      }
+      return s.byArticle[artKey];
+    };
+
+    stitchingHistory.forEach(entry => {
+      const s = ensureStitcher(entry.stitcherId);
+      const artKey = normArticle(entry.article);
+      const bucket = ensureArticle(s, artKey);
+      const qty = Number(entry.quantity) || 0;
+      if (entry.type === 'ISSUE') {
+        s.totalIssued += qty;
+        bucket.issue += qty;
+      } else if (entry.type === 'RECEIVE') {
+        s.totalReceived += qty;
+        bucket.receive += qty;
+      } else if (entry.type === 'RETURN') {
+        s.totalReturned += qty;
+        bucket.ret += qty;
+      }
+      if (!s.lastWorkDate || safeStringCompare(entry.date, s.lastWorkDate) > 0) {
+        s.lastWorkDate = entry.date;
+      }
+    });
+
+    // Legacy fallback: stitchingOrders that lack an ISSUE entry in stitchingHistory
+    stitchingOrders.forEach(order => {
+      if (!issueOrderIdsInHistory.has(order.id) && order.status !== 'Cancelled') {
+        const s = ensureStitcher(order.stitcherId);
+        const bucket = ensureArticle(s, normArticle(order.article));
+        const qty = Number(order.qty) || 0;
+        s.totalIssued += qty;
+        bucket.issue += qty;
+      }
+    });
+
+    Object.values(statsByStitcher).forEach(s => {
+      s.netReceived = s.totalReceived - s.totalReturned;
+      let totalPending = 0;
+      Object.values(s.byArticle).forEach(b => {
+        b.netReceive = b.receive - b.ret;
+        // CRITICAL RULE: If Issue = 0 for this article, Pending is ALWAYS 0 (Extra / Advance Receive)
+        b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+        totalPending += b.pending;
+      });
+      s.pendingBalance = totalPending;
+    });
+
+    return { statsByStitcher, returnedByReceiveId };
+  }, [stitchingHistory, stitchingOrders]);
+
+  // Date-range filtered per-stitcher pair stats for Main Stitcher Roster (so Last 7 Days etc. recalculates Roster totals)
+  const mainFilteredPairStats = useMemo(() => {
+    if (mainDateFilter === 'All Time') return getStitcherPairStats;
+    const issueOrderIdsInHistory = new Set(
+      stitchingHistory.filter(h => h.type === 'ISSUE' && h.stitchingOrderId).map(h => h.stitchingOrderId)
+    );
+    const returnedByReceiveId: Record<string, number> = {};
+    const statsByStitcher: Record<string, {
+      totalIssued: number;
+      totalReceived: number;
+      totalReturned: number;
+      netReceived: number;
+      pendingBalance: number;
+      byArticle: Record<string, { issue: number; receive: number; ret: number; netReceive: number; pending: number }>;
+      lastWorkDate?: string;
+    }> = {};
+
+    const ensureStitcher = (id: string) => {
+      if (!statsByStitcher[id]) {
+        statsByStitcher[id] = {
+          totalIssued: 0,
+          totalReceived: 0,
+          totalReturned: 0,
+          netReceived: 0,
+          pendingBalance: 0,
+          byArticle: {}
+        };
+      }
+      return statsByStitcher[id];
+    };
+
+    const ensureArticle = (s: ReturnType<typeof ensureStitcher>, artKey: string) => {
+      if (!s.byArticle[artKey]) {
+        s.byArticle[artKey] = { issue: 0, receive: 0, ret: 0, netReceive: 0, pending: 0 };
+      }
+      return s.byArticle[artKey];
+    };
+
+    stitchingHistory.forEach(entry => {
+      if (!isStitchingDateInRange(entry.date, mainDateFilter, mainFromDate, mainToDate)) return;
+      if (entry.type === 'RETURN' && entry.linkedReceiveId) {
+        returnedByReceiveId[entry.linkedReceiveId] = (returnedByReceiveId[entry.linkedReceiveId] || 0) + (Number(entry.quantity) || 0);
+      }
+      const s = ensureStitcher(entry.stitcherId);
+      const artKey = normArticle(entry.article);
+      const bucket = ensureArticle(s, artKey);
+      const qty = Number(entry.quantity) || 0;
+      if (entry.type === 'ISSUE') {
+        s.totalIssued += qty;
+        bucket.issue += qty;
+      } else if (entry.type === 'RECEIVE') {
+        s.totalReceived += qty;
+        bucket.receive += qty;
+      } else if (entry.type === 'RETURN') {
+        s.totalReturned += qty;
+        bucket.ret += qty;
+      }
+      if (!s.lastWorkDate || safeStringCompare(entry.date, s.lastWorkDate) > 0) {
+        s.lastWorkDate = entry.date;
+      }
+    });
+
+    stitchingOrders.forEach(order => {
+      if (
+        !issueOrderIdsInHistory.has(order.id) &&
+        order.status !== 'Cancelled' &&
+        isStitchingDateInRange(order.issueDate, mainDateFilter, mainFromDate, mainToDate)
+      ) {
+        const s = ensureStitcher(order.stitcherId);
+        const bucket = ensureArticle(s, normArticle(order.article));
+        const qty = Number(order.qty) || 0;
+        s.totalIssued += qty;
+        bucket.issue += qty;
+      }
+    });
+
+    Object.values(statsByStitcher).forEach(s => {
+      s.netReceived = s.totalReceived - s.totalReturned;
+      let totalPending = 0;
+      Object.values(s.byArticle).forEach(b => {
+        b.netReceive = b.receive - b.ret;
+        b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+        totalPending += b.pending;
+      });
+      s.pendingBalance = totalPending;
+    });
+
+    return { statsByStitcher, returnedByReceiveId };
+  }, [stitchingHistory, stitchingOrders, mainDateFilter, mainFromDate, mainToDate, getStitcherPairStats]);
 
   const readyOrderIds = useMemo(() => {
     const ids = new Set<string>();
@@ -147,196 +597,526 @@ export const StitchingPage: React.FC = () => {
     orders.filter(order => order.status === 'Stock-Ready' || order.status === 'Completed').forEach(order => ids.add(order.id));
     return ids;
   }, [cuttings, cuttingTransactions, orders]);
+
   const readyOrders = useMemo(
     () => orders.filter(order => readyOrderIds.has(order.id)),
     [orders, readyOrderIds]
   );
-  const selectedCustomerOrder = orders.find(order => order.id === form.orderId);
-  const selectedItem = selectedCustomerOrder?.items.find(item => item.id === form.orderItemId);
 
   const orderRows = useMemo(() => stitchingOrders.filter(order => {
     const query = search.trim().toLowerCase();
-    const matchesSearch = !query || [order.orderNo, order.article, order.stitcherName, order.customerName]
-      .some(value => value.toLowerCase().includes(query));
+    const matchesSearch = !query || [
+      order.orderNo,
+      order.article,
+      order.stitcherName,
+      order.customerName,
+      order.issueDate,
+      formatDate(order.issueDate),
+      order.size || '',
+      String(order.qty || ''),
+      String(order.rate || '')
+    ].some(value => value.toLowerCase().includes(query));
     const matchesStatus = statusFilter === 'all' || order.status === statusFilter;
     const matchesStitcher = stitcherFilter === 'all' || order.stitcherId === stitcherFilter;
     const matchesArticle = !articleFilter.trim() || order.article.toLowerCase().includes(articleFilter.trim().toLowerCase());
-    const matchesFrom = !fromDate || order.issueDate >= fromDate;
-    const matchesTo = !toDate || order.issueDate <= toDate;
-    return matchesSearch && matchesStatus && matchesStitcher && matchesArticle && matchesFrom && matchesTo;
-  }), [stitchingOrders, search, statusFilter, stitcherFilter, articleFilter, fromDate, toDate]);
+    const matchesDateFilter = isStitchingDateInRange(order.issueDate, orderDateFilter, fromDate, toDate);
+    return matchesSearch && matchesStatus && matchesStitcher && matchesArticle && matchesDateFilter;
+  }), [stitchingOrders, search, statusFilter, stitcherFilter, articleFilter, orderDateFilter, fromDate, toDate]);
 
   const selectedStitcher = stitchers.find(stitcher => stitcher.id === selectedStitcherId);
   const selectedStitcherOrders = stitchingOrders.filter(order => order.stitcherId === selectedStitcherId);
-  const selectedStitcherHistory = stitchingHistory.filter(entry => entry.stitcherId === selectedStitcherId);
-  const ledgerRows = useMemo(() => {
-    const rows: Omit<StitcherLedgerRow, 'balance'>[] = [
-      ...selectedStitcherHistory.map(entry => ({
-        id: entry.id,
-        date: entry.date,
-        description: entry.type === 'ISSUE'
-          ? `Stitching issued · ${entry.orderNo}`
-          : entry.type === 'RECEIVE'
-            ? `Stitching received · ${entry.orderNo}`
-            : `${entry.remarks || 'Status updated'} · ${entry.orderNo}`,
-        article: entry.article,
-        size: (() => {
-          const order = stitchingOrders.find(item => item.id === entry.stitchingOrderId);
-          return order ? `S:${order.sizes.small} M:${order.sizes.medium} L:${order.sizes.large} XL:${order.sizes.xl}` : '-';
-        })(),
-        issueQty: entry.type === 'ISSUE' ? entry.quantity : 0,
-        receiveQty: entry.type === 'RECEIVE' ? entry.quantity : 0,
-        rate: entry.rate,
-        debit: entry.type === 'RECEIVE' ? entry.amount : 0,
-        credit: 0,
-        customerName: entry.customerName,
-        type: entry.type === 'ISSUE' ? 'issue' as const : entry.type === 'RECEIVE' ? 'receiving' as const : 'status' as const
-      })),
-      ...stitcherKhataTransactions
-        .filter(tx => tx.stitcherId === selectedStitcherId && tx.type !== 'WORK')
-        .map(tx => ({
-          id: tx.id,
-          date: tx.date,
-          description: tx.description,
-          article: tx.stitchingOrderId ? stitchingOrders.find(order => order.id === tx.stitchingOrderId)?.article || '' : '',
-          size: tx.stitchingOrderId ? (() => {
-            const order = stitchingOrders.find(item => item.id === tx.stitchingOrderId);
-            return order ? `S:${order.sizes.small} M:${order.sizes.medium} L:${order.sizes.large} XL:${order.sizes.xl}` : '-';
-          })() : '-',
-          issueQty: 0,
-          receiveQty: 0,
-          rate: 0,
-          debit: tx.type === 'PAYMENT_RETURN' ? tx.amount : 0,
-          credit: tx.type === 'ADVANCE' ? tx.amount : 0,
-          customerName: tx.orderId ? orders.find(order => order.id === tx.orderId)?.customerName || '' : '',
-          type: 'payment' as const
-        }))
-    ].sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id));
-    let balance = 0;
-    return rows.map(row => {
-      balance += row.debit - row.credit;
-      return { ...row, balance };
+  const selectedStitcherHistory = useMemo(
+    () => stitchingHistory.filter(entry => entry.stitcherId === selectedStitcherId),
+    [stitchingHistory, selectedStitcherId]
+  );
+
+  const selectedStitcherDateFilteredHistory = useMemo(
+    () => selectedStitcherHistory.filter(entry =>
+      isStitchingDateInRange(entry.date, ledgerDateFilter, ledgerFromDate, ledgerToDate)
+    ),
+    [selectedStitcherHistory, ledgerDateFilter, ledgerFromDate, ledgerToDate]
+  );
+
+  const selectedStitcherStats = useMemo(() => {
+    if (!selectedStitcherId) {
+      return {
+        totalIssued: 0,
+        totalReceived: 0,
+        totalReturned: 0,
+        netReceived: 0,
+        pendingBalance: 0,
+        byArticle: {} as Record<string, { issue: number; receive: number; ret: number; netReceive: number; pending: number }>
+      };
+    }
+    if (ledgerDateFilter === 'All Time') {
+      return getStitcherPairStats.statsByStitcher[selectedStitcherId] || {
+        totalIssued: 0,
+        totalReceived: 0,
+        totalReturned: 0,
+        netReceived: 0,
+        pendingBalance: 0,
+        byArticle: {}
+      };
+    }
+    let totalIssued = 0;
+    let totalReceived = 0;
+    let totalReturned = 0;
+    const byArticle: Record<string, { issue: number; receive: number; ret: number; netReceive: number; pending: number }> = {};
+    selectedStitcherDateFilteredHistory.forEach(entry => {
+      const artKey = normArticle(entry.article);
+      if (!byArticle[artKey]) {
+        byArticle[artKey] = { issue: 0, receive: 0, ret: 0, netReceive: 0, pending: 0 };
+      }
+      const qty = Number(entry.quantity) || 0;
+      if (entry.type === 'ISSUE') {
+        totalIssued += qty;
+        byArticle[artKey].issue += qty;
+      } else if (entry.type === 'RECEIVE') {
+        totalReceived += qty;
+        byArticle[artKey].receive += qty;
+      } else if (entry.type === 'RETURN') {
+        totalReturned += qty;
+        byArticle[artKey].ret += qty;
+      }
     });
-  }, [selectedStitcherHistory, stitcherKhataTransactions, selectedStitcherId, stitchingOrders, orders]);
+    const netReceived = totalReceived - totalReturned;
+    let pendingBalance = 0;
+    Object.values(byArticle).forEach(b => {
+      b.netReceive = b.receive - b.ret;
+      b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+      pendingBalance += b.pending;
+    });
+    return { totalIssued, totalReceived, totalReturned, netReceived, pendingBalance, byArticle };
+  }, [selectedStitcherId, ledgerDateFilter, selectedStitcherDateFilteredHistory, getStitcherPairStats]);
+
+  const ledgerRows = useMemo(() => {
+    const rows: Omit<StitcherLedgerRow, 'balance'>[] = selectedStitcherDateFilteredHistory.map(entry => {
+      const qty = Number(entry.quantity) || 0;
+      const rate = Number(entry.rate) || 0;
+      const amount = Number(entry.amount) || (qty * rate);
+      const order = entry.stitchingOrderId
+        ? stitchingOrders.find(item => item.id === entry.stitchingOrderId)
+        : undefined;
+      const resolvedSize = entry.size ||
+        (order && (order.sizes.small || order.sizes.medium || order.sizes.large || order.sizes.xl)
+          ? `S:${order.sizes.small} M:${order.sizes.medium} L:${order.sizes.large} XL:${order.sizes.xl}`
+          : '-');
+      const artBucket = selectedStitcherStats.byArticle[normArticle(entry.article)];
+      const articlePending = artBucket ? artBucket.pending : 0;
+      const articleHasIssue = Boolean(artBucket && artBucket.issue > 0);
+      return {
+        id: entry.id,
+        groupId: entry.groupId,
+        date: entry.date,
+        stitcherName: entry.stitcherName || selectedStitcher?.name || '-',
+        orderNo: entry.orderNo || 'Direct / Stock',
+        description: entry.type === 'ISSUE'
+          ? `Give Stitching${entry.orderNo && entry.orderNo !== 'Direct / Stock' ? ` · ${entry.orderNo}` : ''}`
+          : entry.type === 'RECEIVE'
+            ? `Receive Stitching${entry.orderNo && entry.orderNo !== 'Direct / Stock' ? ` · ${entry.orderNo}` : ''}`
+            : entry.type === 'RETURN'
+              ? `Return Stitching (${entry.returnReason || 'Damage'})`
+              : `${entry.remarks || 'Status updated'}`,
+        article: entry.article || '-',
+        size: resolvedSize || '-',
+        issueQty: entry.type === 'ISSUE' ? qty : 0,
+        receiveQty: entry.type === 'RECEIVE' ? qty : 0,
+        returnQty: entry.type === 'RETURN' ? qty : 0,
+        rate,
+        amount,
+        debit: entry.type === 'RECEIVE' ? amount : 0,
+        credit: entry.type === 'RETURN' ? amount : 0,
+        articlePending,
+        articleHasIssue,
+        customerName: entry.customerName || 'Direct / Stock',
+        returnReason: entry.returnReason,
+        linkedReceiveId: entry.linkedReceiveId,
+        remarks: entry.remarks,
+        type: entry.type === 'ISSUE'
+          ? 'issue' as const
+          : entry.type === 'RECEIVE'
+            ? 'receiving' as const
+            : entry.type === 'RETURN'
+              ? 'return' as const
+              : 'status' as const
+      };
+    }).sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id));
+
+    return rows.map(row => ({ ...row, balance: row.articlePending }));
+  }, [selectedStitcherDateFilteredHistory, stitchingOrders, selectedStitcher, selectedStitcherStats]);
+
+  // Map every Return row strictly to its parent Receive row (or same-article Issue row if no Receive exists)
+  const { returnsByParentReceiveId } = useMemo(() => {
+    const recRows = ledgerRows.filter(r => r.type === 'receiving');
+    const issueRows = ledgerRows.filter(r => r.type === 'issue');
+    const recById = new Map<string, StitcherLedgerRow>(recRows.map(r => [r.id, r]));
+    const childrenMap = new Map<string, StitcherLedgerRow[]>();
+
+    ledgerRows
+      .filter(r => r.type === 'return')
+      .forEach(ret => {
+        let parent: StitcherLedgerRow | undefined = ret.linkedReceiveId ? recById.get(ret.linkedReceiveId) : undefined;
+        if (!parent) {
+          const retArt = normArticle(ret.article);
+          const retSz = (ret.size || '').trim().toLowerCase();
+          const sameArtRecs = recRows.filter(r => normArticle(r.article) === retArt);
+          const matchingSizeOnOrBefore = sameArtRecs.filter(r =>
+            (!retSz || retSz === '-' || (r.size || '').trim().toLowerCase() === retSz) &&
+            safeStringCompare(r.date, ret.date) <= 0
+          );
+          const matchingArtOnOrBefore = sameArtRecs.filter(r => safeStringCompare(r.date, ret.date) <= 0);
+          parent = matchingSizeOnOrBefore.at(-1) || matchingArtOnOrBefore.at(-1) || sameArtRecs.at(-1);
+          if (!parent) {
+            const sameArtIssues = issueRows.filter(r => normArticle(r.article) === retArt);
+            parent = sameArtIssues.at(-1) || recRows.at(-1) || issueRows.at(-1);
+          }
+        }
+        if (parent) {
+          const existing = childrenMap.get(parent.id) || [];
+          existing.push(ret);
+          childrenMap.set(parent.id, existing);
+        }
+      });
+
+    return { returnsByParentReceiveId: childrenMap };
+  }, [ledgerRows]);
+
+  // Return entries NEVER show as separate standalone rows; they render inside their parent Receive row
   const filteredLedgerRows = useMemo(() => ledgerRows.filter(row => {
-    const typeMatches = khataTypeFilter === 'all' || row.type === khataTypeFilter;
-    const customerMatches = khataCustomerFilter === 'all' || row.customerName === khataCustomerFilter;
-    const fromMatches = !khataFromDate || row.date >= khataFromDate;
-    const toMatches = !khataToDate || row.date <= khataToDate;
-    const searchMatches = !ledgerSearch.trim() || row.customerName.toLowerCase().includes(ledgerSearch.trim().toLowerCase());
-    return typeMatches && customerMatches && fromMatches && toMatches && searchMatches;
-  }), [ledgerRows, khataTypeFilter, khataCustomerFilter, khataFromDate, khataToDate, ledgerSearch]);
-  const khataCustomers = [...new Set(ledgerRows.map(row => row.customerName).filter(Boolean))].sort();
+    if (row.type === 'return') return false;
+    const modeMatches =
+      historyViewMode === 'ALL'
+        ? true
+        : historyViewMode === 'ISSUE'
+          ? row.type === 'issue'
+          : row.type === 'receiving';
+    const q = ledgerSearch.trim().toLowerCase();
+    const attachedReturns = returnsByParentReceiveId.get(row.id) || [];
+    const qtyVal = row.issueQty || row.receiveQty || 0;
+    const searchMatches = !q ||
+      row.date.toLowerCase().includes(q) ||
+      formatDate(row.date).toLowerCase().includes(q) ||
+      row.customerName.toLowerCase().includes(q) ||
+      row.article.toLowerCase().includes(q) ||
+      row.size.toLowerCase().includes(q) ||
+      String(qtyVal).includes(q) ||
+      String(row.rate || '').includes(q) ||
+      row.orderNo.toLowerCase().includes(q) ||
+      row.stitcherName.toLowerCase().includes(q) ||
+      attachedReturns.some(ret =>
+        (ret.returnReason || '').toLowerCase().includes(q) ||
+        ret.article.toLowerCase().includes(q) ||
+        String(ret.returnQty).includes(q)
+      );
+    return modeMatches && searchMatches;
+  }), [ledgerRows, historyViewMode, ledgerSearch, returnsByParentReceiveId]);
 
   const metrics = useMemo(() => ({
     total: stitchingOrders.length,
     pending: stitchingOrders.filter(order => order.status === 'Pending' || order.status === 'In Progress').length,
     completedToday: stitchingOrders.filter(order => (order.status === 'Completed' || order.status === 'Received') && order.updatedAt?.slice(0, 10) === today()).length,
-    activeStitchers: stitchers.filter(stitcher => stitcher.isActive).length,
-    baqaya: stitchingHistory.filter(entry => entry.type === 'RECEIVE').reduce((balance, entry) => balance + entry.amount, 0) +
-      stitcherKhataTransactions.reduce((balance, tx) =>
-        balance + (tx.type === 'PAYMENT_RETURN' ? tx.amount : tx.type === 'ADVANCE' ? -tx.amount : 0), 0)
-  }), [stitchingOrders, stitchers, stitcherKhataTransactions, stitchingHistory]);
+    activeStitchers: stitchers.filter(stitcher => stitcher.isActive).length
+  }), [stitchingOrders, stitchers]);
 
-  const openOrderModal = (orderId?: string, stitcherId?: string) => {
-    const initialOrder = (orderId && orders.find(order => order.id === orderId)) || readyOrders[0] || orders[0];
-    const item = initialOrder?.items[0];
-    const sizes = item?.sizes;
-    const initialStitcher = stitchers.find(stitcher => stitcher.id === stitcherId && stitcher.isActive)
-      || stitchers.find(stitcher => stitcher.isActive);
-    setForm({
-      orderId: initialOrder?.id || '',
-      orderItemId: item?.id || '',
-      stitcherId: initialStitcher?.id || '',
-      qty: item?.totalPairs || item?.qty ? String(item?.totalPairs || item?.qty) : '',
-      small: sizes?.small ? String(sizes.small) : '',
-      medium: sizes?.medium ? String(sizes.medium) : '',
-      large: sizes?.large ? String(sizes.large) : '',
-      xl: sizes?.xl ? String(sizes.xl) : '',
+  const resolveArticleField = (selected: string, custom: string) => {
+    if (selected === '__CUSTOM__') return custom.trim() || 'General';
+    return selected.trim() || 'General';
+  };
+
+  // Warning check for Receive Stitching when Selected Stitcher + Article has Issue = 0
+  const receiveArticleHasNoIssue = useMemo(() => {
+    if (!receiveForm.stitcherId) return false;
+    const art = resolveArticleField(receiveForm.article, receiveForm.customArticle);
+    const sStats = getStitcherPairStats.statsByStitcher[receiveForm.stitcherId];
+    const bucket = sStats?.byArticle[normArticle(art)];
+    return !bucket || bucket.issue <= 0;
+  }, [receiveForm.stitcherId, receiveForm.article, receiveForm.customArticle, getStitcherPairStats]);
+
+  // Open Give Stitching Modal
+  const openGiveModal = (preselectStitcherId?: string, preselectOrderId?: string) => {
+    const defaultStitcherId = preselectStitcherId || selectedStitcherId || sortedStitchers.find(s => s.isActive !== false)?.id || sortedStitchers[0]?.id || '';
+    const order = preselectOrderId ? orders.find(o => o.id === preselectOrderId) : undefined;
+    const item = order?.items[0];
+    setGiveForm({
+      stitcherId: defaultStitcherId,
       issueDate: today(),
-      dueDate: initialOrder?.deliveryDate || '',
-      rate: initialStitcher?.perPairRate ? String(initialStitcher.perPairRate) : '',
-      advancePaid: '',
-      status: 'Pending',
+      orderId: order?.id || '',
+      article: item?.article || item?.title || item?.gloveType || '',
+      customArticle: '',
       remarks: ''
     });
-    setIsOrderModalOpen(true);
+    setGiveSizeRows([{
+      id: newSizeRow().id,
+      size: item?.size || '',
+      qty: item?.totalPairs || item?.qty ? String(item.totalPairs || item.qty) : '',
+      rate: ''
+    }]);
+    setIsGiveModalOpen(true);
+  };
+
+  // Open Receive Stitching Modal
+  const openReceiveModal = (preselectStitcherId?: string) => {
+    const defaultStitcherId = preselectStitcherId || selectedStitcherId || sortedStitchers.find(s => s.isActive !== false)?.id || sortedStitchers[0]?.id || '';
+    const availableOrder = defaultStitcherId
+      ? stitchingOrders.find(order =>
+        order.stitcherId === defaultStitcherId &&
+        order.status !== 'Cancelled' &&
+        (order.receivedQuantity || 0) + (order.lossQuantity || 0) < order.qty
+      )
+      : undefined;
+    setReceiveForm({
+      stitcherId: defaultStitcherId,
+      stitchingOrderId: availableOrder?.id || '',
+      date: today(),
+      article: availableOrder?.article || '',
+      customArticle: '',
+      lossQuantity: '',
+      remarks: ''
+    });
+    setReceiveSizeRows([{
+      id: newSizeRow().id,
+      size: availableOrder?.size || '',
+      qty: '',
+      rate: ''
+    }]);
+    setIsReceiveModalOpen(true);
+  };
+
+  // Open Return Stitching Modal
+  const openReturnModal = (preselectStitcherId?: string) => {
+    const defaultStitcherId = preselectStitcherId || selectedStitcherId || sortedStitchers.find(s => s.isActive !== false)?.id || sortedStitchers[0]?.id || '';
+    const stitcherReceives = stitchingHistory
+      .filter(h => h.type === 'RECEIVE' && h.stitcherId === defaultStitcherId)
+      .sort((a, b) => safeStringCompare(b.date, a.date));
+    const firstWithAvail = stitcherReceives.find(r => {
+      const returned = getStitcherPairStats.returnedByReceiveId[r.id] || 0;
+      return (Number(r.quantity) || 0) - returned > 0;
+    }) || stitcherReceives[0];
+
+    setReturnForm({
+      stitcherId: defaultStitcherId,
+      linkedReceiveId: firstWithAvail?.id || '',
+      date: today(),
+      article: firstWithAvail?.article || '',
+      customArticle: '',
+      returnReason: 'Damage',
+      remarks: ''
+    });
+    setReturnSizeRows([{
+      id: newSizeRow().id,
+      size: firstWithAvail?.size || '',
+      qty: '',
+      rate: ''
+    }]);
+    setIsReturnModalOpen(true);
   };
 
   useEffect(() => {
     const openStitchingOrder = () => {
-      setSelectedStitcherForActions(null);
-      openOrderModal();
+      openGiveModal();
     };
     window.addEventListener('factory:open-stitching-order', openStitchingOrder);
     return () => window.removeEventListener('factory:open-stitching-order', openStitchingOrder);
-  }, []);
+  }, [sortedStitchers, selectedStitcherId]);
 
-  const handleCreateOrder = async (event: React.FormEvent) => {
+  const handleSaveGiveStitching = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || isSaveLocked) return;
-    if (!selectedCustomerOrder || !selectedItem || !form.stitcherId) {
-      showToast('Choose a customer order, article, and stitcher.', 'error');
+    if (submitBusyRef.current || saving || isSaveLocked) return;
+    if (!giveForm.stitcherId) {
+      showToast('Select a stitcher.', 'error');
       return;
     }
-    const qty = numberValue(form.qty);
-    const rate = numberValue(form.rate);
-    const advancePaid = numberValue(form.advancePaid);
-    if (qty <= 0 || rate < 0 || advancePaid < 0 || advancePaid > qty * rate) {
-      showToast('Enter a valid quantity, rate, and advance not exceeding the total.', 'error');
+    if (!giveForm.issueDate) {
+      showToast('Select an issue date.', 'error');
       return;
     }
-    const stitcher = stitchers.find(person => person.id === form.stitcherId);
+    const validRows = giveSizeRows.filter(r => numberValue(r.qty) > 0);
+    if (validRows.length === 0) {
+      showToast('Enter quantity greater than zero in at least one size row.', 'error');
+      return;
+    }
+    const stitcher = stitchers.find(person => person.id === giveForm.stitcherId);
     if (!stitcher) {
       showToast('The selected stitcher could not be found.', 'error');
       return;
     }
+
+    const selectedCustomerOrder = giveForm.orderId ? orders.find(o => o.id === giveForm.orderId) : undefined;
+    const resolvedArticle = resolveArticleField(giveForm.article, giveForm.customArticle);
+    const groupId = `sg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    submitBusyRef.current = true;
     await runSaveWithLock(async () => {
       setSaving(true);
       try {
-        await createStitchingOrder({
-          orderId: selectedCustomerOrder.id,
-          orderNo: selectedCustomerOrder.orderNo,
-          orderItemId: selectedItem.id,
-          article: selectedItem.title || selectedItem.gloveType,
-          customerName: selectedCustomerOrder.customerName,
-          stitcherId: stitcher.id,
-          stitcherName: stitcher.name,
-          stitcherPhone: stitcher.phone,
-          qty,
-          sizes: {
-            small: numberValue(form.small),
-            medium: numberValue(form.medium),
-            large: numberValue(form.large),
-            xl: numberValue(form.xl)
-          },
-          issueDate: form.issueDate,
-          dueDate: form.dueDate,
-          rate,
-          totalAmount: qty * rate,
-          advancePaid,
-          remainingBalance: qty * rate - advancePaid,
-          status: form.status,
-          remarks: form.remarks.trim()
-        });
-        showToast('Stitching order created successfully.');
-        setIsOrderModalOpen(false);
+        let totalPairsSaved = 0;
+        for (const row of validRows) {
+          const qty = numberValue(row.qty);
+          const rate = row.rate.trim() === '' ? 0 : Math.max(0, numberValue(row.rate));
+          const resolvedSize = row.size.trim();
+          const szLow = resolvedSize.toLowerCase();
+          await createStitchingOrder({
+            groupId,
+            orderId: selectedCustomerOrder?.id || '',
+            orderNo: selectedCustomerOrder?.orderNo || 'Direct / Stock',
+            orderItemId: selectedCustomerOrder?.items[0]?.id || '',
+            article: resolvedArticle,
+            customerName: selectedCustomerOrder?.customerName || 'Direct / Stock',
+            stitcherId: stitcher.id,
+            stitcherName: stitcher.name,
+            stitcherPhone: stitcher.phone,
+            size: resolvedSize,
+            qty,
+            sizes: {
+              small: szLow === 's' || szLow === 'small' ? qty : 0,
+              medium: szLow === 'm' || szLow === 'medium' ? qty : 0,
+              large: szLow === 'l' || szLow === 'large' ? qty : 0,
+              xl: szLow === 'xl' ? qty : 0
+            },
+            issueDate: giveForm.issueDate,
+            dueDate: selectedCustomerOrder?.deliveryDate || '',
+            rate,
+            totalAmount: qty * rate,
+            advancePaid: 0,
+            remainingBalance: qty * rate,
+            status: 'Pending',
+            remarks: giveForm.remarks.trim()
+          });
+          totalPairsSaved += qty;
+        }
+        setIsGiveModalOpen(false);
+        showToast(`Give Stitching saved: ${totalPairsSaved.toLocaleString()} pairs (${validRows.length} ${validRows.length === 1 ? 'row' : 'size rows'}).`);
       } catch (error) {
-        console.error('Unable to create stitching order:', error);
-        showToast(error instanceof Error ? error.message : 'Unable to save the stitching order.', 'error');
+        console.error('Unable to save Give Stitching:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to save Give Stitching entry.', 'error');
       } finally {
         setSaving(false);
+        submitBusyRef.current = false;
+      }
+    });
+  };
+
+  const handleSaveReceiveStitching = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (submitBusyRef.current || saving || isSaveLocked) return;
+    if (!receiveForm.stitcherId) {
+      showToast('Select a stitcher.', 'error');
+      return;
+    }
+    if (!receiveForm.date) {
+      showToast('Select a receive date.', 'error');
+      return;
+    }
+    const validRows = receiveSizeRows.filter(r => numberValue(r.qty) > 0);
+    if (validRows.length === 0) {
+      showToast('Enter received quantity greater than zero in at least one size row.', 'error');
+      return;
+    }
+
+    const resolvedArticle = resolveArticleField(receiveForm.article, receiveForm.customArticle);
+    const groupId = `sr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    submitBusyRef.current = true;
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        let totalPairsReceived = 0;
+        for (let idx = 0; idx < validRows.length; idx++) {
+          const row = validRows[idx];
+          const qty = numberValue(row.qty);
+          const rate = row.rate.trim() === '' ? 0 : Math.max(0, numberValue(row.rate));
+          await receiveStitchingOrder({
+            groupId,
+            stitchingOrderId: receiveForm.stitchingOrderId || undefined,
+            stitcherId: receiveForm.stitcherId,
+            article: resolvedArticle,
+            size: row.size.trim(),
+            date: receiveForm.date,
+            receivedQuantity: qty,
+            lossQuantity: idx === 0 ? numberValue(receiveForm.lossQuantity) : 0,
+            rate,
+            remarks: receiveForm.remarks.trim()
+          });
+          totalPairsReceived += qty;
+        }
+        setIsReceiveModalOpen(false);
+        showToast(`Receive Stitching saved: ${totalPairsReceived.toLocaleString()} pairs.`);
+      } catch (error) {
+        console.error('Unable to save Receive Stitching:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to save Receive Stitching entry.', 'error');
+      } finally {
+        setSaving(false);
+        submitBusyRef.current = false;
+      }
+    });
+  };
+
+  const handleSaveReturnStitching = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (submitBusyRef.current || saving || isSaveLocked) return;
+    if (!returnForm.stitcherId) {
+      showToast('Select a stitcher.', 'error');
+      return;
+    }
+    if (!returnForm.date) {
+      showToast('Select a return date.', 'error');
+      return;
+    }
+    const validRows = returnSizeRows.filter(r => numberValue(r.qty) > 0);
+    if (validRows.length === 0) {
+      showToast('Enter return quantity greater than zero in at least one size row.', 'error');
+      return;
+    }
+
+    const totalReturnQty = validRows.reduce((s, r) => s + numberValue(r.qty), 0);
+    if (selectedReturnReceiveAvailable !== undefined && totalReturnQty > selectedReturnReceiveAvailable) {
+      showToast(`Cannot return ${totalReturnQty} pairs. Only ${selectedReturnReceiveAvailable} pairs available on this Receive entry.`, 'error');
+      return;
+    }
+
+    const resolvedArticle = resolveArticleField(returnForm.article, returnForm.customArticle);
+    const groupId = `sret-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    submitBusyRef.current = true;
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        for (const row of validRows) {
+          const qty = numberValue(row.qty);
+          const rate = row.rate.trim() === '' ? 0 : Math.max(0, numberValue(row.rate));
+          await returnStitchingOrder({
+            groupId,
+            stitcherId: returnForm.stitcherId,
+            linkedReceiveId: returnForm.linkedReceiveId || undefined,
+            date: returnForm.date,
+            quantity: qty,
+            rate,
+            article: resolvedArticle,
+            size: row.size.trim(),
+            returnReason: returnForm.returnReason,
+            remarks: returnForm.remarks.trim()
+          });
+        }
+        setIsReturnModalOpen(false);
+        showToast(`Return Stitching saved: -${totalReturnQty.toLocaleString()} pairs.`);
+      } catch (error) {
+        console.error('Unable to save Return Stitching:', error);
+        showToast(error instanceof Error ? error.message : 'Unable to save Return Stitching entry.', 'error');
+      } finally {
+        setSaving(false);
+        submitBusyRef.current = false;
       }
     });
   };
 
   const handleAddStitcher = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || isSaveLocked) return;
+    if (submitBusyRef.current || saving || isSaveLocked) return;
     if (!stitcherForm.name.trim()) {
       showToast('Enter a stitcher name.', 'error');
       return;
     }
+    submitBusyRef.current = true;
     await runSaveWithLock(async () => {
       setSaving(true);
       try {
@@ -359,10 +1139,19 @@ export const StitchingPage: React.FC = () => {
             stitcherType: stitcherForm.stitcherType,
             isActive: stitcherForm.isActive
           });
-          setForm(current => ({ ...current, stitcherId: stitcher.id, rate: stitcher.perPairRate ? String(stitcher.perPairRate) : current.rate }));
+          if (pendingStitcherTargetModal === 'give' || isGiveModalOpen) {
+            setGiveForm(current => ({ ...current, stitcherId: stitcher.id }));
+          }
+          if (pendingStitcherTargetModal === 'receive' || isReceiveModalOpen) {
+            setReceiveForm(current => ({ ...current, stitcherId: stitcher.id, stitchingOrderId: '' }));
+          }
+          if (pendingStitcherTargetModal === 'return' || isReturnModalOpen) {
+            setReturnForm(current => ({ ...current, stitcherId: stitcher.id, linkedReceiveId: '' }));
+          }
           showToast('Stitcher added successfully.');
         }
         setEditingStitcher(null);
+        setPendingStitcherTargetModal(null);
         setStitcherForm({ name: '', phone: '', city: '', perPairRate: '', stitcherType: stitcherCategory, isActive: true });
         setIsStitcherModalOpen(false);
       } catch (error) {
@@ -370,12 +1159,14 @@ export const StitchingPage: React.FC = () => {
         showToast(error instanceof Error ? error.message : 'Unable to save stitcher.', 'error');
       } finally {
         setSaving(false);
+        submitBusyRef.current = false;
       }
     });
   };
 
-  const openStitcherEditor = (stitcher?: Stitcher) => {
+  const openStitcherEditor = (stitcher?: Stitcher, targetModal?: 'give' | 'receive' | 'return') => {
     setEditingStitcher(stitcher || null);
+    setPendingStitcherTargetModal(targetModal || null);
     setStitcherForm({
       name: stitcher?.name || '',
       phone: stitcher?.phone || '',
@@ -390,10 +1181,9 @@ export const StitchingPage: React.FC = () => {
   const handleDeleteStitcher = async (reason?: string) => {
     if (!deleteStitcherTarget) return;
     await deleteStitcher(deleteStitcherTarget.id, { reason });
-    if (selectedStitcherId === deleteStitcherTarget.id) setSelectedStitcherId(null);
-    if (selectedStitcherForActions?.id === deleteStitcherTarget.id) {
-      setSelectedStitcherForActions(null);
-      setShowStitcherModal(false);
+    if (selectedStitcherId === deleteStitcherTarget.id) {
+      setSelectedStitcherId(null);
+      setIsSummaryViewOpen(false);
     }
     setDeleteStitcherTarget(null);
     showToast('Stitcher deleted & moved to Recycle Bin.');
@@ -416,106 +1206,9 @@ export const StitchingPage: React.FC = () => {
     }
   };
 
-  const openReceivingForm = (stitcher: Stitcher) => {
-    setSelectedStitcherForActions(stitcher);
-    const availableOrder = stitchingOrders.find(order =>
-      order.stitcherId === stitcher.id &&
-      order.status !== 'Cancelled' &&
-      (order.receivedQuantity || 0) + (order.lossQuantity || 0) < order.qty
-    );
-    const remQty = Math.max(0, (availableOrder?.qty || 0) - (availableOrder?.receivedQuantity || 0) - (availableOrder?.lossQuantity || 0));
-    setReceiveForm({
-      stitchingOrderId: availableOrder?.id || '',
-      date: today(),
-      receivedQuantity: remQty > 0 ? String(remQty) : '',
-      lossQuantity: '',
-      remarks: ''
-    });
-    setShowStitcherModal(false);
-    setIsReceiveModalOpen(true);
-  };
-
-  const handleReceiveStitching = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (saving || isSaveLocked) return;
-    await runSaveWithLock(async () => {
-      setSaving(true);
-      try {
-        await receiveStitchingOrder({
-          stitchingOrderId: receiveForm.stitchingOrderId,
-          date: receiveForm.date,
-          receivedQuantity: numberValue(receiveForm.receivedQuantity),
-          lossQuantity: numberValue(receiveForm.lossQuantity),
-          remarks: receiveForm.remarks
-        });
-        setIsReceiveModalOpen(false);
-        showToast('Stitching receipt recorded and history updated.');
-      } catch (error) {
-        console.error('Unable to receive stitching:', error);
-        showToast(error instanceof Error ? error.message : 'Unable to save stitching receipt.', 'error');
-      } finally {
-        setSaving(false);
-      }
-    });
-  };
-
-  const executeSaveStitcherPayment = async () => {
-    if (!selectedStitcher) return;
-    await runSaveWithLock(async () => {
-      setSaving(true);
-      try {
-        await addStitcherKhataPayment({
-          stitcherId: selectedStitcher.id,
-          stitchingOrderId: paymentForm.stitchingOrderId || undefined,
-          type: paymentForm.type,
-          date: paymentForm.date,
-          amount: numberValue(paymentForm.amount),
-          description: paymentForm.description
-        });
-        setIsPaymentModalOpen(false);
-        setPaymentForm({ type: 'ADVANCE', date: today(), amount: '', description: '', stitchingOrderId: '' });
-        showToast(paymentForm.type === 'ADVANCE' ? 'Advance payment recorded.' : 'Payment return recorded.');
-      } catch (error) {
-        console.error('Unable to save stitcher payment:', error);
-        showToast(error instanceof Error ? error.message : 'Unable to save payment.', 'error');
-      } finally {
-        setSaving(false);
-      }
-    });
-  };
-
-  const handleSavePayment = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (saving || isSaveLocked || !selectedStitcher) return;
-    const amt = numberValue(paymentForm.amount);
-    if (amt <= 0) return;
-
-    const recentDup = findRecentDuplicateEntry(
-      stitcherKhataTransactions,
-      (tx) =>
-        tx.stitcherId === selectedStitcher.id &&
-        tx.type === paymentForm.type &&
-        tx.date === paymentForm.date &&
-        Math.abs((tx.amount || 0) - amt) < 0.01
-    );
-    if (recentDup) {
-      setDuplicatePayPrompt({
-        message: `This payment (${selectedStitcher.name} · ${formatCurrency(amt)}) was just entered. Do you want to add it again?`,
-        onConfirm: async () => {
-          setDuplicatePayPrompt(null);
-          await executeSaveStitcherPayment();
-        }
-      });
-      return;
-    }
-
-    await executeSaveStitcherPayment();
-  };
-
   const openLedgerRowEditor = (row: StitcherLedgerRow) => {
     const historyEntry = stitchingHistory.find(entry => entry.id === row.id);
-    const payment = stitcherKhataTransactions.find(tx => tx.id === row.id && tx.type !== 'WORK');
-    if (historyEntry?.type === 'STATUS') {
+    if (!historyEntry || historyEntry.type === 'STATUS') {
       showToast('Status audit entries cannot be edited; change the order status instead.', 'error');
       return;
     }
@@ -523,37 +1216,31 @@ export const StitchingPage: React.FC = () => {
       date: toPlainDateYMD(row.date) || getTodayKarachiDate(),
       quantity: historyEntry?.quantity ? String(historyEntry.quantity) : '',
       rate: historyEntry?.rate ? String(historyEntry.rate) : '',
-      article: historyEntry?.article || row.article,
-      remarks: historyEntry?.remarks || '',
-      amount: payment?.amount ? String(payment.amount) : '',
-      description: payment?.description || '',
-      paymentType: payment?.type === 'PAYMENT_RETURN' ? 'PAYMENT_RETURN' : 'ADVANCE'
+      article: historyEntry?.article || (row.article === '-' ? '' : row.article),
+      size: historyEntry?.size || (row.size === '-' ? '' : row.size),
+      returnReason: historyEntry?.returnReason || 'Damage',
+      remarks: historyEntry?.remarks || ''
     });
     setEditingLedgerRow(row);
   };
 
   const handleSaveLedgerEdit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || isSaveLocked || !editingLedgerRow) return;
+    if (submitBusyRef.current || saving || isSaveLocked || !editingLedgerRow) return;
+    submitBusyRef.current = true;
     await runSaveWithLock(async () => {
       setSaving(true);
       try {
         const historyEntry = stitchingHistory.find(entry => entry.id === editingLedgerRow.id);
-        const payment = stitcherKhataTransactions.find(tx => tx.id === editingLedgerRow.id && tx.type !== 'WORK');
         if (historyEntry) {
           await updateStitchingHistoryEntry(historyEntry.id, {
             date: ledgerEditForm.date,
             quantity: numberValue(ledgerEditForm.quantity),
-            rate: numberValue(ledgerEditForm.rate),
-            article: ledgerEditForm.article,
+            rate: ledgerEditForm.rate.trim() === '' ? 0 : Math.max(0, numberValue(ledgerEditForm.rate)),
+            article: ledgerEditForm.article.trim() || 'General',
+            size: ledgerEditForm.size.trim(),
+            returnReason: historyEntry.type === 'RETURN' ? ledgerEditForm.returnReason : undefined,
             remarks: ledgerEditForm.remarks
-          });
-        } else if (payment) {
-          await updateStitcherKhataPayment(payment.id, {
-            date: ledgerEditForm.date,
-            amount: numberValue(ledgerEditForm.amount),
-            description: ledgerEditForm.description,
-            type: ledgerEditForm.paymentType
           });
         } else {
           throw new Error('The selected ledger entry could not be found.');
@@ -565,19 +1252,266 @@ export const StitchingPage: React.FC = () => {
         showToast(error instanceof Error ? error.message : 'Unable to update ledger entry.', 'error');
       } finally {
         setSaving(false);
+        submitBusyRef.current = false;
       }
     });
   };
 
   const handleDeleteLedgerRow = async (reason?: string) => {
     if (!deletingLedgerRow) return;
-    const historyEntry = stitchingHistory.find(entry => entry.id === deletingLedgerRow.id);
-    const payment = stitcherKhataTransactions.find(tx => tx.id === deletingLedgerRow.id && tx.type !== 'WORK');
-    if (historyEntry) await deleteStitchingHistoryEntry(historyEntry.id, { reason });
-    else if (payment) await deleteStitcherKhataPayment(payment.id, { reason });
-    else throw new Error('The selected ledger entry could not be found.');
+    const rowId = deletingLedgerRow.id;
+    await deleteStitchingHistoryEntry(rowId, { reason });
+    setSelectedLedgerIds(prev => prev.filter(id => id !== rowId));
+    setSelectedSummaryIds(prev => prev.filter(id => id !== rowId));
     setDeletingLedgerRow(null);
-    showToast('Stitching ledger entry deleted & moved to Recycle Bin.');
+    showToast('Entry deleted & moved to Recycle Bin.');
+  };
+
+  // Bulk Delete Handlers (Main Stitchers, Stitching Orders, Ledger Entries, Summary Entries, Cash Book)
+  const handleBulkDeleteMainStitchers = async (reason?: string) => {
+    const visibleIds = new Set(filteredStitchers.map(s => s.id));
+    const targetIds = selectedMainStitcherIds.filter(id => visibleIds.has(id));
+    if (targetIds.length === 0) return;
+    for (const id of targetIds) {
+      await deleteStitcher(id, { reason });
+    }
+    setSelectedMainStitcherIds([]);
+    setIsBulkMainStitcherDeleteOpen(false);
+    showToast(`${targetIds.length} stitcher(s) deleted & moved to Recycle Bin.`);
+  };
+
+  const handleBulkDeleteOrders = async (reason?: string) => {
+    const activeOrders = view === 'ready' ? orderRows.filter(row => readyOrderIds.has(row.orderId)) : orderRows;
+    const visibleOrderIds = new Set(activeOrders.map(o => o.id));
+    const targetOrderIds = selectedOrderIds.filter(id => visibleOrderIds.has(id));
+    if (targetOrderIds.length === 0) return;
+    const idsToDelete: string[] = [];
+    targetOrderIds.forEach(orderId => {
+      const issueEntry = stitchingHistory.find(h => h.type === 'ISSUE' && h.stitchingOrderId === orderId);
+      idsToDelete.push(issueEntry ? issueEntry.id : orderId);
+    });
+    await bulkDeleteStitchingHistoryEntries(idsToDelete, { reason });
+    setSelectedOrderIds([]);
+    setIsBulkOrderDeleteOpen(false);
+    showToast(`${targetOrderIds.length} stitching order(s) deleted & moved to Recycle Bin.`);
+  };
+
+  const handleBulkDeleteLedgerEntries = async (reason?: string) => {
+    const visibleIds = new Set(filteredLedgerRows.map(r => r.id));
+    const targetIds = selectedLedgerIds.filter(id => visibleIds.has(id));
+    if (targetIds.length === 0) return;
+    const deletedCount = await bulkDeleteStitchingHistoryEntries(targetIds, { reason });
+    setSelectedLedgerIds([]);
+    setIsBulkLedgerDeleteOpen(false);
+    showToast(`${deletedCount || targetIds.length} selected entry/entries deleted & totals recalculated.`);
+  };
+
+  const handleBulkDeleteSummaryEntries = async (reason?: string) => {
+    const visibleIds = new Set(combinedSummaryData.rows.map(r => r.id));
+    const targetIds = selectedSummaryIds.filter(id => visibleIds.has(id));
+    if (targetIds.length === 0) return;
+    const deletedCount = await bulkDeleteStitchingHistoryEntries(targetIds, { reason });
+    setSelectedSummaryIds([]);
+    setIsBulkSummaryDeleteOpen(false);
+    showToast(`${deletedCount || targetIds.length} selected entry/entries deleted & summary recalculated.`);
+  };
+
+  // Stitching Cash Book (Cash In / Cash Out / Cash Book PDF) - strictly separate from Giving / Receive / Return pairs
+  const openCashbookModal = (type: 'cash_in' | 'cash_out', preselectStitcherId?: string) => {
+    const defaultStitcherId = preselectStitcherId || selectedStitcherId || sortedStitchers.find(s => s.isActive !== false)?.id || sortedStitchers[0]?.id || '';
+    setCashbookForm({
+      date: today(),
+      amount: '',
+      stitcherId: defaultStitcherId,
+      article: '',
+      note: ''
+    });
+    setCashbookModalType(type);
+  };
+
+  const handleSaveCashbookEntry = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!cashbookModalType || submitBusyRef.current || saving || isSaveLocked) return;
+    if (!cashbookForm.stitcherId) {
+      showToast('Select a person / stitcher.', 'error');
+      return;
+    }
+    if (!cashbookForm.date) {
+      showToast('Select a date.', 'error');
+      return;
+    }
+    const amt = Number(cashbookForm.amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      showToast('Enter an amount greater than zero.', 'error');
+      return;
+    }
+    const stitcher = stitchers.find(s => s.id === cashbookForm.stitcherId);
+    if (!stitcher) {
+      showToast('Selected stitcher could not be found.', 'error');
+      return;
+    }
+    if (!db) {
+      showToast('Database connection is unavailable.', 'error');
+      return;
+    }
+
+    const entryId = `stcb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const payload: StitchingCashbookEntry = {
+      id: entryId,
+      companyId: activeCompanyId || 'company-a',
+      stitcherId: stitcher.id,
+      stitcherName: stitcher.name,
+      type: cashbookModalType,
+      date: cashbookForm.date,
+      amount: amt,
+      article: cashbookForm.article.trim(),
+      note: cashbookForm.note.trim(),
+      createdAt: new Date().toISOString()
+    };
+
+    submitBusyRef.current = true;
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        await setDoc(doc(db!, 'stitching_cashbook', entryId), payload);
+        setCashbookModalType(null);
+        showToast(`${cashbookModalType === 'cash_in' ? 'Cash In' : 'Cash Out'} saved: Rs. ${amt.toLocaleString()}`);
+      } catch (err) {
+        console.error('Unable to save stitching cashbook entry:', err);
+        showToast(err instanceof Error ? err.message : 'Unable to save cashbook entry.', 'error');
+      } finally {
+        setSaving(false);
+        submitBusyRef.current = false;
+      }
+    });
+  };
+
+  const deleteCashbookIds = async (ids: string[], reason?: string) => {
+    if (!db || ids.length === 0) return;
+    for (const id of ids) {
+      const target = cashbookEntries.find(e => e.id === id);
+      if (target) {
+        void archiveToRecycleBin({
+          whatWasDeleted: `Stitching ${target.type === 'cash_in' ? 'Cash In' : 'Cash Out'}: Rs. ${target.amount.toLocaleString()} (${target.stitcherName})`,
+          module: 'Stitching Management',
+          itemType: 'stitching_cashbook',
+          deletedBy: 'Admin',
+          reason,
+          originalData: target
+        }).catch(err => console.error('Recycle bin archive warning (stitching cashbook):', err));
+      }
+      await deleteDoc(doc(db, 'stitching_cashbook', id));
+    }
+  };
+
+  const handleDeleteSingleCashbookEntry = async (reason?: string) => {
+    if (!deletingCashbookEntry) return;
+    await deleteCashbookIds([deletingCashbookEntry.id], reason);
+    setSelectedCashbookIds(prev => prev.filter(id => id !== deletingCashbookEntry.id));
+    setDeletingCashbookEntry(null);
+    showToast('Cash book entry deleted & moved to Recycle Bin.');
+  };
+
+  const handleBulkDeleteCashbookEntries = async (reason?: string) => {
+    if (selectedCashbookIds.length === 0) return;
+    const count = selectedCashbookIds.length;
+    await deleteCashbookIds(selectedCashbookIds, reason);
+    setSelectedCashbookIds([]);
+    setIsBulkCashbookDeleteOpen(false);
+    showToast(`${count} cash book entry/entries deleted & moved to Recycle Bin.`);
+  };
+
+  const mainCashbookFiltered = useMemo(() => {
+    const q = stitcherSearch.trim().toLowerCase();
+    return cashbookEntries.filter(entry => {
+      if (!isStitchingDateInRange(entry.date, mainDateFilter, mainFromDate, mainToDate)) return false;
+      if (!q) return true;
+      return [
+        entry.date,
+        formatDate(entry.date),
+        entry.stitcherName,
+        entry.article || '',
+        entry.note || '',
+        String(entry.amount)
+      ].some(val => val.toLowerCase().includes(q));
+    });
+  }, [cashbookEntries, mainDateFilter, mainFromDate, mainToDate, stitcherSearch]);
+
+  const mainCashbookTotals = useMemo(() => {
+    const totalIn = mainCashbookFiltered.filter(e => e.type === 'cash_in').reduce((s, e) => s + e.amount, 0);
+    const totalOut = mainCashbookFiltered.filter(e => e.type === 'cash_out').reduce((s, e) => s + e.amount, 0);
+    return { totalIn, totalOut, balance: totalIn - totalOut };
+  }, [mainCashbookFiltered]);
+
+  const ledgerCashbookFiltered = useMemo(() => {
+    if (!selectedStitcherId) return [];
+    const q = ledgerSearch.trim().toLowerCase();
+    return cashbookEntries.filter(entry => {
+      if (entry.stitcherId !== selectedStitcherId) return false;
+      if (!isStitchingDateInRange(entry.date, ledgerDateFilter, ledgerFromDate, ledgerToDate)) return false;
+      if (!q) return true;
+      return [
+        entry.date,
+        formatDate(entry.date),
+        entry.stitcherName,
+        entry.article || '',
+        entry.note || '',
+        String(entry.amount)
+      ].some(val => val.toLowerCase().includes(q));
+    });
+  }, [cashbookEntries, selectedStitcherId, ledgerDateFilter, ledgerFromDate, ledgerToDate, ledgerSearch]);
+
+  const ledgerCashbookTotals = useMemo(() => {
+    const totalIn = ledgerCashbookFiltered.filter(e => e.type === 'cash_in').reduce((s, e) => s + e.amount, 0);
+    const totalOut = ledgerCashbookFiltered.filter(e => e.type === 'cash_out').reduce((s, e) => s + e.amount, 0);
+    return { totalIn, totalOut, balance: totalIn - totalOut };
+  }, [ledgerCashbookFiltered]);
+
+  const handleStitchingCashbookPdf = (scope: 'main' | 'ledger') => {
+    const rows = scope === 'ledger' ? ledgerCashbookFiltered : mainCashbookFiltered;
+    const rangeLabel = scope === 'ledger'
+      ? formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)
+      : formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate);
+    const totals = scope === 'ledger' ? ledgerCashbookTotals : mainCashbookTotals;
+    const titleName = scope === 'ledger' && selectedStitcher ? selectedStitcher.name : 'All Stitchers';
+    const pdf = new jsPDF({ orientation: 'landscape' });
+    pdf.setFontSize(15);
+    pdf.text(`Stitching Cash Book - ${titleName}`, 14, 15);
+    pdf.setFontSize(9.5);
+    pdf.text(`Period: ${rangeLabel}  |  Transactions: ${rows.length}  |  Cash Balance: Rs. ${totals.balance.toLocaleString()}`, 14, 22);
+
+    autoTable(pdf, {
+      startY: 28,
+      theme: 'grid',
+      head: [['Date', 'Person (Stitcher)', 'Type', 'Article', 'Note', 'Cash In (Rs.)', 'Cash Out (Rs.)']],
+      body: rows.length > 0
+        ? rows.map(item => [
+            formatDate(item.date),
+            item.stitcherName || '-',
+            item.type === 'cash_in' ? 'Cash In' : 'Cash Out',
+            item.article || '-',
+            item.note || '-',
+            item.type === 'cash_in' ? `Rs. ${item.amount.toLocaleString()}` : '-',
+            item.type === 'cash_out' ? `Rs. ${item.amount.toLocaleString()}` : '-'
+          ])
+        : [['No cash transactions found in this period', '', '', '', '', '', '']],
+      foot: [[
+        'TOTAL',
+        '',
+        `Cash Balance: Rs. ${totals.balance.toLocaleString()}`,
+        '',
+        '',
+        `Rs. ${totals.totalIn.toLocaleString()}`,
+        `Rs. ${totals.totalOut.toLocaleString()}`
+      ]],
+      styles: { fontSize: 8.5, cellPadding: 3, lineColor: [51, 65, 85], textColor: [15, 23, 42] },
+      headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255], fontStyle: 'bold' },
+      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
+    });
+
+    const slug = titleName.replace(/[^a-z0-9]+/gi, '-');
+    pdf.save(`Stitching_CashBook_${slug}_${getTodayKarachiDate()}.pdf`);
+    showToast('Stitching Cash Book PDF downloaded.');
   };
 
   const printChallan = (order: StitchingOrder) => {
@@ -592,8 +1526,8 @@ export const StitchingPage: React.FC = () => {
       <div><b>Job Card / Customer Order:</b> ${escapeHtml(order.orderNo)}</div><div><b>Issue Date:</b> ${escapeHtml(formatDate(order.issueDate))}</div>
       <div><b>Customer:</b> ${escapeHtml(order.customerName)}</div><div><b>Due Date:</b> ${escapeHtml(formatDate(order.dueDate))}</div>
       <div><b>Stitcher:</b> ${escapeHtml(order.stitcherName)}</div><div><b>Phone:</b> ${escapeHtml(order.stitcherPhone || '-')}</div></div>
-      <table><thead><tr><th>Article</th><th>Quantity</th><th>S</th><th>M</th><th>L</th><th>XL</th><th>Rate</th><th>Total</th></tr></thead>
-      <tbody><tr><td>${escapeHtml(order.article)}</td><td>${order.qty}</td><td>${order.sizes.small}</td><td>${order.sizes.medium}</td><td>${order.sizes.large}</td><td>${order.sizes.xl}</td><td>${formatCurrency(order.rate)}</td><td>${formatCurrency(order.totalAmount)}</td></tr></tbody></table>
+      <table><thead><tr><th>Article</th><th>Size</th><th>Quantity</th><th>Rate</th><th>Total</th></tr></thead>
+      <tbody><tr><td>${escapeHtml(order.article)}</td><td>${escapeHtml(order.size || '-')}</td><td>${order.qty}</td><td>${formatCurrency(order.rate)}</td><td>${formatCurrency(order.totalAmount)}</td></tr></tbody></table>
       <p><b>Remarks:</b> ${escapeHtml(order.remarks || '-')}</p><div class="sign"><span>Issued By: __________________</span><span>Stitcher Signature: __________________</span></div>
       <script>window.onload=()=>window.print()</script></body></html>`);
     popup.document.close();
@@ -605,19 +1539,40 @@ export const StitchingPage: React.FC = () => {
     pdf.setFontSize(16);
     pdf.text(`${title} - ${selectedStitcher.name}`, 14, 16);
     pdf.setFontSize(10);
-    pdf.text(`Phone: ${selectedStitcher.phone || '-'}  |  Closing Balance: ${formatCurrency(rows.at(-1)?.balance || 0)}`, 14, 23);
+    pdf.text(`Phone: ${selectedStitcher.phone || '-'}  |  Pending Balance: ${selectedStitcherStats.pendingBalance.toLocaleString()} Pairs`, 14, 23);
+    const bodyRows: string[][] = [];
+    rows.forEach(row => {
+      const attached = returnsByParentReceiveId.get(row.id) || [];
+      const retText = attached.length > 0
+        ? attached.map(ret => `-${ret.returnQty} ${ret.returnReason || 'Damage'}`).join('\n')
+        : '-';
+      bodyRows.push([
+        formatDate(row.date),
+        row.stitcherName || '-',
+        row.orderNo || '-',
+        row.article || '-',
+        row.size || '-',
+        row.type === 'issue' ? 'Give' : row.type === 'receiving' ? 'Receive' : 'Status',
+        row.issueQty ? String(row.issueQty) : row.receiveQty ? String(row.receiveQty) : '-',
+        retText,
+        row.rate ? formatCurrency(row.rate) : '-',
+        row.type === 'issue' ? `${row.articlePending} Pairs` : '-'
+      ]);
+    });
     autoTable(pdf, {
       startY: 30,
-      head: [['Date', 'Customer Name', 'Article', 'Size', 'Pairs', 'Average', 'Rate (Rs.)', 'Total Balance']],
-      body: rows.map(row => [
-        formatDate(row.date), row.customerName || '-', row.article || '-', row.size || '-',
-        row.issueQty || row.receiveQty || '-', '-', row.rate ? formatCurrency(row.rate) : '-',
-        formatCurrency(row.type === 'issue' ? row.issueQty * row.rate : row.debit)
-      ]),
+      head: [['Date', 'Stitcher', 'Order No.', 'Article', 'Size', 'Type', 'Qty', 'Return', 'Rate (Rs.)', 'Balance']],
+      body: bodyRows,
       styles: { fontSize: 8, cellPadding: 3 },
-      headStyles: { fillColor: [30, 64, 175] }
+      headStyles: { fillColor: [30, 64, 175] },
+      didParseCell: hookData => {
+        if (hookData.section === 'body' && hookData.column.index === 7 && String(hookData.cell.raw).startsWith('-')) {
+          hookData.cell.styles.textColor = [220, 38, 38];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
+      }
     });
-    pdf.save(`${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`);
+    pdf.save(`${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-${title.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}.pdf`);
   };
 
   const printKhata = () => generateKhataPdf(filteredLedgerRows, 'Full Stitching Ledger');
@@ -630,33 +1585,501 @@ export const StitchingPage: React.FC = () => {
       showToast('The end date must be on or after the start date.', 'error');
       return;
     }
-    generateKhataPdf(ledgerRows.filter(row => row.date >= pdfFromDate && row.date <= pdfToDate), 'Date-Range Stitching Ledger');
+    generateKhataPdf(
+      ledgerRows.filter(row => row.type !== 'return' && row.date >= pdfFromDate && row.date <= pdfToDate),
+      'Date-Range Stitching Ledger'
+    );
     setIsDatePdfModalOpen(false);
   };
   const printCustomerKhata = () => generateKhataPdf(
     ledgerSearch.trim()
-      ? ledgerRows.filter(row => row.customerName.toLowerCase().includes(ledgerSearch.trim().toLowerCase()))
-      : ledgerRows,
+      ? ledgerRows.filter(row => row.type !== 'return' && row.customerName.toLowerCase().includes(ledgerSearch.trim().toLowerCase()))
+      : ledgerRows.filter(row => row.type !== 'return'),
     'Customer Stitching Ledger'
   );
 
-  const exportKhata = () => {
+  const exportKhata = async () => {
     if (!selectedStitcher) return;
-    const sheet = XLSX.utils.json_to_sheet(filteredLedgerRows.map(row => ({
-      Date: formatDate(row.date),
-      Description: row.description,
-      Article: row.article || '-',
-      'Issue Qty': row.issueQty || '',
-      'Receive Qty': row.receiveQty || '',
-      Rate: row.rate || '',
-      Debit: row.debit,
-      Credit: row.credit,
-      Balance: row.balance,
-      Customer: row.customerName || '-'
-    })));
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, sheet, 'Stitcher Ledger');
-    XLSX.writeFile(workbook, `${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-stitcher-ledger.xlsx`);
+    const viewLabel =
+      historyViewMode === 'ISSUE'
+        ? 'Issue History'
+        : historyViewMode === 'RECEIVE'
+          ? 'Receive History'
+          : 'All Ledger';
+    const filterLabel = ledgerSearch.trim() ? ledgerSearch.trim() : 'All Entries';
+
+    let totalGiving = 0;
+    let totalReceive = 0;
+    let totalReturn = 0;
+
+    const excelRows: StyledExcelRow[] = filteredLedgerRows.map(row => {
+      const attached = returnsByParentReceiveId.get(row.id) || [];
+      const givingVal = row.issueQty > 0 ? row.issueQty : '-';
+      const receiveVal = row.receiveQty > 0 ? row.receiveQty : '-';
+      if (row.issueQty > 0) totalGiving += row.issueQty;
+      if (row.receiveQty > 0) totalReceive += row.receiveQty;
+
+      const returnLines = attached.map(ret => {
+        totalReturn += ret.returnQty;
+        return `-${ret.returnQty} ${ret.returnReason || 'Damage'}`;
+      });
+      const returnText = returnLines.length > 0 ? returnLines.join('\n') : '-';
+      const orderText = row.orderNo && row.orderNo !== 'Direct / Stock'
+        ? `${row.customerName || 'Order'} (#${row.orderNo})`
+        : (row.customerName || 'Direct / Stock');
+      const rowBalance = row.type === 'issue' ? row.articlePending : '-';
+
+      const cellStyles: StyledExcelRow['cellStyles'] = {
+        3: { bold: true, align: 'left' },
+        8: { bold: true, align: 'center' }
+      };
+      if (returnLines.length > 0) {
+        cellStyles[7] = { bold: true, color: 'FFDC2626', align: 'center' };
+      }
+
+      return {
+        values: [
+          formatDate(row.date),
+          row.stitcherName || selectedStitcher.name,
+          orderText,
+          row.article || '-',
+          row.size || '-',
+          givingVal,
+          receiveVal,
+          returnText,
+          rowBalance
+        ],
+        cellStyles
+      };
+    });
+
+    try {
+      await exportStyledExcelTable({
+        fileName: `${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-stitcher-ledger.xlsx`,
+        sheetName: 'Stitcher Ledger',
+        title: `Stitcher Ledger - ${selectedStitcher.name}`,
+        subtitle: `View: ${viewLabel} | Filter: ${filterLabel}`,
+        columns: [
+          { header: 'Date', width: 12, align: 'center' },
+          { header: 'Stitcher', width: 16, align: 'left' },
+          { header: 'Customer / Order No.', width: 22, align: 'left' },
+          { header: 'Article', width: 20, align: 'left' },
+          { header: 'Size', width: 8, align: 'center' },
+          { header: 'Giving', width: 12, align: 'center' },
+          { header: 'Receive', width: 12, align: 'center' },
+          { header: 'Return', width: 16, align: 'center' },
+          { header: 'Balance', width: 12, align: 'center' }
+        ],
+        rows: excelRows,
+        totalRow: {
+          mergeCols: 5,
+          label: 'TOTAL',
+          cells: {
+            5: { value: totalGiving, align: 'center' },
+            6: { value: totalReceive, align: 'center' },
+            7: { value: totalReturn > 0 ? `-${totalReturn}` : 0, align: 'center', color: 'FFDC2626' },
+            8: { value: selectedStitcherStats.pendingBalance, align: 'center' }
+          }
+        }
+      });
+    } catch (error) {
+      console.error('Ledger Excel export error:', error);
+      showToast('Could not export ledger Excel file.', 'error');
+    }
+  };
+
+  // Distinct articles for this stitcher (for Summary Article Filter)
+  const stitcherSummaryArticleOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    selectedStitcherHistory.forEach(h => {
+      if (h.type === 'STATUS') return;
+      const art = (h.article || 'General').trim() || 'General';
+      const key = normArticle(art);
+      if (!map.has(key)) map.set(key, art);
+    });
+    return Array.from(map.entries()).map(([key, label]) => ({ key, label }));
+  }, [selectedStitcherHistory]);
+
+  // ONE COMBINED TABLE DATA FOR STITCHING SUMMARY PAGE: Return lives inside its SAME Article block (NEVER separate)
+  const combinedSummaryData = useMemo(() => {
+    const q = summarySearch.trim().toLowerCase();
+
+    const chronological = selectedStitcherHistory
+      .filter(h => {
+        if (h.type !== 'ISSUE' && h.type !== 'RECEIVE' && h.type !== 'RETURN') return false;
+        if (!isStitchingDateInRange(h.date, summaryDateFilter, summaryFromDate, summaryToDate)) return false;
+        if (summaryArticleFilter !== 'all' && normArticle(h.article) !== summaryArticleFilter) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        safeStringCompare(a.date, b.date) ||
+        safeStringCompare(a.createdAt || '', b.createdAt || '') ||
+        safeStringCompare(a.id, b.id)
+      );
+
+    const baseEntries = chronological.filter(
+      (h): h is typeof h & { type: 'ISSUE' | 'RECEIVE' } => h.type === 'ISSUE' || h.type === 'RECEIVE'
+    );
+    const returnEntries = chronological.filter(h => h.type === 'RETURN');
+    const baseById = new Map(baseEntries.map(e => [e.id, e]));
+    const attachedReturnsByParent = new Map<string, StitchingHistoryEntry[]>();
+    const standaloneArticleReturns: StitchingHistoryEntry[] = [];
+
+    // Attach every Return strictly to a parent row of the SAME Article
+    returnEntries.forEach(ret => {
+      const retArt = normArticle(ret.article);
+      const retSz = (ret.size || '').trim().toLowerCase();
+      let parent = ret.linkedReceiveId ? baseById.get(ret.linkedReceiveId) : undefined;
+      if (parent && normArticle(parent.article) !== retArt) {
+        parent = undefined;
+      }
+      if (!parent) {
+        const sameArtReceives = baseEntries.filter(e => e.type === 'RECEIVE' && normArticle(e.article) === retArt);
+        const exactSzBefore = sameArtReceives.filter(e =>
+          (!retSz || retSz === '-' || (e.size || '').trim().toLowerCase() === retSz) &&
+          safeStringCompare(e.date, ret.date) <= 0
+        );
+        const anyBefore = sameArtReceives.filter(e => safeStringCompare(e.date, ret.date) <= 0);
+        parent = exactSzBefore.at(-1) || anyBefore.at(-1) || sameArtReceives.at(-1);
+      }
+      if (!parent) {
+        const sameArtIssues = baseEntries.filter(e => e.type === 'ISSUE' && normArticle(e.article) === retArt);
+        parent = sameArtIssues.at(-1);
+      }
+      if (parent) {
+        const list = attachedReturnsByParent.get(parent.id) || [];
+        list.push(ret);
+        attachedReturnsByParent.set(parent.id, list);
+      } else {
+        standaloneArticleReturns.push(ret);
+      }
+    });
+
+    interface AttachedReturnLine {
+      id: string;
+      date: string;
+      article: string;
+      size: string;
+      qty: number;
+      reason: string;
+      afterBalance: number;
+    }
+
+    interface SummaryRowBlock {
+      id: string;
+      type: 'ISSUE' | 'RECEIVE' | 'RETURN';
+      date: string;
+      article: string;
+      size: string;
+      giving: number | null;
+      receive: number | null;
+      balance: number;
+      finalBalance: number;
+      attachedReturns: AttachedReturnLine[];
+    }
+
+    const artGivingMap = new Map<string, number>();
+    const artNetRecMap = new Map<string, number>();
+
+    let totalGiving = 0;
+    let totalReceive = 0;
+    let totalReturn = 0;
+
+    const computeArtDisplayBalance = (artKey: string): number => {
+      const g = artGivingMap.get(artKey) || 0;
+      const nr = artNetRecMap.get(artKey) || 0;
+      return g > 0 ? Math.max(0, g - nr) : Math.max(0, nr);
+    };
+
+    const rows: SummaryRowBlock[] = [];
+
+    baseEntries.forEach(entry => {
+      const artKey = normArticle(entry.article);
+      const qty = Number(entry.quantity) || 0;
+
+      if (entry.type === 'ISSUE') {
+        totalGiving += qty;
+        artGivingMap.set(artKey, (artGivingMap.get(artKey) || 0) + qty);
+      } else if (entry.type === 'RECEIVE') {
+        totalReceive += qty;
+        artNetRecMap.set(artKey, (artNetRecMap.get(artKey) || 0) + qty);
+      }
+
+      const rowBalance = computeArtDisplayBalance(artKey);
+      const linkedRets = attachedReturnsByParent.get(entry.id) || [];
+      const attachedReturns: AttachedReturnLine[] = linkedRets.map(ret => {
+        const rQty = Number(ret.quantity) || 0;
+        totalReturn += rQty;
+        artNetRecMap.set(artKey, (artNetRecMap.get(artKey) || 0) - rQty);
+        return {
+          id: ret.id,
+          date: ret.date,
+          article: ret.article || entry.article || '-',
+          size: ret.size || entry.size || '-',
+          qty: rQty,
+          reason: ret.returnReason || 'Damage',
+          afterBalance: computeArtDisplayBalance(artKey)
+        };
+      });
+      const finalBalance = attachedReturns.length > 0
+        ? attachedReturns[attachedReturns.length - 1].afterBalance
+        : rowBalance;
+
+      rows.push({
+        id: entry.id,
+        type: entry.type,
+        date: entry.date,
+        article: entry.article || '-',
+        size: entry.size || '-',
+        giving: entry.type === 'ISSUE' ? qty : null,
+        receive: entry.type === 'RECEIVE' ? qty : null,
+        balance: rowBalance,
+        finalBalance,
+        attachedReturns
+      });
+    });
+
+    // If a date filter isolated an Article that only has Return entries, keep it inside its own single Article row
+    if (standaloneArticleReturns.length > 0) {
+      const byArt = new Map<string, StitchingHistoryEntry[]>();
+      standaloneArticleReturns.forEach(ret => {
+        const k = normArticle(ret.article);
+        const arr = byArt.get(k) || [];
+        arr.push(ret);
+        byArt.set(k, arr);
+      });
+      byArt.forEach((rets, artKey) => {
+        const first = rets[0];
+        const attachedReturns: AttachedReturnLine[] = rets.map(ret => {
+          const rQty = Number(ret.quantity) || 0;
+          totalReturn += rQty;
+          artNetRecMap.set(artKey, (artNetRecMap.get(artKey) || 0) - rQty);
+          return {
+            id: ret.id,
+            date: ret.date,
+            article: ret.article || '-',
+            size: ret.size || '-',
+            qty: rQty,
+            reason: ret.returnReason || 'Damage',
+            afterBalance: computeArtDisplayBalance(artKey)
+          };
+        });
+        const finalBalance = attachedReturns[attachedReturns.length - 1]?.afterBalance ?? 0;
+        rows.push({
+          id: first.id,
+          type: 'RETURN',
+          date: first.date,
+          article: first.article || '-',
+          size: first.size || '-',
+          giving: null,
+          receive: null,
+          balance: finalBalance,
+          finalBalance,
+          attachedReturns
+        });
+      });
+    }
+
+    const filteredSummaryRows = q
+      ? rows.filter(r =>
+          r.date.toLowerCase().includes(q) ||
+          formatDate(r.date).toLowerCase().includes(q) ||
+          r.article.toLowerCase().includes(q) ||
+          r.size.toLowerCase().includes(q) ||
+          (r.giving !== null && String(r.giving).includes(q)) ||
+          (r.receive !== null && String(r.receive).includes(q)) ||
+          r.attachedReturns.some(ret =>
+            String(ret.qty).includes(q) ||
+            ret.reason.toLowerCase().includes(q)
+          )
+        )
+      : rows;
+
+    // Recalculate totals strictly from visible rows when search is active so totals always match visible rows
+    const displayGiving = q
+      ? filteredSummaryRows.reduce((s, r) => s + (r.giving || 0), 0)
+      : totalGiving;
+    const displayReceive = q
+      ? filteredSummaryRows.reduce((s, r) => s + (r.receive || 0), 0)
+      : totalReceive;
+    const displayReturn = q
+      ? filteredSummaryRows.reduce((s, r) => s + r.attachedReturns.reduce((rs, ret) => rs + ret.qty, 0), 0)
+      : totalReturn;
+    const netReceive = displayReceive - displayReturn;
+    let totalBalance = 0;
+    if (q) {
+      const searchArtG = new Map<string, number>();
+      const searchArtNetRec = new Map<string, number>();
+      filteredSummaryRows.forEach(r => {
+        const ak = normArticle(r.article);
+        if (r.giving) searchArtG.set(ak, (searchArtG.get(ak) || 0) + r.giving);
+        if (r.receive) searchArtNetRec.set(ak, (searchArtNetRec.get(ak) || 0) + r.receive);
+        r.attachedReturns.forEach(ret => {
+          searchArtNetRec.set(ak, (searchArtNetRec.get(ak) || 0) - ret.qty);
+        });
+      });
+      new Set([...searchArtG.keys(), ...searchArtNetRec.keys()]).forEach(ak => {
+        const g = searchArtG.get(ak) || 0;
+        const nr = searchArtNetRec.get(ak) || 0;
+        totalBalance += g > 0 ? Math.max(0, g - nr) : Math.max(0, nr);
+      });
+    } else {
+      const allSummaryArtKeys = new Set<string>([...artGivingMap.keys(), ...artNetRecMap.keys()]);
+      allSummaryArtKeys.forEach(artKey => {
+        totalBalance += computeArtDisplayBalance(artKey);
+      });
+    }
+
+    return {
+      rows: filteredSummaryRows,
+      totalGiving: displayGiving,
+      totalReceive: displayReceive,
+      totalReturn: displayReturn,
+      netReceive,
+      totalBalance
+    };
+  }, [selectedStitcherHistory, summaryDateFilter, summaryFromDate, summaryToDate, summaryArticleFilter, summarySearch]);
+
+  const handleSummaryDateFilterChange = (nextFilter: StitchingDateFilter) => {
+    setSummaryDateFilter(nextFilter);
+    const range = getStitchingDateRange(nextFilter, summaryFromDate, summaryToDate);
+    if (!range) {
+      setSummaryFromDate('');
+      setSummaryToDate('');
+    } else if (nextFilter !== 'Custom Date Range') {
+      setSummaryFromDate(range.from);
+      setSummaryToDate(range.to);
+    }
+  };
+
+  const exportSummaryExcel = async () => {
+    if (!selectedStitcher) return;
+    const periodLabel = summaryFromDate || summaryToDate
+      ? `${summaryFromDate ? formatDate(summaryFromDate) : 'Start'} to ${summaryToDate ? formatDate(summaryToDate) : 'Today'}`
+      : 'All Time';
+    const artLabel = summaryArticleFilter === 'all'
+      ? 'All Articles'
+      : stitcherSummaryArticleOptions.find(a => a.key === summaryArticleFilter)?.label || summaryArticleFilter;
+
+    // One Article / Entry = One Row (Return stays inside the SAME row in the Return column)
+    const excelRows: StyledExcelRow[] = combinedSummaryData.rows.map(r => {
+      const returnText = r.attachedReturns.length > 0
+        ? r.attachedReturns.map(ret => `-${ret.qty} ${ret.reason}`).join('\n')
+        : '-';
+
+      const cellStyles: StyledExcelRow['cellStyles'] = {
+        1: { bold: true, align: 'left' },
+        6: { bold: true, align: 'center' }
+      };
+      if (r.attachedReturns.length > 0) {
+        cellStyles[5] = { bold: true, color: 'FFDC2626', align: 'center' };
+      }
+
+      return {
+        values: [
+          formatDate(r.date),
+          r.article,
+          r.size,
+          r.giving !== null ? r.giving : '-',
+          r.receive !== null ? r.receive : '-',
+          returnText,
+          r.finalBalance
+        ],
+        cellStyles
+      };
+    });
+
+    try {
+      await exportStyledExcelTable({
+        fileName: `${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-stitching-summary.xlsx`,
+        sheetName: 'Stitching Summary',
+        title: `Stitching Summary - ${selectedStitcher.name}`,
+        subtitle: `Date Range: ${periodLabel} | Filter: ${artLabel}`,
+        columns: [
+          { header: 'Date', width: 12, align: 'center' },
+          { header: 'Article', width: 20, align: 'left' },
+          { header: 'Size', width: 8, align: 'center' },
+          { header: 'Giving', width: 12, align: 'center' },
+          { header: 'Receive', width: 12, align: 'center' },
+          { header: 'Return', width: 14, align: 'center' },
+          { header: 'Balance', width: 12, align: 'center' }
+        ],
+        rows: excelRows,
+        totalRow: {
+          mergeCols: 3,
+          label: 'TOTAL',
+          cells: {
+            3: { value: combinedSummaryData.totalGiving, align: 'center' },
+            4: { value: combinedSummaryData.totalReceive, align: 'center' },
+            5: {
+              value: combinedSummaryData.totalReturn > 0 ? `-${combinedSummaryData.totalReturn}` : 0,
+              align: 'center',
+              color: 'FFDC2626'
+            },
+            6: { value: combinedSummaryData.totalBalance, align: 'center' }
+          }
+        }
+      });
+    } catch (error) {
+      console.error('Summary Excel export error:', error);
+      showToast('Could not export summary Excel file.', 'error');
+    }
+  };
+
+  const exportSummaryPdf = () => {
+    if (!selectedStitcher) return;
+    const pdf = new jsPDF({ orientation: 'portrait' });
+    pdf.setFontSize(16);
+    pdf.text(`Stitching Summary - ${selectedStitcher.name}`, 14, 16);
+    pdf.setFontSize(10);
+    const periodLabel = summaryFromDate || summaryToDate
+      ? `${summaryFromDate ? formatDate(summaryFromDate) : 'Start'} to ${summaryToDate ? formatDate(summaryToDate) : 'Today'}`
+      : 'All Time';
+    pdf.text(`Period: ${periodLabel}`, 14, 23);
+
+    const bodyRows: string[][] = combinedSummaryData.rows.map(r => {
+      const returnText = r.attachedReturns.length > 0
+        ? r.attachedReturns.map(ret => `-${ret.qty} ${ret.reason}`).join('\n')
+        : '-';
+      return [
+        formatDate(r.date),
+        r.article,
+        r.size,
+        r.giving !== null ? String(r.giving) : '-',
+        r.receive !== null ? String(r.receive) : '-',
+        returnText,
+        String(r.finalBalance)
+      ];
+    });
+
+    autoTable(pdf, {
+      startY: 28,
+      theme: 'grid',
+      head: [['Date', 'Article', 'Size', 'Giving', 'Receive', 'Return', 'Balance']],
+      body: bodyRows,
+      foot: [[
+        'TOTAL',
+        '',
+        '',
+        String(combinedSummaryData.totalGiving),
+        String(combinedSummaryData.totalReceive),
+        combinedSummaryData.totalReturn > 0 ? `-${combinedSummaryData.totalReturn}` : '0',
+        String(combinedSummaryData.totalBalance)
+      ]],
+      styles: { fontSize: 9, cellPadding: 3, lineColor: [30, 41, 59], textColor: [15, 23, 42] },
+      headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255], fontStyle: 'bold', lineWidth: 0.3 },
+      footStyles: { fillColor: [254, 240, 138], textColor: [15, 23, 42], fontStyle: 'bold', lineWidth: 0.3 },
+      didParseCell: (hookData) => {
+        if (hookData.section === 'body' && hookData.column.index === 5 && String(hookData.cell.raw).startsWith('-')) {
+          hookData.cell.styles.textColor = [220, 38, 38];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
+        if (hookData.section === 'foot' && hookData.column.index === 5 && String(hookData.cell.raw).startsWith('-')) {
+          hookData.cell.styles.textColor = [220, 38, 38];
+        }
+      }
+    });
+    pdf.save(`${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-stitching-summary.pdf`);
   };
 
   const updateStatus = async (orderId: string, status: StitchingOrderStatus) => {
@@ -669,31 +2092,17 @@ export const StitchingPage: React.FC = () => {
     }
   };
 
-  const openPayment = (stitcher: Stitcher) => {
-    setSelectedStitcherId(stitcher.id);
-    setPaymentForm({ type: 'ADVANCE', date: today(), amount: '', description: '', stitchingOrderId: '' });
-    setShowStitcherModal(false);
-    setIsPaymentModalOpen(true);
-  };
-
-  const handleNameClick = (stitcher: Stitcher) => {
-    openStitcherKhata(stitcher);
-  };
-
-  const issueStitchingFor = (stitcher: Stitcher) => {
-    setSelectedStitcherForActions(stitcher);
-    openOrderModal(undefined, stitcher.id);
-  };
-
-  const startIssueStitching = (stitcher: Stitcher) => {
-    setShowStitcherModal(false);
-    openOrderModal(undefined, stitcher.id);
-  };
-
   const openStitcherKhata = (stitcher: Stitcher) => {
     setSelectedStitcherId(stitcher.id);
     setLedgerSearch('');
-    setShowStitcherModal(false);
+    setLedgerDateFilter('All Time');
+    setLedgerFromDate('');
+    setLedgerToDate('');
+    setSelectedLedgerIds([]);
+    setSelectedSummaryIds([]);
+    setSelectedCashbookIds([]);
+    setHistoryViewMode('ALL');
+    setIsSummaryViewOpen(false);
     setView('khata');
     window.history.pushState(null, '', `/stitching/khata/${encodeURIComponent(stitcher.id)}`);
   };
@@ -701,29 +2110,65 @@ export const StitchingPage: React.FC = () => {
   const navigateToStitchingSection = (section: StitchingView) => {
     setView(section);
     setSelectedStitcherId(null);
+    setIsSummaryViewOpen(false);
+    setSelectedLedgerIds([]);
+    setSelectedSummaryIds([]);
+    setSelectedCashbookIds([]);
+    setHistoryViewMode('ALL');
     if (window.location.pathname.startsWith('/stitching/khata/')) {
       window.history.pushState(null, '', '/stitching');
     }
   };
 
-  const stitcherOrdersForReceiving = selectedStitcherForActions
-    ? stitchingOrders.filter(order =>
-      order.stitcherId === selectedStitcherForActions.id &&
+  // Receive modal dependent batches based on chosen stitcher
+  const receiveModalStitcherOrders = useMemo(() => {
+    if (!receiveForm.stitcherId) return [];
+    return stitchingOrders.filter(order =>
+      order.stitcherId === receiveForm.stitcherId &&
       order.status !== 'Cancelled' &&
       (order.receivedQuantity || 0) + (order.lossQuantity || 0) < order.qty
-    )
-    : [];
-  const receivingOrder = stitcherOrdersForReceiving.find(order => order.id === receiveForm.stitchingOrderId);
+    );
+  }, [stitchingOrders, receiveForm.stitcherId]);
+
+  // Return modal dependent Receive entries based on chosen stitcher
+  const returnModalReceives = useMemo(() => {
+    if (!returnForm.stitcherId) return [];
+    return stitchingHistory
+      .filter(entry => entry.stitcherId === returnForm.stitcherId && entry.type === 'RECEIVE')
+      .sort((a, b) => safeStringCompare(b.date, a.date));
+  }, [stitchingHistory, returnForm.stitcherId]);
+
+  const selectedReturnReceive = returnModalReceives.find(r => r.id === returnForm.linkedReceiveId);
+  const selectedReturnReceiveAvailable = selectedReturnReceive
+    ? Math.max(0, (Number(selectedReturnReceive.quantity) || 0) - (getStitcherPairStats.returnedByReceiveId[selectedReturnReceive.id] || 0))
+    : undefined;
+
+  const belongsToStitcherCategory = (stitcher: Stitcher, category: StitcherCategory) => {
+    const stitcherType = stitcher.stitcherType || 'factory_worker';
+    return stitcherType === category || (category === 'stitching_maker' && stitcherType === 'outside_contractor');
+  };
 
   const filteredStitchers = stitchers.filter(person => {
-    const category = person.stitcherType || 'factory_worker';
-    const isCategoryMatch = category === stitcherCategory;
+    const isCategoryMatch = belongsToStitcherCategory(person, stitcherCategory);
     const isStatusMatch = stitcherStatusFilter === 'all' ||
       (stitcherStatusFilter === 'active' ? person.isActive !== false : person.isActive === false);
     const query = stitcherSearch.trim().toLowerCase();
-    const isSearchMatch = !query || [person.name, person.phone || '', person.city || '']
+    if (!query) return isCategoryMatch && isStatusMatch;
+    const profileMatches = [person.name, person.phone || '', person.city || '']
       .some(value => value.toLowerCase().includes(query));
-    return isCategoryMatch && isStatusMatch && isSearchMatch;
+    const historyMatches = stitchingHistory.some(h => {
+      if (h.stitcherId !== person.id) return false;
+      if (!isStitchingDateInRange(h.date, mainDateFilter, mainFromDate, mainToDate)) return false;
+      return [
+        h.date,
+        formatDate(h.date),
+        h.article || '',
+        h.size || '',
+        String(h.quantity || ''),
+        String(h.rate || '')
+      ].some(val => val.toLowerCase().includes(query));
+    });
+    return isCategoryMatch && isStatusMatch && (profileMatches || historyMatches);
   });
 
   const stitcherCategories: Array<{ id: StitcherCategory; title: string; subtitle: string; color: string; label: string }> = [
@@ -732,102 +2177,452 @@ export const StitchingPage: React.FC = () => {
     { id: 'product', title: 'Product / Purchase', subtitle: 'Material Product related stitching & fabrication', color: 'indigo', label: 'Active Units' }
   ];
 
-  const belongsToStitcherCategory = (stitcher: Stitcher, category: StitcherCategory) => {
-    const stitcherType = stitcher.stitcherType || 'factory_worker';
-    return stitcherType === category || (category === 'stitching_maker' && stitcherType === 'outside_contractor');
+  // Reusable 3 Action Buttons bar (Give / Receive / Return) + Cash Book PDF + Cash In + Cash Out
+  const renderThreeActionButtons = (preselectStitcherId?: string, compact = false, cashbookScope: 'main' | 'ledger' = 'main') => {
+    const pad = compact ? 'px-3.5 py-2 text-xs' : 'px-4 py-2.5 text-sm';
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => openGiveModal(preselectStitcherId)}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-orange-500 ${pad} font-bold text-white shadow-md shadow-orange-500/20 transition hover:bg-orange-600 cursor-pointer`}
+        >
+          <ArrowUpRight className="h-4 w-4" />
+          Give Stitching
+        </button>
+        <button
+          type="button"
+          onClick={() => openReceiveModal(preselectStitcherId)}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-green-600 ${pad} font-bold text-white shadow-sm transition hover:bg-green-700 cursor-pointer`}
+        >
+          <ArrowDownLeft className="h-4 w-4" />
+          Receive Stitching
+        </button>
+        <button
+          type="button"
+          onClick={() => openReturnModal(preselectStitcherId)}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 ${pad} font-bold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer`}
+        >
+          <RotateCcw className="h-4 w-4" />
+          Return Stitching
+        </button>
+        <button
+          type="button"
+          onClick={() => handleStitchingCashbookPdf(cashbookScope)}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-700 ${pad} font-bold text-white shadow-sm transition hover:bg-slate-800 cursor-pointer`}
+        >
+          <FileText className="h-4 w-4" />
+          Cash Book PDF
+        </button>
+        <button
+          type="button"
+          onClick={() => openCashbookModal('cash_in', preselectStitcherId)}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 ${pad} font-bold text-white shadow-sm transition hover:bg-emerald-700 cursor-pointer`}
+        >
+          <Plus className="h-4 w-4" />
+          Cash In
+        </button>
+        <button
+          type="button"
+          onClick={() => openCashbookModal('cash_out', preselectStitcherId)}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 ${pad} font-bold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer`}
+        >
+          <Minus className="h-4 w-4" />
+          Cash Out
+        </button>
+      </>
+    );
   };
 
-  const nav: { id: StitchingView; title: string; subtitle: string; icon: React.FC<{ className?: string }>; count: string; color: string }[] = [
-    { id: 'khata', title: 'Stitcher Roster', subtitle: 'Stitcher list & individual ledger', icon: UserRound, count: `${stitchers.length} Stitchers`, color: 'blue' },
-    { id: 'orders', title: 'All Stitching Orders', subtitle: 'Assignments & production status', icon: FileText, count: `${stitchingOrders.length} Orders`, color: 'amber' },
-    { id: 'ready', title: 'Ready for Stitching', subtitle: 'Orders with completed cutting', icon: Scissors, count: `${readyOrders.length} Ready`, color: 'emerald' },
-    { id: 'dashboard', title: 'Stitching Dashboard', subtitle: 'Overview & production metrics', icon: Shirt, count: `${metrics.activeStitchers} Active`, color: 'indigo' }
-  ];
+  // Reusable Cutting-style Multi-Size Table
+  const renderSizeTable = (
+    rows: SizeTableRow[],
+    setRows: React.Dispatch<React.SetStateAction<SizeTableRow[]>>,
+    sectionTitle = 'SECTION 4. SIZE / QTY / RATE / TOTAL TABLE'
+  ) => {
+    const totalPairs = rows.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
+    const totalAmount = rows.reduce((sum, r) => sum + ((Number(r.qty) || 0) * (Number(r.rate) || 0)), 0);
 
-  const renderOrderTable = (rows: StitchingOrder[]) => (
-    <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-      <table className="w-full min-w-[900px] text-left text-sm">
-        <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-          <tr><th className="px-4 py-3">Order / Article</th><th className="px-4 py-3">Stitcher</th><th className="px-4 py-3">Qty</th><th className="px-4 py-3">Rate / Total</th><th className="px-4 py-3">Issue / Due</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Actions</th></tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100">
-          {rows.map(order => (
-            <tr key={order.id} className="hover:bg-slate-50/80">
-              <td className="px-4 py-3"><b className="block text-blue-700">#{order.orderNo}</b><span className="text-xs text-slate-500">{order.article}</span></td>
-              <td className="px-4 py-3"><b>{order.stitcherName}</b><span className="block text-xs text-slate-500">{order.customerName}</span></td>
-              <td className="px-4 py-3 font-bold">{order.qty.toLocaleString()}<span className="block text-xs font-normal text-slate-500">S:{order.sizes.small} M:{order.sizes.medium} L:{order.sizes.large} XL:{order.sizes.xl}</span></td>
-              <td className="px-4 py-3">{formatCurrency(order.rate)} / pc<span className="block text-xs font-bold text-slate-700">{formatCurrency(order.totalAmount)}</span></td>
-              <td className="px-4 py-3 text-xs">{formatDate(order.issueDate)}<span className="block text-slate-500">Due {formatDate(order.dueDate)}</span></td>
-              <td className="px-4 py-3"><select value={order.status} onChange={event => void updateStatus(order.id, event.target.value as StitchingOrderStatus)} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold">{['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => <option key={status}>{status}</option>)}</select></td>
-              <td className="px-4 py-3"><button onClick={() => printChallan(order)} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100"><Printer className="h-3.5 w-3.5" />Challan</button></td>
-            </tr>
-          ))}
-          {rows.length === 0 && <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-500">No stitching orders match the current filters.</td></tr>}
-        </tbody>
-      </table>
-    </DragScrollDiv>
-  );
+    return (
+      <div className="rounded-xl bg-[#f0f6ff] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <label className="block text-[11px] font-black uppercase tracking-wider text-slate-700">
+              {sectionTitle}
+            </label>
+            <p className="text-[11px] text-slate-500">
+              Free text typing + suggestions (e.g. 9, 10, 11, S, M, L, XL). Rate is 100% optional.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRows(prev => [...prev, newSizeRow()])}
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer shadow-2xs"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>+ Add Size Row</span>
+          </button>
+        </div>
+
+        <datalist id="stitching-size-datalist">
+          {SIZE_SUGGESTIONS.map(sz => <option key={sz} value={sz} />)}
+        </datalist>
+
+        <div className="space-y-2.5">
+          {rows.map((row, rIdx) => {
+            const rowQty = Number(row.qty) || 0;
+            const rowRate = Number(row.rate) || 0;
+            const rowTotal = rowQty * rowRate;
+
+            return (
+              <div key={row.id || rIdx} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 border-b border-slate-100 pb-1.5">
+                  <span>Size Row #{rIdx + 1}</span>
+                  {rows.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setRows(prev => prev.filter((_, idx) => idx !== rIdx))}
+                      className="text-slate-400 hover:text-rose-600 transition cursor-pointer p-0.5"
+                      title="Delete Row"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-blue-700 mb-1">
+                      SIZE <span className="font-normal text-slate-400">(Free Text / Drop)</span>
+                    </label>
+                    <input
+                      type="text"
+                      list="stitching-size-datalist"
+                      placeholder="e.g. 9, 10, 11, S, M, L, XL"
+                      value={row.size}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setRows(prev => prev.map((r, i) => i === rIdx ? { ...r, size: val } : r));
+                      }}
+                      className="h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-blue-700 mb-1">
+                      QUANTITY (PAIRS) *
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      placeholder="e.g. 200"
+                      value={row.qty}
+                      onFocus={e => e.target.select()}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setRows(prev => prev.map((r, i) => i === rIdx ? { ...r, qty: val } : r));
+                      }}
+                      className="h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-blue-700 mb-1">
+                      RATE PER PIECE <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="Optional"
+                      value={row.rate}
+                      onFocus={e => e.target.select()}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setRows(prev => prev.map((r, i) => i === rIdx ? { ...r, rate: val } : r));
+                      }}
+                      className="h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-blue-700 mb-1">
+                      AMOUNT / TOTAL
+                    </label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={rowTotal > 0 ? `Rs. ${rowTotal.toLocaleString()}` : 'Rs. 0'}
+                      className="h-[40px] w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm font-bold text-slate-900 font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center justify-between p-2.5 bg-blue-100/70 rounded-xl text-xs font-bold text-blue-900">
+          <span>Total Pairs: {totalPairs.toLocaleString()}</span>
+          <span>Total Amount: Rs. {totalAmount.toLocaleString()}</span>
+        </div>
+      </div>
+    );
+  };
+
+  // Reusable Article selector (dropdown from Products / Master + Optional manual fallback)
+  const renderArticleSelect = (
+    selectedValue: string,
+    customValue: string,
+    onChangeSelected: (val: string) => void,
+    onChangeCustom: (val: string) => void
+  ) => {
+    const knownOption = selectedValue === '' || selectedValue === '__CUSTOM__' || articleOptions.includes(selectedValue);
+    const selectValue = knownOption ? selectedValue : '__CUSTOM__';
+    const effectiveCustom = !knownOption ? selectedValue : customValue;
+
+    return (
+      <div className="space-y-1.5">
+        <label className="block text-xs font-bold text-slate-700">
+          Article / Style No. <span className="font-normal text-slate-400">(Optional)</span>
+          <select
+            value={selectValue}
+            onChange={e => {
+              const val = e.target.value;
+              onChangeSelected(val);
+              if (val !== '__CUSTOM__') onChangeCustom('');
+            }}
+            className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+          >
+            <option value="">-- Select Article (Optional) --</option>
+            {articleOptions.map(art => (
+              <option key={art} value={art}>{art}</option>
+            ))}
+            <option value="__CUSTOM__">+ Type Custom Article / Style No.</option>
+          </select>
+        </label>
+        {selectValue === '__CUSTOM__' && (
+          <input
+            type="text"
+            value={effectiveCustom}
+            onChange={e => {
+              onChangeSelected('__CUSTOM__');
+              onChangeCustom(e.target.value);
+            }}
+            placeholder="Enter article or style number (e.g. 720)"
+            className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+          />
+        )}
+      </div>
+    );
+  };
+
+  const renderOrderTable = (rows: StitchingOrder[]) => {
+    const visibleIds = rows.map(r => r.id);
+    const activeSelected = selectedOrderIds.filter(id => visibleIds.includes(id));
+    const allOrdersSelected = rows.length > 0 && activeSelected.length === rows.length;
+
+    return (
+      <div className="space-y-3">
+        {rows.length > 0 && (
+          <BulkDeleteBar
+            selectedCount={activeSelected.length}
+            totalCount={visibleIds.length}
+            allSelected={allOrdersSelected}
+            itemLabel="orders"
+            onToggleSelectAll={() =>
+              setSelectedOrderIds(allOrdersSelected ? [] : visibleIds)
+            }
+            onClearSelection={() => setSelectedOrderIds([])}
+            onDeleteSelected={() => setIsBulkOrderDeleteOpen(true)}
+            deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
+          />
+        )}
+        <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+          <table className="w-full min-w-[950px] text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+              <tr>
+                {canDeleteRecords && (
+                  <th className="w-10 px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allOrdersSelected}
+                      onChange={() => setSelectedOrderIds(allOrdersSelected ? [] : visibleIds)}
+                      aria-label="Select all orders"
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                    />
+                  </th>
+                )}
+                <th className="px-4 py-3">Order / Article</th>
+                <th className="px-4 py-3">Stitcher</th>
+                <th className="px-4 py-3">Qty</th>
+                <th className="px-4 py-3">Rate / Total</th>
+                <th className="px-4 py-3">Issue / Due</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map(order => {
+                const isSelected = selectedOrderIds.includes(order.id);
+                return (
+                  <tr key={order.id} className={`hover:bg-slate-50/80 ${isSelected ? 'bg-blue-50/40' : ''}`}>
+                    {canDeleteRecords && (
+                      <td className="px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() =>
+                            setSelectedOrderIds(prev =>
+                              prev.includes(order.id) ? prev.filter(id => id !== order.id) : [...prev, order.id]
+                            )
+                          }
+                          aria-label={`Select order ${order.orderNo}`}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                        />
+                      </td>
+                    )}
+                    <td className="px-4 py-3">
+                      <b className="block text-blue-700">{order.orderNo === 'Direct / Stock' ? 'Direct / Stock' : `#${order.orderNo}`}</b>
+                      <span className="text-xs text-slate-500">{order.article}{order.size ? ` (${order.size})` : ''}</span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <b>{order.stitcherName}</b>
+                      <span className="block text-xs text-slate-500">{order.customerName}</span>
+                    </td>
+                    <td className="px-4 py-3 font-bold">
+                      {order.qty.toLocaleString()}
+                      {order.size ? (
+                        <span className="block text-xs font-normal text-slate-500">Size: {order.size}</span>
+                      ) : (order.sizes.small || order.sizes.medium || order.sizes.large || order.sizes.xl) ? (
+                        <span className="block text-xs font-normal text-slate-500">
+                          S:{order.sizes.small} M:{order.sizes.medium} L:{order.sizes.large} XL:{order.sizes.xl}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3">
+                      {order.rate ? `${formatCurrency(order.rate)} / pc` : 'Optional'}
+                      <span className="block text-xs font-bold text-slate-700">{order.totalAmount ? formatCurrency(order.totalAmount) : '-'}</span>
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      {formatDate(order.issueDate)}
+                      {order.dueDate && <span className="block text-slate-500">Due {formatDate(order.dueDate)}</span>}
+                    </td>
+                    <td className="px-4 py-3">
+                      <select
+                        value={order.status}
+                        onChange={event => void updateStatus(order.id, event.target.value as StitchingOrderStatus)}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"
+                      >
+                        {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
+                          <option key={status}>{status}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        onClick={() => printChallan(order)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                      >
+                        <Printer className="h-3.5 w-3.5" />Challan
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {rows.length === 0 && (
+                <tr><td colSpan={canDeleteRecords ? 8 : 7} className="px-4 py-10 text-center text-slate-500">No stitching orders match the current filters.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </DragScrollDiv>
+      </div>
+    );
+  };
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 pb-12">
+      {/* PLACE A: Top of Stitching Management main page */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-2xl font-black text-slate-900">Stitching Management</h1>
           <p className="mt-1 text-sm text-slate-500">Leather Gloves Manufacturing ERP System</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={() => selectedStitcher ? issueStitchingFor(selectedStitcher) : openOrderModal()} className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-bold text-white shadow-md shadow-orange-500/25 hover:bg-orange-600"><Plus className="h-4 w-4" />Give Stitching</button>
-          <button onClick={() => openOrderModal()} className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700"><Plus className="h-4 w-4" />New Order</button>
+          {renderThreeActionButtons(selectedStitcher?.id, false, selectedStitcher ? 'ledger' : 'main')}
         </div>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {stitcherCategories.map((category, index) => {
-            const selected = stitcherCategory === category.id;
-            const activeCount = stitchers.filter(stitcher =>
-              belongsToStitcherCategory(stitcher, category.id) && stitcher.isActive !== false
-            ).length;
-            const color = category.color === 'amber' ? 'amber' : category.color === 'blue' ? 'blue' : 'indigo';
-            const selectedClass = color === 'amber' ? 'border-amber-500 bg-amber-50/70 shadow-sm' : color === 'blue' ? 'border-blue-600 bg-blue-50/70 shadow-sm' : 'border-indigo-600 bg-indigo-50/70 shadow-sm';
-            const badgeClass = color === 'amber' ? 'bg-amber-500' : color === 'blue' ? 'bg-blue-600' : 'bg-indigo-600';
-            const iconClass = color === 'amber' ? 'text-amber-600' : color === 'blue' ? 'text-blue-600' : 'text-indigo-600';
-            const countClass = color === 'amber' ? 'text-amber-800' : color === 'blue' ? 'text-blue-800' : 'text-indigo-800';
-            return (
-              <button key={category.id} type="button" onClick={() => { setStitcherCategory(category.id); navigateToStitchingSection('khata'); }} className={`rounded-xl border-2 p-4 text-left transition-all cursor-pointer ${selected ? selectedClass : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}>
-                <div className="mb-2 flex items-center justify-between">
-                  <span className={`rounded-md px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${selected ? `${badgeClass} text-white` : 'bg-slate-100 text-slate-600'}`}>Option {String.fromCharCode(65 + index)}</span>
-                  {index === 0 ? <Shirt className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} /> : index === 1 ? <Building className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} /> : <Boxes className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} />}
-                </div>
-                <h2 className="text-base font-black text-slate-900">{category.title}</h2>
-                <p className="mt-0.5 text-xs text-slate-500">{category.subtitle}</p>
-                <p className={`mt-2 text-xs font-bold ${selected ? countClass : 'text-slate-600'}`}>{activeCount} {category.label}</p>
-              </button>
-            );
-          })}
+      {/* Category Switcher Card (Hidden cleanly inside Summary Page so Summary is 100% Excel-like) */}
+      {!isSummaryViewOpen && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {stitcherCategories.map((category, index) => {
+              const selected = stitcherCategory === category.id;
+              const activeCount = stitchers.filter(stitcher =>
+                belongsToStitcherCategory(stitcher, category.id) && stitcher.isActive !== false
+              ).length;
+              const color = category.color === 'amber' ? 'amber' : category.color === 'blue' ? 'blue' : 'indigo';
+              const selectedClass = color === 'amber' ? 'border-amber-500 bg-amber-50/70 shadow-sm' : color === 'blue' ? 'border-blue-600 bg-blue-50/70 shadow-sm' : 'border-indigo-600 bg-indigo-50/70 shadow-sm';
+              const badgeClass = color === 'amber' ? 'bg-amber-500' : color === 'blue' ? 'bg-blue-600' : 'bg-indigo-600';
+              const iconClass = color === 'amber' ? 'text-amber-600' : color === 'blue' ? 'text-blue-600' : 'text-indigo-600';
+              const countClass = color === 'amber' ? 'text-amber-800' : color === 'blue' ? 'text-blue-800' : 'text-indigo-800';
+              return (
+                <button
+                  key={category.id}
+                  type="button"
+                  onClick={() => { setStitcherCategory(category.id); navigateToStitchingSection('khata'); }}
+                  className={`rounded-xl border-2 p-4 text-left transition-all cursor-pointer ${selected ? selectedClass : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}
+                >
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className={`rounded-md px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${selected ? `${badgeClass} text-white` : 'bg-slate-100 text-slate-600'}`}>Option {String.fromCharCode(65 + index)}</span>
+                    {index === 0 ? <Shirt className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} /> : index === 1 ? <Building className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} /> : <Boxes className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} />}
+                  </div>
+                  <h2 className="text-base font-black text-slate-900">{category.title}</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">{category.subtitle}</p>
+                  <p className={`mt-2 text-xs font-bold ${selected ? countClass : 'text-slate-600'}`}>{activeCount} {category.label}</p>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-3 flex justify-end gap-4 text-xs font-bold">
+            <button type="button" onClick={() => navigateToStitchingSection('khata')} className="text-blue-700 hover:underline">Stitching Ledger List</button>
+            <button type="button" onClick={() => navigateToStitchingSection('orders')} className="text-blue-700 hover:underline">All Stitching Orders</button>
+            <button type="button" onClick={() => navigateToStitchingSection('dashboard')} className="text-blue-700 hover:underline">Stitching Dashboard</button>
+          </div>
         </div>
-        <div className="mt-3 flex justify-end gap-4 text-xs font-bold">
-          <button type="button" onClick={() => navigateToStitchingSection('orders')} className="text-blue-700 hover:underline">All Stitching Orders</button>
-          <button type="button" onClick={() => navigateToStitchingSection('dashboard')} className="text-blue-700 hover:underline">Stitching Dashboard</button>
-        </div>
-      </div>
+      )}
 
       {view === 'dashboard' && (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
               { label: 'Total Stitching Orders', value: metrics.total, icon: FileText, color: 'text-blue-600' },
               { label: 'Pending Stitching', value: metrics.pending, icon: Clock3, color: 'text-amber-600' },
               { label: 'Completed Today', value: metrics.completedToday, icon: CheckCircle2, color: 'text-emerald-600' },
-              { label: 'Active Stitchers', value: metrics.activeStitchers, icon: UserRound, color: 'text-violet-600' },
-              { label: 'Total Balance Amount', value: formatCurrency(metrics.baqaya), icon: Wallet, color: 'text-rose-600' }
+              { label: 'Active Stitchers', value: metrics.activeStitchers, icon: UserRound, color: 'text-violet-600' }
             ].map(card => {
               const Icon = card.icon;
-              return <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-500">{card.label}</span><Icon className={`h-5 w-5 ${card.color}`} /></div><p className="mt-3 text-2xl font-black text-slate-900">{card.value}</p></div>;
+              return (
+                <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-500">{card.label}</span>
+                    <Icon className={`h-5 w-5 ${card.color}`} />
+                  </div>
+                  <p className="mt-3 text-2xl font-black text-slate-900">{card.value}</p>
+                </div>
+              );
             })}
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-black text-slate-900">Recent Stitching Activity</h2><p className="text-xs text-slate-500">Latest stitching assignments and progress</p></div><button onClick={() => navigateToStitchingSection('orders')} className="text-xs font-bold text-blue-700 hover:underline">View all orders</button></div>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-black text-slate-900">Recent Stitching Activity</h2>
+                <p className="text-xs text-slate-500">Latest stitching assignments and progress</p>
+              </div>
+              <button onClick={() => navigateToStitchingSection('orders')} className="text-xs font-bold text-blue-700 hover:underline">View all orders</button>
+            </div>
             {renderOrderTable(stitchingOrders.slice(0, 8))}
           </div>
         </>
@@ -836,320 +2631,1764 @@ export const StitchingPage: React.FC = () => {
       {(view === 'orders' || view === 'ready') && (
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 className="font-black text-slate-900">{view === 'ready' ? 'Ready for Stitching' : 'All Stitching Orders'}</h2><p className="text-xs text-slate-500">{view === 'ready' ? 'Customer orders with cutting completed or received.' : 'Search and filter all stitching assignments.'}</p></div>
+            <div>
+              <h2 className="font-black text-slate-900">{view === 'ready' ? 'Ready for Stitching' : 'All Stitching Orders'}</h2>
+              <p className="text-xs text-slate-500">{view === 'ready' ? 'Customer orders with cutting completed or received.' : 'Search and filter all stitching assignments.'}</p>
+            </div>
             {view === 'ready' && <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">{readyOrders.length} Ready Orders</span>}
           </div>
-          {view === 'ready' && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{readyOrders.map(order => <div key={order.id} className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3"><div className="min-w-0"><b className="text-sm text-slate-900">#{order.orderNo}</b><p className="truncate text-xs text-slate-600">{order.customerName} · {order.totalPairs} pairs</p></div><button onClick={() => openOrderModal(order.id)} className="shrink-0 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">Assign</button></div>)}{readyOrders.length === 0 && <p className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500 sm:col-span-2 lg:col-span-3">No completed cutting orders are ready for stitching yet.</p>}</div>}
+          {view === 'ready' && (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {readyOrders.map(order => (
+                <div key={order.id} className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                  <div className="min-w-0">
+                    <b className="text-sm text-slate-900">#{order.orderNo}</b>
+                    <p className="truncate text-xs text-slate-600">{order.customerName} · {order.totalPairs} pairs</p>
+                  </div>
+                  <button onClick={() => openGiveModal(undefined, order.id)} className="shrink-0 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">Assign</button>
+                </div>
+              ))}
+              {readyOrders.length === 0 && (
+                <p className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500 sm:col-span-2 lg:col-span-3">
+                  No completed cutting orders are ready for stitching yet.
+                </p>
+              )}
+            </div>
+          )}
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-6">
-            <label className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Order, article, stitcher..." className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-xs" /></label>
-            <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} className="rounded-xl border border-slate-200 px-3 py-2 text-xs"><option value="all">All statuses</option>{['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => <option key={status}>{status}</option>)}</select>
-            <select value={stitcherFilter} onChange={event => setStitcherFilter(event.target.value)} className="rounded-xl border border-slate-200 px-3 py-2 text-xs"><option value="all">All stitchers</option>{stitchers.map(stitcher => <option key={stitcher.id} value={stitcher.id}>{stitcher.name}</option>)}</select>
+            <label className="relative">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search Date, Article, Size, Qty, Rate..." className="w-full rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-xs" />
+            </label>
+            <select value={orderDateFilter} onChange={event => setOrderDateFilter(event.target.value as StitchingDateFilter)} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold">
+              {STITCHING_DATE_FILTERS.map(f => <option key={f} value={f}>{f}</option>)}
+            </select>
+            <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} className="rounded-xl border border-slate-200 px-3 py-2 text-xs">
+              <option value="all">All statuses</option>
+              {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
+                <option key={status}>{status}</option>
+              ))}
+            </select>
+            <select value={stitcherFilter} onChange={event => setStitcherFilter(event.target.value)} className="rounded-xl border border-slate-200 px-3 py-2 text-xs">
+              <option value="all">All stitchers</option>
+              {stitchers.map(stitcher => <option key={stitcher.id} value={stitcher.id}>{stitcher.name}</option>)}
+            </select>
             <input value={articleFilter} onChange={event => setArticleFilter(event.target.value)} placeholder="Article" className="rounded-xl border border-slate-200 px-3 py-2 text-xs" />
-            <input type="date" value={fromDate} onChange={event => setFromDate(event.target.value)} className="rounded-xl border border-slate-200 px-3 py-2 text-xs" aria-label="From date" />
-            <input type="date" value={toDate} onChange={event => setToDate(event.target.value)} className="rounded-xl border border-slate-200 px-3 py-2 text-xs" aria-label="To date" />
+            {orderDateFilter === 'Custom Date Range' && (
+              <div className="flex items-center gap-1.5">
+                <input type="date" value={fromDate} onChange={event => setFromDate(event.target.value)} className="w-full rounded-xl border border-slate-200 px-2 py-2 text-xs" aria-label="From date" />
+                <input type="date" value={toDate} onChange={event => setToDate(event.target.value)} className="w-full rounded-xl border border-slate-200 px-2 py-2 text-xs" aria-label="To date" />
+              </div>
+            )}
           </div>
-          {renderOrderTable(view === 'ready'
-            ? orderRows.filter(row => readyOrderIds.has(row.orderId))
-            : orderRows)}
+          {renderOrderTable(view === 'ready' ? orderRows.filter(row => readyOrderIds.has(row.orderId)) : orderRows)}
         </section>
       )}
 
       {view === 'khata' && (selectedStitcher ? (
-        <div className="space-y-6">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        isSummaryViewOpen ? (
+          /* ONE COMBINED EXCEL-STYLE SUMMARY PAGE (LIKE HAND-WRITTEN COPY ON PAPER) */
+          <section className="rounded-2xl border border-slate-300 bg-white p-5 shadow-sm sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-300 pb-4">
               <div className="flex items-center gap-3">
-                <button onClick={() => navigateToStitchingSection('khata')} className="rounded-xl border border-slate-200 p-2.5 text-slate-700 transition hover:bg-slate-100" title="Back to Stitcher List"><ArrowLeft className="h-5 w-5" /></button>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-bold uppercase text-amber-800">Stitching Ledger</span>
-                    <span className="font-mono text-xs text-slate-500">ID: #{selectedStitcher.id.slice(-6)}</span>
-                  </div>
-                  <h2 className="mt-0.5 text-xl font-black text-slate-900 sm:text-2xl">Ledger - {selectedStitcher.name}</h2>
-                  {selectedStitcher.phone && <p className="mt-0.5 text-xs text-slate-500">Phone: {selectedStitcher.phone}</p>}
+                <button
+                  type="button"
+                  onClick={() => setIsSummaryViewOpen(false)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-400 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  Back
+                </button>
+                <h2 className="text-xl font-black text-slate-900 sm:text-2xl">
+                  Stitching Summary - {selectedStitcher.name}
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={exportSummaryExcel}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Export to Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={exportSummaryPdf}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  <Printer className="h-4 w-4" />
+                  Export PDF
+                </button>
+              </div>
+            </div>
+
+            {/* Search + All Time Date Filter + Article Filter Strip */}
+            <div className="mt-4 flex flex-wrap items-end gap-3 border-b border-slate-200 pb-4">
+              <div className="min-w-[220px] flex-1">
+                <label className="block text-[11px] font-bold text-slate-700">Search Summary</label>
+                <div className="relative mt-1">
+                  <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="search"
+                    value={summarySearch}
+                    onChange={e => setSummarySearch(e.target.value)}
+                    placeholder="Search Date, Article, Size, Qty, Rate..."
+                    className="w-full rounded border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs"
+                  />
                 </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700">Date Range</label>
+                <select
+                  value={summaryDateFilter}
+                  onChange={e => handleSummaryDateFilterChange(e.target.value as StitchingDateFilter)}
+                  className="mt-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  {STITCHING_DATE_FILTERS.map(f => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                </select>
+              </div>
+              {summaryDateFilter === 'Custom Date Range' && (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700">From Date</label>
+                    <input
+                      type="date"
+                      value={summaryFromDate}
+                      onChange={e => setSummaryFromDate(e.target.value)}
+                      className="mt-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700">To Date</label>
+                    <input
+                      type="date"
+                      value={summaryToDate}
+                      onChange={e => setSummaryToDate(e.target.value)}
+                      className="mt-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </>
+              )}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700">Filter by Article</label>
+                <select
+                  value={summaryArticleFilter}
+                  onChange={e => setSummaryArticleFilter(e.target.value)}
+                  className="mt-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  <option value="all">All Articles</option>
+                  {stitcherSummaryArticleOptions.map(a => (
+                    <option key={a.key} value={a.key}>{a.label}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {combinedSummaryData.rows.length > 0 && (() => {
+              const visibleIds = combinedSummaryData.rows.map(r => r.id);
+              const activeSelected = selectedSummaryIds.filter(id => visibleIds.includes(id));
+              return (
+                <div className="mt-3">
+                  <BulkDeleteBar
+                    selectedCount={activeSelected.length}
+                    totalCount={visibleIds.length}
+                    allSelected={activeSelected.length === visibleIds.length && visibleIds.length > 0}
+                    itemLabel="entries"
+                    onToggleSelectAll={() =>
+                      setSelectedSummaryIds(
+                        activeSelected.length === visibleIds.length && visibleIds.length > 0 ? [] : visibleIds
+                      )
+                    }
+                    onClearSelection={() => setSelectedSummaryIds([])}
+                    onDeleteSelected={() => setIsBulkSummaryDeleteOpen(true)}
+                    deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
+                  />
+                </div>
+              );
+            })()}
+
+            {/* ONE SINGLE COMBINED TABLE: Checkbox | Date | Article | Size | Giving | Receive | Return | Balance */}
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[820px] border-collapse border-2 border-slate-900 bg-white text-xs sm:text-sm">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-900">
+                    {canDeleteRecords && (
+                      <th className="w-10 border border-slate-900 px-2 py-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={
+                            combinedSummaryData.rows.length > 0 &&
+                            combinedSummaryData.rows.every(r => selectedSummaryIds.includes(r.id))
+                          }
+                          onChange={() => {
+                            const visibleIds = combinedSummaryData.rows.map(r => r.id);
+                            const allSel = visibleIds.length > 0 && visibleIds.every(id => selectedSummaryIds.includes(id));
+                            setSelectedSummaryIds(allSel ? [] : visibleIds);
+                          }}
+                          aria-label="Select all summary entries"
+                          className="h-4 w-4 rounded border-slate-400 text-blue-600 cursor-pointer"
+                        />
+                      </th>
+                    )}
+                    <th className="border border-slate-900 px-3 py-2.5 text-left font-black">Date</th>
+                    <th className="border border-slate-900 px-3 py-2.5 text-left font-black">Article</th>
+                    <th className="border border-slate-900 px-3 py-2.5 text-left font-black">Size</th>
+                    <th className="border border-slate-900 px-3 py-2.5 text-right font-black">Giving</th>
+                    <th className="border border-slate-900 px-3 py-2.5 text-right font-black">Receive</th>
+                    <th className="border border-slate-900 px-3 py-2.5 text-right font-black">Return</th>
+                    <th className="border border-slate-900 px-3 py-2.5 text-right font-black">Balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {combinedSummaryData.rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={canDeleteRecords ? 8 : 7} className="border border-slate-900 px-4 py-8 text-center text-slate-500">
+                        No entries found for {selectedStitcher.name} in the selected filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    combinedSummaryData.rows.map((r, rowIdx) => {
+                      const isChecked = selectedSummaryIds.includes(r.id);
+                      return (
+                        <tr key={r.id} className={`${isChecked ? 'bg-blue-50/60' : rowIdx % 2 === 1 ? 'bg-slate-50/80 hover:bg-slate-100/70' : 'bg-white hover:bg-slate-50'}`}>
+                          {canDeleteRecords && (
+                            <td className="border border-slate-900 px-2 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() =>
+                                  setSelectedSummaryIds(prev =>
+                                    prev.includes(r.id) ? prev.filter(id => id !== r.id) : [...prev, r.id]
+                                  )
+                                }
+                                aria-label={`Select ${r.article} on ${r.date}`}
+                                className="h-4 w-4 rounded border-slate-400 text-blue-600 cursor-pointer"
+                              />
+                            </td>
+                          )}
+                          <td className="border border-slate-900 px-3 py-2 font-mono whitespace-nowrap">{formatDate(r.date)}</td>
+                          <td className="border border-slate-900 px-3 py-2 font-bold text-slate-900">{r.article}</td>
+                          <td className="border border-slate-900 px-3 py-2 text-center">{r.size}</td>
+                          <td className="border border-slate-900 px-3 py-2 text-right font-mono font-bold text-slate-900">
+                            {r.giving !== null ? r.giving.toLocaleString() : '-'}
+                          </td>
+                          <td className="border border-slate-900 px-3 py-2 text-right font-mono font-bold text-emerald-700">
+                            {r.receive !== null ? r.receive.toLocaleString() : '-'}
+                          </td>
+                          <td className="border border-slate-900 px-3 py-2 text-right font-mono font-black">
+                            {r.attachedReturns.length > 0 ? (
+                              <div className="space-y-0.5 text-rose-600">
+                                {r.attachedReturns.map(ret => (
+                                  <div key={ret.id}>
+                                    -{ret.qty.toLocaleString()} {ret.reason}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
+                          </td>
+                          <td className="border border-slate-900 px-3 py-2 text-right font-mono font-black text-slate-900">
+                            {r.finalBalance.toLocaleString()}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100 font-black text-slate-900">
+                    <td colSpan={canDeleteRecords ? 4 : 3} className="border-2 border-slate-900 px-3 py-2.5 text-left uppercase">
+                      Total
+                    </td>
+                    <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono">
+                      {combinedSummaryData.totalGiving.toLocaleString()}
+                    </td>
+                    <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono text-emerald-800">
+                      <div>{combinedSummaryData.totalReceive.toLocaleString()}</div>
+                      <div className="text-[11px] font-bold text-slate-700">
+                        Net Receive: {combinedSummaryData.netReceive.toLocaleString()}
+                      </div>
+                    </td>
+                    <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono text-rose-600">
+                      {combinedSummaryData.totalReturn > 0 ? `-${combinedSummaryData.totalReturn.toLocaleString()}` : '0'}
+                    </td>
+                    <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono text-blue-800">
+                      {combinedSummaryData.totalBalance.toLocaleString()}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </section>
+        ) : (
+          /* INDIVIDUAL STITCHER LEDGER VIEW (PLACE C) */
+          <div className="space-y-6">
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => navigateToStitchingSection('khata')}
+                    className="rounded-xl border border-slate-200 p-2.5 text-slate-700 transition hover:bg-slate-100 cursor-pointer"
+                    title="Back to Stitcher List"
+                  >
+                    <ArrowLeft className="h-5 w-5" />
+                  </button>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-bold uppercase text-amber-800">Stitching Ledger</span>
+                      <span className="font-mono text-xs text-slate-500">ID: #{selectedStitcher.id.slice(-6)}</span>
+                    </div>
+                    <h2 className="mt-0.5 text-xl font-black text-slate-900 sm:text-2xl">Ledger - {selectedStitcher.name}</h2>
+                    {selectedStitcher.phone && <p className="mt-0.5 text-xs text-slate-500">Phone: {selectedStitcher.phone}</p>}
+                  </div>
+                </div>
+
+                {/* PLACE C: 3 Action Buttons + Cash Book PDF + Cash In + Cash Out + Summary */}
+                <div className="flex flex-wrap gap-2">
+                  {renderThreeActionButtons(selectedStitcher.id, true, 'ledger')}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSummaryDateFilter('All Time');
+                      setSummarySearch('');
+                      setSummaryFromDate('');
+                      setSummaryToDate('');
+                      setSummaryArticleFilter('all');
+                      setSelectedSummaryIds([]);
+                      setIsSummaryViewOpen(true);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-600 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-700 shadow-sm transition hover:bg-blue-100 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="h-4 w-4" />
+                    Summary
+                  </button>
+                </div>
+              </div>
+
+              {/* 3 Clickable Top Summary Cards (Total Giving, Total Receive, Total Balance — Return stays inside Receive row) */}
+              <div className="mt-6 grid grid-cols-1 gap-3.5 border-t border-slate-100 pt-5 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => setHistoryViewMode(prev => prev === 'ISSUE' ? 'ALL' : 'ISSUE')}
+                  className={`rounded-xl border p-4 text-left transition cursor-pointer ${historyViewMode === 'ISSUE' ? 'border-amber-500 bg-amber-100/80 ring-2 ring-amber-400' : 'border-amber-200 bg-amber-50/80 hover:border-amber-400'}`}
+                >
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-amber-800">Total Giving (Click History)</span>
+                  <div className="mt-1 font-mono text-2xl font-black text-amber-700">
+                    {selectedStitcherStats.totalIssued.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    {historyViewMode === 'ISSUE' ? 'Showing Giving History Only' : 'Click to view Giving History only'}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setHistoryViewMode(prev => prev === 'RECEIVE' ? 'ALL' : 'RECEIVE')}
+                  className={`rounded-xl border p-4 text-left transition cursor-pointer ${historyViewMode === 'RECEIVE' ? 'border-emerald-500 bg-emerald-100/80 ring-2 ring-emerald-400' : 'border-emerald-200 bg-emerald-50/80 hover:border-emerald-400'}`}
+                >
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-emerald-800">Total Received (Click History)</span>
+                  <div className="mt-1 font-mono text-2xl font-black text-emerald-700">
+                    {selectedStitcherStats.totalReceived.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    Net Received: <b>{selectedStitcherStats.netReceived.toLocaleString()}</b> Pairs
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setHistoryViewMode('ALL')}
+                  className={`rounded-xl border p-4 text-left transition cursor-pointer ${historyViewMode === 'ALL' ? 'border-blue-500 bg-blue-100/70 ring-2 ring-blue-400' : 'border-blue-200 bg-blue-50/80 hover:border-blue-400'}`}
+                >
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-blue-800">Total Balance</span>
+                  <div className="mt-1 font-mono text-2xl font-black text-blue-700">
+                    {selectedStitcherStats.pendingBalance.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600">Per-Article Giving - Net Receive · Click for All</p>
+                </button>
+              </div>
+
+              {/* Separate Stitching Cash Book Summary Strip (NOT mixed into Giving/Receive/Return pairs) */}
+              <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">Cash In ({formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)})</span>
+                  <p className="mt-0.5 font-mono text-lg font-black text-emerald-700">Rs. {ledgerCashbookTotals.totalIn.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-rose-800">Cash Out ({formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)})</span>
+                  <p className="mt-0.5 font-mono text-lg font-black text-rose-700">Rs. {ledgerCashbookTotals.totalOut.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-700">Cash Balance (Cash In - Cash Out)</span>
+                  <p className="mt-0.5 font-mono text-lg font-black text-slate-900">Rs. {ledgerCashbookTotals.balance.toLocaleString()}</p>
+                </div>
+              </div>
+            </section>
+
+            {/* Notebook Ledger / Filtered History View */}
+            <section id="stitching-notebook-ledger" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="space-y-3 border-b border-slate-200 p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      {historyViewMode === 'ISSUE'
+                        ? `Giving History Only · ${selectedStitcher.name}`
+                        : historyViewMode === 'RECEIVE'
+                          ? `Receive History Only · ${selectedStitcher.name}`
+                          : `Notebook Ledger · ${selectedStitcher.name}`}
+                    </h3>
+                    <p className="text-xs text-slate-500">Showing ONLY {selectedStitcher.name} entries. Returns appear inside their parent Receive row.</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button onClick={() => setIsDatePdfModalOpen(true)} className="rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer">Date-Range PDF</button>
+                    <button onClick={printCustomerKhata} className="rounded-lg bg-sky-100 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-200 cursor-pointer">Customer PDF</button>
+                    <button onClick={printKhata} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer">Full Ledger PDF</button>
+                    <button onClick={() => void exportKhata()} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"><Download className="h-3.5 w-3.5" />Excel</button>
+                  </div>
+                </div>
+
+                {/* History View Filter Tabs + Search + All Time Dropdown */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {([
+                      { id: 'ALL', label: 'All' },
+                      { id: 'ISSUE', label: 'Giving History' },
+                      { id: 'RECEIVE', label: 'Receive History' }
+                    ] as const).map(tab => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setHistoryViewMode(tab.id)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                          historyViewMode === tab.id
+                            ? tab.id === 'RECEIVE'
+                              ? 'bg-green-600 text-white'
+                              : tab.id === 'ISSUE'
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-blue-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        type="search"
+                        value={ledgerSearch}
+                        onChange={event => setLedgerSearch(event.target.value)}
+                        placeholder="Search Date, Article, Size, Qty, Rate..."
+                        className="w-60 rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs"
+                      />
+                    </div>
+                    <select
+                      value={ledgerDateFilter}
+                      onChange={event => setLedgerDateFilter(event.target.value as StitchingDateFilter)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                    >
+                      {STITCHING_DATE_FILTERS.map(f => (
+                        <option key={f} value={f}>{f}</option>
+                      ))}
+                    </select>
+                    {ledgerDateFilter === 'Custom Date Range' && (
+                      <>
+                        <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                          From
+                          <input type="date" value={ledgerFromDate} onChange={e => setLedgerFromDate(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+                        </label>
+                        <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                          To
+                          <input type="date" value={ledgerToDate} onChange={e => setLedgerToDate(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+                        </label>
+                      </>
+                    )}
+                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">{filteredLedgerRows.length} Entries</span>
+                  </div>
+                </div>
+
+                {filteredLedgerRows.length > 0 && (() => {
+                  const visibleIds = filteredLedgerRows.map(r => r.id);
+                  const activeSelected = selectedLedgerIds.filter(id => visibleIds.includes(id));
+                  return (
+                    <BulkDeleteBar
+                      selectedCount={activeSelected.length}
+                      totalCount={visibleIds.length}
+                      allSelected={activeSelected.length === visibleIds.length && visibleIds.length > 0}
+                      itemLabel="entries"
+                      onToggleSelectAll={() =>
+                        setSelectedLedgerIds(
+                          activeSelected.length === visibleIds.length && visibleIds.length > 0 ? [] : visibleIds
+                        )
+                      }
+                      onClearSelection={() => setSelectedLedgerIds([])}
+                      onDeleteSelected={() => setIsBulkLedgerDeleteOpen(true)}
+                      deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
+                    />
+                  );
+                })()}
+              </div>
+
+              <DragScrollDiv className="overflow-x-auto">
+                {filteredLedgerRows.length === 0 ? (
+                  <div className="p-12 text-center text-slate-400">
+                    <BookOpen className="mx-auto mb-2 h-8 w-8 opacity-40" />
+                    <p className="text-xs">No entries found for this view in {selectedStitcher.name}'s ledger.</p>
+                    <p className="mt-1 text-xs text-slate-500">Use Give Stitching, Receive Stitching, or Return Stitching above.</p>
+                  </div>
+                ) : (
+                  <table className="min-w-[1220px] w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                        {canDeleteRecords && (
+                          <th className="w-10 px-3 py-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={
+                                filteredLedgerRows.length > 0 &&
+                                filteredLedgerRows.every(r => selectedLedgerIds.includes(r.id))
+                              }
+                              onChange={() => {
+                                const visibleIds = filteredLedgerRows.map(r => r.id);
+                                const allSel = visibleIds.length > 0 && visibleIds.every(id => selectedLedgerIds.includes(id));
+                                setSelectedLedgerIds(allSel ? [] : visibleIds);
+                              }}
+                              aria-label="Select all ledger entries"
+                              className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                            />
+                          </th>
+                        )}
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3">Stitcher Name</th>
+                        <th className="px-4 py-3">Customer / Order No.</th>
+                        <th className="px-4 py-3">Article / Style No.</th>
+                        <th className="px-4 py-3">Size</th>
+                        <th className="px-4 py-3 text-right">Quantity</th>
+                        <th className="px-4 py-3 text-right">Rate (Optional)</th>
+                        <th className="px-4 py-3 text-right">Amount</th>
+                        {historyViewMode !== 'RECEIVE' && (
+                          <th className="px-4 py-3 text-right">Balance (Article)</th>
+                        )}
+                        <th className="px-4 py-3 text-center">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-medium">
+                      {filteredLedgerRows.map((row, idx) => {
+                        const attachedReturns = returnsByParentReceiveId.get(row.id) || [];
+                        const historyEntry = stitchingHistory.find(entry => entry.id === row.id);
+                        const linkedOrderId = historyEntry?.stitchingOrderId;
+                        const linkedOrder = linkedOrderId ? stitchingOrders.find(order => order.id === linkedOrderId) : undefined;
+                        const canEdit = historyEntry?.type !== 'STATUS' && Boolean(historyEntry);
+                        const displayQty = row.type === 'issue' ? row.issueQty : row.receiveQty;
+                        const prevRow = idx > 0 ? filteredLedgerRows[idx - 1] : null;
+                        const isSameGroupAsPrev = Boolean(row.groupId && prevRow?.groupId === row.groupId);
+
+                        const isChecked = selectedLedgerIds.includes(row.id);
+
+                        return (
+                          <tr key={row.id} className={`transition hover:bg-slate-50/70 ${isChecked ? 'bg-blue-50/60' : isSameGroupAsPrev ? 'bg-blue-50/20' : ''}`}>
+                            {canDeleteRecords && (
+                              <td className="px-3 py-3.5 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() =>
+                                    setSelectedLedgerIds(prev =>
+                                      prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                    )
+                                  }
+                                  aria-label={`Select entry ${row.article} on ${row.date}`}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                                />
+                              </td>
+                            )}
+                            <td className="px-4 py-3.5 font-mono whitespace-nowrap">
+                              {formatDate(row.date)}
+                              {isSameGroupAsPrev && (
+                                <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">Same Batch</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3.5 font-bold text-slate-800">{row.stitcherName}</td>
+                            <td className="px-4 py-3.5">
+                              <span className="font-semibold text-slate-900">{row.customerName || 'Direct / Stock'}</span>
+                              {row.orderNo && row.orderNo !== 'Direct / Stock' && (
+                                <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">#{row.orderNo}</span>
+                              )}
+                              {row.type === 'receiving' && !row.articleHasIssue && (
+                                <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Extra Receive</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3.5 font-bold text-slate-900">{row.article || '-'}</td>
+                            <td className="px-4 py-3.5">{row.size || '-'}</td>
+                            <td className="px-4 py-3.5 text-right font-mono">
+                              {row.type === 'receiving' ? (
+                                <span className="font-bold text-emerald-700">+{displayQty.toLocaleString()} Rec</span>
+                              ) : (
+                                <span className="font-bold text-orange-600">+{displayQty.toLocaleString()} Out</span>
+                              )}
+                              {attachedReturns.length > 0 && (
+                                <div className="mt-1 space-y-0.5">
+                                  {attachedReturns.map(ret => (
+                                    <div key={ret.id} className="flex items-center justify-end gap-1 text-[11px] font-black text-rose-600">
+                                      <span>Return -{ret.returnQty.toLocaleString()} {ret.returnReason || 'Damage'}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => openLedgerRowEditor(ret)}
+                                        className="rounded p-0.5 text-rose-500 transition hover:text-blue-600 cursor-pointer"
+                                        title="Edit return entry"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                      </button>
+                                      {canDeleteRecords && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setDeletingLedgerRow(ret)}
+                                          className="rounded p-0.5 text-rose-500 transition hover:text-rose-700 cursor-pointer"
+                                          title="Delete return entry"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3.5 text-right font-mono">{row.rate ? formatCurrency(row.rate) : '-'}</td>
+                            <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900">
+                              {row.amount ? formatCurrency(row.amount) : '-'}
+                            </td>
+                            {historyViewMode !== 'RECEIVE' && (
+                              <td className="px-4 py-3.5 text-right font-mono font-bold">
+                                {row.type === 'issue' ? (
+                                  <span className="text-blue-800">{row.articlePending.toLocaleString()} Pairs</span>
+                                ) : (
+                                  <span className="text-slate-400">0</span>
+                                )}
+                              </td>
+                            )}
+                            <td className="px-4 py-3.5 text-center">
+                              <div className="flex items-center justify-center gap-1.5">
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openLedgerRowEditor(row)}
+                                    className="rounded p-1.5 text-slate-400 transition hover:text-blue-600 cursor-pointer"
+                                    title="Edit entry"
+                                  >
+                                    <Pencil className="h-4 w-4" />
+                                  </button>
+                                )}
+                                {canEdit && canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeletingLedgerRow(row)}
+                                    className="rounded p-1.5 text-slate-400 transition hover:text-rose-600 cursor-pointer"
+                                    title="Delete entry"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                )}
+                                {linkedOrder && (
+                                  <select
+                                    aria-label={`Change stitching status for ${linkedOrder.orderNo}`}
+                                    value={linkedOrder.status}
+                                    onChange={event => void updateStatus(linkedOrder.id, event.target.value as StitchingOrderStatus)}
+                                    className="max-w-[130px] rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-700"
+                                  >
+                                    {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
+                                      <option key={status}>{status}</option>
+                                    ))}
+                                  </select>
+                                )}
+                                {row.type === 'status' && !linkedOrder && <span className="text-[10px] text-slate-400">Audit</span>}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900">
+                        <td className="px-4 py-3" colSpan={canDeleteRecords ? 6 : 5}>TOTALS (Current View)</td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          {historyViewMode === 'ISSUE'
+                            ? `${filteredLedgerRows.reduce((s, r) => s + r.issueQty, 0).toLocaleString()} Pairs`
+                            : historyViewMode === 'RECEIVE'
+                              ? `${filteredLedgerRows.reduce((s, r) => s + r.receiveQty, 0).toLocaleString()} Pairs`
+                              : `Iss: ${selectedStitcherStats.totalIssued.toLocaleString()} | Net Rec: ${selectedStitcherStats.netReceived.toLocaleString()}`}
+                        </td>
+                        <td></td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          {formatCurrency(filteredLedgerRows.reduce((s, r) => s + r.amount, 0))}
+                        </td>
+                        {historyViewMode !== 'RECEIVE' && (
+                          <td className="px-4 py-3 text-right font-mono text-blue-700">
+                            {`${selectedStitcherStats.pendingBalance.toLocaleString()} Pairs`}
+                          </td>
+                        )}
+                        <td></td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                )}
+              </DragScrollDiv>
+            </section>
+
+            {/* Inside Stitcher Ledger: Stitching Cash Book Table (Separate from Giving/Receive/Return) */}
+            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4 sm:p-5">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Cash Book · {selectedStitcher.name}</h3>
+                  <p className="text-xs text-slate-500">Cash In / Cash Out entries ({formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)}), counted separately from pair quantities.</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleStitchingCashbookPdf('ledger')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    <FileText className="h-3.5 w-3.5" />Cash Book PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCashbookModal('cash_in', selectedStitcher.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" />Cash In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCashbookModal('cash_out', selectedStitcher.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                  >
+                    <Minus className="h-3.5 w-3.5" />Cash Out
+                  </button>
+                </div>
+              </div>
+              {ledgerCashbookFiltered.length > 0 && (() => {
+                const visibleIds = ledgerCashbookFiltered.map(c => c.id);
+                const activeSelected = selectedCashbookIds.filter(id => visibleIds.includes(id));
+                return (
+                  <div className="border-b border-slate-100 px-4 py-2.5 sm:px-5">
+                    <BulkDeleteBar
+                      selectedCount={activeSelected.length}
+                      totalCount={visibleIds.length}
+                      allSelected={activeSelected.length === visibleIds.length && visibleIds.length > 0}
+                      itemLabel="cash entries"
+                      onToggleSelectAll={() =>
+                        setSelectedCashbookIds(
+                          activeSelected.length === visibleIds.length && visibleIds.length > 0 ? [] : visibleIds
+                        )
+                      }
+                      onClearSelection={() => setSelectedCashbookIds([])}
+                      onDeleteSelected={() => setIsBulkCashbookDeleteOpen(true)}
+                      deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
+                    />
+                  </div>
+                );
+              })()}
+              <DragScrollDiv className="overflow-x-auto">
+                {ledgerCashbookFiltered.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400">
+                    No Cash In / Cash Out transactions recorded for {selectedStitcher.name} in this period.
+                  </div>
+                ) : (
+                  <table className="w-full min-w-[780px] text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                      <tr>
+                        {canDeleteRecords && (
+                          <th className="w-10 px-3 py-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={ledgerCashbookFiltered.every(e => selectedCashbookIds.includes(e.id))}
+                              onChange={() => {
+                                const visibleIds = ledgerCashbookFiltered.map(e => e.id);
+                                const allSel = visibleIds.every(id => selectedCashbookIds.includes(id));
+                                setSelectedCashbookIds(allSel ? [] : visibleIds);
+                              }}
+                              aria-label="Select all cashbook entries"
+                              className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                            />
+                          </th>
+                        )}
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3">Type</th>
+                        <th className="px-4 py-3">Article</th>
+                        <th className="px-4 py-3">Note</th>
+                        <th className="px-4 py-3 text-right">Cash In</th>
+                        <th className="px-4 py-3 text-right">Cash Out</th>
+                        {canDeleteRecords && <th className="px-4 py-3 text-center">Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {ledgerCashbookFiltered.map(item => {
+                        const isChecked = selectedCashbookIds.includes(item.id);
+                        return (
+                          <tr key={item.id} className={isChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'}>
+                            {canDeleteRecords && (
+                              <td className="px-3 py-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() =>
+                                    setSelectedCashbookIds(prev =>
+                                      prev.includes(item.id) ? prev.filter(id => id !== item.id) : [...prev, item.id]
+                                    )
+                                  }
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                                />
+                              </td>
+                            )}
+                            <td className="px-4 py-3 font-mono whitespace-nowrap">{formatDate(item.date)}</td>
+                            <td className="px-4 py-3">
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${item.type === 'cash_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                                {item.type === 'cash_in' ? 'Cash In' : 'Cash Out'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 font-semibold text-slate-800">{item.article || '-'}</td>
+                            <td className="px-4 py-3 text-slate-600">{item.note || '-'}</td>
+                            <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
+                              {item.type === 'cash_in' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-bold text-rose-700">
+                              {item.type === 'cash_out' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
+                            </td>
+                            {canDeleteRecords && (
+                              <td className="px-4 py-3 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => setDeletingCashbookEntry(item)}
+                                  className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Delete cash entry"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </DragScrollDiv>
+            </section>
+          </div>
+        )
+      ) : (
+        /* PLACE B: Stitching Ledger List / Factory Stitchers Roster */
+        <div className="space-y-6">
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="space-y-4 border-b border-slate-200 p-4 sm:p-5">
+              <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+                <div>
+                  <h2 className="flex items-center gap-2 text-lg font-black text-slate-900">
+                    <UserRound className="h-5 w-5 text-amber-500" />
+                    Factory Stitchers Roster &amp; Ledger List
+                  </h2>
+                  <p className="text-xs text-slate-500">Select a stitcher to open their individual stitching ledger, or use the quick action buttons.</p>
+                </div>
+                {/* PLACE B: 3 Action Buttons + Cash Book PDF + Cash In + Cash Out + Add Stitcher */}
+                <div className="flex flex-wrap gap-2">
+                  {renderThreeActionButtons(undefined, true, 'main')}
+                  <button
+                    type="button"
+                    onClick={() => openStitcherEditor()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />Add Stitcher
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[240px] flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    value={stitcherSearch}
+                    onChange={event => setStitcherSearch(event.target.value)}
+                    placeholder="Search Date, Article, Size, Qty, Rate, Stitcher..."
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+                <select
+                  value={mainDateFilter}
+                  onChange={event => setMainDateFilter(event.target.value as StitchingDateFilter)}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold sm:text-sm"
+                >
+                  {STITCHING_DATE_FILTERS.map(f => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                </select>
+                {mainDateFilter === 'Custom Date Range' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                      From
+                      <input type="date" value={mainFromDate} onChange={e => setMainFromDate(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
+                    </label>
+                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                      To
+                      <input type="date" value={mainToDate} onChange={e => setMainToDate(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
+                    </label>
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
-                <button onClick={() => issueStitchingFor(selectedStitcher)} className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-orange-500/25 transition hover:bg-orange-600"><ArrowUpRight className="h-4 w-4" />Issue Stitching</button>
-                <button onClick={() => openReceivingForm(selectedStitcher)} disabled={stitchingOrders.filter(order => order.stitcherId === selectedStitcher.id && order.status !== 'Cancelled' && (order.receivedQuantity || 0) + (order.lossQuantity || 0) < order.qty).length === 0} className="inline-flex items-center justify-center gap-2 rounded-xl bg-green-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"><ArrowDownLeft className="h-4 w-4" />Receive Stitching</button>
-                <button onClick={() => openPayment(selectedStitcher)} className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"><Wallet className="h-4 w-4" />Cash Payment</button>
-                <button onClick={() => document.getElementById('stitching-notebook-ledger')?.scrollIntoView({ behavior: 'smooth' })} className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"><BookOpen className="h-4 w-4" />Stitching Ledger</button>
+                {(['all', 'active', 'inactive'] as const).map(filter => {
+                  const count = stitchers.filter(person =>
+                    belongsToStitcherCategory(person, stitcherCategory) &&
+                    (filter === 'all' || (filter === 'active' ? person.isActive !== false : person.isActive === false))
+                  ).length;
+                  const label = filter === 'all' ? 'All Stitchers' : filter === 'active' ? 'Active' : 'Inactive';
+                  return (
+                    <button
+                      key={filter}
+                      type="button"
+                      onClick={() => setStitcherStatusFilter(filter)}
+                      className={`rounded-full px-3 py-1.5 text-xs font-bold cursor-pointer ${stitcherStatusFilter === filter ? filter === 'inactive' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}`}
+                    >
+                      {label} ({count})
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            <div className="mt-6 grid grid-cols-1 gap-3.5 border-t border-slate-100 pt-5 sm:grid-cols-3">
-              {[
-                { label: 'TOTAL STITCHING ISSUED', value: selectedStitcherOrders.reduce((sum, order) => sum + order.qty, 0), note: `All batches given to ${selectedStitcher.name}`, style: 'amber' },
-                { label: 'TOTAL STITCHING RECEIVED', value: selectedStitcherOrders.reduce((sum, order) => sum + (order.receivedQuantity || (order.status === 'Completed' || order.status === 'Received' ? order.qty : 0)), 0), note: 'Finished pairs returned to factory', style: 'emerald' },
-                { label: 'PENDING BALANCE', value: Math.max(0, selectedStitcherOrders.reduce((sum, order) => sum + order.qty - (order.receivedQuantity || (order.status === 'Completed' || order.status === 'Received' ? order.qty : 0)) - (order.lossQuantity || 0), 0)), note: 'Pairs remaining with stitcher', style: 'blue' }
-              ].map(card => (
-                <div key={card.label} className={`rounded-xl border p-4 ${card.style === 'amber' ? 'border-amber-200 bg-amber-50/80' : card.style === 'emerald' ? 'border-emerald-200 bg-emerald-50/80' : 'border-blue-200 bg-blue-50/80'}`}>
-                  <span className={`block text-[11px] font-bold uppercase tracking-wider ${card.style === 'amber' ? 'text-amber-800' : card.style === 'emerald' ? 'text-emerald-800' : 'text-blue-800'}`}>{card.label}</span>
-                  <div className={`mt-1 font-mono text-2xl font-black ${card.style === 'amber' ? 'text-amber-700' : card.style === 'emerald' ? 'text-emerald-700' : 'text-blue-700'}`}>{card.value.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span></div>
-                  <p className="mt-1 text-[11px] text-slate-600">{card.note}</p>
+
+            {filteredStitchers.length > 0 && (() => {
+              const visibleIds = filteredStitchers.map(s => s.id);
+              const activeSelected = selectedMainStitcherIds.filter(id => visibleIds.includes(id));
+              return (
+                <div className="border-b border-slate-100 px-4 py-2.5 sm:px-6">
+                  <BulkDeleteBar
+                    selectedCount={activeSelected.length}
+                    totalCount={visibleIds.length}
+                    allSelected={activeSelected.length === visibleIds.length && visibleIds.length > 0}
+                    itemLabel="stitchers"
+                    onToggleSelectAll={() =>
+                      setSelectedMainStitcherIds(
+                        activeSelected.length === visibleIds.length && visibleIds.length > 0 ? [] : visibleIds
+                      )
+                    }
+                    onClearSelection={() => setSelectedMainStitcherIds([])}
+                    onDeleteSelected={() => setIsBulkMainStitcherDeleteOpen(true)}
+                    deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
+                  />
                 </div>
-              ))}
-            </div>
-            <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-100 pt-4 text-xs">
-              <span className="text-slate-500">Total Work Amount: <b className="text-slate-900">{formatCurrency(selectedStitcherOrders.reduce((sum, order) => sum + order.totalAmount, 0))}</b></span>
-              <span className="text-slate-500">Net Advance Paid: <b className="text-emerald-700">{formatCurrency(stitcherKhataTransactions.filter(tx => tx.stitcherId === selectedStitcher.id).reduce((sum, tx) => sum + (tx.type === 'ADVANCE' ? tx.amount : tx.type === 'PAYMENT_RETURN' ? -tx.amount : 0), 0))}</b></span>
-              <span className="text-slate-500">Current Balance: <b className="text-blue-700">{formatCurrency(ledgerRows.at(-1)?.balance || 0)}</b></span>
+              );
+            })()}
+
+            <div className="overflow-x-auto">
+              {filteredStitchers.length === 0 ? (
+                <div className="p-12 text-center text-slate-400">
+                  <UserRound className="mx-auto mb-2 h-10 w-10 opacity-30" />
+                  <p className="text-sm font-semibold">{stitcherSearch ? 'No matching stitchers found' : 'No stitchers have been added yet'}</p>
+                  <p className="mt-1 text-xs">Click "+ Add Stitcher" above to create a profile.</p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredStitchers.map((stitcher, index) => {
+                    const sStats = mainFilteredPairStats.statsByStitcher[stitcher.id] || {
+                      totalIssued: 0,
+                      totalReceived: 0,
+                      totalReturned: 0,
+                      netReceived: 0,
+                      pendingBalance: 0
+                    };
+                    const isActive = stitcher.isActive !== false;
+                    const isChecked = selectedMainStitcherIds.includes(stitcher.id);
+                    return (
+                      <div
+                        key={stitcher.id}
+                        onClick={() => openStitcherKhata(stitcher)}
+                        className={`group flex cursor-pointer items-center justify-between gap-4 p-4 transition sm:px-6 ${isChecked ? 'bg-blue-50/50' : isActive ? 'hover:bg-blue-50/40' : 'bg-slate-100 opacity-70'}`}
+                      >
+                        <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+                          {canDeleteRecords && (
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onClick={e => e.stopPropagation()}
+                              onChange={() =>
+                                setSelectedMainStitcherIds(prev =>
+                                  prev.includes(stitcher.id) ? prev.filter(id => id !== stitcher.id) : [...prev, stitcher.id]
+                                )
+                              }
+                              aria-label={`Select stitcher ${stitcher.name}`}
+                              className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 cursor-pointer"
+                            />
+                          )}
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 font-mono text-sm font-black text-slate-700 transition-colors group-hover:bg-blue-600 group-hover:text-white sm:h-10 sm:w-10">
+                            {index + 1}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-sm font-black text-slate-900 transition group-hover:text-blue-700 sm:text-base">{stitcher.name}</h4>
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                                {isActive ? '● Active' : '● Inactive'}
+                              </span>
+                              {sStats.pendingBalance > 0 ? (
+                                <span className="rounded-full border border-amber-200 bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
+                                  Pending: {sStats.pendingBalance.toLocaleString()} Pairs
+                                </span>
+                              ) : (
+                                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  Balanced
+                                </span>
+                              )}
+                              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{stitcher.name} Ledger</span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                              <span className="text-[11px]">Issued: <b>{sStats.totalIssued.toLocaleString()}</b></span>
+                              <span className="text-[11px]">Net Rec: <b className="text-emerald-700">{sStats.netReceived.toLocaleString()}</b></span>
+                              {sStats.totalReturned > 0 && (
+                                <span className="text-[11px] font-bold text-rose-600">Returned: -{sStats.totalReturned.toLocaleString()}</span>
+                              )}
+                              {stitcher.phone && (
+                                <span className="flex items-center gap-1 font-mono text-[11px]">
+                                  <Phone className="h-3 w-3 text-slate-400" />{stitcher.phone}
+                                </span>
+                              )}
+                              <span className="text-[11px]">
+                                Last Work: <span className="font-semibold text-slate-700">{sStats.lastWorkDate ? formatDate(sStats.lastWorkDate) : 'Recently'}</span>
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 text-right" onClick={event => event.stopPropagation()}>
+                          <div className="hidden sm:block">
+                            <span className="block text-[10px] font-bold uppercase text-slate-400">Pending Balance</span>
+                            <span className="font-mono text-base font-black text-blue-700">
+                              {sStats.pendingBalance.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void toggleStitcherActive(stitcher)}
+                            className={`rounded-full px-3 py-2 text-xs font-bold cursor-pointer ${isActive ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}
+                          >
+                            {isActive ? 'Active' : 'Inactive'}
+                          </button>
+                          <button type="button" onClick={() => openStitcherEditor(stitcher)} className="rounded p-2 text-slate-500 hover:text-blue-600 cursor-pointer" title="Edit stitcher">
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          {canDeleteRecords && (
+                            <button type="button" onClick={() => setDeleteStitcherTarget(stitcher)} className="rounded p-2 text-slate-500 hover:text-rose-600 cursor-pointer" title="Delete stitcher">
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </section>
 
-          <section id="stitching-notebook-ledger" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          {/* Main Stitching Cash Book Section (Separate from Giving / Receive / Return Pairs) */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="space-y-3 border-b border-slate-200 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div><h3 className="text-base font-bold text-slate-900">Notebook Ledger &bull; {selectedStitcher.name}</h3><p className="text-xs text-slate-500">Stitching ledger with totals and running balances.</p></div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">Stitching Cash Book</h3>
+                  <p className="text-xs text-slate-500">Period: {formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)} · Counted separately from pair quantities.</p>
+                </div>
                 <div className="flex flex-wrap gap-2">
-                  <button onClick={() => setIsDatePdfModalOpen(true)} className="rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600">Date-Range Ledger PDF</button>
-                  <button onClick={printCustomerKhata} className="rounded-lg bg-sky-100 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-200">Customer Ledger PDF</button>
-                  <button onClick={printKhata} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700">Full Ledger PDF</button>
-                  <button onClick={exportKhata} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"><Download className="h-3.5 w-3.5" />Download Excel</button>
+                  <button
+                    type="button"
+                    onClick={() => handleStitchingCashbookPdf('main')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    <FileText className="h-4 w-4" />Cash Book PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCashbookModal('cash_in')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />Cash In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCashbookModal('cash_out')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                  >
+                    <Minus className="h-4 w-4" />Cash Out
+                  </button>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <input type="search" value={ledgerSearch} onChange={event => setLedgerSearch(event.target.value)} placeholder="Search by customer name" className="w-full max-w-sm rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">{filteredLedgerRows.length} Entries</span>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">Total Cash In</span>
+                  <p className="mt-0.5 font-mono text-lg font-black text-emerald-700">Rs. {mainCashbookTotals.totalIn.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-rose-800">Total Cash Out</span>
+                  <p className="mt-0.5 font-mono text-lg font-black text-rose-700">Rs. {mainCashbookTotals.totalOut.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-700">Cash Balance</span>
+                  <p className="mt-0.5 font-mono text-lg font-black text-slate-900">Rs. {mainCashbookTotals.balance.toLocaleString()}</p>
+                </div>
               </div>
             </div>
+
+            {mainCashbookFiltered.length > 0 && (() => {
+              const visibleIds = mainCashbookFiltered.map(c => c.id);
+              const activeSelected = selectedCashbookIds.filter(id => visibleIds.includes(id));
+              return (
+                <div className="border-b border-slate-100 px-4 py-2.5 sm:px-5">
+                  <BulkDeleteBar
+                    selectedCount={activeSelected.length}
+                    totalCount={visibleIds.length}
+                    allSelected={activeSelected.length === visibleIds.length && visibleIds.length > 0}
+                    itemLabel="cash entries"
+                    onToggleSelectAll={() =>
+                      setSelectedCashbookIds(
+                        activeSelected.length === visibleIds.length && visibleIds.length > 0 ? [] : visibleIds
+                      )
+                    }
+                    onClearSelection={() => setSelectedCashbookIds([])}
+                    onDeleteSelected={() => setIsBulkCashbookDeleteOpen(true)}
+                    deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
+                  />
+                </div>
+              );
+            })()}
+
             <DragScrollDiv className="overflow-x-auto">
-              {filteredLedgerRows.length === 0 ? (
-                <div className="p-12 text-center text-slate-400"><BookOpen className="mx-auto mb-2 h-8 w-8 opacity-40" /><p className="text-xs">No entries in {selectedStitcher.name}'s notebook yet.</p><p className="mt-1 text-xs text-slate-500">Select "Issue Stitching" or "Record Payment" above to add the first record.</p></div>
+              {mainCashbookFiltered.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No Cash In / Cash Out entries recorded for {formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)}.
+                </div>
               ) : (
-                <table className="min-w-[1250px] w-full text-left text-xs">
-                  <thead><tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600"><th className="px-4 py-3">Receive Date</th><th className="px-4 py-3">Customer Name</th><th className="px-4 py-3">Article</th><th className="px-4 py-3">Size</th><th className="px-4 py-3 text-right">Pairs</th><th className="px-4 py-3">Average</th><th className="px-4 py-3 text-right">Rate (Rs.)</th><th className="px-4 py-3 text-right">Total Balance</th><th className="px-4 py-3 text-center">Action</th></tr></thead>
-                  <tbody className="divide-y divide-slate-100 font-medium">
-                    {filteredLedgerRows.map(row => (
-                      <tr key={row.id} className="transition hover:bg-slate-50/70">
-                        <td className="px-4 py-3.5 font-mono">{formatDate(row.date)}</td>
-                        <td className="px-4 py-3.5">{row.customerName || '-'}</td>
-                        <td className="px-4 py-3.5 font-bold text-slate-900">{row.article || '-'}</td>
-                        <td className="px-4 py-3.5">{row.size}</td>
-                        <td className="px-4 py-3.5 text-right font-mono">{row.issueQty || row.receiveQty || '-'}</td>
-                        <td className="px-4 py-3.5">-</td>
-                        <td className="px-4 py-3.5 text-right font-mono">{row.rate ? formatCurrency(row.rate) : '-'}</td>
-                        <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900">{formatCurrency(row.type === 'issue' ? row.issueQty * row.rate : row.debit || row.credit)}</td>
-                        <td className="px-4 py-3.5 text-center">
-                          {(() => {
-                            const historyEntry = stitchingHistory.find(entry => entry.id === row.id);
-                            const payment = stitcherKhataTransactions.find(tx => tx.id === row.id && tx.type !== 'WORK');
-                            const linkedOrderId = historyEntry?.stitchingOrderId || payment?.stitchingOrderId;
-                            const linkedOrder = linkedOrderId ? stitchingOrders.find(order => order.id === linkedOrderId) : undefined;
-                            const canEdit = historyEntry?.type !== 'STATUS' && (Boolean(historyEntry) || Boolean(payment));
-                            return <div className="flex items-center justify-center gap-1.5">
-                              {canEdit && <button type="button" onClick={() => openLedgerRowEditor(row)} className="rounded p-1.5 text-slate-400 transition hover:text-blue-600" title="Edit ledger entry"><Pencil className="h-4 w-4" /></button>}
-                              {canEdit && canDeleteRecords && <button type="button" onClick={() => setDeletingLedgerRow(row)} className="rounded p-1.5 text-slate-400 transition hover:text-rose-600" title="Delete ledger entry"><Trash2 className="h-4 w-4" /></button>}
-                              {linkedOrder && <select aria-label={`Change stitching status for ${linkedOrder.orderNo}`} value={linkedOrder.status} onChange={event => void updateStatus(linkedOrder.id, event.target.value as StitchingOrderStatus)} className="max-w-[150px] rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-700"><option>Pending</option><option>In Progress</option><option>Completed</option><option>Received</option><option>Returned</option><option>Cancelled</option><option>Customer Stock Created</option><option>Ready for Stitching</option><option>Packing</option></select>}
-                              {row.type === 'status' && !linkedOrder && <span className="text-[10px] text-slate-400">Audit</span>}
-                            </div>;
-                          })()}
-                        </td>
-                      </tr>
-                    ))}
+                <table className="w-full min-w-[820px] text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                    <tr>
+                      {canDeleteRecords && (
+                        <th className="w-10 px-3 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={mainCashbookFiltered.every(e => selectedCashbookIds.includes(e.id))}
+                            onChange={() => {
+                              const visibleIds = mainCashbookFiltered.map(e => e.id);
+                              const allSel = visibleIds.every(id => selectedCashbookIds.includes(id));
+                              setSelectedCashbookIds(allSel ? [] : visibleIds);
+                            }}
+                            aria-label="Select all cashbook rows"
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                          />
+                        </th>
+                      )}
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">Person (Stitcher)</th>
+                      <th className="px-4 py-3">Type</th>
+                      <th className="px-4 py-3">Article</th>
+                      <th className="px-4 py-3">Note</th>
+                      <th className="px-4 py-3 text-right">Cash In</th>
+                      <th className="px-4 py-3 text-right">Cash Out</th>
+                      {canDeleteRecords && <th className="px-4 py-3 text-center">Actions</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {mainCashbookFiltered.map(item => {
+                      const isChecked = selectedCashbookIds.includes(item.id);
+                      return (
+                        <tr key={item.id} className={isChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'}>
+                          {canDeleteRecords && (
+                            <td className="px-3 py-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() =>
+                                  setSelectedCashbookIds(prev =>
+                                    prev.includes(item.id) ? prev.filter(id => id !== item.id) : [...prev, item.id]
+                                  )
+                                }
+                                className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                              />
+                            </td>
+                          )}
+                          <td className="px-4 py-3 font-mono whitespace-nowrap">{formatDate(item.date)}</td>
+                          <td className="px-4 py-3 font-bold text-slate-900">{item.stitcherName}</td>
+                          <td className="px-4 py-3">
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${item.type === 'cash_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                              {item.type === 'cash_in' ? 'Cash In' : 'Cash Out'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-slate-700">{item.article || '-'}</td>
+                          <td className="px-4 py-3 text-slate-600">{item.note || '-'}</td>
+                          <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
+                            {item.type === 'cash_in' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-bold text-rose-700">
+                            {item.type === 'cash_out' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
+                          </td>
+                          {canDeleteRecords && (
+                            <td className="px-4 py-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setDeletingCashbookEntry(item)}
+                                className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                title="Delete cash entry"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
-                  <tfoot><tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900"><td className="px-4 py-3" colSpan={4}>TOTAL</td><td className="px-4 py-3 text-right font-mono">{filteredLedgerRows.reduce((sum, row) => sum + row.issueQty, 0).toLocaleString()}</td><td></td><td></td><td className="px-4 py-3 text-right font-mono">{formatCurrency(filteredLedgerRows.reduce((sum, row) => sum + (row.type === 'issue' ? row.issueQty * row.rate : 0), 0))}</td><td></td></tr></tfoot>
                 </table>
               )}
             </DragScrollDiv>
           </section>
         </div>
-      ) : (
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="space-y-4 border-b border-slate-200 p-4 sm:p-5">
-            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-              <div><h2 className="flex items-center gap-2 text-lg font-black text-slate-900"><UserRound className="h-5 w-5 text-amber-500" />Factory Stitchers Roster</h2><p className="text-xs text-slate-500">In-house glove stitching operators. Select a name to open the individual stitching ledger.</p></div>
-              <button onClick={() => openStitcherEditor()} className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-orange-500/25 transition hover:bg-orange-600"><Plus className="h-4 w-4" />Add Stitcher</button>
-            </div>
-            <div className="relative">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-              <input value={stitcherSearch} onChange={event => setStitcherSearch(event.target.value)} placeholder="Search Stitcher by name or phone..." className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20" />
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(['all', 'active', 'inactive'] as const).map(filter => {
-                const count = stitchers.filter(person =>
-                  belongsToStitcherCategory(person, stitcherCategory) &&
-                  (filter === 'all' || (filter === 'active' ? person.isActive !== false : person.isActive === false))
-                ).length;
-                const label = filter === 'all' ? 'All Stitchers' : filter === 'active' ? 'Active' : 'Inactive';
-                return <button key={filter} type="button" onClick={() => setStitcherStatusFilter(filter)} className={`rounded-full px-3 py-1.5 text-xs font-bold ${stitcherStatusFilter === filter ? filter === 'inactive' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}`}>{label} ({count})</button>;
-              })}
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            {filteredStitchers.length === 0 ? (
-              <div className="p-12 text-center text-slate-400"><UserRound className="mx-auto mb-2 h-10 w-10 opacity-30" /><p className="text-sm font-semibold">{stitcherSearch ? 'No matching stitchers found' : 'No stitchers have been added yet'}</p><p className="mt-1 text-xs">Click "+ Add Stitcher" above to create a profile.</p></div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {filteredStitchers.map((stitcher, index) => {
-                  const personOrders = stitchingOrders.filter(order => order.stitcherId === stitcher.id);
-                  const issuedPairs = personOrders.reduce((sum, order) => sum + order.qty, 0);
-                  const receivedPairs = personOrders.reduce((sum, order) => sum + (order.receivedQuantity || (order.status === 'Completed' || order.status === 'Received' ? order.qty : 0)), 0);
-                  const pendingPairs = Math.max(0, issuedPairs - receivedPairs);
-                  const lastWork = stitchingHistory.filter(entry => entry.stitcherId === stitcher.id).sort((a, b) => safeStringCompare(b.date, a.date))[0]?.date;
-                  const isActive = stitcher.isActive !== false;
-                  return <div key={stitcher.id} onClick={() => handleNameClick(stitcher)} className={`group flex cursor-pointer items-center justify-between gap-4 p-4 transition sm:px-6 ${isActive ? 'hover:bg-amber-50/50' : 'bg-slate-100 opacity-70'}`}>
-                    <div className="flex min-w-0 items-center gap-3 sm:gap-4">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 font-mono text-sm font-black text-slate-700 transition-colors group-hover:bg-amber-500 group-hover:text-white sm:h-10 sm:w-10">{index + 1}</div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h4 className="text-sm font-black text-slate-900 transition group-hover:text-amber-700 sm:text-base">{stitcher.name}</h4>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>{isActive ? '● Active' : '● Inactive'}</span>
-                          {pendingPairs > 0 ? <span className="rounded-full border border-amber-200 bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">Pending: {pendingPairs} Pairs</span> : <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Balanced</span>}
-                          <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{stitcher.name} Ledger</span>
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                          <span className="text-[11px]">Rate: Rs.{stitcher.perPairRate || 0}/Pair</span>
-                          {stitcher.phone ? <span className="flex items-center gap-1 font-mono text-[11px]"><Phone className="h-3 w-3 text-slate-400" />{stitcher.phone}</span> : <span className="text-[11px] text-slate-400">No phone</span>}
-                          <span className="text-slate-300">&bull;</span><span className="text-[11px]">Last Work: <span className="font-semibold text-slate-700">{lastWork ? formatDate(lastWork) : 'Recently'}</span></span>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2 text-right" onClick={event => event.stopPropagation()}>
-                      <div className="hidden sm:block"><span className="block text-[10px] font-bold uppercase text-slate-400">Pending Balance</span><span className="font-mono text-base font-black text-amber-700">{pendingPairs} <span className="text-xs font-normal text-slate-500">Pairs</span></span></div>
-                      <button type="button" onClick={() => void toggleStitcherActive(stitcher)} className={`rounded-full px-3 py-2 text-xs font-bold ${isActive ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}>{isActive ? 'Active' : 'Inactive'}</button>
-                      <button type="button" onClick={() => openStitcherEditor(stitcher)} className="rounded p-2 text-slate-500 hover:text-blue-600" title="Edit stitcher"><Pencil className="h-4 w-4" /></button>
-                      {canDeleteRecords && <button type="button" onClick={() => setDeleteStitcherTarget(stitcher)} className="rounded p-2 text-slate-500 hover:text-rose-600" title="Delete stitcher"><Trash2 className="h-4 w-4" /></button>}
-                    </div>
-                  </div>;
-                })}
-              </div>
-            )}
-          </div>
-        </section>
       ))}
 
-      {isOrderModalOpen && (
-        <div 
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsOrderModalOpen(false);
-          }}
+      {/* 1. GIVE STITCHING MODAL (With Cutting-Style Multi-Size Table) */}
+      {isGiveModalOpen && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setIsGiveModalOpen(false); }}
           className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-3 sm:p-5 backdrop-blur-xs overflow-y-auto"
         >
-          <form 
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleCreateOrder} 
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleSaveGiveStitching}
             className="my-auto max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
           >
             <div className="flex items-start justify-between">
               <div>
-                <h2 className="text-lg font-black text-slate-900">{selectedStitcherForActions && form.stitcherId === selectedStitcherForActions.id ? 'Issue Stitching' : 'Add New Stitching Order'}</h2>
-                <p className="text-xs text-slate-500">Assign work from a customer order and record the stitcher ledger.</p>
+                <h2 className="text-lg font-black text-slate-900">Give Stitching (OUT)</h2>
+                <p className="text-xs text-slate-500">Only Stitcher, Date and Quantity are required. Add unlimited Size rows and leave Rate blank if desired.</p>
               </div>
-              <button 
-                type="button" 
-                onClick={() => setIsOrderModalOpen(false)} 
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
-                title="Close / Back (Esc)"
-                aria-label="Close / Back"
-              >
+              <button type="button" onClick={() => setIsGiveModalOpen(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer" aria-label="Close">
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <label className="block text-xs font-bold text-slate-700">Job Card / Customer Order *<select required value={form.orderId} onChange={event => { const order = orders.find(item => item.id === event.target.value); const item = order?.items[0]; setForm(current => ({ ...current, orderId: event.target.value, orderItemId: item?.id || '', qty: item?.totalPairs || item?.qty ? String(item?.totalPairs || item?.qty) : '', small: item?.sizes?.small ? String(item.sizes.small) : '', medium: item?.sizes?.medium ? String(item.sizes.medium) : '', large: item?.sizes?.large ? String(item.sizes.large) : '', xl: item?.sizes?.xl ? String(item.sizes.xl) : '', dueDate: order?.deliveryDate || current.dueDate })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm">{orders.length === 0 && <option value="">No customer orders</option>}{orders.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.customerName}</option>)}</select></label>
-            {selectedCustomerOrder && <label className="block text-xs font-bold text-slate-700">Article No / Style No *<select required value={form.orderItemId} onChange={event => { const item = selectedCustomerOrder.items.find(entry => entry.id === event.target.value); setForm(current => ({ ...current, orderItemId: event.target.value, qty: item?.totalPairs || item?.qty ? String(item?.totalPairs || item?.qty) : '', small: item?.sizes?.small ? String(item.sizes.small) : '', medium: item?.sizes?.medium ? String(item.sizes.medium) : '', large: item?.sizes?.large ? String(item.sizes.large) : '', xl: item?.sizes?.xl ? String(item.sizes.xl) : '' })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm">{selectedCustomerOrder.items.map(item => <option key={item.id} value={item.id}>{item.title || item.gloveType}</option>)}</select></label>}
-            <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><label className="block text-xs font-bold text-slate-700">Stitcher *<select required value={form.stitcherId} onChange={event => { const worker = stitchers.find(item => item.id === event.target.value); setForm(current => ({ ...current, stitcherId: event.target.value, rate: worker?.perPairRate ? String(worker.perPairRate) : current.rate })); }} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"><option value="">Select stitcher</option>{stitchers.filter(worker => worker.isActive).map(worker => <option key={worker.id} value={worker.id}>{worker.name}{worker.phone ? ` · ${worker.phone}` : ''}</option>)}</select></label><button type="button" onClick={() => openStitcherEditor()} className="self-end rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"><Plus className="mr-1 inline h-4 w-4" />Add New Stitcher</button></div>
-            {form.stitcherId && <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">Stitcher ID: <b>{form.stitcherId}</b><span className="mx-2 text-slate-300">|</span>Phone Number: <b>{stitchers.find(worker => worker.id === form.stitcherId)?.phone || 'Not provided'}</b></p>}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{(['small', 'medium', 'large', 'xl'] as const).map((size, index) => <label key={size} className="text-xs font-bold text-slate-700">{['S', 'M', 'L', 'XL'][index]} Quantity<input min="0" type="number" placeholder="Qty" value={form[size]} onFocus={e => e.target.select()} onChange={event => { const next = { ...form, [size]: event.target.value }; const total = numberValue(next.small) + numberValue(next.medium) + numberValue(next.large) + numberValue(next.xl); setForm({ ...next, qty: total > 0 ? String(total) : '' }); }} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label>)}</div>
-            <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-700">Quantity *<input required min="1" type="number" placeholder="Qty" value={form.qty} onFocus={e => e.target.select()} onChange={event => setForm({ ...form, qty: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Rate Per Piece *<input required min="0" type="number" step="0.01" placeholder="Rate" value={form.rate} onFocus={e => e.target.select()} onChange={event => setForm({ ...form, rate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Issue Date *<input required type="date" value={form.issueDate} onChange={event => setForm({ ...form, issueDate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Due Date<input type="date" value={form.dueDate} onChange={event => setForm({ ...form, dueDate: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Advance Paid<input min="0" type="number" step="0.01" placeholder="Advance" value={form.advancePaid} onFocus={e => e.target.select()} onChange={event => setForm({ ...form, advancePaid: event.target.value })} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label><label className="text-xs font-bold text-slate-700">Status<select value={form.status} onChange={event => setForm({ ...form, status: event.target.value as StitchingOrderStatus })} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"><option>Pending</option><option>In Progress</option><option>Completed</option><option>Received</option><option>Returned</option><option>Cancelled</option></select></label></div>
-            <div className="rounded-xl bg-blue-50 p-3 text-sm"><span className="font-semibold text-blue-800">Total Amount: </span><b className="text-blue-950">{formatCurrency(numberValue(form.qty) * numberValue(form.rate))}</b><span className="ml-4 font-semibold text-amber-800">Remaining: </span><b>{formatCurrency(Math.max(0, numberValue(form.qty) * numberValue(form.rate) - numberValue(form.advancePaid)))}</b></div>
-            <label className="block text-xs font-bold text-slate-700">Remarks / Notes<textarea value={form.remarks} onChange={event => setForm({ ...form, remarks: event.target.value })} rows={2} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" /></label>
-            <div className="flex justify-end gap-2">
-              <button 
-                type="button" 
-                onClick={() => setIsOrderModalOpen(false)} 
+
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <label className="block text-xs font-bold text-slate-700">
+                1. Stitcher Name *
+                <select
+                  required
+                  value={giveForm.stitcherId}
+                  onChange={e => setGiveForm(curr => ({ ...curr, stitcherId: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                >
+                  <option value="">Select stitcher</option>
+                  {sortedStitchers.map(worker => (
+                    <option key={worker.id} value={worker.id}>
+                      {worker.name}{worker.phone ? ` · ${worker.phone}` : ''}{worker.isActive === false ? ' (Inactive)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => openStitcherEditor(undefined, 'give')}
+                className="self-end rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+              >
+                <Plus className="mr-1 inline h-4 w-4" />Add New Stitcher
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                2. Issue Date *
+                <input
+                  required
+                  type="date"
+                  value={giveForm.issueDate}
+                  onChange={e => setGiveForm(curr => ({ ...curr, issueDate: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                3. Customer Order <span className="font-normal text-slate-400">(Optional)</span>
+                <select
+                  value={giveForm.orderId}
+                  onChange={e => {
+                    const order = orders.find(o => o.id === e.target.value);
+                    const item = order?.items[0];
+                    setGiveForm(curr => ({
+                      ...curr,
+                      orderId: e.target.value,
+                      article: item ? (item.article || item.title || item.gloveType || curr.article) : curr.article
+                    }));
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                >
+                  <option value="">-- Direct / No Order --</option>
+                  {orders.map(o => (
+                    <option key={o.id} value={o.id}>#{o.orderNo} · {o.customerName}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {renderArticleSelect(
+              giveForm.article,
+              giveForm.customArticle,
+              val => setGiveForm(curr => ({ ...curr, article: val })),
+              val => setGiveForm(curr => ({ ...curr, customArticle: val }))
+            )}
+
+            {/* SECTION 4: MULTI-SIZE TABLE */}
+            {renderSizeTable(giveSizeRows, setGiveSizeRows, 'SECTION 4. SIZE / QTY / RATE / TOTAL TABLE')}
+
+            <label className="block text-xs font-bold text-slate-700">
+              Notes <span className="font-normal text-slate-400">(Optional)</span>
+              <textarea
+                rows={2}
+                value={giveForm.remarks}
+                onChange={e => setGiveForm(curr => ({ ...curr, remarks: e.target.value }))}
+                placeholder="Any notes..."
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setIsGiveModalOpen(false)}
                 className="flex items-center gap-1 rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
+                <ArrowLeft className="w-3.5 h-3.5" />Cancel / Back
               </button>
-              <button disabled={saving || isSaveLocked || !selectedItem} className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : selectedStitcherForActions && form.stitcherId === selectedStitcherForActions.id ? 'Issue Stitching' : 'Create Stitching Order'}</button>
+              <button
+                type="submit"
+                disabled={saving || isSaveLocked}
+                className="rounded-xl bg-orange-500 px-5 py-2 text-sm font-bold text-white hover:bg-orange-600 disabled:opacity-60 cursor-pointer"
+              >
+                {saving || isSaveLocked ? 'Saving...' : 'Save Give Stitching'}
+              </button>
             </div>
           </form>
         </div>
       )}
 
+      {/* 2. RECEIVE STITCHING MODAL (With Cutting-Style Multi-Size Table + No-Issue Warning) */}
+      {isReceiveModalOpen && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setIsReceiveModalOpen(false); }}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/60 p-3 sm:p-5 backdrop-blur-xs overflow-y-auto"
+        >
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleSaveReceiveStitching}
+            className="my-auto max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">Receive Stitching (IN)</h2>
+                <p className="text-xs text-slate-500">Only Stitcher, Date and Quantity are required. Add multiple Size rows; Rate is optional.</p>
+              </div>
+              <button type="button" onClick={() => setIsReceiveModalOpen(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer" aria-label="Close">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <label className="block text-xs font-bold text-slate-700">
+                1. Stitcher Name *
+                <select
+                  required
+                  value={receiveForm.stitcherId}
+                  onChange={e => setReceiveForm(curr => ({ ...curr, stitcherId: e.target.value, stitchingOrderId: '' }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                >
+                  <option value="">Select stitcher</option>
+                  {sortedStitchers.map(worker => (
+                    <option key={worker.id} value={worker.id}>
+                      {worker.name}{worker.phone ? ` · ${worker.phone}` : ''}{worker.isActive === false ? ' (Inactive)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => openStitcherEditor(undefined, 'receive')}
+                className="self-end rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+              >
+                <Plus className="mr-1 inline h-4 w-4" />Add New Stitcher
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                2. Receive Date *
+                <input
+                  required
+                  type="date"
+                  value={receiveForm.date}
+                  onChange={e => setReceiveForm(curr => ({ ...curr, date: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                3. Linked Issue Batch <span className="font-normal text-slate-400">(Optional)</span>
+                <select
+                  value={receiveForm.stitchingOrderId}
+                  onChange={e => {
+                    const ord = receiveModalStitcherOrders.find(o => o.id === e.target.value);
+                    setReceiveForm(curr => ({
+                      ...curr,
+                      stitchingOrderId: e.target.value,
+                      article: ord?.article || curr.article
+                    }));
+                    if (ord?.size) {
+                      setReceiveSizeRows(prev => prev.map((r, i) => i === 0 && !r.size ? { ...r, size: ord.size || '' } : r));
+                    }
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                >
+                  <option value="">-- Direct Receive (No Issue Link) --</option>
+                  {receiveModalStitcherOrders.map(order => (
+                    <option key={order.id} value={order.id}>
+                      #{order.orderNo} · {order.article}{order.size ? ` (${order.size})` : ''} · Issued {order.qty}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {renderArticleSelect(
+              receiveForm.article,
+              receiveForm.customArticle,
+              val => setReceiveForm(curr => ({ ...curr, article: val })),
+              val => setReceiveForm(curr => ({ ...curr, customArticle: val }))
+            )}
+
+            {/* BUG 5 WARNING WHEN RECEIVE WITHOUT ISSUE FOR THIS ARTICLE */}
+            {receiveArticleHasNoIssue && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <span>
+                  <b>No Issue for this Article yet.</b> This Receive will be saved as Extra / Advance Receive, Pending will stay 0.
+                </span>
+              </div>
+            )}
+
+            {/* SECTION 4: MULTI-SIZE TABLE */}
+            {renderSizeTable(receiveSizeRows, setReceiveSizeRows, 'SECTION 4. SIZE / QTY / RATE / TOTAL TABLE')}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                Loss Qty <span className="font-normal text-slate-400">(Optional)</span>
+                <input
+                  min="0"
+                  type="number"
+                  placeholder="0"
+                  value={receiveForm.lossQuantity}
+                  onFocus={e => e.target.select()}
+                  onChange={e => setReceiveForm(curr => ({ ...curr, lossQuantity: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Notes <span className="font-normal text-slate-400">(Optional)</span>
+                <input
+                  type="text"
+                  value={receiveForm.remarks}
+                  onChange={e => setReceiveForm(curr => ({ ...curr, remarks: e.target.value }))}
+                  placeholder="Any notes..."
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setIsReceiveModalOpen(false)}
+                className="flex items-center gap-1 rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />Cancel / Back
+              </button>
+              <button
+                type="submit"
+                disabled={saving || isSaveLocked}
+                className="rounded-xl bg-green-600 px-5 py-2 text-sm font-bold text-white hover:bg-green-700 disabled:opacity-60 cursor-pointer"
+              >
+                {saving || isSaveLocked ? 'Saving...' : 'Save Receive Stitching'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 3. RETURN STITCHING MODAL (Linked to Receive + Cutting-Style Size Table) */}
+      {isReturnModalOpen && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setIsReturnModalOpen(false); }}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/60 p-3 sm:p-5 backdrop-blur-xs overflow-y-auto"
+        >
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleSaveReturnStitching}
+            className="my-auto max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-lg font-black text-rose-700">Return Stitching (Damage / Mistake)</h2>
+                <p className="text-xs text-slate-500">Select the Receive Entry this return belongs to. Rate is 100% optional.</p>
+              </div>
+              <button type="button" onClick={() => setIsReturnModalOpen(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer" aria-label="Close">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+              <label className="block text-xs font-bold text-slate-700">
+                1. Stitcher Name *
+                <select
+                  required
+                  value={returnForm.stitcherId}
+                  onChange={e => {
+                    const nextId = e.target.value;
+                    const receives = stitchingHistory
+                      .filter(h => h.type === 'RECEIVE' && h.stitcherId === nextId)
+                      .sort((a, b) => safeStringCompare(b.date, a.date));
+                    const firstAvail = receives.find(r => (Number(r.quantity) || 0) - (getStitcherPairStats.returnedByReceiveId[r.id] || 0) > 0) || receives[0];
+                    setReturnForm(curr => ({
+                      ...curr,
+                      stitcherId: nextId,
+                      linkedReceiveId: firstAvail?.id || '',
+                      article: firstAvail?.article || ''
+                    }));
+                    setReturnSizeRows([{
+                      id: newSizeRow().id,
+                      size: firstAvail?.size || '',
+                      qty: '',
+                      rate: ''
+                    }]);
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                >
+                  <option value="">Select stitcher</option>
+                  {sortedStitchers.map(worker => (
+                    <option key={worker.id} value={worker.id}>
+                      {worker.name}{worker.phone ? ` · ${worker.phone}` : ''}{worker.isActive === false ? ' (Inactive)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => openStitcherEditor(undefined, 'return')}
+                className="self-end rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+              >
+                <Plus className="mr-1 inline h-4 w-4" />Add New Stitcher
+              </button>
+            </div>
+
+            {/* Select Receive Entry Dropdown */}
+            <label className="block text-xs font-bold text-slate-700">
+              2. Select Receive Entry <span className="font-normal text-slate-400">(Links Return to Receive)</span>
+              <select
+                value={returnForm.linkedReceiveId}
+                onChange={e => {
+                  const rec = returnModalReceives.find(r => r.id === e.target.value);
+                  setReturnForm(curr => ({
+                    ...curr,
+                    linkedReceiveId: e.target.value,
+                    article: rec?.article || curr.article
+                  }));
+                  if (rec?.size) {
+                    setReturnSizeRows(prev => prev.map((r, i) => i === 0 ? { ...r, size: rec.size || '' } : r));
+                  }
+                }}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+              >
+                <option value="">
+                  {returnModalReceives.length === 0
+                    ? '-- No Receive entries yet (Standalone Return) --'
+                    : '-- Standalone Return (No Receive Link) --'}
+                </option>
+                {returnModalReceives.map(rec => {
+                  const alreadyRet = getStitcherPairStats.returnedByReceiveId[rec.id] || 0;
+                  const avail = Math.max(0, (Number(rec.quantity) || 0) - alreadyRet);
+                  return (
+                    <option key={rec.id} value={rec.id} disabled={avail <= 0}>
+                      Receive {rec.quantity} pairs · {rec.article || 'General'}{rec.size ? ` (${rec.size})` : ''} · {formatDate(rec.date)} (Avail: {avail})
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+
+            {selectedReturnReceive && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-900">
+                Linked Receive: <b>{selectedReturnReceive.quantity} pairs</b> ({selectedReturnReceive.article || 'General'}{selectedReturnReceive.size ? `, Size ${selectedReturnReceive.size}` : ''}) on {formatDate(selectedReturnReceive.date)} · Remaining returnable: <b>{selectedReturnReceiveAvailable} pairs</b>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                3. Return Date *
+                <input
+                  required
+                  type="date"
+                  value={returnForm.date}
+                  onChange={e => setReturnForm(curr => ({ ...curr, date: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Reason
+                <select
+                  value={returnForm.returnReason}
+                  onChange={e => setReturnForm(curr => ({ ...curr, returnReason: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                >
+                  {RETURN_REASON_OPTIONS.map(r => <option key={r} value={r}>{r}</option>)}
+                </select>
+              </label>
+            </div>
+
+            {!returnForm.linkedReceiveId && renderArticleSelect(
+              returnForm.article,
+              returnForm.customArticle,
+              val => setReturnForm(curr => ({ ...curr, article: val })),
+              val => setReturnForm(curr => ({ ...curr, customArticle: val }))
+            )}
+
+            {/* SECTION 4: MULTI-SIZE TABLE */}
+            {renderSizeTable(returnSizeRows, setReturnSizeRows, 'SECTION 4. RETURN SIZE / QTY / RATE / TOTAL TABLE')}
+
+            <label className="block text-xs font-bold text-slate-700">
+              Notes <span className="font-normal text-slate-400">(Optional)</span>
+              <textarea
+                rows={2}
+                value={returnForm.remarks}
+                onChange={e => setReturnForm(curr => ({ ...curr, remarks: e.target.value }))}
+                placeholder="Any notes about damage / mistake..."
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setIsReturnModalOpen(false)}
+                className="flex items-center gap-1 rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />Cancel / Back
+              </button>
+              <button
+                type="submit"
+                disabled={saving || isSaveLocked}
+                className="rounded-xl bg-rose-600 px-5 py-2 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+              >
+                {saving || isSaveLocked ? 'Saving...' : 'Save Return'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ADD / EDIT STITCHER MODAL */}
       {isStitcherModalOpen && (
-        <div 
-          onClick={(e) => {
+        <div
+          onClick={e => {
             if (e.target === e.currentTarget) {
               setIsStitcherModalOpen(false);
               setEditingStitcher(null);
+              setPendingStitcherTargetModal(null);
             }
           }}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
         >
-          <form 
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleAddStitcher} 
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleAddStitcher}
             className="my-auto max-h-[92vh] w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-2xl overflow-y-auto"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-black text-slate-900">{editingStitcher ? 'Edit Stitcher' : 'Add New Stitcher'}</h3>
-              <button 
-                type="button" 
-                onClick={() => { setIsStitcherModalOpen(false); setEditingStitcher(null); }}
+              <button
+                type="button"
+                onClick={() => { setIsStitcherModalOpen(false); setEditingStitcher(null); setPendingStitcherTargetModal(null); }}
                 className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
-                title="Close / Back (Esc)"
-                aria-label="Close / Back"
+                aria-label="Close"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <label className="block text-xs font-bold text-slate-700">Stitcher Name *<input required value={stitcherForm.name} onChange={event => setStitcherForm({ ...stitcherForm, name: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="block text-xs font-bold text-slate-700">Category<select value={stitcherForm.stitcherType} onChange={event => setStitcherForm({ ...stitcherForm, stitcherType: event.target.value as StitcherCategory })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="factory_worker">Stitching Man</option><option value="stitching_maker">Stitching Maker / Outside Contractors</option><option value="product">Product / Purchase</option></select></label>
-            <label className="block text-xs font-bold text-slate-700">Phone Number<input value={stitcherForm.phone} onChange={event => setStitcherForm({ ...stitcherForm, phone: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="block text-xs font-bold text-slate-700">City<input value={stitcherForm.city} onChange={event => setStitcherForm({ ...stitcherForm, city: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="block text-xs font-bold text-slate-700">Rate Per Piece<input min="0" type="number" step="0.01" placeholder="Rate" value={stitcherForm.perPairRate} onFocus={e => e.target.select()} onChange={event => setStitcherForm({ ...stitcherForm, perPairRate: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="flex items-center gap-2 text-xs font-bold text-slate-700"><input type="checkbox" checked={stitcherForm.isActive} onChange={event => setStitcherForm({ ...stitcherForm, isActive: event.target.checked })} className="h-4 w-4 rounded border-slate-300" />Active stitcher</label>
+            <label className="block text-xs font-bold text-slate-700">
+              Stitcher Name *
+              <input required value={stitcherForm.name} onChange={e => setStitcherForm({ ...stitcherForm, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+            </label>
+            <label className="block text-xs font-bold text-slate-700">
+              Category
+              <select value={stitcherForm.stitcherType} onChange={e => setStitcherForm({ ...stitcherForm, stitcherType: e.target.value as StitcherCategory })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">
+                <option value="factory_worker">Stitching Man</option>
+                <option value="stitching_maker">Stitching Maker / Outside Contractors</option>
+                <option value="product">Product / Purchase</option>
+              </select>
+            </label>
+            <label className="block text-xs font-bold text-slate-700">
+              Phone Number <span className="font-normal text-slate-400">(Optional)</span>
+              <input value={stitcherForm.phone} onChange={e => setStitcherForm({ ...stitcherForm, phone: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+            </label>
+            <label className="block text-xs font-bold text-slate-700">
+              City <span className="font-normal text-slate-400">(Optional)</span>
+              <input value={stitcherForm.city} onChange={e => setStitcherForm({ ...stitcherForm, city: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+            </label>
+            <label className="block text-xs font-bold text-slate-700">
+              Rate Per Piece <span className="font-normal text-slate-400">(Optional)</span>
+              <input min="0" type="number" step="0.01" placeholder="Optional" value={stitcherForm.perPairRate} onFocus={e => e.target.select()} onChange={e => setStitcherForm({ ...stitcherForm, perPairRate: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+            </label>
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+              <input type="checkbox" checked={stitcherForm.isActive} onChange={e => setStitcherForm({ ...stitcherForm, isActive: e.target.checked })} className="h-4 w-4 rounded border-slate-300" />
+              Active stitcher
+            </label>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button 
-                type="button" 
-                onClick={() => { setIsStitcherModalOpen(false); setEditingStitcher(null); }} 
+              <button
+                type="button"
+                onClick={() => { setIsStitcherModalOpen(false); setEditingStitcher(null); setPendingStitcherTargetModal(null); }}
                 className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
+                <ArrowLeft className="w-3.5 h-3.5" />Cancel / Back
               </button>
-              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : editingStitcher ? 'Update Stitcher' : 'Save Stitcher'}</button>
+              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">
+                {saving || isSaveLocked ? 'Saving...' : editingStitcher ? 'Update Stitcher' : 'Save Stitcher'}
+              </button>
             </div>
           </form>
         </div>
       )}
 
+      {/* DATE-RANGE PDF MODAL */}
       {isDatePdfModalOpen && (
-        <div 
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsDatePdfModalOpen(false);
-          }}
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setIsDatePdfModalOpen(false); }}
           className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs overflow-y-auto"
         >
-          <form 
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={event => { event.preventDefault(); printDateRangeKhata(); }} 
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={event => { event.preventDefault(); printDateRangeKhata(); }}
             className="my-auto max-h-[92vh] w-full max-w-md space-y-4 rounded-xl bg-white p-6 shadow-xl overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900">Date-Range Ledger PDF</h3>
-              <button 
-                type="button" 
-                onClick={() => setIsDatePdfModalOpen(false)} 
-                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
-                title="Close / Back (Esc)"
-                aria-label="Close / Back"
-              >
+              <button type="button" onClick={() => setIsDatePdfModalOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer" aria-label="Close">
                 <X className="h-5 w-5 text-slate-500" />
               </button>
             </div>
             <label className="block text-xs font-bold text-slate-700">From Date<input required type="date" value={pdfFromDate} onChange={event => setPdfFromDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
             <label className="block text-xs font-bold text-slate-700">To Date<input required type="date" min={pdfFromDate || undefined} value={pdfToDate} onChange={event => setPdfToDate(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button 
-                type="button" 
-                onClick={() => setIsDatePdfModalOpen(false)} 
-                className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
+              <button type="button" onClick={() => setIsDatePdfModalOpen(false)} className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer">
+                <ArrowLeft className="w-3.5 h-3.5" />Cancel / Back
               </button>
               <button className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-bold text-white hover:bg-orange-600 cursor-pointer">Generate PDF</button>
             </div>
@@ -1157,60 +4396,189 @@ export const StitchingPage: React.FC = () => {
         </div>
       )}
 
+      {/* EDIT LEDGER ROW MODAL (Rate 100% Optional, Free-Text Size) */}
       {editingLedgerRow && (
-        <div 
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setEditingLedgerRow(null);
-          }}
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setEditingLedgerRow(null); }}
           className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs overflow-y-auto"
         >
-          <form 
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveLedgerEdit} 
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleSaveLedgerEdit}
             className="my-auto max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl bg-white p-6 shadow-xl"
           >
             <div className="flex items-center justify-between">
-              <div><h3 className="text-lg font-bold text-slate-900">Edit Notebook Ledger Entry</h3><p className="text-xs text-slate-500">{editingLedgerRow.description}</p></div>
-              <button 
-                type="button" 
-                onClick={() => setEditingLedgerRow(null)} 
-                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
-                title="Close / Back (Esc)"
-                aria-label="Close / Back"
-              >
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Edit Ledger Entry</h3>
+                <p className="text-xs text-slate-500">{editingLedgerRow.description}</p>
+              </div>
+              <button type="button" onClick={() => setEditingLedgerRow(null)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer" aria-label="Close">
                 <X className="h-5 w-5 text-slate-500" />
               </button>
             </div>
-            {stitchingHistory.some(entry => entry.id === editingLedgerRow.id) ? (
-              <>
-                <label className="block text-xs font-bold text-slate-700">Date<input required type="date" value={ledgerEditForm.date} onChange={event => setLedgerEditForm(current => ({ ...current, date: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                <label className="block text-xs font-bold text-slate-700">Article<input required value={ledgerEditForm.article} onChange={event => setLedgerEditForm(current => ({ ...current, article: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="block text-xs font-bold text-slate-700">Pairs<input required min="1" type="number" placeholder="Qty" value={ledgerEditForm.quantity} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, quantity: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                  <label className="block text-xs font-bold text-slate-700">Rate (Rs.)<input required min="0" step="0.01" type="number" placeholder="Rate" value={ledgerEditForm.rate} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, rate: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                </div>
-                <label className="block text-xs font-bold text-slate-700">Remarks<textarea rows={2} value={ledgerEditForm.remarks} onChange={event => setLedgerEditForm(current => ({ ...current, remarks: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                <p className="rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800">Changing issued or received pairs also updates the linked stitching order and its balance.</p>
-              </>
-            ) : (
-              <>
-                <label className="block text-xs font-bold text-slate-700">Entry Type<select value={ledgerEditForm.paymentType} onChange={event => setLedgerEditForm(current => ({ ...current, paymentType: event.target.value as 'ADVANCE' | 'PAYMENT_RETURN' }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="ADVANCE">Cash Payment / Advance</option><option value="PAYMENT_RETURN">Payment Return</option></select></label>
-                <label className="block text-xs font-bold text-slate-700">Date<input required type="date" value={ledgerEditForm.date} onChange={event => setLedgerEditForm(current => ({ ...current, date: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                <label className="block text-xs font-bold text-slate-700">Amount (Rs.)<input required min="0.01" step="0.01" type="number" placeholder="Amount" value={ledgerEditForm.amount} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, amount: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                <label className="block text-xs font-bold text-slate-700">Description<input value={ledgerEditForm.description} onChange={event => setLedgerEditForm(current => ({ ...current, description: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-                <p className="rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800">Changing a linked payment type or amount also recalculates the order advance and remaining balance.</p>
-              </>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                Date *
+                <input required type="date" value={ledgerEditForm.date} onChange={event => setLedgerEditForm(current => ({ ...current, date: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Size <span className="font-normal text-slate-400">(Free Text, Optional)</span>
+                <input
+                  type="text"
+                  list="stitching-size-datalist"
+                  value={ledgerEditForm.size}
+                  placeholder="e.g. 9, 10, 11, S, M, L, XL"
+                  onChange={event => setLedgerEditForm(current => ({ ...current, size: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"
+                />
+              </label>
+            </div>
+            <label className="block text-xs font-bold text-slate-700">
+              Article <span className="font-normal text-slate-400">(Optional)</span>
+              <input value={ledgerEditForm.article} onChange={event => setLedgerEditForm(current => ({ ...current, article: event.target.value }))} placeholder="General" className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+            </label>
+            {editingLedgerRow.type === 'return' && (
+              <label className="block text-xs font-bold text-slate-700">
+                Return Reason
+                <select value={ledgerEditForm.returnReason} onChange={event => setLedgerEditForm(current => ({ ...current, returnReason: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">
+                  {RETURN_REASON_OPTIONS.map(r => <option key={r} value={r}>{r}</option>)}
+                </select>
+              </label>
             )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                Quantity (Pairs) *
+                <input required min="1" type="number" placeholder="Qty" value={ledgerEditForm.quantity} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, quantity: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Rate (Rs.) <span className="font-normal text-slate-400">(Optional)</span>
+                <input min="0" step="0.01" type="number" placeholder="Optional" value={ledgerEditForm.rate} onFocus={e => e.target.select()} onChange={event => setLedgerEditForm(current => ({ ...current, rate: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+              </label>
+            </div>
+            <label className="block text-xs font-bold text-slate-700">
+              Notes <span className="font-normal text-slate-400">(Optional)</span>
+              <textarea rows={2} value={ledgerEditForm.remarks} onChange={event => setLedgerEditForm(current => ({ ...current, remarks: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" />
+            </label>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button 
-                type="button" 
-                onClick={() => setEditingLedgerRow(null)} 
-                className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
+              <button type="button" onClick={() => setEditingLedgerRow(null)} className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer">
+                <ArrowLeft className="w-3.5 h-3.5" />Cancel / Back
               </button>
-              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : 'Save Changes'}</button>
+              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">
+                {saving || isSaveLocked ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* CASH IN / CASH OUT MODAL (Stitching Cash Book - Separate from Pairs) */}
+      {cashbookModalType && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setCashbookModalType(null); }}
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
+        >
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleSaveCashbookEntry}
+            className="my-auto max-h-[92vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className={`text-lg font-black ${cashbookModalType === 'cash_in' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  {cashbookModalType === 'cash_in' ? 'Stitching Cash In' : 'Stitching Cash Out'}
+                </h2>
+                <p className="text-xs text-slate-500">Saved in Stitching Cash Book separately from Giving / Receive / Return pair counts.</p>
+              </div>
+              <button type="button" onClick={() => setCashbookModalType(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer" aria-label="Close">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                Date *
+                <input
+                  required
+                  type="date"
+                  value={cashbookForm.date}
+                  onChange={e => setCashbookForm(curr => ({ ...curr, date: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Amount (Rs.) *
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  step="any"
+                  placeholder="e.g. 5000"
+                  value={cashbookForm.amount}
+                  onFocus={e => e.target.select()}
+                  onChange={e => setCashbookForm(curr => ({ ...curr, amount: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-mono font-bold"
+                />
+              </label>
+            </div>
+
+            <label className="block text-xs font-bold text-slate-700">
+              Person (Stitcher) *
+              <select
+                required
+                value={cashbookForm.stitcherId}
+                onChange={e => setCashbookForm(curr => ({ ...curr, stitcherId: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+              >
+                <option value="">Select stitcher</option>
+                {sortedStitchers.map(worker => (
+                  <option key={worker.id} value={worker.id}>
+                    {worker.name}{worker.phone ? ` · ${worker.phone}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block text-xs font-bold text-slate-700">
+              Article <span className="font-normal text-slate-400">(Optional)</span>
+              <input
+                type="text"
+                list="stitching-cashbook-articles"
+                value={cashbookForm.article}
+                onChange={e => setCashbookForm(curr => ({ ...curr, article: e.target.value }))}
+                placeholder="Optional article or style no."
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+              />
+              <datalist id="stitching-cashbook-articles">
+                {articleOptions.map(art => <option key={art} value={art} />)}
+              </datalist>
+            </label>
+
+            <label className="block text-xs font-bold text-slate-700">
+              Note <span className="font-normal text-slate-400">(Optional)</span>
+              <textarea
+                rows={2}
+                value={cashbookForm.note}
+                onChange={e => setCashbookForm(curr => ({ ...curr, note: e.target.value }))}
+                placeholder="Optional remarks..."
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setCashbookModalType(null)}
+                className="flex items-center gap-1 rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving || isSaveLocked}
+                className={`rounded-xl px-5 py-2 text-sm font-bold text-white disabled:opacity-60 cursor-pointer ${cashbookModalType === 'cash_in' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'}`}
+              >
+                {saving || isSaveLocked ? 'Saving...' : cashbookModalType === 'cash_in' ? 'Save Cash In' : 'Save Cash Out'}
+              </button>
             </div>
           </form>
         </div>
@@ -1220,85 +4588,11 @@ export const StitchingPage: React.FC = () => {
         isOpen={Boolean(deletingLedgerRow)}
         title="Delete Stitching Ledger Entry?"
         itemLabel={deletingLedgerRow ? `${deletingLedgerRow.description} (${formatDate(deletingLedgerRow.date)})` : ''}
-        description="Removing a stitching issue also removes its linked order and ledger entries. Entry will be archived safely in Recycle Bin."
+        description="Entry will be safely archived in Recycle Bin and totals/balances will recalculate immediately."
         confirmButtonLabel="Delete Entry"
         onClose={() => setDeletingLedgerRow(null)}
         onConfirm={handleDeleteLedgerRow}
       />
-
-      {showStitcherModal && selectedStitcherForActions && (
-        <div 
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs overflow-y-auto" 
-          onClick={() => setShowStitcherModal(false)}
-        >
-          <div className="my-auto max-h-[92vh] w-full max-w-[400px] rounded-xl bg-white p-6 shadow-xl overflow-y-auto" onClick={event => event.stopPropagation()}>
-            <div className="mb-5">
-              <h3 className="text-lg font-bold text-slate-900">{selectedStitcherForActions.name}</h3>
-              <p className="mt-1 text-sm text-gray-500">{selectedStitcherForActions.phone || 'No phone'} | {selectedStitcherForActions.city || 'No city'}</p>
-            </div>
-            <div className="flex flex-col gap-3">
-              <button type="button" onClick={() => startIssueStitching(selectedStitcherForActions)} className="w-full rounded-lg bg-blue-600 p-3 text-left font-bold text-white hover:bg-blue-700 cursor-pointer">1. Issue Stitching</button>
-              <button type="button" onClick={() => openReceivingForm(selectedStitcherForActions)} disabled={stitcherOrdersForReceiving.length === 0} className="w-full rounded-lg bg-green-600 p-3 text-left font-bold text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer">2. Receive Stitching</button>
-              <button type="button" onClick={() => openStitcherKhata(selectedStitcherForActions)} className="w-full rounded-lg bg-gray-800 p-3 text-left font-bold text-white hover:bg-gray-900 cursor-pointer">3. Stitcher Ledger</button>
-            </div>
-            <button 
-              type="button" 
-              onClick={() => setShowStitcherModal(false)} 
-              className="mt-4 w-full flex items-center justify-center gap-1 rounded-lg border border-gray-200 p-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-50 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Close / Back
-            </button>
-          </div>
-        </div>
-      )}
-
-      {isReceiveModalOpen && selectedStitcherForActions && (
-        <div 
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsReceiveModalOpen(false);
-          }}
-          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs overflow-y-auto"
-        >
-          <form 
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleReceiveStitching} 
-            className="my-auto max-h-[92vh] w-full max-w-lg space-y-4 rounded-xl bg-white p-6 shadow-xl overflow-y-auto"
-          >
-            <div className="flex items-start justify-between">
-              <div><h3 className="text-lg font-bold text-slate-900">Receive Stitching</h3><p className="text-sm text-gray-500">{selectedStitcherForActions.name}</p></div>
-              <button 
-                type="button" 
-                onClick={() => setIsReceiveModalOpen(false)} 
-                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
-                title="Close / Back (Esc)"
-                aria-label="Close / Back"
-              >
-                <X className="h-5 w-5 text-slate-500" />
-              </button>
-            </div>
-            <label className="block text-xs font-bold text-slate-700">Stitching Order *<select required value={receiveForm.stitchingOrderId} onChange={event => { const order = stitcherOrdersForReceiving.find(item => item.id === event.target.value); const rem = Math.max(0, (order?.qty || 0) - (order?.receivedQuantity || 0) - (order?.lossQuantity || 0)); setReceiveForm(current => ({ ...current, stitchingOrderId: event.target.value, receivedQuantity: rem > 0 ? String(rem) : '' })); }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">{stitcherOrdersForReceiving.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.article} · Issued {order.qty}</option>)}</select></label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-xs font-bold text-slate-700">Receiving Date *<input required type="date" value={receiveForm.date} onChange={event => setReceiveForm({ ...receiveForm, date: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-              <label className="text-xs font-bold text-slate-700">Received Quantity *<input required min="0" type="number" placeholder="Qty" value={receiveForm.receivedQuantity} onFocus={e => e.target.select()} onChange={event => setReceiveForm({ ...receiveForm, receivedQuantity: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-              <label className="text-xs font-bold text-slate-700">Loss Quantity<input min="0" type="number" placeholder="Loss qty" value={receiveForm.lossQuantity} onFocus={e => e.target.select()} onChange={event => setReceiveForm({ ...receiveForm, lossQuantity: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-              {receivingOrder && <div className="self-end rounded-lg bg-slate-50 p-2.5 text-xs text-slate-600">Issued: <b>{receivingOrder.qty}</b> · Previously received: <b>{receivingOrder.receivedQuantity || 0}</b></div>}
-            </div>
-            <label className="block text-xs font-bold text-slate-700">Remarks<textarea rows={2} value={receiveForm.remarks} onChange={event => setReceiveForm({ ...receiveForm, remarks: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button 
-                type="button" 
-                onClick={() => setIsReceiveModalOpen(false)} 
-                className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
-              </button>
-              <button disabled={saving || isSaveLocked || !receivingOrder} className="rounded-lg bg-green-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : 'Save Receipt'}</button>
-            </div>
-          </form>
-        </div>
-      )}
 
       <PrivateKeyDeleteModal
         isOpen={Boolean(deleteStitcherTarget)}
@@ -1310,61 +4604,69 @@ export const StitchingPage: React.FC = () => {
         onConfirm={handleDeleteStitcher}
       />
 
-      {isPaymentModalOpen && selectedStitcher && (
-        <div 
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsPaymentModalOpen(false);
-          }}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
-        >
-          <form 
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSavePayment} 
-            className="my-auto max-h-[92vh] w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-2xl overflow-y-auto"
-          >
-            <div className="flex justify-between items-center">
-              <div>
-                <h3 className="font-black text-slate-900">Stitcher Payment Entry</h3>
-                <p className="text-xs text-slate-500">{selectedStitcher.name}</p>
-              </div>
-              <button 
-                type="button" 
-                onClick={() => setIsPaymentModalOpen(false)}
-                className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
-                title="Close / Back (Esc)"
-                aria-label="Close / Back"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <label className="block text-xs font-bold text-slate-700">Entry Type<select value={paymentForm.type} onChange={event => setPaymentForm({ ...paymentForm, type: event.target.value as 'ADVANCE' | 'PAYMENT_RETURN' })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="ADVANCE">Advance Given (Paid to stitcher)</option><option value="PAYMENT_RETURN">Payment Return (Received from stitcher)</option></select></label>
-            <label className="block text-xs font-bold text-slate-700">Link Stitching Order (optional)<select value={paymentForm.stitchingOrderId} onChange={event => setPaymentForm({ ...paymentForm, stitchingOrderId: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5"><option value="">No linked order</option>{selectedStitcherOrders.map(order => <option key={order.id} value={order.id}>#{order.orderNo} · {order.article}</option>)}</select></label>
-            <label className="block text-xs font-bold text-slate-700">Date<input required type="date" value={paymentForm.date} onChange={event => setPaymentForm({ ...paymentForm, date: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="block text-xs font-bold text-slate-700">Amount<input required min="0.01" type="number" step="0.01" placeholder="Amount" value={paymentForm.amount} onFocus={e => e.target.select()} onChange={event => setPaymentForm({ ...paymentForm, amount: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" /></label>
-            <label className="block text-xs font-bold text-slate-700">Description<input value={paymentForm.description} onChange={event => setPaymentForm({ ...paymentForm, description: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5" placeholder="Payment note" /></label>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button 
-                type="button" 
-                onClick={() => setIsPaymentModalOpen(false)} 
-                className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Cancel / Back
-              </button>
-              <button disabled={saving || isSaveLocked} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer">{saving || isSaveLocked ? 'Saving...' : 'Save Entry'}</button>
-            </div>
-          </form>
-        </div>
-      )}
-      <DuplicateConfirmModal
-        isOpen={Boolean(duplicatePayPrompt)}
-        title="Duplicate Payment Warning"
-        message={duplicatePayPrompt?.message || ''}
-        isBusy={saving || isSaveLocked}
-        onCancelNo={() => setDuplicatePayPrompt(null)}
-        onConfirmYes={() => {
-          void duplicatePayPrompt?.onConfirm();
-        }}
+      <PrivateKeyDeleteModal
+        isOpen={isBulkMainStitcherDeleteOpen}
+        title={`Are you sure? Delete ${selectedMainStitcherIds.length} selected entries?`}
+        itemLabel={`${selectedMainStitcherIds.length} Stitcher Profile(s)`}
+        description="Selected stitchers will be archived safely in Recycle Bin. Existing ledger entries are not affected."
+        confirmButtonLabel={`Yes, Delete Selected (${selectedMainStitcherIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkMainStitcherDeleteOpen(false)}
+        onConfirm={handleBulkDeleteMainStitchers}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkOrderDeleteOpen}
+        title={`Are you sure? Delete ${selectedOrderIds.length} selected entries?`}
+        itemLabel={`${selectedOrderIds.length} Stitching Order(s)`}
+        description="Only selected orders will be deleted and moved to Recycle Bin."
+        confirmButtonLabel={`Yes, Delete Selected (${selectedOrderIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkOrderDeleteOpen(false)}
+        onConfirm={handleBulkDeleteOrders}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkLedgerDeleteOpen}
+        title={`Are you sure? Delete ${selectedLedgerIds.length} selected entries?`}
+        itemLabel={`${selectedLedgerIds.length} Ledger Entry/Entries`}
+        description="Only selected entries will be deleted and moved to Recycle Bin. Totals will recalculate immediately."
+        confirmButtonLabel={`Yes, Delete Selected (${selectedLedgerIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkLedgerDeleteOpen(false)}
+        onConfirm={handleBulkDeleteLedgerEntries}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkSummaryDeleteOpen}
+        title={`Are you sure? Delete ${selectedSummaryIds.length} selected entries?`}
+        itemLabel={`${selectedSummaryIds.length} Summary Entry/Entries`}
+        description="Only selected entries will be deleted and moved to Recycle Bin. Summary totals will recalculate immediately."
+        confirmButtonLabel={`Yes, Delete Selected (${selectedSummaryIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkSummaryDeleteOpen(false)}
+        onConfirm={handleBulkDeleteSummaryEntries}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingCashbookEntry)}
+        title="Delete Cash Book Entry?"
+        itemLabel={deletingCashbookEntry ? `${deletingCashbookEntry.type === 'cash_in' ? 'Cash In' : 'Cash Out'} · Rs. ${deletingCashbookEntry.amount.toLocaleString()} (${deletingCashbookEntry.stitcherName})` : ''}
+        description="This cash entry will be archived safely in Recycle Bin."
+        confirmButtonLabel="Delete Entry"
+        onClose={() => setDeletingCashbookEntry(null)}
+        onConfirm={handleDeleteSingleCashbookEntry}
+      />
+
+      <PrivateKeyDeleteModal
+        isOpen={isBulkCashbookDeleteOpen}
+        title={`Are you sure? Delete ${selectedCashbookIds.length} selected entries?`}
+        itemLabel={`${selectedCashbookIds.length} Cash Book Entry/Entries`}
+        description="Only selected cash entries will be deleted and moved to Recycle Bin."
+        confirmButtonLabel={`Yes, Delete Selected (${selectedCashbookIds.length})`}
+        wrongKeyMessage="Wrong Delete Key"
+        onClose={() => setIsBulkCashbookDeleteOpen(false)}
+        onConfirm={handleBulkDeleteCashbookEntries}
       />
     </div>
   );

@@ -386,6 +386,7 @@ export interface Stitcher {
 export interface StitchingOrder {
   id: string;
   companyId?: string;
+  groupId?: string;
   orderId: string;
   orderNo: string;
   orderItemId: string;
@@ -397,6 +398,7 @@ export interface StitchingOrder {
   size?: string;
   qty: number;
   receivedQuantity?: number;
+  returnedQuantity?: number;
   lossQuantity?: number;
   receivedDate?: string;
   sizes: Pick<SizeMatrix, 'small' | 'medium' | 'large' | 'xl'>;
@@ -431,6 +433,7 @@ export interface StitcherKhataTransaction {
 export interface StitchingHistoryEntry {
   id: string;
   companyId?: string;
+  groupId?: string;
   stitchingOrderId: string;
   orderId: string;
   orderNo: string;
@@ -439,13 +442,16 @@ export interface StitchingHistoryEntry {
   customerName: string;
   article: string;
   size?: string;
-  type: 'ISSUE' | 'RECEIVE' | 'STATUS';
+  type: 'ISSUE' | 'RECEIVE' | 'RETURN' | 'STATUS';
   date: string;
   quantity: number;
   lossQuantity?: number;
   rate: number;
   amount: number;
   status?: StitchingOrderStatus;
+  linkedReceiveId?: string;
+  linkedReceiveLabel?: string;
+  returnReason?: string;
   remarks?: string;
   createdAt: string;
   updatedAt?: string;
@@ -983,6 +989,7 @@ export type RecycleBinItemType =
   | 'stitcher'
   | 'stitching_history'
   | 'stitcher_khata'
+  | 'stitching_cashbook'
   | 'expense'
   | 'cashbook'
   | 'purchase'
