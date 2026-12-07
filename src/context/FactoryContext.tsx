@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
+import emailjs from '@emailjs/browser';
 import { 
   Party, 
   Staff, 
@@ -84,6 +85,10 @@ import {
 } from '../utils/authCrypto';
 import { 
   db, 
+  auth,
+  sendPasswordResetEmail,
+  createUserWithEmailAndPassword,
+  firebaseSignOut,
   isFirebaseOnline, 
   collection, 
   doc, 
@@ -148,6 +153,7 @@ const DEFAULT_MANAGER_KEY_SHA256 =
 
 export const COMPANY_A_ID = 'company-a';
 export const COMPANY_A_KEY = 'HIGH-AIMS_8989';
+export const DEFAULT_MANAGER_ACCESS_KEY = 'MGR-AIMS_2026';
 export const COMPANY_A_NAME = 'Step Highaims';
 
 const DETERMINISTIC_COMPANY_SCOPED_COLLECTIONS = new Set<string>([
@@ -478,12 +484,14 @@ interface FactoryContextType {
   createAccountDirect: (params: {
     role?: 'admin' | 'manager' | 'staff';
     accountType?: 'admin' | 'manager' | 'staff' | 'manager_staff';
+    username?: string;
     fullName?: string;
     name?: string;
     email: string;
-    phone: string;
+    phone?: string;
     password: string;
     companyKey: string;
+    customRole?: string;
     category?: 'Staff' | 'Manager' | 'Owner / Admin' | string;
     profession?: string;
     address?: string;
@@ -499,7 +507,9 @@ interface FactoryContextType {
     adminPassword?: string;
   }) => Promise<ErpCompany>;
   loginUserAccount: (params: {
-    email: string;
+    identifier?: string;
+    email?: string;
+    username?: string;
     password: string;
     companyKey: string;
     expectedTab?: 'admin' | 'manager';
@@ -511,10 +521,20 @@ interface FactoryContextType {
     enteredOtp: string;
     newPassword: string;
   }) => Promise<void>;
-  resetPasswordDirect: (params: {
-    expectedTab?: 'admin' | 'manager';
+  requestForgotPasswordCode: (params: {
     email: string;
-    phone: string;
+  }) => Promise<{
+    email: string;
+    message: string;
+    resendAvailableAt: number;
+  }>;
+  verifyForgotPasswordOtp: (params: {
+    email: string;
+    code: string;
+  }) => Promise<{ verified: boolean; resetToken: string }>;
+  saveForgotPasswordNewPassword: (params: {
+    email: string;
+    resetToken: string;
     newPassword: string;
   }) => Promise<void>;
   changeCurrentUserPassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -1257,6 +1277,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       id: COMPANY_A_ID,
       name: COMPANY_A_NAME,
       companyKey: COMPANY_A_KEY,
+      adminAccessKey: COMPANY_A_KEY,
+      managerAccessKey: DEFAULT_MANAGER_ACCESS_KEY,
       createdAt: '2026-01-01T00:00:00.000Z'
     }
   ]);
@@ -2153,7 +2175,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const unsubs: (() => void)[] = [];
     try {
-      // 0. erp_companies: ensure primary workspace exists and sync its key without touching old data
+      // 0. erp_companies: ensure primary workspace exists and sync separate Admin & Manager Access Keys
       unsubs.push(onSnapshot(rawCollection(db, 'erp_companies'), snap => {
         const docsList = snap.docs.map(d => {
           const data = d.data();
@@ -2161,7 +2183,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             typeof data?.name === 'string' && data.name.trim() === 'Company A (Step Highaims)'
               ? COMPANY_A_NAME
               : data?.name;
-          return { ...data, id: d.id, ...(cleanName !== undefined ? { name: cleanName } : {}) } as ErpCompany;
+          const resolvedAdminKey = (data?.adminAccessKey || data?.companyKey || (d.id === COMPANY_A_ID ? COMPANY_A_KEY : '')).trim();
+          const resolvedMgrKey = (data?.managerAccessKey || (d.id === COMPANY_A_ID ? DEFAULT_MANAGER_ACCESS_KEY : '')).trim();
+          return {
+            ...data,
+            id: d.id,
+            ...(cleanName !== undefined ? { name: cleanName } : {}),
+            ...(resolvedAdminKey ? { companyKey: resolvedAdminKey, adminAccessKey: resolvedAdminKey } : {}),
+            ...(resolvedMgrKey ? { managerAccessKey: resolvedMgrKey } : {})
+          } as ErpCompany;
         });
         const existingCompAIndex = docsList.findIndex(c => c.id === COMPANY_A_ID);
         if (existingCompAIndex === -1 && db) {
@@ -2169,20 +2199,29 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             id: COMPANY_A_ID,
             name: COMPANY_A_NAME,
             companyKey: COMPANY_A_KEY,
+            adminAccessKey: COMPANY_A_KEY,
+            managerAccessKey: DEFAULT_MANAGER_ACCESS_KEY,
             createdAt: '2026-01-01T00:00:00.000Z'
           };
           void rawSetDoc(rawDoc(db, 'erp_companies', COMPANY_A_ID), compA, { merge: true }).catch(() => {});
           docsList.unshift(compA);
-        } else if (existingCompAIndex !== -1 && !docsList[existingCompAIndex].companyKey && db) {
-          docsList[existingCompAIndex] = {
-            ...docsList[existingCompAIndex],
-            companyKey: COMPANY_A_KEY
-          };
-          void rawSetDoc(
-            rawDoc(db, 'erp_companies', COMPANY_A_ID),
-            { companyKey: COMPANY_A_KEY },
-            { merge: true }
-          ).catch(() => {});
+        } else if (existingCompAIndex !== -1 && db) {
+          const compEntry = docsList[existingCompAIndex];
+          const patch: Record<string, string> = {};
+          if (!compEntry.companyKey || !compEntry.adminAccessKey) {
+            const adminKeyVal = (compEntry.adminAccessKey || compEntry.companyKey || COMPANY_A_KEY).trim();
+            compEntry.companyKey = adminKeyVal;
+            compEntry.adminAccessKey = adminKeyVal;
+            patch.companyKey = adminKeyVal;
+            patch.adminAccessKey = adminKeyVal;
+          }
+          if (!compEntry.managerAccessKey) {
+            compEntry.managerAccessKey = DEFAULT_MANAGER_ACCESS_KEY;
+            patch.managerAccessKey = DEFAULT_MANAGER_ACCESS_KEY;
+          }
+          if (Object.keys(patch).length > 0) {
+            void rawSetDoc(rawDoc(db, 'erp_companies', COMPANY_A_ID), patch, { merge: true }).catch(() => {});
+          }
         }
         docsList.sort((a, b) => safeStringCompare(a.createdAt, b.createdAt));
         setCompanies(dedupeById(docsList));
@@ -2946,7 +2985,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ...(resolvedExportCustomized ? { exportLedgerKeyCustomized: true } : {}),
               ...(data.settingsAdminKey ? { settingsAdminKey: data.settingsAdminKey } : {}),
               ...(data.deletePin ? { deletePin: data.deletePin } : {}),
-              ...(data.localManagerKey ? { localManagerKey: data.localManagerKey } : {})
+              ...(data.localManagerKey ? { localManagerKey: data.localManagerKey } : {}),
+              ...(data.adminAccessKey || data.companyKey
+                ? { adminAccessKey: (data.adminAccessKey || data.companyKey || '').trim() }
+                : {}),
+              ...(data.managerAccessKey ? { managerAccessKey: data.managerAccessKey.trim() } : {})
             };
           });
         } else {
@@ -2961,11 +3004,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               const setData = settingsSnap && settingsSnap.exists() ? (settingsSnap.data() as Partial<FactorySettings>) : {};
               const resolvedDeleteKey =
                 !setData.deleteKey || setData.deleteKey === 'JUNAID34' ? 'junnaid34' : setData.deleteKey;
+              const resolvedAdminAccessKey = (
+                compData.adminAccessKey ||
+                compData.companyKey ||
+                setData.adminAccessKey ||
+                (activeCompanyId === COMPANY_A_ID ? COMPANY_A_KEY : '')
+              ).trim();
+              const resolvedManagerAccessKey = (
+                compData.managerAccessKey ||
+                setData.managerAccessKey ||
+                DEFAULT_MANAGER_ACCESS_KEY
+              ).trim();
               const now = new Date().toISOString();
               const initDoc: AdminSecuritySettings = stripUndefined({
                 id: adminSettingsDocId,
                 companyId: activeCompanyId,
-                companyKey: (compData.companyKey || (activeCompanyId === COMPANY_A_ID ? COMPANY_A_KEY : '')).trim(),
+                companyKey: resolvedAdminAccessKey,
+                adminAccessKey: resolvedAdminAccessKey,
+                managerAccessKey: resolvedManagerAccessKey,
                 deleteKey: resolvedDeleteKey,
                 exportLedgerKey: resolveEffectiveExportLedgerKey(setData),
                 settingsAdminKey: (setData.settingsAdminKey || defaultFactorySettings.settingsAdminKey || '1234').trim(),
@@ -19478,16 +19534,31 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Factory settings saved successfully');
   };
 
+  const getEffectiveAdminAccessKey = (): string =>
+    (
+      activeCompany?.adminAccessKey ||
+      activeCompany?.companyKey ||
+      settings.adminAccessKey ||
+      (activeCompanyIdRef.current === COMPANY_A_ID ? COMPANY_A_KEY : '')
+    ).trim();
+
+  const getEffectiveManagerAccessKey = (): string =>
+    (
+      activeCompany?.managerAccessKey ||
+      settings.managerAccessKey ||
+      DEFAULT_MANAGER_ACCESS_KEY
+    ).trim();
+
   const revealSecurityKeyForAdmin = async (keyId: SecurityKeyId): Promise<string> => {
     if (!currentUser || currentUser.role !== 'admin') {
       throw new Error('Access Denied - Admin Only');
     }
     switch (keyId) {
+      case 'adminAccessKey':
       case 'companyKey':
-        return (
-          activeCompany?.companyKey ||
-          (activeCompanyIdRef.current === COMPANY_A_ID ? COMPANY_A_KEY : '')
-        ).trim();
+        return getEffectiveAdminAccessKey();
+      case 'managerAccessKey':
+        return getEffectiveManagerAccessKey();
       case 'deleteKey': {
         const rawDel = (settings.deleteKey || 'junnaid34').trim();
         return rawDel === 'JUNAID34' ? 'junnaid34' : rawDel;
@@ -19517,12 +19588,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return { ok: false, error: 'Old Key is required.' };
     }
 
-    if (keyId === 'companyKey') {
-      const currentCompanyKey = (
-        activeCompany?.companyKey ||
-        (activeCompanyIdRef.current === COMPANY_A_ID ? COMPANY_A_KEY : '')
-      ).trim();
-      if (candidate !== currentCompanyKey) {
+    if (keyId === 'adminAccessKey' || keyId === 'companyKey') {
+      const currentAdminKey = getEffectiveAdminAccessKey();
+      if (candidate !== currentAdminKey) {
+        return { ok: false, error: 'Old Key is incorrect.' };
+      }
+      return { ok: true };
+    }
+
+    if (keyId === 'managerAccessKey') {
+      const currentMgrKey = getEffectiveManagerAccessKey();
+      if (candidate !== currentMgrKey) {
         return { ok: false, error: 'Old Key is incorrect.' };
       }
       return { ok: true };
@@ -19619,7 +19695,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error('Local Manager Key must be different from Admin Keys.');
       }
     }
-    if (keyId === 'companyKey') {
+    if (keyId === 'adminAccessKey' || keyId === 'companyKey') {
+      const currentMgrKey = getEffectiveManagerAccessKey();
+      if (newTrimmed === currentMgrKey) {
+        throw new Error('Admin Access Key and Manager Access Key must be different.');
+      }
       let allCompanies = companies;
       if (db) {
         const snap = await rawGetDocs(rawCollection(db, 'erp_companies')).catch(() => null);
@@ -19628,10 +19708,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
       const conflict = allCompanies.find(
-        c => c.id !== cid && (c.companyKey || '').trim().toLowerCase() === newTrimmed.toLowerCase()
+        c =>
+          c.id !== cid &&
+          ((c.adminAccessKey || c.companyKey || '').trim().toLowerCase() === newTrimmed.toLowerCase() ||
+            (c.managerAccessKey || '').trim().toLowerCase() === newTrimmed.toLowerCase())
       );
       if (conflict) {
         throw new Error('This Access Key is already assigned.');
+      }
+    }
+    if (keyId === 'managerAccessKey') {
+      const currentAdmKey = getEffectiveAdminAccessKey();
+      if (newTrimmed === currentAdmKey) {
+        throw new Error('Manager Access Key and Admin Access Key must be different.');
       }
     }
 
@@ -19645,10 +19734,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     const nextHistory = [historyEntry, ...keysHistory].slice(0, 100);
 
-    const currentCompanyKey =
-      keyId === 'companyKey'
-        ? newTrimmed
-        : (activeCompany?.companyKey || (cid === COMPANY_A_ID ? COMPANY_A_KEY : '')).trim();
+    const isAdminAccessUpdate = keyId === 'adminAccessKey' || keyId === 'companyKey';
+    const isManagerAccessUpdate = keyId === 'managerAccessKey';
+
+    const currentAdminAccessKey = isAdminAccessUpdate ? newTrimmed : getEffectiveAdminAccessKey();
+    const currentManagerAccessKey = isManagerAccessUpdate ? newTrimmed : getEffectiveManagerAccessKey();
     const currentDeleteKey =
       keyId === 'deleteKey'
         ? newTrimmed
@@ -19669,7 +19759,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const adminSettingsPayload: AdminSecuritySettings = stripUndefined({
       id: adminSettingsDocId,
       companyId: cid,
-      companyKey: currentCompanyKey,
+      companyKey: currentAdminAccessKey,
+      adminAccessKey: currentAdminAccessKey,
+      managerAccessKey: currentManagerAccessKey,
       deleteKey: currentDeleteKey,
       exportLedgerKey: currentExportLedgerKey,
       settingsAdminKey: currentSettingsAdminKey,
@@ -19683,14 +19775,42 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (db) {
       await rawSetDoc(rawDoc(db, 'admin_settings', adminSettingsDocId), adminSettingsPayload, { merge: true });
 
-      if (keyId === 'companyKey') {
+      if (isAdminAccessUpdate) {
         await rawSetDoc(
           rawDoc(db, 'erp_companies', cid),
           {
             companyKey: newTrimmed,
+            adminAccessKey: newTrimmed,
             normalizedKey: newTrimmed.toLowerCase(),
             updatedAt: now
           },
+          { merge: true }
+        );
+        await rawSetDoc(
+          rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+          stripUndefined({
+            companyId: cid,
+            adminAccessKey: newTrimmed,
+            updatedAt: now
+          }),
+          { merge: true }
+        );
+      } else if (isManagerAccessUpdate) {
+        await rawSetDoc(
+          rawDoc(db, 'erp_companies', cid),
+          {
+            managerAccessKey: newTrimmed,
+            updatedAt: now
+          },
+          { merge: true }
+        );
+        await rawSetDoc(
+          rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+          stripUndefined({
+            companyId: cid,
+            managerAccessKey: newTrimmed,
+            updatedAt: now
+          }),
           { merge: true }
         );
       } else {
@@ -19711,14 +19831,26 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    if (keyId === 'companyKey') {
+    if (isAdminAccessUpdate) {
       setCompanies(prev =>
         prev.map(c =>
           c.id === cid
-            ? { ...c, companyKey: newTrimmed, normalizedKey: newTrimmed.toLowerCase(), updatedAt: now }
+            ? {
+                ...c,
+                companyKey: newTrimmed,
+                adminAccessKey: newTrimmed,
+                normalizedKey: newTrimmed.toLowerCase(),
+                updatedAt: now
+              }
             : c
         )
       );
+      setSettings(prev => ({ ...prev, adminAccessKey: newTrimmed }));
+    } else if (isManagerAccessUpdate) {
+      setCompanies(prev =>
+        prev.map(c => (c.id === cid ? { ...c, managerAccessKey: newTrimmed, updatedAt: now } : c))
+      );
+      setSettings(prev => ({ ...prev, managerAccessKey: newTrimmed }));
     } else {
       setSettings(prev => ({
         ...prev,
@@ -20823,7 +20955,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   };
 
-  const verifyServerOtp = async (email: string, code: string): Promise<void> => {
+  const verifyServerOtp = async (email: string, code: string): Promise<string> => {
     const resp = await fetch('/api/auth/verify-otp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -20833,6 +20965,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!resp.ok || !data?.verified) {
       throw new Error(data?.error || 'Wrong Verification Code');
     }
+    return String(data?.resetToken || '');
   };
 
   const requestAdminLoginOtp = async (
@@ -21086,17 +21219,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return userRecord;
   };
 
-  const resolveCompanyByKey = async (companyKeyInput: string): Promise<ErpCompany> => {
-    const trimmedKey = (companyKeyInput || '').trim();
-    if (!trimmedKey) {
-      throw new Error('Wrong Access Key');
-    }
-
+  const fetchAllCompaniesMerged = async (): Promise<ErpCompany[]> => {
     let companyList: ErpCompany[] = companies;
     if (db) {
       const snap = await rawGetDocs(rawCollection(db, 'erp_companies')).catch(() => null);
       if (snap) {
-        const fetched = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpCompany));
+        const fetched = snap.docs.map(d => {
+          const data = d.data();
+          const admKey = (data?.adminAccessKey || data?.companyKey || (d.id === COMPANY_A_ID ? COMPANY_A_KEY : '')).trim();
+          const mgrKey = (data?.managerAccessKey || (d.id === COMPANY_A_ID ? DEFAULT_MANAGER_ACCESS_KEY : '')).trim();
+          return {
+            ...data,
+            id: d.id,
+            ...(admKey ? { companyKey: admKey, adminAccessKey: admKey } : {}),
+            ...(mgrKey ? { managerAccessKey: mgrKey } : {})
+          } as ErpCompany;
+        });
         if (fetched.length > 0) {
           const map = new Map<string, ErpCompany>();
           companyList.forEach(c => map.set(c.id, c));
@@ -21106,39 +21244,95 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
     }
-
-    let matchedCompany = companyList.find(c => (c.companyKey || '').trim() === trimmedKey);
-    const hasCompanyAWithKey = companyList.some(
-      c => c.id === COMPANY_A_ID && Boolean((c.companyKey || '').trim())
-    );
-    if (!matchedCompany && !hasCompanyAWithKey && trimmedKey === COMPANY_A_KEY) {
-      matchedCompany = {
-        id: COMPANY_A_ID,
-        name: COMPANY_A_NAME,
-        companyKey: COMPANY_A_KEY,
-        createdAt: '2026-01-01T00:00:00.000Z'
-      };
-    }
-
-    if (!matchedCompany) {
-      throw new Error('Wrong Access Key');
-    }
-
-    return matchedCompany;
+    return companyList;
   };
 
-  // Role-based Signup with Company Key verification:
-  // - Owner / Admin: Name + Email + Phone + Password + Company Key -> APPROVED immediately -> Direct to Dashboard
-  // - Manager / Staff: Full Name + Email + Phone + Password + Category + Profession + Address + Company Key -> PENDING approval
+  const resolveCompanyByRoleKey = async (
+    keyInput: string,
+    portal: 'admin' | 'manager'
+  ): Promise<ErpCompany> => {
+    const trimmedKey = (keyInput || '').trim();
+    if (!trimmedKey) {
+      throw new Error(portal === 'admin' ? 'Wrong Admin Access Key' : 'Wrong Manager Access Key');
+    }
+
+    const companyList = await fetchAllCompaniesMerged();
+
+    if (portal === 'admin') {
+      let matched = companyList.find(
+        c => (c.adminAccessKey || c.companyKey || '').trim() === trimmedKey
+      );
+      const hasCompanyAWithAdminKey = companyList.some(
+        c => c.id === COMPANY_A_ID && Boolean((c.adminAccessKey || c.companyKey || '').trim())
+      );
+      if (!matched && !hasCompanyAWithAdminKey && trimmedKey === COMPANY_A_KEY) {
+        matched = {
+          id: COMPANY_A_ID,
+          name: COMPANY_A_NAME,
+          companyKey: COMPANY_A_KEY,
+          adminAccessKey: COMPANY_A_KEY,
+          managerAccessKey: DEFAULT_MANAGER_ACCESS_KEY,
+          createdAt: '2026-01-01T00:00:00.000Z'
+        };
+      }
+      if (!matched) {
+        const isManagerKeyAttempt =
+          companyList.some(c => (c.managerAccessKey || '').trim() === trimmedKey) ||
+          trimmedKey === (settings.managerAccessKey || DEFAULT_MANAGER_ACCESS_KEY).trim();
+        if (isManagerKeyAttempt) {
+          throw new Error('Manager Access Key cannot be used for Admin login. Enter your Admin Access Key.');
+        }
+        throw new Error('Wrong Admin Access Key');
+      }
+      return matched;
+    }
+
+    let matched = companyList.find(
+      c =>
+        (
+          c.managerAccessKey ||
+          (c.id === activeCompanyIdRef.current ? settings.managerAccessKey : '') ||
+          (c.id === COMPANY_A_ID ? DEFAULT_MANAGER_ACCESS_KEY : '')
+        ).trim() === trimmedKey
+    );
+    if (!matched && trimmedKey === (settings.managerAccessKey || DEFAULT_MANAGER_ACCESS_KEY).trim()) {
+      matched =
+        companyList.find(c => c.id === activeCompanyIdRef.current) ||
+        companyList.find(c => c.id === COMPANY_A_ID) || {
+          id: COMPANY_A_ID,
+          name: COMPANY_A_NAME,
+          companyKey: COMPANY_A_KEY,
+          adminAccessKey: COMPANY_A_KEY,
+          managerAccessKey: (settings.managerAccessKey || DEFAULT_MANAGER_ACCESS_KEY).trim(),
+          createdAt: '2026-01-01T00:00:00.000Z'
+        };
+    }
+    if (!matched) {
+      const isAdminKeyAttempt =
+        companyList.some(c => (c.adminAccessKey || c.companyKey || '').trim() === trimmedKey) ||
+        trimmedKey === COMPANY_A_KEY;
+      if (isAdminKeyAttempt) {
+        throw new Error('Admin Access Key cannot be used for Manager / Staff login. Enter your Manager Access Key.');
+      }
+      throw new Error('Wrong Manager Access Key');
+    }
+    return matched;
+  };
+
+  // Role-based Signup with separate Admin Access Key vs Manager Access Key:
+  // - Admin: Admin Username + Email + Password + Admin Access Key -> APPROVED immediately
+  // - Manager / Staff: Username + Email + Password + Role (typed text) + Manager Access Key -> PENDING approval
   const createAccountDirect = async (params: {
     role?: 'admin' | 'manager' | 'staff';
     accountType?: 'admin' | 'manager' | 'staff' | 'manager_staff';
+    username?: string;
     fullName?: string;
     name?: string;
     email: string;
-    phone: string;
+    phone?: string;
     password: string;
     companyKey: string;
+    customRole?: string;
     category?: 'Staff' | 'Manager' | 'Owner / Admin' | string;
     profession?: string;
     address?: string;
@@ -21146,25 +21340,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const isOwnerAdmin = params.role === 'admin' || params.accountType === 'admin';
     const cleanEmail = (params.email || '').trim();
     const normEmail = normalizeEmail(cleanEmail);
-    const cleanPhone = (params.phone || '').trim();
-    const cleanCategory = isOwnerAdmin
+    const cleanUsername = (params.username || params.fullName || params.name || '').trim();
+    const normUsername = cleanUsername.toLowerCase();
+    const cleanTypedRole = isOwnerAdmin
       ? 'Owner / Admin'
-      : (params.category || (params.role === 'manager' ? 'Manager' : 'Staff')).trim();
-    const cleanProfession = isOwnerAdmin ? 'Owner / Admin' : (params.profession || '').trim();
-    const cleanAddress = isOwnerAdmin ? '' : (params.address || '').trim();
-    const cleanName = (params.fullName || params.name || '').trim();
+      : (params.customRole || params.profession || params.category || '').trim();
+    const cleanPhone = (params.phone || '').trim();
+    const cleanAddress = (params.address || '').trim();
 
-    if (!cleanName || !normEmail || !cleanPhone || !params.password || !(params.companyKey || '').trim()) {
+    if (!cleanUsername || !normEmail || !params.password || !(params.companyKey || '').trim()) {
       throw new Error(
         isOwnerAdmin
-          ? 'Name, Email, Phone Number, Password, and Access Key are required.'
-          : 'All Manager / Staff fields (Full Name, Email, Phone, Password, Category, Profession, Address, Access Key) are required.'
+          ? 'Admin Username, Email, Password, and Admin Access Key are required.'
+          : 'Username, Email, Password, Role, and Manager Access Key are required.'
       );
     }
-    if (!isOwnerAdmin) {
-      if (!cleanCategory || !cleanProfession || !cleanAddress) {
-        throw new Error('All Manager / Staff fields (Full Name, Email, Phone, Password, Category, Profession, Address, Access Key) are required.');
-      }
+    if (!isOwnerAdmin && !cleanTypedRole) {
+      throw new Error('Please type your Role (e.g. Manager, Staff, Cutter).');
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
       throw new Error('Please enter a valid Email address.');
@@ -21173,25 +21365,42 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Password must be at least 6 characters long.');
     }
 
-    const matchedCompany = await resolveCompanyByKey(params.companyKey);
+    const matchedCompany = await resolveCompanyByRoleKey(
+      params.companyKey,
+      isOwnerAdmin ? 'admin' : 'manager'
+    );
 
     const chosenRole: ErpUserRole = isOwnerAdmin
       ? 'admin'
-      : cleanCategory.toLowerCase() === 'manager'
+      : cleanTypedRole.toLowerCase().includes('manager')
         ? 'manager'
         : 'staff';
 
     const userId = `usr-${emailToDocKey(normEmail)}`;
-    let existing = rawErpUsers.find(u => u.normalizedEmail === normEmail);
+    let allUsers = rawErpUsers;
+    let existing = allUsers.find(u => u.normalizedEmail === normEmail);
     if (!existing && db) {
       const snap = await getDoc(rawDoc(db, 'erp_users', userId)).catch(() => null);
       if (snap && snap.exists()) {
         existing = { ...snap.data(), id: snap.id } as ErpUserAccount;
+      } else {
+        const listSnap = await rawGetDocs(rawCollection(db, 'erp_users')).catch(() => null);
+        if (listSnap) {
+          allUsers = listSnap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount));
+          existing = allUsers.find(u => u.normalizedEmail === normEmail);
+        }
       }
     }
 
     if (existing) {
       throw new Error('An account with this email already exists. Please Sign In.');
+    }
+
+    const usernameConflict = allUsers.find(
+      u => (u.normalizedUsername || (u.username || u.name || u.fullName || '').trim().toLowerCase()) === normUsername
+    );
+    if (usernameConflict) {
+      throw new Error('This Username is already taken. Please choose another username.');
     }
 
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.password);
@@ -21206,15 +21415,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       companyId: targetCompanyId,
       companyName: targetCompanyName,
       factoryName: targetCompanyName,
-      name: cleanName,
-      fullName: cleanName,
+      username: cleanUsername,
+      normalizedUsername: normUsername,
+      name: cleanUsername,
+      fullName: cleanUsername,
       email: cleanEmail,
       normalizedEmail: normEmail,
-      phone: cleanPhone,
-      address: cleanAddress,
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanAddress ? { address: cleanAddress } : {}),
       role: chosenRole,
-      category: cleanCategory,
-      profession: cleanProfession,
+      customRole: cleanTypedRole,
+      category: cleanTypedRole,
+      profession: cleanTypedRole,
       passwordHash,
       passwordSalt,
       status: initialStatus,
@@ -21250,7 +21462,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           companyId: targetCompanyId,
           recipientRole: 'admin',
           title: 'New Staff / Manager Approval Request',
-          message: `${cleanName} (${cleanCategory} - ${cleanProfession}) requested access and is waiting for Admin approval.`,
+          message: `${cleanUsername} (${cleanTypedRole}) requested access and is waiting for Admin approval.`,
           type: 'approval_request',
           relatedUserId: userId,
           isRead: false,
@@ -21261,13 +21473,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
+    // Best-effort sync with Firebase Auth so sendPasswordResetEmail works for newly created accounts
+    if (auth) {
+      try {
+        await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+        await firebaseSignOut(auth).catch(() => {});
+      } catch {
+        // Ignore if email-password provider is disabled or account already exists in Firebase Auth
+      }
+    }
+
     setRawErpUsers(prev => upsertById(prev, userRecord));
     if (isOwnerAdmin) {
       setAuthGateUser(null);
       persistGateUserToStorage(null);
       setCurrentUser(userRecord);
       persistSessionToStorage(userRecord, true);
-      showToast(`Welcome, ${cleanName}! Admin account created and approved.`, 'success');
+      showToast(`Welcome, ${cleanUsername}! Admin account created and approved.`, 'success');
     } else {
       setCurrentUser(null);
       persistSessionToStorage(null, false);
@@ -21278,10 +21500,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return userRecord;
   };
 
-  // Multi-Company Company Key Gate: Admin ALWAYS becomes APPROVED immediately; Manager/Staff go to PENDING
+  // Access Key Gate: Admin uses Admin Access Key; Manager/Staff uses Manager Access Key
   const submitCompanyKeyForUser = async (userId: string, companyKeyInput: string): Promise<ErpUserAccount> => {
-    const matchedCompany = await resolveCompanyByKey(companyKeyInput);
-
     let target = rawErpUsers.find(u => u.id === userId) || (authGateUser?.id === userId ? authGateUser : undefined);
     if (!target && db) {
       const snap = await getDoc(rawDoc(db, 'erp_users', userId)).catch(() => null);
@@ -21294,6 +21514,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     const isTargetAdmin = target.role === 'admin';
+    const matchedCompany = await resolveCompanyByRoleKey(
+      companyKeyInput,
+      isTargetAdmin ? 'admin' : 'manager'
+    );
     const nextStatus: ErpApprovalStatus = isTargetAdmin ? 'approved' : 'pending';
 
     const now = new Date().toISOString();
@@ -21327,7 +21551,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           companyId: matchedCompany.id,
           recipientRole: 'admin',
           title: 'New User Approval Request',
-          message: `${updatedUser.fullName} (${updatedUser.role.toUpperCase()}) linked ${matchedCompany.name} and is waiting for Admin approval.`,
+          message: `${updatedUser.username || updatedUser.fullName} (${updatedUser.customRole || updatedUser.role.toUpperCase()}) requested access and is waiting for Admin approval.`,
           type: 'approval_request',
           relatedUserId: updatedUser.id,
           isRead: false,
@@ -21344,7 +21568,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       persistGateUserToStorage(null);
       setCurrentUser(updatedUser);
       persistSessionToStorage(updatedUser, true);
-      showToast(`Workspace verified! Welcome, ${updatedUser.fullName} (Admin).`, 'success');
+      showToast(`Workspace verified! Welcome, ${updatedUser.username || updatedUser.fullName} (Admin).`, 'success');
     } else {
       setAuthGateUser(updatedUser);
       persistGateUserToStorage(updatedUser);
@@ -21358,7 +21582,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     persistGateUserToStorage(null);
   };
 
-  // Admin Tool: Create additional companies (Company B, Company C...) with isolated companyKey + optional initial Admin
+  // Admin Tool: Create additional workspace with isolated Admin/Manager Access Keys
   const createErpCompany = async (params: {
     name: string;
     companyKey: string;
@@ -21375,7 +21599,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!cleanName || !cleanKey) {
       throw new Error('Factory Name and Access Key are required.');
     }
-    if (companies.some(c => (c.companyKey || '').trim().toLowerCase() === cleanKey.toLowerCase())) {
+    if (companies.some(c => (c.adminAccessKey || c.companyKey || '').trim().toLowerCase() === cleanKey.toLowerCase())) {
       throw new Error('This Access Key is already in use.');
     }
 
@@ -21386,6 +21610,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       id: companyId,
       name: cleanName,
       companyKey: cleanKey,
+      adminAccessKey: cleanKey,
+      managerAccessKey: `${cleanKey}-MGR`,
       createdBy: currentUser.id,
       createdAt: now
     };
@@ -21405,10 +21631,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (rawErpUsers.some(u => u.normalizedEmail === normAdmEmail)) {
         throw new Error('An account with that Admin Email already exists.');
       }
+      const admName = (params.adminFullName || '').trim() || `${cleanName} Admin`;
       const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.adminPassword!);
       initialAdmin = {
         id: admId,
-        fullName: (params.adminFullName || '').trim() || `${cleanName} Admin`,
+        username: admName,
+        normalizedUsername: admName.toLowerCase(),
+        name: admName,
+        fullName: admName,
         email: admEmail,
         normalizedEmail: normAdmEmail,
         phone: (params.adminPhone || '').trim(),
@@ -21439,7 +21669,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         stripUndefined({
           ...defaultFactorySettings,
           companyId,
-          factoryName: cleanName
+          factoryName: cleanName,
+          adminAccessKey: cleanKey,
+          managerAccessKey: `${cleanKey}-MGR`
         })
       );
       if (initialAdmin) {
@@ -21456,69 +21688,155 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const loginUserAccount = async (params: {
-    email: string;
+    identifier?: string;
+    email?: string;
+    username?: string;
     password: string;
     companyKey: string;
     expectedTab?: 'admin' | 'manager';
     rememberMe: boolean;
   }): Promise<ErpUserAccount> => {
-    const normEmail = normalizeEmail(params.email);
-    if (!normEmail || !params.password || !(params.companyKey || '').trim()) {
-      throw new Error('Email, Password, and Access Key are required.');
+    const INVALID_LOGIN_MSG = 'Wrong Username/Email, Password or Key. Please try again.';
+    const portal: 'admin' | 'manager' = params.expectedTab === 'manager' ? 'manager' : 'admin';
+    const rawIdentifier = (params.identifier || params.email || params.username || '').trim();
+    const rawPassword = params.password || '';
+    const cleanKey = (params.companyKey || '').trim();
+
+    if (!rawIdentifier || !rawPassword || !cleanKey) {
+      throw new Error(INVALID_LOGIN_MSG);
     }
 
-    const matchedCompany = await resolveCompanyByKey(params.companyKey);
+    let matchedCompany: ErpCompany;
+    try {
+      matchedCompany = await resolveCompanyByRoleKey(cleanKey, portal);
+    } catch {
+      throw new Error(INVALID_LOGIN_MSG);
+    }
 
-    let user = rawErpUsers.find(u => u.normalizedEmail === normEmail);
+    const isEmailInput = rawIdentifier.includes('@');
+    const normEmailInput = normalizeEmail(rawIdentifier);
+    const normUsernameInput = rawIdentifier.toLowerCase();
+
+    const matchesAccount = (u: ErpUserAccount): boolean => {
+      if (isEmailInput) {
+        return (u.normalizedEmail || normalizeEmail(u.email || '')) === normEmailInput;
+      }
+      const storedUsername =
+        u.normalizedUsername || (u.username || u.name || u.fullName || '').trim().toLowerCase();
+      return storedUsername === normUsernameInput;
+    };
+
+    let user = rawErpUsers.find(matchesAccount);
     if (!user && db) {
-      const directSnap = await getDoc(rawDoc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
-      if (directSnap && directSnap.exists()) {
-        user = { ...directSnap.data(), id: directSnap.id } as ErpUserAccount;
+      if (isEmailInput) {
+        const directSnap = await getDoc(rawDoc(db, 'erp_users', `usr-${emailToDocKey(normEmailInput)}`)).catch(() => null);
+        if (directSnap && directSnap.exists()) {
+          user = { ...directSnap.data(), id: directSnap.id } as ErpUserAccount;
+        }
+      }
+      if (!user) {
+        const snap = await rawGetDocs(rawCollection(db, 'erp_users')).catch(() => null);
+        if (snap) {
+          const fetched = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount));
+          user = fetched.find(matchesAccount);
+        }
       }
     }
+
     if (!user) {
-      throw new Error('No account found with this email. Please create an account first.');
+      throw new Error(INVALID_LOGIN_MSG);
     }
 
-    if (params.expectedTab === 'admin' && user.role !== 'admin') {
-      throw new Error('This is a Manager / Staff account. Please use Manager / Staff Login.');
+    if (portal === 'admin' && user.role !== 'admin') {
+      throw new Error(INVALID_LOGIN_MSG);
     }
-    if (params.expectedTab === 'manager' && user.role === 'admin') {
-      throw new Error('This is an Owner / Admin account. Please use Admin Login.');
+    if (portal === 'manager' && user.role === 'admin') {
+      throw new Error(INVALID_LOGIN_MSG);
     }
-
-    if (!user.passwordHash || !user.passwordSalt) {
-      throw new Error('No password set for this account yet. Use Create Account to set your password.');
-    }
-
-    const ok = await verifyPasswordPBKDF2(params.password, user.passwordHash, user.passwordSalt);
-    if (!ok) {
-      throw new Error('Incorrect password. Please try again.');
-    }
-
     if (user.companyId && getDocCompanyId(user) !== matchedCompany.id) {
-      throw new Error('Wrong Access Key for this account.');
+      throw new Error(INVALID_LOGIN_MSG);
     }
 
-    // Admin NEVER waits for approval; automatically upgrade stuck pending/needs_company_key Admin accounts to approved
-    const isAdminUser = user.role === 'admin';
-    if (!isAdminUser) {
-      if (user.status === 'pending' || user.status === 'blocked' || user.status === 'rejected' || user.status === 'needs_company_key') {
-        const gateUser: ErpUserAccount = {
-          ...user,
-          status: user.status === 'needs_company_key' ? 'pending' : user.status,
-          companyId: matchedCompany.id,
-          companyName: matchedCompany.name,
-          factoryName: matchedCompany.name
-        };
+    const passwordMatches = await verifyPasswordPBKDF2(
+      rawPassword,
+      user.passwordHash || '',
+      user.passwordSalt || ''
+    );
+    if (!passwordMatches) {
+      throw new Error(INVALID_LOGIN_MSG);
+    }
+
+    if (portal === 'admin') {
+      if (user.status === 'blocked' || user.status === 'rejected') {
+        const gateUser: ErpUserAccount = { ...user, companyId: matchedCompany.id };
         setCurrentUser(null);
         persistSessionToStorage(null, false);
         setAuthGateUser(gateUser);
         persistGateUserToStorage(gateUser);
         return gateUser;
       }
-    } else if (user.status === 'blocked' || user.status === 'rejected') {
-      const gateUser: ErpUserAccount = { ...user, companyId: matchedCompany.id };
+
+      setIsRestoringCloudBackup(true);
+      try {
+        const now = new Date().toISOString();
+        const cid = matchedCompany.id;
+        const updatedUser: ErpUserAccount = {
+          ...user,
+          status: 'approved',
+          companyId: cid,
+          companyName: matchedCompany.name,
+          factoryName: matchedCompany.name,
+          lastLoginAt: now,
+          updatedAt: now
+        };
+        if (db) {
+          await rawSetDoc(
+            rawDoc(db, 'erp_users', user.id),
+            {
+              status: 'approved',
+              companyId: cid,
+              companyName: matchedCompany.name,
+              factoryName: matchedCompany.name,
+              lastLoginAt: now,
+              updatedAt: now
+            },
+            { merge: true }
+          ).catch(() => {});
+          const backupDocId = toCompanyScopedDocId(
+            emailToDocKey(user.normalizedEmail || normalizeEmail(user.email || '')),
+            cid
+          );
+          const backupSnap = await getDoc(rawDoc(db, 'erp_cloud_backups', backupDocId)).catch(() => null);
+          if (backupSnap && backupSnap.exists()) {
+            const bData = backupSnap.data() as ErpCloudBackup;
+            if (bData?.createdAt) setLastCloudBackupAt(bData.createdAt);
+          }
+        }
+        setRawErpUsers(prev => upsertById(prev, updatedUser));
+        setAuthGateUser(null);
+        persistGateUserToStorage(null);
+        setCurrentUser(updatedUser);
+        persistSessionToStorage(updatedUser, params.rememberMe);
+        return updatedUser;
+      } finally {
+        window.setTimeout(() => setIsRestoringCloudBackup(false), 600);
+      }
+    }
+
+    // MANAGER / STAFF PORTAL
+    if (
+      user.status === 'pending' ||
+      user.status === 'blocked' ||
+      user.status === 'rejected' ||
+      user.status === 'needs_company_key'
+    ) {
+      const gateUser: ErpUserAccount = {
+        ...user,
+        status: user.status === 'needs_company_key' ? 'pending' : user.status,
+        companyId: matchedCompany.id,
+        companyName: matchedCompany.name,
+        factoryName: matchedCompany.name
+      };
       setCurrentUser(null);
       persistSessionToStorage(null, false);
       setAuthGateUser(gateUser);
@@ -21554,9 +21872,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ).catch(() => {});
         const backupDocId = toCompanyScopedDocId(
           emailToDocKey(
-            user.role === 'admin'
-              ? normEmail
-              : rawErpUsers.find(u => u.role === 'admin' && isSameCompany(u, cid))?.normalizedEmail || 'factory-admin'
+            rawErpUsers.find(u => u.role === 'admin' && isSameCompany(u, cid))?.normalizedEmail || 'factory-admin'
           ),
           cid
         );
@@ -21632,19 +21948,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Password updated successfully. You can now log in.', 'success');
   };
 
-  const resetPasswordDirect = async (params: {
-    expectedTab?: 'admin' | 'manager';
-    email: string;
-    phone: string;
-    newPassword: string;
-  }) => {
-    const normEmail = normalizeEmail(params.email);
-    const inputPhoneDigits = (params.phone || '').replace(/\D/g, '');
-    if (!normEmail || !inputPhoneDigits || !params.newPassword) {
-      throw new Error('Email Address, Registered Phone Number, and New Password are required.');
-    }
-    if (params.newPassword.length < 6) {
-      throw new Error('Password must be at least 6 characters long.');
+  const requestForgotPasswordCode = async (params: { email: string }) => {
+    const normEmail = normalizeEmail(params.email || '');
+    if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+      throw new Error('Please enter a valid Email address.');
     }
 
     let user = rawErpUsers.find(u => u.normalizedEmail === normEmail);
@@ -21652,33 +21959,111 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const snap = await getDoc(rawDoc(db, 'erp_users', `usr-${emailToDocKey(normEmail)}`)).catch(() => null);
       if (snap && snap.exists()) {
         user = { ...snap.data(), id: snap.id } as ErpUserAccount;
+      } else {
+        const allSnap = await rawGetDocs(rawCollection(db, 'erp_users')).catch(() => null);
+        if (allSnap) {
+          const allUsers = allSnap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount));
+          user = allUsers.find(u => u.normalizedEmail === normEmail);
+        }
       }
     }
     if (!user) {
       throw new Error('No account registered with this email address.');
     }
 
-    const storedPhoneDigits = (user.phone || '').replace(/\D/g, '');
-    if (!storedPhoneDigits) {
-      throw new Error('No phone number is registered for this account. Please contact your Factory Admin.');
-    }
-    if (inputPhoneDigits !== storedPhoneDigits) {
-      throw new Error('Email Address and registered Phone Number do not match.');
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    const generatedCode = String(100000 + (buf[0] % 900000));
+
+    const regResp = await fetch('/api/auth/register-emailjs-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: user.email, code: generatedCode })
+    });
+    const regData = await regResp.json().catch(() => ({}));
+    if (!regResp.ok) {
+      throw new Error(regData?.error || 'Unable to prepare OTP verification.');
     }
 
+    try {
+      await emailjs.send(
+        'service_zq9lykf',
+        'template_u9k2rvx',
+        {
+          to_email: user.email,
+          email: user.email,
+          otp_code: generatedCode,
+          passcode: generatedCode,
+          time: '15 minutes'
+        },
+        'ql2nuO0wG42lYbmd0'
+      );
+    } catch (err: any) {
+      throw new Error(err?.text || err?.message || 'Unable to send OTP email. Please try again.');
+    }
+
+    return {
+      email: user.email,
+      message: 'OTP code sent to your email. Please check your email.',
+      resendAvailableAt: Number(regData?.resendAvailableAt || Date.now() + 60 * 1000)
+    };
+  };
+
+  const verifyForgotPasswordOtp = async (params: { email: string; code: string }) => {
+    const cleanEmail = (params.email || '').trim();
+    const cleanCode = (params.code || '').trim();
+    if (!cleanEmail) throw new Error('Email session missing. Please start again.');
+    if (!/^\d{6}$/.test(cleanCode)) throw new Error('Wrong OTP code, please try again');
+    try {
+      const resetToken = await verifyServerOtp(cleanEmail, cleanCode);
+      return { verified: true, resetToken };
+    } catch (err: any) {
+      const msg = err?.message || '';
+      if (msg.toLowerCase().includes('wrong') || msg.toLowerCase().includes('invalid')) {
+        throw new Error('Wrong OTP code, please try again');
+      }
+      throw err;
+    }
+  };
+
+  const saveForgotPasswordNewPassword = async (params: {
+    email: string;
+    resetToken: string;
+    newPassword: string;
+  }) => {
+    const cleanEmail = (params.email || '').trim();
+    const normEmail = normalizeEmail(cleanEmail);
+    if (!normEmail) throw new Error('Account email missing.');
+    if (!params.newPassword || params.newPassword.length < 6) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+
+    const resp = await fetch('/api/auth/consume-reset-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, resetToken: params.resetToken })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.verified) {
+      throw new Error(data?.error || 'Verification session expired. Please request a new code.');
+    }
+
+    const existingUser = rawErpUsers.find(u => u.normalizedEmail === normEmail);
+    const userId = existingUser?.id || `usr-${emailToDocKey(normEmail)}`;
     const { hash: passwordHash, salt: passwordSalt } = await hashPasswordPBKDF2(params.newPassword);
     const now = new Date().toISOString();
+
     if (db) {
       await rawSetDoc(
-        rawDoc(db, 'erp_users', user.id),
+        rawDoc(db, 'erp_users', userId),
         { passwordHash, passwordSalt, updatedAt: now },
         { merge: true }
       );
     }
     setRawErpUsers(prev =>
-      prev.map(u => (u.id === user!.id ? { ...u, passwordHash, passwordSalt, updatedAt: now } : u))
+      prev.map(u => (u.normalizedEmail === normEmail ? { ...u, passwordHash, passwordSalt, updatedAt: now } : u))
     );
-    showToast('Password updated successfully. You can now log in.', 'success');
+    showToast('Your password has been reset successfully. Please login with your new password.', 'success');
   };
 
   const changeCurrentUserPassword = async (currentPassword: string, newPassword: string) => {
@@ -21968,7 +22353,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loginUserAccount,
         requestPasswordResetOtp,
         verifyResetOtpAndChangePassword,
-        resetPasswordDirect,
+        requestForgotPasswordCode,
+        verifyForgotPasswordOtp,
+        saveForgotPasswordNewPassword,
         changeCurrentUserPassword,
         logoutUserAccount,
         approveManagerUser,

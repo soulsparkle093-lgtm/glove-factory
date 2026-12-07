@@ -1,9 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Lock,
   Mail,
   User,
-  Phone,
   Eye,
   EyeOff,
   Clock,
@@ -16,15 +15,16 @@ import {
   ShieldCheck,
   Building2,
   Briefcase,
-  MapPin,
-  Layers,
-  UserCog
+  UserCog,
+  CheckCircle2,
+  RefreshCw
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { ErpUserRole } from '../../types/factory';
 
 type AuthScreen = 'login' | 'signup' | 'forgot_password';
 type RolePortal = 'admin' | 'manager';
+type ForgotStep = 'email' | 'otp' | 'new_password';
 
 export const AuthFlow: React.FC = () => {
   const {
@@ -33,83 +33,120 @@ export const AuthFlow: React.FC = () => {
     createAccountDirect,
     submitCompanyKeyForUser,
     loginUserAccount,
-    resetPasswordDirect,
+    requestForgotPasswordCode,
+    verifyForgotPasswordOtp,
+    saveForgotPasswordNewPassword,
     logoutUserAccount
   } = useFactory();
 
   const [screen, setScreen] = useState<AuthScreen>('login');
   const [loginRoleTab, setLoginRoleTab] = useState<RolePortal | null>(null);
 
-  // Login State
-  const [loginEmail, setLoginEmail] = useState('');
+  // Login State (Both Admin & Manager: Username/Email + Password + Access Key)
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
-  const [loginCompanyKey, setLoginCompanyKey] = useState('');
+  const [loginAccessKey, setLoginAccessKey] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
-  const [showLoginPwd, setShowLoginPwd] = useState(false);
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [showLoginKey, setShowLoginKey] = useState(false);
 
-  // Create Account State (2-Form Signup: Owner / Admin vs Manager / Staff)
+  // Create Account State
+  // Admin: Admin Username, Email, Password, Admin Access Key
+  // Manager/Staff: Username, Email, Password, Role (text), Manager Access Key
   const [signupAccountType, setSignupAccountType] = useState<'admin' | 'manager_staff' | null>(null);
-  const [signupFullName, setSignupFullName] = useState('');
+  const [signupUsername, setSignupUsername] = useState('');
   const [signupEmail, setSignupEmail] = useState('');
-  const [signupPhone, setSignupPhone] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
-  const [signupCategory, setSignupCategory] = useState<'Staff' | 'Manager' | ''>('');
-  const [signupProfession, setSignupProfession] = useState('');
-  const [signupAddress, setSignupAddress] = useState('');
-  const [signupCompanyKey, setSignupCompanyKey] = useState('');
+  const [signupRoleText, setSignupRoleText] = useState('');
+  const [signupAccessKey, setSignupAccessKey] = useState('');
   const [showSignupPwd, setShowSignupPwd] = useState(false);
   const [showSignupKey, setShowSignupKey] = useState(false);
 
-  // Company Key Gate State
+  // Access Key Gate State (for accounts pending key verification)
   const [companyKeyInput, setCompanyKeyInput] = useState('');
   const [showCompanyKey, setShowCompanyKey] = useState(false);
 
-  // Forgot Password State
+  // Forgot Password State (Instagram-style Email-only OTP flow)
+  const [forgotStep, setForgotStep] = useState<ForgotStep>('email');
   const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotPhone, setForgotPhone] = useState('');
+  const [forgotAccountEmail, setForgotAccountEmail] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotResetToken, setForgotResetToken] = useState('');
+  const [forgotInfoMsg, setForgotInfoMsg] = useState('');
+  const [forgotResendAt, setForgotResendAt] = useState(0);
+  const [resendSecondsLeft, setResendSecondsLeft] = useState(0);
   const [forgotNewPassword, setForgotNewPassword] = useState('');
   const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
   const [showForgotPwd, setShowForgotPwd] = useState(false);
+  const [showForgotConfirmPwd, setShowForgotConfirmPwd] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!forgotResendAt) {
+      setResendSecondsLeft(0);
+      return;
+    }
+    const updateCountdown = () => {
+      const diff = Math.max(0, Math.ceil((forgotResendAt - Date.now()) / 1000));
+      setResendSecondsLeft(diff);
+    };
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [forgotResendAt]);
+
+  const resetForgotState = () => {
+    setForgotStep('email');
+    setForgotEmail('');
+    setForgotAccountEmail('');
+    setForgotOtp('');
+    setForgotResetToken('');
+    setForgotInfoMsg('');
+    setForgotResendAt(0);
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setShowForgotPwd(false);
+    setShowForgotConfirmPwd(false);
+  };
+
+  const resetSignupForm = () => {
+    setSignupUsername('');
+    setSignupEmail('');
+    setSignupPassword('');
+    setSignupRoleText('');
+    setSignupAccessKey('');
+    setShowSignupPwd(false);
+    setShowSignupKey(false);
+  };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting || !loginRoleTab) return;
     setErrorMsg('');
-    if (!loginEmail.trim() || !loginPassword || !loginCompanyKey.trim()) {
-      setErrorMsg('Email, Password, and Access Key are required.');
+    setSuccessMsg('');
+
+    if (!loginIdentifier.trim() || !loginPassword || !loginAccessKey.trim()) {
+      setErrorMsg('Wrong Username/Email, Password or Key. Please try again.');
       return;
     }
+
     setIsSubmitting(true);
     try {
       await loginUserAccount({
-        email: loginEmail,
+        identifier: loginIdentifier,
         password: loginPassword,
-        companyKey: loginCompanyKey,
+        companyKey: loginAccessKey,
         expectedTab: loginRoleTab,
         rememberMe
       });
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to sign in. Check your credentials and Access Key.');
+      setErrorMsg(err?.message || 'Wrong Username/Email, Password or Key. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const resetSignupForm = () => {
-    setSignupFullName('');
-    setSignupEmail('');
-    setSignupPhone('');
-    setSignupPassword('');
-    setSignupCategory('');
-    setSignupProfession('');
-    setSignupAddress('');
-    setSignupCompanyKey('');
-    setShowSignupPwd(false);
-    setShowSignupKey(false);
   };
 
   const handleCreateAccountSubmit = async (e: React.FormEvent) => {
@@ -117,58 +154,54 @@ export const AuthFlow: React.FC = () => {
     if (isSubmitting || !signupAccountType) return;
     setErrorMsg('');
 
-    if (signupAccountType === 'manager_staff') {
+    if (signupAccountType === 'admin') {
       if (
-        !signupFullName.trim() ||
+        !signupUsername.trim() ||
         !signupEmail.trim() ||
-        !signupPhone.trim() ||
         !signupPassword ||
-        !signupCategory ||
-        !signupProfession ||
-        !signupAddress.trim() ||
-        !signupCompanyKey.trim()
+        !signupAccessKey.trim()
       ) {
-        setErrorMsg('Please fill in all required fields including Access Key.');
+        setErrorMsg('Admin Username, Email, Password, and Admin Access Key are required.');
         return;
       }
     } else {
       if (
-        !signupFullName.trim() ||
+        !signupUsername.trim() ||
         !signupEmail.trim() ||
-        !signupPhone.trim() ||
         !signupPassword ||
-        !signupCompanyKey.trim()
+        !signupRoleText.trim() ||
+        !signupAccessKey.trim()
       ) {
-        setErrorMsg('Name, Email, Phone Number, Password, and Access Key are required.');
+        setErrorMsg('Username, Email, Password, Role, and Manager Access Key are required.');
         return;
       }
     }
 
     setIsSubmitting(true);
     try {
-      const resolvedRole: 'admin' | 'manager' | 'staff' =
-        signupAccountType === 'admin'
-          ? 'admin'
-          : signupCategory === 'Manager'
-            ? 'manager'
-            : 'staff';
-
       const created = await createAccountDirect({
-        role: resolvedRole,
+        role: signupAccountType === 'admin' ? 'admin' : 'staff',
         accountType: signupAccountType,
-        fullName: signupFullName,
-        name: signupFullName,
+        username: signupUsername,
+        fullName: signupUsername,
+        name: signupUsername,
         email: signupEmail,
-        phone: signupPhone,
         password: signupPassword,
-        companyKey: signupCompanyKey,
-        category: signupAccountType === 'manager_staff' ? signupCategory : 'Owner / Admin',
-        profession: signupAccountType === 'manager_staff' ? signupProfession : 'Owner / Admin',
-        address: signupAccountType === 'manager_staff' ? signupAddress : ''
+        companyKey: signupAccessKey,
+        ...(signupAccountType === 'manager_staff'
+          ? {
+              customRole: signupRoleText,
+              profession: signupRoleText,
+              category: signupRoleText
+            }
+          : {
+              category: 'Owner / Admin',
+              profession: 'Owner / Admin'
+            })
       });
-      setLoginEmail(created.email);
+      setLoginIdentifier(created.email || created.username || '');
       setLoginPassword('');
-      setLoginCompanyKey('');
+      setLoginAccessKey('');
       resetSignupForm();
       setCompanyKeyInput('');
     } catch (err: any) {
@@ -193,27 +226,93 @@ export const AuthFlow: React.FC = () => {
     }
   };
 
-  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+  // Forgot Password Step 1 -> Step 2: Send 6-digit OTP via EmailJS
+  const handleSendForgotCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setErrorMsg('');
-    if (forgotNewPassword !== forgotConfirmPassword) {
-      setErrorMsg('Passwords do not match.');
+    setSuccessMsg('');
+    setIsSubmitting(true);
+    try {
+      const res = await requestForgotPasswordCode({ email: forgotEmail });
+      setForgotAccountEmail(res.email);
+      setForgotInfoMsg('OTP code sent to your email. Please check your email.');
+      setForgotOtp('');
+      setForgotResendAt(res.resendAvailableAt || Date.now() + 60 * 1000);
+      setForgotStep('otp');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to send OTP code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Forgot Password Step 3: Verify 6-digit OTP
+  const handleVerifyForgotOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setErrorMsg('');
+    if (!/^\d{6}$/.test(forgotOtp.trim())) {
+      setErrorMsg('Wrong OTP code, please try again');
       return;
     }
     setIsSubmitting(true);
     try {
-      await resetPasswordDirect({
-        email: forgotEmail,
-        phone: forgotPhone,
+      const res = await verifyForgotPasswordOtp({
+        email: forgotAccountEmail,
+        code: forgotOtp.trim()
+      });
+      setForgotResetToken(res.resetToken);
+      setForgotStep('new_password');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Wrong OTP code, please try again');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendForgotOtp = async () => {
+    if (isSubmitting || resendSecondsLeft > 0) return;
+    setErrorMsg('');
+    setIsSubmitting(true);
+    try {
+      const targetEmail = forgotEmail || forgotAccountEmail;
+      const res = await requestForgotPasswordCode({ email: targetEmail });
+      setForgotAccountEmail(res.email);
+      setForgotInfoMsg('OTP code sent to your email. Please check your email.');
+      setForgotResendAt(res.resendAvailableAt || Date.now() + 60 * 1000);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to resend OTP code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Forgot Password Step 4 & 5: Save New Password & return to Login
+  const handleSaveNewPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setErrorMsg('');
+    if (forgotNewPassword.length < 6) {
+      setErrorMsg('New Password must be at least 6 characters long.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setErrorMsg('Passwords do not match');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await saveForgotPasswordNewPassword({
+        email: forgotAccountEmail,
+        resetToken: forgotResetToken,
         newPassword: forgotNewPassword
       });
-      setLoginEmail(forgotEmail.trim());
+      if (forgotEmail.trim()) setLoginIdentifier(forgotEmail.trim());
       setLoginPassword('');
-      setForgotEmail('');
-      setForgotPhone('');
-      setForgotNewPassword('');
-      setForgotConfirmPassword('');
+      setLoginAccessKey('');
+      resetForgotState();
+      setSuccessMsg('Your password has been reset successfully. Please login with your new password.');
       setScreen('login');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to reset password.');
@@ -224,7 +323,8 @@ export const AuthFlow: React.FC = () => {
 
   const gateCompanyName = settings.factoryName;
 
-  const roleDisplay = (role?: ErpUserRole) => {
+  const roleDisplay = (role?: ErpUserRole, customRole?: string) => {
+    if (customRole && customRole.trim()) return customRole.trim();
     if (role === 'admin') return 'Owner / Admin';
     if (role === 'manager') return 'Manager';
     return 'Staff';
@@ -252,6 +352,13 @@ export const AuthFlow: React.FC = () => {
           </div>
 
           <div className="p-5 sm:p-6 space-y-5">
+            {successMsg && (
+              <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-800 flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>{successMsg}</span>
+              </div>
+            )}
+
             {errorMsg && (
               <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -259,22 +366,26 @@ export const AuthFlow: React.FC = () => {
               </div>
             )}
 
-            {/* GATE STEP 1: ENTER COMPANY KEY (IF NEEDED) */}
+            {/* GATE STEP 1: ENTER ACCESS KEY (IF NEEDED) */}
             {authGateUser && activeGateStatus === 'needs_company_key' && (
               <form onSubmit={handleCompanyKeySubmit} className="space-y-4">
                 <div className="text-center space-y-2">
                   <div className="mx-auto w-14 h-14 rounded-2xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center">
                     <KeyRound className="w-7 h-7" />
                   </div>
-                  <h2 className="text-lg font-black text-slate-900">Enter Access Key</h2>
+                  <h2 className="text-lg font-black text-slate-900">
+                    {authGateUser.role === 'admin' ? 'Enter Admin Access Key' : 'Enter Manager Access Key'}
+                  </h2>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Welcome <strong className="text-slate-900">{authGateUser.fullName}</strong> ({roleDisplay(authGateUser.role)}).
-                    Enter your Access Key to continue.
+                    Welcome <strong className="text-slate-900">{authGateUser.username || authGateUser.fullName}</strong> ({roleDisplay(authGateUser.role, authGateUser.customRole)}).
+                    Enter your {authGateUser.role === 'admin' ? 'Admin Access Key' : 'Manager Access Key'} to continue.
                   </p>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Access Key *</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {authGateUser.role === 'admin' ? 'Admin Access Key *' : 'Manager Access Key *'}
+                  </label>
                   <div className="relative">
                     <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -286,7 +397,7 @@ export const AuthFlow: React.FC = () => {
                         setCompanyKeyInput(e.target.value);
                         if (errorMsg) setErrorMsg('');
                       }}
-                      placeholder="Enter your Access Key"
+                      placeholder={authGateUser.role === 'admin' ? 'Enter Admin Access Key' : 'Enter Manager Access Key'}
                       className="w-full pl-9 pr-10 py-3 rounded-xl border border-slate-300 text-sm font-mono"
                     />
                     <button
@@ -324,7 +435,7 @@ export const AuthFlow: React.FC = () => {
               </form>
             )}
 
-            {/* GATE STEP 2: WAITING FOR ADMIN APPROVAL (MANAGER / STAFF ONLY - NEVER ADMIN) */}
+            {/* GATE STEP 2: WAITING FOR ADMIN APPROVAL (MANAGER / STAFF ONLY) */}
             {authGateUser && activeGateStatus === 'pending' && authGateUser.role !== 'admin' && (
               <div className="text-center space-y-4 py-2">
                 <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center border border-amber-200">
@@ -335,17 +446,14 @@ export const AuthFlow: React.FC = () => {
                     Please Wait - Waiting For Admin Approval
                   </h2>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Your account (<strong>{authGateUser.email}</strong>) is registered as{' '}
-                    <strong>{authGateUser.category || roleDisplay(authGateUser.role)}</strong>
-                    {authGateUser.profession ? ` (${authGateUser.profession})` : ''} and is currently{' '}
+                    Your account (<strong>{authGateUser.username || authGateUser.fullName}</strong>) is registered as{' '}
+                    <strong>{roleDisplay(authGateUser.role, authGateUser.customRole || authGateUser.profession)}</strong> and is currently{' '}
                     <span className="font-black text-amber-700 uppercase">Pending</span>.
                   </p>
                   <div className="text-left rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700 space-y-1">
-                    <div><span className="font-bold">Name:</span> {authGateUser.name || authGateUser.fullName}</div>
-                    <div><span className="font-bold">Phone:</span> {authGateUser.phone || '—'}</div>
-                    {authGateUser.address && (
-                      <div><span className="font-bold">Address:</span> {authGateUser.address}</div>
-                    )}
+                    <div><span className="font-bold">Username:</span> {authGateUser.username || authGateUser.name || authGateUser.fullName}</div>
+                    <div><span className="font-bold">Email:</span> {authGateUser.email}</div>
+                    <div><span className="font-bold">Role:</span> {roleDisplay(authGateUser.role, authGateUser.customRole || authGateUser.profession)}</div>
                   </div>
                   <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-semibold">
                     Owner / Admin must approve your account from the Admin Panel before you can sign in.
@@ -377,7 +485,7 @@ export const AuthFlow: React.FC = () => {
                     You Are Blocked By Admin
                   </h2>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Access for <strong>{authGateUser.email}</strong> on{' '}
+                    Access for <strong>{authGateUser.username || authGateUser.email}</strong> on{' '}
                     <strong>{gateCompanyName}</strong> has been suspended by the Admin.
                   </p>
                 </div>
@@ -425,7 +533,7 @@ export const AuthFlow: React.FC = () => {
               </div>
             )}
 
-            {/* LOGIN SCREEN: 2 BIG CLEAR BUTTONS (ADMIN LOGIN / MANAGER / STAFF LOGIN) */}
+            {/* LOGIN SCREEN */}
             {!authGateUser && screen === 'login' && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
@@ -463,6 +571,9 @@ export const AuthFlow: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setErrorMsg('');
+                        setSuccessMsg('');
+                        setLoginPassword('');
+                        setLoginAccessKey('');
                         setLoginRoleTab('admin');
                       }}
                       className={`min-h-[54px] px-3 py-3 rounded-2xl border-2 font-black text-xs sm:text-sm uppercase tracking-wide flex items-center justify-center gap-2 transition cursor-pointer ${
@@ -479,6 +590,9 @@ export const AuthFlow: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setErrorMsg('');
+                        setSuccessMsg('');
+                        setLoginPassword('');
+                        setLoginAccessKey('');
                         setLoginRoleTab('manager');
                       }}
                       className={`min-h-[54px] px-3 py-3 rounded-2xl border-2 font-black text-xs sm:text-sm uppercase tracking-wide flex items-center justify-center gap-2 transition cursor-pointer ${
@@ -496,7 +610,7 @@ export const AuthFlow: React.FC = () => {
                 {!loginRoleTab ? (
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-6 text-center space-y-3">
                     <p className="text-xs font-semibold text-slate-600">
-                      Click <strong>ADMIN LOGIN</strong> or <strong>MANAGER / STAFF LOGIN</strong> above to sign in with your Email, Password, and Access Key.
+                      Click <strong>ADMIN LOGIN</strong> or <strong>MANAGER / STAFF LOGIN</strong> above to sign in with your Access Key.
                     </p>
                     <button
                       type="button"
@@ -523,56 +637,61 @@ export const AuthFlow: React.FC = () => {
                         </span>
                       </div>
 
+                      {/* Box 1: Username / Email */}
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Email Address *</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Username / Email *</label>
                         <div className="relative">
-                          <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
-                            type="email"
+                            type="text"
                             required
-                            autoComplete="email"
-                            value={loginEmail}
-                            onChange={e => setLoginEmail(e.target.value)}
-                            placeholder="example@gmail.com"
+                            autoComplete="username"
+                            value={loginIdentifier}
+                            onChange={e => setLoginIdentifier(e.target.value)}
+                            placeholder="Enter your username or email"
                             className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                           />
                         </div>
                       </div>
 
+                      {/* Box 2: Password */}
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Password *</label>
                         <div className="relative">
                           <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
-                            type={showLoginPwd ? 'text' : 'password'}
+                            type={showLoginPassword ? 'text' : 'password'}
                             required
                             autoComplete="current-password"
                             value={loginPassword}
                             onChange={e => setLoginPassword(e.target.value)}
-                            placeholder="Enter password"
+                            placeholder="Enter your password"
                             className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                           />
                           <button
                             type="button"
-                            onClick={() => setShowLoginPwd(prev => !prev)}
+                            onClick={() => setShowLoginPassword(prev => !prev)}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                            aria-label={showLoginPwd ? 'Hide password' : 'Show password'}
+                            aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
                           >
-                            {showLoginPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
                         </div>
                       </div>
 
+                      {/* Box 3: Access Key */}
                       <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Access Key *</label>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {loginRoleTab === 'admin' ? 'Admin Access Key *' : 'Manager Access Key *'}
+                        </label>
                         <div className="relative">
                           <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
                             type={showLoginKey ? 'text' : 'password'}
                             required
-                            value={loginCompanyKey}
-                            onChange={e => setLoginCompanyKey(e.target.value)}
-                            placeholder="Enter Access Key"
+                            value={loginAccessKey}
+                            onChange={e => setLoginAccessKey(e.target.value)}
+                            placeholder={loginRoleTab === 'admin' ? 'Enter admin access key' : 'Enter manager access key'}
                             className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm font-mono"
                           />
                           <button
@@ -600,10 +719,11 @@ export const AuthFlow: React.FC = () => {
                           type="button"
                           onClick={() => {
                             setErrorMsg('');
-                            setForgotEmail(loginEmail);
-                            setForgotPhone('');
-                            setForgotNewPassword('');
-                            setForgotConfirmPassword('');
+                            setSuccessMsg('');
+                            resetForgotState();
+                            if (loginIdentifier.trim().includes('@')) {
+                              setForgotEmail(loginIdentifier.trim());
+                            }
                             setScreen('forgot_password');
                           }}
                           className="font-bold text-blue-600 hover:underline cursor-pointer"
@@ -712,19 +832,19 @@ export const AuthFlow: React.FC = () => {
                   </div>
                 )}
 
-                {/* FORM A: OWNER / ADMIN (Name, Email, Phone Number, Password, Company Key -> APPROVED immediately) */}
+                {/* FORM A: ADMIN CREATE ACCOUNT (Admin Username, Email, Password, Admin Access Key ONLY) */}
                 {signupAccountType === 'admin' && (
                   <form onSubmit={handleCreateAccountSubmit} className="space-y-3.5">
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Admin Name *</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Admin Username *</label>
                       <div className="relative">
                         <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
                           type="text"
                           required
-                          value={signupFullName}
-                          onChange={e => setSignupFullName(e.target.value)}
-                          placeholder="Enter Admin full name"
+                          value={signupUsername}
+                          onChange={e => setSignupUsername(e.target.value)}
+                          placeholder="Enter admin username"
                           className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
@@ -740,21 +860,6 @@ export const AuthFlow: React.FC = () => {
                           value={signupEmail}
                           onChange={e => setSignupEmail(e.target.value)}
                           placeholder="example@gmail.com"
-                          className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Phone Number *</label>
-                      <div className="relative">
-                        <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="tel"
-                          required
-                          value={signupPhone}
-                          onChange={e => setSignupPhone(e.target.value)}
-                          placeholder="+92..."
                           className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
@@ -785,15 +890,15 @@ export const AuthFlow: React.FC = () => {
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Access Key *</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Admin Access Key *</label>
                       <div className="relative">
                         <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
                           type={showSignupKey ? 'text' : 'password'}
                           required
-                          value={signupCompanyKey}
-                          onChange={e => setSignupCompanyKey(e.target.value)}
-                          placeholder="Enter Access Key"
+                          value={signupAccessKey}
+                          onChange={e => setSignupAccessKey(e.target.value)}
+                          placeholder="Enter Admin Access Key"
                           className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm font-mono"
                         />
                         <button
@@ -817,19 +922,19 @@ export const AuthFlow: React.FC = () => {
                   </form>
                 )}
 
-                {/* FORM B: MANAGER / STAFF (All 8 fields required, NO CNIC -> PENDING approval) */}
+                {/* FORM B: MANAGER / STAFF CREATE ACCOUNT (Username, Email, Password, Role [text], Manager Access Key ONLY) */}
                 {signupAccountType === 'manager_staff' && (
-                  <form onSubmit={handleCreateAccountSubmit} className="space-y-3">
+                  <form onSubmit={handleCreateAccountSubmit} className="space-y-3.5">
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Username *</label>
                       <div className="relative">
                         <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
                           type="text"
                           required
-                          value={signupFullName}
-                          onChange={e => setSignupFullName(e.target.value)}
-                          placeholder="Enter full name"
+                          value={signupUsername}
+                          onChange={e => setSignupUsername(e.target.value)}
+                          placeholder="Enter username"
                           className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
@@ -845,21 +950,6 @@ export const AuthFlow: React.FC = () => {
                           value={signupEmail}
                           onChange={e => setSignupEmail(e.target.value)}
                           placeholder="example@gmail.com"
-                          className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Phone Number *</label>
-                      <div className="relative">
-                        <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="tel"
-                          required
-                          value={signupPhone}
-                          onChange={e => setSignupPhone(e.target.value)}
-                          placeholder="+92..."
                           className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
@@ -889,73 +979,31 @@ export const AuthFlow: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Category *</label>
-                        <div className="relative">
-                          <Layers className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <select
-                            required
-                            value={signupCategory}
-                            onChange={e => setSignupCategory(e.target.value as 'Staff' | 'Manager' | '')}
-                            className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 bg-white text-sm"
-                          >
-                            <option value="">Select Category</option>
-                            <option value="Staff">Staff</option>
-                            <option value="Manager">Manager</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 mb-1">Profession / Role *</label>
-                        <div className="relative">
-                          <Briefcase className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <select
-                            required
-                            value={signupProfession}
-                            onChange={e => setSignupProfession(e.target.value)}
-                            className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 bg-white text-sm"
-                          >
-                            <option value="">Select Profession</option>
-                            <option value="Manager">Manager</option>
-                            <option value="Cutting Master">Cutting Master</option>
-                            <option value="Stitching">Stitching</option>
-                            <option value="Packing">Packing</option>
-                            <option value="Quality Check">Quality Check</option>
-                            <option value="Delivery">Delivery</option>
-                            <option value="Accountant">Accountant</option>
-                            <option value="Other">Other</option>
-                          </select>
-                        </div>
-                      </div>
-                    </div>
-
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Address *</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Role *</label>
                       <div className="relative">
-                        <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                        <textarea
+                        <Briefcase className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
                           required
-                          rows={2}
-                          value={signupAddress}
-                          onChange={e => setSignupAddress(e.target.value)}
-                          placeholder="Enter full residential address"
-                          className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 text-sm resize-y"
+                          value={signupRoleText}
+                          onChange={e => setSignupRoleText(e.target.value)}
+                          placeholder="Type your role - Manager, Staff, Cutter"
+                          className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Access Key *</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Manager Access Key *</label>
                       <div className="relative">
                         <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
                           type={showSignupKey ? 'text' : 'password'}
                           required
-                          value={signupCompanyKey}
-                          onChange={e => setSignupCompanyKey(e.target.value)}
-                          placeholder="Enter Access Key"
+                          value={signupAccessKey}
+                          onChange={e => setSignupAccessKey(e.target.value)}
+                          placeholder="Enter Manager Access Key"
                           className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm font-mono"
                         />
                         <button
@@ -981,102 +1029,203 @@ export const AuthFlow: React.FC = () => {
               </div>
             )}
 
-            {/* FORGOT PASSWORD SCREEN */}
+            {/* FORGOT PASSWORD SCREEN - INSTAGRAM-STYLE EMAIL-ONLY OTP FLOW */}
             {!authGateUser && screen === 'forgot_password' && (
-              <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
+              <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button
                     type="button"
                     onClick={() => {
                       setErrorMsg('');
-                      setScreen('login');
+                      if (forgotStep === 'otp') {
+                        setForgotStep('email');
+                      } else {
+                        resetForgotState();
+                        setScreen('login');
+                      }
                     }}
                     className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back to Sign In</span>
+                    <span>{forgotStep === 'otp' ? 'Back' : 'Back to Sign In'}</span>
                   </button>
-                  <span className="text-xs font-black text-blue-700 uppercase">Reset Password</span>
+                  <span className="text-xs font-black text-blue-700 uppercase">Forgot Password</span>
                 </div>
 
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Registered Email Address *</label>
-                    <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                {/* Step 1: ONLY Email Address + Send Code */}
+                {forgotStep === 'email' && (
+                  <form onSubmit={handleSendForgotCode} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Email Address *
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="email"
+                          required
+                          autoFocus
+                          value={forgotEmail}
+                          onChange={e => setForgotEmail(e.target.value)}
+                          placeholder="Enter your email"
+                          className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isSubmitting}
+                      className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
+                    >
+                      {isSubmitting ? 'Sending Code...' : 'Send Code'}
+                    </button>
+                  </form>
+                )}
+
+                {/* Step 3: Enter OTP Code Page */}
+                {forgotStep === 'otp' && (
+                  <form onSubmit={handleVerifyForgotOtp} className="space-y-4">
+                    <div className="text-center space-y-1">
+                      <h2 className="text-lg font-black text-slate-900">Enter OTP Code</h2>
+                    </div>
+
+                    <div className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-3 text-xs text-blue-900 flex items-start gap-2.5">
+                      <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <div className="font-black">
+                          {forgotInfoMsg || 'OTP code sent to your email. Please check your email.'}
+                        </div>
+                        <div className="text-[11px] text-blue-800">
+                          Code sent to <strong>{forgotAccountEmail}</strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        6-Digit OTP Code *
+                      </label>
                       <input
-                        type="email"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
                         required
-                        value={forgotEmail}
-                        onChange={e => setForgotEmail(e.target.value)}
-                        placeholder="example@gmail.com"
-                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                        autoFocus
+                        value={forgotOtp}
+                        onChange={e => setForgotOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="000000"
+                        className="w-full px-4 py-3 min-h-[48px] rounded-xl border border-slate-300 text-center text-lg font-mono font-black tracking-[0.4em] text-slate-900"
                       />
                     </div>
-                  </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Registered Phone Number *</label>
-                    <div className="relative">
-                      <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="tel"
-                        required
-                        value={forgotPhone}
-                        onChange={e => setForgotPhone(e.target.value)}
-                        placeholder="+92..."
-                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
-                      />
-                    </div>
-                  </div>
+                    <button
+                      type="submit"
+                      disabled={isSubmitting || forgotOtp.trim().length !== 6}
+                      className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
+                    >
+                      {isSubmitting ? 'Verifying...' : 'Verify'}
+                    </button>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">New Password *</label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type={showForgotPwd ? 'text' : 'password'}
-                        required
-                        value={forgotNewPassword}
-                        onChange={e => setForgotNewPassword(e.target.value)}
-                        placeholder="Minimum 6 characters"
-                        className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
-                      />
+                    <div className="flex items-center justify-between text-xs pt-1">
                       <button
                         type="button"
-                        onClick={() => setShowForgotPwd(prev => !prev)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                        aria-label={showForgotPwd ? 'Hide password' : 'Show password'}
+                        disabled={isSubmitting || resendSecondsLeft > 0}
+                        onClick={() => void handleResendForgotOtp()}
+                        className="inline-flex items-center gap-1 font-bold text-blue-600 hover:underline disabled:text-slate-400 disabled:no-underline cursor-pointer"
                       >
-                        {showForgotPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>
+                          {resendSecondsLeft > 0 ? `Resend Code (${resendSecondsLeft}s)` : 'Resend Code'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          resetForgotState();
+                          setScreen('login');
+                        }}
+                        className="font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        Back to Login
                       </button>
                     </div>
-                  </div>
+                  </form>
+                )}
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Confirm New Password *</label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type={showForgotPwd ? 'text' : 'password'}
-                        required
-                        value={forgotConfirmPassword}
-                        onChange={e => setForgotConfirmPassword(e.target.value)}
-                        placeholder="Re-enter new password"
-                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
-                      />
+                {/* Step 4: Create New Password Page */}
+                {forgotStep === 'new_password' && (
+                  <form onSubmit={handleSaveNewPassword} className="space-y-3.5">
+                    <div className="text-center space-y-1">
+                      <h2 className="text-lg font-black text-slate-900">Create New Password</h2>
                     </div>
-                  </div>
-                </div>
 
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Updating Password...' : 'Reset Password'}
-                </button>
-              </form>
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>OTP verified. Create your new password below.</span>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Create New Password *</label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type={showForgotPwd ? 'text' : 'password'}
+                          required
+                          autoFocus
+                          minLength={6}
+                          value={forgotNewPassword}
+                          onChange={e => setForgotNewPassword(e.target.value)}
+                          placeholder="Enter new password"
+                          className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowForgotPwd(prev => !prev)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label={showForgotPwd ? 'Hide password' : 'Show password'}
+                        >
+                          {showForgotPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Confirm Password *</label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type={showForgotConfirmPwd ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={forgotConfirmPassword}
+                          onChange={e => setForgotConfirmPassword(e.target.value)}
+                          placeholder="Confirm new password"
+                          className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowForgotConfirmPwd(prev => !prev)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label={showForgotConfirmPwd ? 'Hide password' : 'Show password'}
+                        >
+                          {showForgotConfirmPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isSubmitting}
+                      className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
+                    >
+                      {isSubmitting ? 'Resetting Password...' : 'Reset Password'}
+                    </button>
+                  </form>
+                )}
+              </div>
             )}
           </div>
         </div>

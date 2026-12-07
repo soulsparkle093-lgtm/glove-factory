@@ -26,17 +26,27 @@ interface SecurityKeyDefinition {
   usedIn: string[];
 }
 
+const ADMIN_ACCESS_KEY_DEF: SecurityKeyDefinition = {
+  id: 'adminAccessKey',
+  title: 'Admin Access Key',
+  subtitle: 'Used ONLY for Owner / Admin Login and Admin Account creation. Only Admin can change this.',
+  usedIn: [
+    'Admin Login',
+    'Admin Create Account'
+  ]
+};
+
+const MANAGER_ACCESS_KEY_DEF: SecurityKeyDefinition = {
+  id: 'managerAccessKey',
+  title: 'Manager Access Key',
+  subtitle: 'Used ONLY for Manager / Staff Login and Account creation. Admin gives this key to managers. Only Admin can change this.',
+  usedIn: [
+    'Manager / Staff Login',
+    'Manager / Staff Create Account'
+  ]
+};
+
 const SECURITY_KEY_DEFINITIONS: SecurityKeyDefinition[] = [
-  {
-    id: 'companyKey',
-    title: 'Main Access Key / Admin Key',
-    subtitle: 'Main authentication key required for Login, Signup, and Factory workspace access.',
-    usedIn: [
-      'Admin Signup & Every Admin Login',
-      'Manager / Staff Signup & Every Login',
-      'Factory Workspace Verification Gate'
-    ]
-  },
   {
     id: 'deleteKey',
     title: 'Delete Key',
@@ -494,6 +504,151 @@ export const SettingsPage: React.FC = () => {
             </div>
           </form>
 
+          {/* 2 Separate Admin-Only Sections: Change Admin Access Key & Change Manager Access Key */}
+          {currentUser.role === 'admin' && (
+            <div className="space-y-4">
+              {/* Section 1: Change Admin Access Key */}
+              <section className="bg-white rounded-2xl border-2 border-blue-200 shadow-xs p-4 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-black text-slate-900 text-base">
+                        Change Admin Access Key
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {ADMIN_ACCESS_KEY_DEF.subtitle}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-black uppercase shrink-0">
+                    <Lock className="w-3 h-3" />
+                    <span>Admin Only</span>
+                  </span>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1 text-xs">
+                    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 inline-flex items-center gap-2">
+                      <span className="text-slate-500 font-semibold">Current Admin Key:</span>
+                      <span
+                        className={`font-mono font-black ${
+                          revealedKeys.adminAccessKey !== undefined
+                            ? 'text-blue-900 select-all'
+                            : 'tracking-widest text-slate-900'
+                        }`}
+                      >
+                        {revealedKeys.adminAccessKey !== undefined ? revealedKeys.adminAccessKey : '******'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={revealingKeyId === 'adminAccessKey'}
+                        onClick={() => void handleToggleRevealKey('adminAccessKey')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer transition disabled:opacity-50"
+                        title={revealedKeys.adminAccessKey !== undefined ? 'Hide Key' : 'Show Key'}
+                      >
+                        {revealedKeys.adminAccessKey !== undefined ? (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5" />
+                            <span>Hide</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Show</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-semibold">
+                      Last Changed: <strong className="text-slate-800">{getLastChangedForKey('adminAccessKey')}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openChangeKeyModal(ADMIN_ACCESS_KEY_DEF)}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs cursor-pointer transition active:scale-95 shrink-0"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Change Admin Access Key</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Section 2: Change Manager Access Key */}
+              <section className="bg-white rounded-2xl border-2 border-indigo-200 shadow-xs p-4 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                      <Users className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-black text-slate-900 text-base">
+                        Change Manager Access Key
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {MANAGER_ACCESS_KEY_DEF.subtitle}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-black uppercase shrink-0">
+                    <Lock className="w-3 h-3" />
+                    <span>Admin Only</span>
+                  </span>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1 text-xs">
+                    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 inline-flex items-center gap-2">
+                      <span className="text-slate-500 font-semibold">Current Manager Key:</span>
+                      <span
+                        className={`font-mono font-black ${
+                          revealedKeys.managerAccessKey !== undefined
+                            ? 'text-indigo-900 select-all'
+                            : 'tracking-widest text-slate-900'
+                        }`}
+                      >
+                        {revealedKeys.managerAccessKey !== undefined ? revealedKeys.managerAccessKey : '******'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={revealingKeyId === 'managerAccessKey'}
+                        onClick={() => void handleToggleRevealKey('managerAccessKey')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer transition disabled:opacity-50"
+                        title={revealedKeys.managerAccessKey !== undefined ? 'Hide Key' : 'Show Key'}
+                      >
+                        {revealedKeys.managerAccessKey !== undefined ? (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5" />
+                            <span>Hide</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Show</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-semibold">
+                      Last Changed: <strong className="text-slate-800">{getLastChangedForKey('managerAccessKey')}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openChangeKeyModal(MANAGER_ACCESS_KEY_DEF)}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs cursor-pointer transition active:scale-95 shrink-0"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Change Manager Access Key</span>
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+
           {/* Security & Keys - Admin Only Section */}
           {currentUser.role === 'admin' && (
             <section className="bg-white rounded-2xl border-2 border-slate-900/15 shadow-xs p-4 sm:p-6 space-y-5">
@@ -507,7 +662,7 @@ export const SettingsPage: React.FC = () => {
                       Security &amp; Keys - Admin Only
                     </h3>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Manage Main Access Key, Admin Key, Export Ledger Key, Delete Key, and all Privacy Keys. All keys are hidden by default — only Admin can click Show to review a key.
+                        Manage Export Ledger Key, Delete Key, System Settings Key, and all Privacy Keys. All keys are hidden by default — only Admin can click Show to review a key.
                       </p>
                     </div>
                   </div>

@@ -8,7 +8,9 @@ import {
   Auth,
   setPersistence,
   browserLocalPersistence,
-  signOut as firebaseSignOut
+  signOut as firebaseSignOut,
+  sendPasswordResetEmail,
+  createUserWithEmailAndPassword
 } from 'firebase/auth';
 import { 
   getFirestore, 
@@ -98,6 +100,8 @@ export {
   setPersistence,
   browserLocalPersistence,
   firebaseSignOut,
+  sendPasswordResetEmail,
+  createUserWithEmailAndPassword,
   isFirebaseOnline,
   collection, 
   collectionGroup,

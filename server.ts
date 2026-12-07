@@ -17,6 +17,7 @@ const OTP_SECRET =
   process.env.OTP_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
 const OTP_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
+const EMAILJS_OTP_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
 const OTP_RESEND_MS = 60 * 1000; // 60 seconds
 const OTP_LOCKOUT_MS = 5 * 60 * 1000; // 5 minutes after 3 wrong attempts
 
@@ -60,6 +61,37 @@ function isMatchingManagerKey(candidate: string): boolean {
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+const consumedResetNonces = new Map<string, number>();
+
+function issueResetToken(normEmail: string): string {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const exp = Date.now() + 10 * 60 * 1000; // 10 minutes
+  const sig = crypto
+    .createHmac('sha256', OTP_SECRET)
+    .update(`reset::${normEmail}::${nonce}::${exp}`, 'utf8')
+    .digest('hex');
+  return `${nonce}.${exp}.${sig}`;
+}
+
+function verifyAndConsumeResetToken(normEmail: string, token: string): boolean {
+  const parts = (token || '').trim().split('.');
+  if (parts.length !== 3) return false;
+  const [nonce, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!nonce || !Number.isFinite(exp) || Date.now() > exp) return false;
+  if (consumedResetNonces.has(nonce)) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', OTP_SECRET)
+    .update(`reset::${normEmail}::${nonce}::${exp}`, 'utf8')
+    .digest('hex');
+  if (!timingSafeHexEqual(sig, expectedSig)) return false;
+  consumedResetNonces.set(nonce, exp);
+  for (const [k, expiry] of consumedResetNonces.entries()) {
+    if (Date.now() > expiry) consumedResetNonces.delete(k);
+  }
+  return true;
 }
 
 async function sendOtpEmail(toEmail: string, code: string, purposeLabel: string): Promise<void> {
@@ -243,13 +275,64 @@ async function startServer() {
     }
   });
 
+  app.post('/api/auth/register-emailjs-otp', (req: Request, res: Response) => {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const normEmail = rawEmail.toLowerCase();
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+
+    if (!normEmail || !isValidEmail(normEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (!/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Invalid 6-digit OTP code.' });
+      return;
+    }
+
+    const now = Date.now();
+    const existing = otpStore.get(normEmail);
+    if (existing) {
+      if (existing.lockedUntil > now) {
+        res.status(429).json({ error: 'Too many attempts. Try again later.' });
+        return;
+      }
+      if (existing.resendAvailableAt > now) {
+        const waitSec = Math.max(1, Math.ceil((existing.resendAvailableAt - now) / 1000));
+        res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting another code.`,
+          resendAvailableAt: existing.resendAvailableAt,
+        });
+        return;
+      }
+    }
+
+    const otpHash = hmacOtpHex(normEmail, code);
+    const expiresAt = now + EMAILJS_OTP_EXPIRY_MS;
+    const resendAvailableAt = now + OTP_RESEND_MS;
+
+    otpStore.set(normEmail, {
+      otpHash,
+      expiresAt,
+      resendAvailableAt,
+      wrongAttempts: 0,
+      lockedUntil: 0,
+    });
+
+    res.json({
+      ok: true,
+      email: rawEmail,
+      expiresAt,
+      resendAvailableAt,
+    });
+  });
+
   app.post('/api/auth/verify-otp', (req: Request, res: Response) => {
     const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
     const normEmail = rawEmail.toLowerCase();
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
 
     if (!normEmail || !/^\d{6}$/.test(code)) {
-      res.status(400).json({ error: 'Wrong Verification Code' });
+      res.status(400).json({ error: 'Wrong OTP code, please try again' });
       return;
     }
 
@@ -280,12 +363,26 @@ async function startServer() {
         return;
       }
       otpStore.set(normEmail, record);
-      res.status(400).json({ error: 'Wrong Verification Code' });
+      res.status(400).json({ error: 'Wrong OTP code, please try again' });
       return;
     }
 
     otpStore.delete(normEmail);
-    res.json({ ok: true, verified: true, email: rawEmail });
+    const resetToken = issueResetToken(normEmail);
+    res.json({ ok: true, verified: true, email: rawEmail, resetToken });
+  });
+
+  app.post('/api/auth/consume-reset-token', (req: Request, res: Response) => {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const normEmail = rawEmail.toLowerCase();
+    const resetToken = typeof req.body?.resetToken === 'string' ? req.body.resetToken.trim() : '';
+
+    if (!normEmail || !resetToken || !verifyAndConsumeResetToken(normEmail, resetToken)) {
+      res.status(400).json({ error: 'Verification session expired. Please request a new code.' });
+      return;
+    }
+
+    res.json({ ok: true, verified: true });
   });
 
   const httpServer = http.createServer(app);

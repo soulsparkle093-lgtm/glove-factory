@@ -1097,6 +1097,8 @@ export interface ErpCompany {
   id: string;
   name: string;
   companyKey: string;
+  adminAccessKey?: string;
+  managerAccessKey?: string;
   normalizedKey?: string;
   isDefault?: boolean;
   createdBy?: string;
@@ -1118,14 +1120,17 @@ export interface ErpUserAccount {
   id: string;
   companyId?: string;
   companyName?: string;
+  username?: string;
+  normalizedUsername?: string;
   name?: string;
   fullName: string;
   email: string;
   normalizedEmail: string;
-  phone: string;
+  phone?: string;
   address?: string;
   factoryName?: string;
   role: ErpUserRole;
+  customRole?: string;
   category?: 'Staff' | 'Manager' | 'Owner / Admin' | string;
   profession?: string;
   passwordHash: string;
@@ -1168,6 +1173,8 @@ export interface ErpCloudBackup {
 }
 
 export type SecurityKeyId =
+  | 'adminAccessKey'
+  | 'managerAccessKey'
   | 'companyKey'
   | 'deleteKey'
   | 'exportLedgerKey'
@@ -1187,6 +1194,8 @@ export interface AdminSecuritySettings {
   id: string;
   companyId: string;
   companyKey: string;
+  adminAccessKey?: string;
+  managerAccessKey?: string;
   deleteKey: string;
   exportLedgerKey: string;
   settingsAdminKey: string;

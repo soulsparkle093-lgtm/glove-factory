@@ -39,6 +39,8 @@ export interface FactorySettings {
   exportLedgerKeyCustomized?: boolean;
   settingsAdminKey?: string;
   localManagerKey?: string;
+  adminAccessKey?: string;
+  managerAccessKey?: string;
   lastAutoBackupAt?: string;
   moduleVisibility?: ModuleVisibilitySettings;
 }
@@ -59,6 +61,8 @@ export const defaultFactorySettings: FactorySettings = {
   deleteKey: "junnaid34",
   exportLedgerKey: "12345",
   settingsAdminKey: "1234",
+  adminAccessKey: "HIGH-AIMS_8989",
+  managerAccessKey: "MGR-AIMS_2026",
   moduleVisibility: {
     stitching: true,
     finishedGoods: true,
