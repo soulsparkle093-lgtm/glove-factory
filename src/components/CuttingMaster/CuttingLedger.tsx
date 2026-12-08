@@ -17,6 +17,7 @@ import { useFactory } from '../../context/FactoryContext';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { openPdfInViewer } from '../../utils/pdfViewerBus';
 
 interface CuttingLedgerProps {
   cutter: Cutter | null | undefined;
@@ -201,7 +202,9 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
         footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
       });
 
-      doc.save(`Cutting_Ledger_${cutter.name.replace(/\s+/g, '_')}.pdf`);
+      openPdfInViewer(doc, `Cutting_Ledger_${cutter.name.replace(/\s+/g, '_')}.pdf`, {
+        title: `Cutting Ledger — ${cutter.name}`
+      });
     } catch (err) {
       console.error('Error generating PDF:', err);
     }

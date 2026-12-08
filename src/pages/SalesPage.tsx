@@ -6,7 +6,7 @@ import { SaleInvoice } from '../types/factory';
 import { PrintInvoiceModal } from '../components/sales/PrintInvoiceModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
 
 interface SalesPageProps {
   onOpenCreateInvoice: () => void;
@@ -365,13 +365,12 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
         />
       )}
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedInvoiceIds.length} Selected Invoice${selectedInvoiceIds.length === 1 ? '' : 's'}`}
-        description={`You have selected ${selectedInvoiceIds.length} items. Are you sure you want to delete them? (Enter Delete Key)`}
+        description={`You have selected ${selectedInvoiceIds.length} items. Are you sure you want to delete them?`}
         confirmButtonLabel={`Delete Selected (${selectedInvoiceIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkDeleteOpen(false)}
         onConfirm={async () => {
           const toDelete = [...selectedInvoiceIds];

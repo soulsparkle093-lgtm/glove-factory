@@ -129,6 +129,7 @@ export interface CustomerOrder {
   customerId?: string;
   customerName: string;
   customerPhone?: string;
+  ledgerScope?: 'export' | 'local';
   orderDate: string;
   deliveryDate: string;
   totalPairs: number; // Sum of all glove items total pairs
@@ -172,6 +173,7 @@ export interface OrderCompany {
   phone?: string;
   address?: string;
   notes?: string;
+  ledgerScope?: 'export' | 'local';
   status?: 'active' | 'completed' | string;
   isCompleted?: boolean;
   createdAt: string;
@@ -790,6 +792,7 @@ export interface Purchase {
   paid: number;
   remaining: number;
   paymentMode: 'cash' | 'bank' | 'credit';
+  leatherScope?: 'export' | 'local';
   notes?: string;
   createdAt: string;
 }
@@ -1070,6 +1073,7 @@ export interface PurchaseOrder {
   poNo: string;
   companyName: string;
   customerId?: string;
+  ledgerScope?: 'export' | 'local';
   poDate: string;
   deliveryDate: string;
   article: string;
@@ -1279,6 +1283,7 @@ export interface AdminSecuritySettings {
   dashboardAdminKey?: string;
   deletePin: string;
   localManagerKey?: string;
+  adminDeleteCodeHash?: string;
   keysHistory: KeyChangeHistoryEntry[];
   updatedAt: string;
   updatedBy?: string;

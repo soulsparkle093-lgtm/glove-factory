@@ -55,7 +55,7 @@ export const SearchablePartyDropdown: React.FC<SearchablePartyDropdownProps> = (
   disabled = false,
   className = ''
 }) => {
-  const { parties, orders, orderCompanies, customPartyCategories, addParty, showToast } = useFactory();
+  const { parties, orders, orderCompanies, customPartyCategories, settings, addParty, showToast } = useFactory();
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [isOpen, setIsOpen] = useState(false);
@@ -227,9 +227,29 @@ export const SearchablePartyDropdown: React.FC<SearchablePartyDropdownProps> = (
     finalizeCreateParty();
   };
 
+  const effectiveModalScope: 'export' | 'local' = lockCreateScope ? defaultCreateScope : newScope;
   const customCatsForScope = (customPartyCategories || []).filter(
-    c => c.ledgerScope === 'both' || c.ledgerScope === newScope
+    c => c.ledgerScope === 'both' || c.ledgerScope === effectiveModalScope
   );
+  const builtInCategoryDefs = (
+    effectiveModalScope === 'export'
+      ? [
+          { key: 'customer', defName: 'Customers' },
+          { key: 'supplier', defName: 'Suppliers' },
+          { key: 'bank', defName: 'Banks' }
+        ]
+      : [
+          { key: 'customer', defName: 'Customers' },
+          { key: 'supplier', defName: 'Leather Suppliers' },
+          { key: 'cutter_maker', defName: 'Cutter Makers' }
+        ]
+  )
+    .map(b => {
+      const meta = settings.ledgerCategoryMeta?.[`${effectiveModalScope}_${b.key}`];
+      if (meta?.deleted) return null;
+      return { key: b.key, name: (meta?.name || b.defName).trim() };
+    })
+    .filter((x): x is { key: string; name: string } => Boolean(x));
 
   return (
     <div ref={containerRef} className={`relative ${className}`}>
@@ -299,8 +319,30 @@ export const SearchablePartyDropdown: React.FC<SearchablePartyDropdownProps> = (
 
       {isOpen && !disabled && (
         <div className="absolute left-0 right-0 mt-1.5 z-50 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden max-h-68 flex flex-col">
+          {ledgerFilter !== 'all' && (
+            <div
+              className={`px-3 py-1.5 border-b text-[10px] font-black uppercase tracking-wider flex items-center justify-between ${
+                ledgerFilter === 'export'
+                  ? 'bg-blue-50 border-blue-200 text-blue-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
+              <span>
+                {ledgerFilter === 'export'
+                  ? 'Showing Export Parties Only'
+                  : 'Showing Local Parties Only'}
+              </span>
+              <span>{filteredOptions.length} found</span>
+            </div>
+          )}
           <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            <span>All Existing Companies ({filteredOptions.length})</span>
+            <span>
+              {ledgerFilter === 'export'
+                ? `Export Companies (${filteredOptions.length})`
+                : ledgerFilter === 'local'
+                  ? `Local Parties (${filteredOptions.length})`
+                  : `All Existing Companies (${filteredOptions.length})`}
+            </span>
             <span>A–Z</span>
           </div>
           <div className="overflow-y-auto divide-y divide-slate-100 flex-1 max-h-48">
@@ -474,13 +516,11 @@ export const SearchablePartyDropdown: React.FC<SearchablePartyDropdownProps> = (
                       onChange={e => setNewCategory(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold bg-white"
                     >
-                      <option value="customer">Customer</option>
-                      <option value="supplier">Supplier</option>
-                      {newScope === 'export' ? (
-                        <option value="bank">Bank</option>
-                      ) : (
-                        <option value="cutter_maker">Cutter / Maker</option>
-                      )}
+                      {builtInCategoryDefs.map(cat => (
+                        <option key={cat.key} value={cat.key}>
+                          {cat.name}
+                        </option>
+                      ))}
                       {customCatsForScope.map(cat => (
                         <option key={cat.id} value={cat.id}>
                           {cat.name}

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { openPdfInViewer } from '../utils/pdfViewerBus';
 import { 
   Scissors, 
   Search, 
@@ -1981,8 +1982,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
     });
 
-    doc.save(fileName);
-    showToast('PDF downloaded successfully.');
+    openPdfInViewer(doc, fileName, {
+      title: `Cutting Ledger — ${rangeLabel}`
+    });
+    showToast('Opened PDF in viewer.');
   };
 
   const handleDateWisePdf = () => {
@@ -2133,8 +2136,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       headStyles: { fillColor: [30, 64, 175] },
       footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
     });
-    doc.save(`Cutting_Cashbook_${filterName}_${dateSuffix}.pdf`);
-    showToast('Cashbook PDF downloaded successfully.');
+    openPdfInViewer(doc, `Cutting_Cashbook_${filterName}_${dateSuffix}.pdf`, {
+      title: `Cutting Cashbook — ${rangeLabel}`
+    });
+    showToast('Opened Cashbook PDF in viewer.');
   };
 
   const handleFilteredPdfDownload = (event: React.FormEvent) => {
@@ -4578,7 +4583,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">Generate Date-Range PDF</h3>
-                <p className="mt-1 text-sm text-slate-500">The PDF will download directly to your device.</p>
+                <p className="mt-1 text-sm text-slate-500">The PDF will open in the viewer where you can zoom, print, or download it.</p>
               </div>
               <button
                 type="button"
@@ -4628,7 +4633,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60 transition cursor-pointer"
               >
                 {isGeneratingPdf && <Loader2 className="h-4 w-4 animate-spin" />}
-                {isGeneratingPdf ? 'Generating PDF...' : 'Download PDF'}
+                {isGeneratingPdf ? 'Generating PDF...' : 'View PDF'}
               </button>
             </div>
           </form>

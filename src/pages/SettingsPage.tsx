@@ -48,18 +48,6 @@ const MANAGER_ACCESS_KEY_DEF: SecurityKeyDefinition = {
 
 const SECURITY_KEY_DEFINITIONS: SecurityKeyDefinition[] = [
   {
-    id: 'deleteKey',
-    title: 'Delete Key',
-    subtitle: 'Private key required before deleting orders, records, ledgers, or emptying trash.',
-    usedIn: [
-      'Delete Customer Orders & PO Orders',
-      'Delete Cutting Batches, Worker Logs & Stitching Records',
-      'Delete Stock Entries, Deliveries & Returns',
-      'Delete Ledger Book Parties, Bills & Sale Invoices',
-      'Restore or Delete Forever in Recycle Bin & Trash'
-    ]
-  },
-  {
     id: 'exportLedgerKey',
     title: 'Export Ledger Key',
     subtitle: 'Separate privacy key required to open Export Ledger and protected export bills.',
@@ -112,7 +100,9 @@ export const SettingsPage: React.FC = () => {
     keysHistory,
     verifySecurityKey,
     updateSecurityKey,
-    revealSecurityKeyForAdmin
+    revealSecurityKeyForAdmin,
+    adminDeleteCodeConfigured,
+    changeAdminDeleteCode
   } = useFactory();
 
   const [factoryName, setFactoryName] = useState(settings.factoryName);
@@ -141,6 +131,15 @@ export const SettingsPage: React.FC = () => {
   const [keyChangeSuccessMsg, setKeyChangeSuccessMsg] = useState('');
   const [revealedKeys, setRevealedKeys] = useState<Partial<Record<SecurityKeyId, string>>>({});
   const [revealingKeyId, setRevealingKeyId] = useState<SecurityKeyId | null>(null);
+
+  // Admin Delete Code Modal (strictly masked, never reveals plaintext or eye button)
+  const [isDeleteCodeModalOpen, setIsDeleteCodeModalOpen] = useState(false);
+  const [oldDeleteCode, setOldDeleteCode] = useState('');
+  const [newDeleteCode, setNewDeleteCode] = useState('');
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState('');
+  const [deleteCodeError, setDeleteCodeError] = useState('');
+  const [isSavingDeleteCode, setIsSavingDeleteCode] = useState(false);
+  const [showForgotDeleteCodeHelp, setShowForgotDeleteCodeHelp] = useState(false);
 
   useEffect(() => {
     if (currentUser?.role !== 'admin') {
@@ -689,6 +688,74 @@ export const SettingsPage: React.FC = () => {
                   </div>
                 )}
 
+                {/* Admin Delete Code Section (Strictly Masked - Zero Plaintext / Zero Show Icon) */}
+                <div className="rounded-xl border-2 border-rose-200 bg-rose-50/50 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Lock className="w-4 h-4 text-rose-700 shrink-0" />
+                        <span className="font-black text-sm text-slate-900">Admin Delete Code</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                            adminDeleteCodeConfigured
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-amber-100 text-amber-800 border border-amber-200'
+                          }`}
+                        >
+                          {adminDeleteCodeConfigured ? 'Configured' : 'Not Set Yet'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        Required on Step 2 of every deletion across Ledger, Categories, Bills, Orders, and Purchases. Stored securely as an irreversible cryptographic hash.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs flex items-center gap-2">
+                        <span className="text-slate-500 font-semibold">Status:</span>
+                        <span className="font-mono font-black tracking-widest text-slate-900">
+                          {adminDeleteCodeConfigured ? '••••••' : 'Not Set'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOldDeleteCode('');
+                          setNewDeleteCode('');
+                          setConfirmDeleteCode('');
+                          setDeleteCodeError('');
+                          setShowForgotDeleteCodeHelp(false);
+                          setIsDeleteCodeModalOpen(true);
+                        }}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-xs cursor-pointer transition active:scale-95"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>{adminDeleteCodeConfigured ? 'Change Admin Code' : 'Set Admin Code'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-rose-200/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotDeleteCodeHelp(prev => !prev)}
+                        className="font-bold text-rose-700 hover:underline cursor-pointer"
+                      >
+                        Forgot Admin Code?
+                      </button>
+                      {showForgotDeleteCodeHelp && (
+                        <span className="text-slate-700 font-semibold">
+                          Contact App Admin / Owner to reset.
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-slate-500 font-semibold">
+                      Last Changed: <strong className="text-slate-800">{getLastChangedForKey('deleteKey')}</strong>
+                    </span>
+                  </div>
+                </div>
+
                 {/* Keys List */}
                 <div className="space-y-3">
                   {SECURITY_KEY_DEFINITIONS.map(def => {
@@ -1076,6 +1143,156 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Admin Delete Code Change Modal (No show/eye button, masked inputs only) */}
+      {isDeleteCodeModalOpen && currentUser.role === 'admin' && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isSavingDeleteCode) setIsDeleteCodeModalOpen(false);
+          }}
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-rose-200 bg-white shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-rose-700 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-rose-200 shrink-0" />
+                <h3 className="font-black text-sm truncate">
+                  {adminDeleteCodeConfigured ? 'Change Admin Delete Code' : 'Set Admin Delete Code'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingDeleteCode}
+                onClick={() => setIsDeleteCodeModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/15 text-rose-100 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async e => {
+                e.preventDefault();
+                if (isSavingDeleteCode) return;
+                setDeleteCodeError('');
+                const n1 = newDeleteCode.trim();
+                const n2 = confirmDeleteCode.trim();
+                if (!/^\d{4,6}$/.test(n1)) {
+                  setDeleteCodeError('New Admin Code must be 4 to 6 digits (numbers only).');
+                  return;
+                }
+                if (n1 !== n2) {
+                  setDeleteCodeError('New Admin Code and Confirm Code do not match.');
+                  return;
+                }
+                setIsSavingDeleteCode(true);
+                try {
+                  await changeAdminDeleteCode(oldDeleteCode, n1);
+                  setIsDeleteCodeModalOpen(false);
+                  setOldDeleteCode('');
+                  setNewDeleteCode('');
+                  setConfirmDeleteCode('');
+                } catch (err: any) {
+                  setDeleteCodeError(err?.message || 'Could not update Admin Delete Code.');
+                } finally {
+                  setIsSavingDeleteCode(false);
+                }
+              }}
+              className="p-5 space-y-3.5 text-xs"
+            >
+              {deleteCodeError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800 font-bold">
+                  {deleteCodeError}
+                </div>
+              )}
+
+              {adminDeleteCodeConfigured && (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Old Admin Code *</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    autoFocus
+                    autoComplete="off"
+                    value={oldDeleteCode}
+                    onChange={e => {
+                      setOldDeleteCode(e.target.value);
+                      if (deleteCodeError) setDeleteCodeError('');
+                    }}
+                    placeholder="••••"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tracking-widest"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">New Admin Code (4–6 digits) *</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  autoFocus={!adminDeleteCodeConfigured}
+                  autoComplete="new-password"
+                  value={newDeleteCode}
+                  onChange={e => {
+                    setNewDeleteCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    if (deleteCodeError) setDeleteCodeError('');
+                  }}
+                  placeholder="••••"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tracking-widest"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Confirm New Admin Code *</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  autoComplete="new-password"
+                  value={confirmDeleteCode}
+                  onChange={e => {
+                    setConfirmDeleteCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    if (deleteCodeError) setDeleteCodeError('');
+                  }}
+                  placeholder="••••"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tracking-widest"
+                />
+              </div>
+
+              <div className="pt-1 text-[11px] text-slate-600">
+                Forgot Admin Code? <strong className="text-slate-800">Contact App Admin / Owner to reset.</strong>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingDeleteCode}
+                  onClick={() => setIsDeleteCodeModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingDeleteCode}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 font-black text-white cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingDeleteCode ? 'Saving...' : 'Save Admin Code'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

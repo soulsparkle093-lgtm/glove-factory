@@ -166,56 +166,64 @@ export function buildMasterPartyOptions(
     });
   });
 
-  if (ledgerFilter !== 'local') {
-    (orderCompanies || []).forEach(c => {
-      const norm = normalizePartyName(c.name);
-      if (!norm) return;
-      if (ledgerFilter === 'export' && localPartyNames.has(norm) && !exportPartyNames.has(norm)) {
-        return;
-      }
-      const existing = map.get(norm);
-      if (existing) {
-        if (!existing.phone && c.phone) existing.phone = c.phone;
-        if (!existing.address && c.address) existing.address = c.address;
-        return;
-      }
-      map.set(norm, {
-        id: `comp-${c.id}`,
-        name: c.name.trim(),
-        phone: c.phone,
-        address: c.address,
-        ledgerScope: 'export',
-        type: 'buyer',
-        source: 'company'
-      });
-    });
+  (orderCompanies || []).forEach(c => {
+    const norm = normalizePartyName(c.name);
+    if (!norm) return;
+    const compScope: 'local' | 'export' =
+      c.ledgerScope === 'local'
+        ? 'local'
+        : c.ledgerScope === 'export'
+          ? 'export'
+          : localPartyNames.has(norm) && !exportPartyNames.has(norm)
+            ? 'local'
+            : 'export';
+    if (ledgerFilter !== 'all' && compScope !== ledgerFilter) return;
 
-    (orders || []).forEach(o => {
-      const nm = (o.customerName || '').trim();
-      if (!nm || nm.toLowerCase() === 'unassigned') return;
-      const norm = normalizePartyName(nm);
-      if (!norm) return;
-      if (ledgerFilter === 'export') {
-        const isKnownLocalOrder =
-          (o.customerId && localPartyIds.has(o.customerId)) ||
-          (localPartyNames.has(norm) && !exportPartyNames.has(norm));
-        if (isKnownLocalOrder) return;
-      }
-      const existing = map.get(norm);
-      if (existing) {
-        if (!existing.phone && o.customerPhone) existing.phone = o.customerPhone;
-        return;
-      }
-      map.set(norm, {
-        id: `ordcust-${norm}`,
-        name: nm,
-        phone: o.customerPhone,
-        ledgerScope: 'export',
-        type: 'customer',
-        source: 'order'
-      });
+    const existing = map.get(norm);
+    if (existing) {
+      if (!existing.phone && c.phone) existing.phone = c.phone;
+      if (!existing.address && c.address) existing.address = c.address;
+      return;
+    }
+    map.set(norm, {
+      id: `comp-${c.id}`,
+      name: c.name.trim(),
+      phone: c.phone,
+      address: c.address,
+      ledgerScope: compScope,
+      type: compScope === 'local' ? 'customer' : 'buyer',
+      source: 'company'
     });
-  }
+  });
+
+  (orders || []).forEach(o => {
+    const nm = (o.customerName || '').trim();
+    if (!nm || nm.toLowerCase() === 'unassigned') return;
+    const norm = normalizePartyName(nm);
+    if (!norm) return;
+    const isKnownLocalOrder =
+      o.ledgerScope === 'local' ||
+      (o.customerId && localPartyIds.has(o.customerId)) ||
+      (localPartyNames.has(norm) && !exportPartyNames.has(norm));
+    const orderScope: 'local' | 'export' =
+      o.ledgerScope === 'export' ? 'export' : isKnownLocalOrder ? 'local' : 'export';
+
+    if (ledgerFilter !== 'all' && orderScope !== ledgerFilter) return;
+
+    const existing = map.get(norm);
+    if (existing) {
+      if (!existing.phone && o.customerPhone) existing.phone = o.customerPhone;
+      return;
+    }
+    map.set(norm, {
+      id: `ordcust-${norm}`,
+      name: nm,
+      phone: o.customerPhone,
+      ledgerScope: orderScope,
+      type: orderScope === 'local' ? 'customer' : 'buyer',
+      source: 'order'
+    });
+  });
 
   return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -34,13 +34,14 @@ import autoTable from 'jspdf-autotable';
 import { useFactory } from '../../context/FactoryContext';
 import { DistinctArticleStock, StockInHistoryItem, StockOutHistoryItem } from '../../types/factory';
 import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../../utils/factoryFormatters';
-import { PrivateKeyDeleteModal } from '../common/PrivateKeyDeleteModal';
+import { AdminDeleteCodeModal } from '../common/AdminDeleteCodeModal';
 import { BulkDeleteBar } from '../common/BulkDeleteControls';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../common/ExtraDeliveryConfirmModal';
 import { useSubmitLock } from '../../utils/formHelpers';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
+import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { 
   db, 
   collection, 
@@ -2414,7 +2415,7 @@ export const StockManagement: React.FC = () => {
 
   const sharedModalsJSX = (
     <>
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={Boolean(deletingArticleName)}
         title="Delete Entire Article?"
         itemLabel={deletingArticleName ? `Article: ${deletingArticleName}` : undefined}
@@ -2440,7 +2441,7 @@ export const StockManagement: React.FC = () => {
         }}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={Boolean(deletingDelivery)}
         title="Delete Delivery Entry?"
         itemLabel={
@@ -2454,7 +2455,7 @@ export const StockManagement: React.FC = () => {
         onConfirm={handleConfirmDeleteDelivery}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isClearAllStockOutOpen}
         title="Clear All Stock Out Data?"
         itemLabel="All Stock Out Deliveries & Dispatches"
@@ -2465,13 +2466,12 @@ export const StockManagement: React.FC = () => {
         onConfirm={handleConfirmClearAllStockOut}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkArticleDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedArticleNames.length} Article(s)`}
         description="Selected articles and their stock balances will be moved to the Recycle Bin."
         confirmButtonLabel={`Delete Selected (${selectedArticleNames.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkArticleDeleteOpen(false)}
         onConfirm={async reason => {
           const targets = [...selectedArticleNames];
@@ -2492,13 +2492,12 @@ export const StockManagement: React.FC = () => {
         }}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkDeliveryGroupDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedDeliveryGroupIds.length} Stock Out Delivery Pass(es)`}
         description="Deleting selected deliveries returns dispatched pairs back to Stock and moves them to Recycle Bin."
         confirmButtonLabel={`Delete Selected (${selectedDeliveryGroupIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkDeliveryGroupDeleteOpen(false)}
         onConfirm={async reason => {
           const targets = filteredGroupedDeliveries.filter(d => selectedDeliveryGroupIds.includes(d.id));
@@ -2527,13 +2526,12 @@ export const StockManagement: React.FC = () => {
         }}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkLedgerRowDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedLedgerRowIds.length} Stock Ledger Entry(s)`}
         description="Selected Stock IN, Return, and Stock OUT entries will be moved to Recycle Bin and Stock / Order / Khata balances will update automatically."
         confirmButtonLabel={`Delete Selected (${selectedLedgerRowIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkLedgerRowDeleteOpen(false)}
         onConfirm={async reason => {
           const seen = new Set<string>();
@@ -2564,13 +2562,12 @@ export const StockManagement: React.FC = () => {
         }}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkSizeInDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedSizeInIds.length} Stock IN Entry(s)`}
         description="Selected Stock IN entries will be moved to Recycle Bin and Stock / Order / Khata balances will update."
         confirmButtonLabel={`Delete Selected (${selectedSizeInIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkSizeInDeleteOpen(false)}
         onConfirm={async reason => {
           const targets = (sizeDetailData?.inEntries || []).filter(e => selectedSizeInIds.includes(e.id));
@@ -2586,13 +2583,12 @@ export const StockManagement: React.FC = () => {
         }}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkSizeOutDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedSizeOutIds.length} Stock OUT Entry(s)`}
         description="Selected Stock OUT deliveries will be moved to Recycle Bin and pairs returned to Stock."
         confirmButtonLabel={`Delete Selected (${selectedSizeOutIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkSizeOutDeleteOpen(false)}
         onConfirm={async reason => {
           const targets = (sizeDetailData?.outEntries || []).filter(e => selectedSizeOutIds.includes(e.id));
@@ -3508,8 +3504,10 @@ export const StockManagement: React.FC = () => {
         });
 
         const safeFile = selectedArticleSummary.articleName.replace(/[^a-zA-Z0-9_-]+/g, '_');
-        docPdf.save(`${safeFile}_Stock_Matrix_${localTodayIso}.pdf`);
-        showToast(`PDF downloaded for ${selectedArticleSummary.articleName}`);
+        openPdfInViewer(docPdf, `${safeFile}_Stock_Matrix_${localTodayIso}.pdf`, {
+          title: `Stock Matrix — ${selectedArticleSummary.articleName}`
+        });
+        showToast(`Opened PDF for ${selectedArticleSummary.articleName}`);
       } catch (err) {
         console.error('Error exporting article stock matrix PDF:', err);
         showToast('Could not generate PDF.', 'error');

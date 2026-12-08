@@ -120,6 +120,8 @@ export interface OrderPdfExportInput {
     cuttingBalancePairs: number;
     extraCuttingPairs: number;
     totalDeliveredPairs: number;
+    returnInwardPairs?: number;
+    billedPairs?: number;
     remainingToDeliverPairs: number;
     isOrderCompleted: boolean;
   };
@@ -918,70 +920,85 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     return boxY + 18;
   };
 
-  // Helper: Render Delivery History Section (Includes Return Inward & Billed / Bill Remaining)
+  // Helper: Render Delivery History Section (Full Order Delivery History — All Gate Passes Date Wise)
   const renderDeliverySection = (startY: number, sectionHeading: string): number => {
-    let curY = drawSubHeading('Delivery History — Outward Dispatches, Return Inward & Billing', startY, sectionHeading);
+    const netDeliveredTotal = totals.totalDeliveredPairs;
+    const returnTotal = totals.returnInwardPairs ?? deliveryRows
+      .filter(r => r.entryType === 'return_inward')
+      .reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
 
-    const deliveryBody: Array<Array<string | number>> = deliveryRows.map(d => {
+    // Sort: Newest Date first, then Gate Pass No descending, then Article A-Z
+    const sortedRows = [...deliveryRows].sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      const gpCmp = String(b.gatePassNo || '').localeCompare(String(a.gatePassNo || ''), undefined, { numeric: true });
+      if (gpCmp !== 0) return gpCmp;
+      const artCmp = String(a.article || '').localeCompare(String(b.article || ''));
+      if (artCmp !== 0) return artCmp;
+      return String(a.size || '').localeCompare(String(b.size || ''), undefined, { numeric: true });
+    });
+
+    const rawDates = sortedRows
+      .map(r => String(r.date || '').trim())
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    const dateRangeLabel =
+      rawDates.length === 0
+        ? 'No Deliveries Yet'
+        : rawDates[0] === rawDates[rawDates.length - 1]
+          ? formatDate(rawDates[0])
+          : `${formatDate(rawDates[0])} to ${formatDate(rawDates[rawDates.length - 1])}`;
+
+    let curY = drawSubHeading(
+      `All Gate Passes — Date Wise   |   Date Range: ${dateRangeLabel}`,
+      startY,
+      sectionHeading
+    );
+
+    const deliveryBody: Array<Array<string | number>> = sortedRows.map(d => {
       const isReturn = d.entryType === 'return_inward';
-      const billedVal = typeof d.billedQty === 'number' ? d.billedQty.toLocaleString() : '-';
-      const billRemVal = typeof d.billRemainingQty === 'number' ? d.billRemainingQty.toLocaleString() : '-';
+      const qtyNum = Math.abs(Number(d.qty) || 0);
       return [
         formatDate(d.date),
-        d.billNo || '-',
         d.gatePassNo || '-',
-        `${d.article || '-'}${isReturn ? ' [RETURN INWARD]' : ''}`,
-        `Size ${d.size || '-'}`,
-        isReturn ? `-${Math.abs(d.qty).toLocaleString()}` : d.qty.toLocaleString(),
-        billedVal,
-        billRemVal,
-        d.balanceRemaining.toLocaleString(),
-        [d.vehicleNo, d.driverName, isReturn && d.returnReason ? d.returnReason : ''].filter(Boolean).join(' / ') || '-'
+        d.article || '-',
+        d.size || '-',
+        isReturn ? `-${qtyNum.toLocaleString()} Pairs` : `${qtyNum.toLocaleString()} Pairs`,
+        d.deliveredTo || order.customerName || '-',
+        d.vehicleNo || '-',
+        d.driverName || '-',
+        isReturn ? 'RETURN INWARD' : 'DELIVERED'
       ];
     });
 
     if (deliveryBody.length === 0) {
-      deliveryBody.push(['-', '-', '-', 'No deliveries dispatched yet', '-', '0', '-', '-', totals.totalOriginalPairs.toLocaleString(), '-']);
-    } else {
-      const sumBilled = deliveryRows.reduce((s, r) => s + (typeof r.billedQty === 'number' ? r.billedQty : 0), 0);
-      const sumBillRem = Math.max(0, totals.totalDeliveredPairs - sumBilled);
-      deliveryBody.push([
-        'NET DELIVERED',
-        `${deliveryRows.length} Entry`,
-        '-',
-        'Ordered: ' + totals.totalOriginalPairs.toLocaleString(),
-        '-',
-        totals.totalDeliveredPairs.toLocaleString(),
-        sumBilled > 0 ? sumBilled.toLocaleString() : '-',
-        sumBilled > 0 ? sumBillRem.toLocaleString() : '-',
-        totals.remainingToDeliverPairs.toLocaleString(),
-        '-'
-      ]);
+      deliveryBody.push(['-', '-', 'No deliveries dispatched yet', '-', '0 Pairs', order.customerName || '-', '-', '-', '-']);
     }
+
+    const balanceText =
+      totals.remainingToDeliverPairs > 0
+        ? `${totals.remainingToDeliverPairs.toLocaleString()} Pairs`
+        : totals.remainingToDeliverPairs === 0
+          ? '0 Pairs (Complete)'
+          : `Extra ${Math.abs(totals.remainingToDeliverPairs).toLocaleString()} Pairs`;
 
     const startPage = doc.getNumberOfPages();
     autoTable(doc, {
       startY: curY,
       margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
       theme: 'grid',
-      head: [['Date', 'Bill No.', 'GP / Return No.', 'Article', 'Size', 'Qty (Pairs)', 'Billed', 'Bill Remaining', 'Remaining Bal', 'Vehicle / Reason']],
+      head: [['Date', 'Gate Pass No', 'Article', 'Size', 'Qty (Pairs)', 'Party', 'Vehicle', 'Driver', 'Status']],
       body: deliveryBody,
-      styles: { fontSize: 7, cellPadding: 1.9, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
-      headStyles: { fillColor: [5, 150, 105], textColor: 255, fontStyle: 'bold', fontSize: 7 },
+      styles: { fontSize: 7.4, cellPadding: 2.1, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [5, 150, 105], textColor: 255, fontStyle: 'bold', fontSize: 7.4 },
       columnStyles: {
-        5: { halign: 'right', fontStyle: 'bold' },
-        6: { halign: 'right' },
-        7: { halign: 'right' },
-        8: { halign: 'right', fontStyle: 'bold' }
+        1: { fontStyle: 'bold' },
+        2: { fontStyle: 'bold' },
+        4: { halign: 'right', fontStyle: 'bold' }
       },
       didParseCell: data => {
-        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
-        const artVal = Array.isArray(data.row.raw) ? String(data.row.raw[3] ?? '') : '';
-        if (firstVal === 'NET DELIVERED') {
-          data.cell.styles.fillColor = [209, 250, 229];
-          data.cell.styles.fontStyle = 'bold';
-          data.cell.styles.textColor = [6, 95, 70];
-        } else if (artVal.includes('[RETURN INWARD]')) {
+        const statusVal = Array.isArray(data.row.raw) ? String(data.row.raw[8] ?? '') : '';
+        if (statusVal === 'RETURN INWARD') {
           data.cell.styles.fillColor = [255, 247, 237];
           data.cell.styles.textColor = [154, 52, 18];
         }
@@ -989,7 +1006,23 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     });
     const endPage = doc.getNumberOfPages();
     registerPageRange(startPage, endPage, sectionHeading);
-    return getAutoTableFinalY() + 6;
+
+    const summaryBoxY = ensureSpace(getAutoTableFinalY() + 6, 16, sectionHeading);
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(16, 185, 129);
+    doc.roundedRect(marginX, summaryBoxY, pageWidth - marginX * 2, 11, 2, 2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(6, 95, 70);
+    const returnSuffix = returnTotal > 0 ? `   |   Return Inward: ${returnTotal.toLocaleString()} Pairs` : '';
+    doc.text(
+      `Total Delivered: ${netDeliveredTotal.toLocaleString()} Pairs${returnSuffix}   |   Balance Remaining: ${balanceText}`,
+      pageWidth / 2,
+      summaryBoxY + 7,
+      { align: 'center' }
+    );
+
+    return summaryBoxY + 16;
   };
 
   // Helper: Render Section C - Order History (1. Original Contract Specification + 2. Cutting History + 3. Delivery History)
@@ -1160,8 +1193,23 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     doc.text('Signature: _______________________', pageWidth - marginX, pageHeight - 11, { align: 'right' });
   }
 
-  const safeOrderSlug = (order.orderNo || order.id || 'order').replace(/[^a-z0-9_-]+/gi, '-');
-  const fileName = `${safeOrderSlug}-report.pdf`;
+  const safeOrderSlug = (order.orderNo || order.id || 'order').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '');
+  const safeCustomerSlug = (order.customerName || 'customer')
+    .trim()
+    .replace(/[^a-z0-9_-]+/gi, '-')
+    .replace(/^-+|-+$/g, '');
+  const suffix = safeCustomerSlug ? `-${safeCustomerSlug}` : '';
+  const singleKey = selectedSections.length === 1 ? selectedSections[0] : null;
+  const fileName =
+    singleKey === 'delivery_detail'
+      ? `DeliveryHistory-${safeOrderSlug}${suffix}.pdf`
+      : singleKey === 'cutting_detail'
+        ? `CuttingHistory-${safeOrderSlug}${suffix}.pdf`
+        : singleKey === 'summary'
+          ? `Summary-${safeOrderSlug}${suffix}.pdf`
+          : singleKey === 'original_order'
+            ? `OriginalOrder-${safeOrderSlug}${suffix}.pdf`
+            : `${safeOrderSlug}${suffix}-report.pdf`;
   const blob = doc.output('blob');
   const blobUrl = URL.createObjectURL(blob);
 

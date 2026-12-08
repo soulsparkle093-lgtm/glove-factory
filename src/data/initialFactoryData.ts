@@ -11,8 +11,15 @@ import {
   Purchase, 
   Expense, 
   CashbookEntry, 
-  RawMaterialStock 
+  RawMaterialStock,
+  CustomCategoryColor
 } from '../types/factory';
+
+export interface LedgerCategoryOverride {
+  name?: string;
+  color?: CustomCategoryColor;
+  deleted?: boolean;
+}
 
 export interface ModuleVisibilitySettings {
   stitching?: boolean;
@@ -35,6 +42,7 @@ export interface FactorySettings {
   cuttingPrefix: string;
   deletePin?: string;
   deleteKey?: string;
+  adminDeleteCodeHash?: string;
   exportLedgerKey?: string;
   exportLedgerKeyCustomized?: boolean;
   settingsAdminKey?: string;
@@ -43,6 +51,7 @@ export interface FactorySettings {
   localManagerKey?: string;
   adminAccessKey?: string;
   managerAccessKey?: string;
+  ledgerCategoryMeta?: Record<string, LedgerCategoryOverride>;
   lastAutoBackupAt?: string;
   moduleVisibility?: ModuleVisibilitySettings;
 }

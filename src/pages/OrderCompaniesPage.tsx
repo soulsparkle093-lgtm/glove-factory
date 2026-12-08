@@ -50,6 +50,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
 
   const [search, setSearch] = useState('');
   const [filterTab, setFilterTab] = useState<'all' | 'active' | 'completed'>('all');
+  const [scopeFilterTab, setScopeFilterTab] = useState<'all' | 'export' | 'local'>('all');
 
   // Edit Company Modal State
   const [editingCompany, setEditingCompany] = useState<OrderCompany | null>(null);
@@ -64,6 +65,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
 
   // Add Company Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [addCompanyScope, setAddCompanyScope] = useState<'export' | 'local'>('export');
   const [addForm, setAddForm] = useState({
     name: '',
     contactPerson: '',
@@ -79,9 +81,19 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
   // Computed companies list from context (already sorted: active on top, completed at bottom)
   const allCompanyStats = useMemo(() => getCompanyStats(), [getCompanyStats]);
 
+  const getCompanyEffectiveScope = (stat: CompanyOrderStats): 'export' | 'local' => {
+    if (stat.company.ledgerScope === 'local' || stat.company.ledgerScope === 'export') {
+      return stat.company.ledgerScope;
+    }
+    const matchedParty = parties.find(
+      p => normalizePartyName(p.name) === normalizePartyName(stat.name)
+    );
+    return matchedParty?.ledgerScope === 'local' ? 'local' : 'export';
+  };
+
   const allMasterOptions = useMemo<PartyLikeOption[]>(
-    () => buildMasterPartyOptions(parties, orderCompanies, orders, 'all'),
-    [parties, orderCompanies, orders]
+    () => buildMasterPartyOptions(parties, orderCompanies, orders, addCompanyScope),
+    [parties, orderCompanies, orders, addCompanyScope]
   );
 
   const addSimilarMatches = useMemo(
@@ -102,6 +114,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
     return allCompanyStats.filter((c: CompanyOrderStats) => {
       if (filterTab === 'active' && c.isCompleted) return false;
       if (filterTab === 'completed' && !c.isCompleted) return false;
+      if (scopeFilterTab !== 'all' && getCompanyEffectiveScope(c) !== scopeFilterTab) return false;
 
       if (search.trim()) {
         const q = search.trim().toLowerCase();
@@ -113,7 +126,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
       }
       return true;
     });
-  }, [allCompanyStats, filterTab, search]);
+  }, [allCompanyStats, filterTab, scopeFilterTab, search, parties]);
 
   // Overall aggregate stats
   const totalCompaniesCount = allCompanyStats.length;
@@ -155,6 +168,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
   };
 
   const handleOpenAddModal = () => {
+    setAddCompanyScope(scopeFilterTab === 'local' ? 'local' : 'export');
     setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });
     setAddEntryMode('select');
     setAddSelectedOption(null);
@@ -169,6 +183,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
     try {
       await upsertOrderCompany({
         name: trimmed,
+        ledgerScope: addCompanyScope,
         contactPerson: addForm.contactPerson.trim(),
         phone: addForm.phone.trim(),
         address: addForm.address.trim(),
@@ -206,6 +221,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
         const canonicalName = existingStats?.name || matched.name.trim();
         await upsertOrderCompany({
           name: canonicalName,
+          ledgerScope: existingStats?.company.ledgerScope || matched.ledgerScope || addCompanyScope,
           contactPerson: addForm.contactPerson.trim() || existingStats?.company.contactPerson || '',
           phone: addForm.phone.trim() || existingStats?.company.phone || matched.phone || '',
           address: addForm.address.trim() || existingStats?.company.address || matched.address || '',
@@ -383,6 +399,35 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
               }`}
             >
               Completed ({completedCompaniesCount})
+            </button>
+          </div>
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-stretch sm:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setScopeFilterTab('all')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                scopeFilterTab === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Scopes
+            </button>
+            <button
+              type="button"
+              onClick={() => setScopeFilterTab('export')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                scopeFilterTab === 'export' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Export Only
+            </button>
+            <button
+              type="button"
+              onClick={() => setScopeFilterTab('local')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                scopeFilterTab === 'local' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Local Only
             </button>
           </div>
         </div>
@@ -739,6 +784,45 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
 
             <form onSubmit={handleSaveAdd} className="p-5 space-y-4 text-xs">
               <div>
+                <label className="block font-bold text-slate-700 mb-1">Party Ledger Scope *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (addCompanyScope !== 'export') {
+                        setAddCompanyScope('export');
+                        setAddSelectedOption(null);
+                        setAddForm(prev => ({ ...prev, name: '' }));
+                      }
+                    }}
+                    className={`py-2 px-3 rounded-xl font-black border transition cursor-pointer ${
+                      addCompanyScope === 'export'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    Export Customer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (addCompanyScope !== 'local') {
+                        setAddCompanyScope('local');
+                        setAddSelectedOption(null);
+                        setAddForm(prev => ({ ...prev, name: '' }));
+                      }
+                    }}
+                    className={`py-2 px-3 rounded-xl font-black border transition cursor-pointer ${
+                      addCompanyScope === 'local'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    Local Customer
+                  </button>
+                </div>
+              </div>
+              <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block font-bold text-slate-700">
                     Customer / Buyer Name <span className="text-red-500">*</span>
@@ -764,10 +848,15 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                     <SearchablePartyDropdown
                       required
                       strictSelectOnly
-                      ledgerFilter="all"
-                      defaultCreateScope="export"
+                      ledgerFilter={addCompanyScope}
+                      defaultCreateScope={addCompanyScope}
+                      lockCreateScope={true}
                       value={addForm.name}
-                      placeholder="Search or select existing company A–Z..."
+                      placeholder={
+                        addCompanyScope === 'export'
+                          ? 'Search Export Companies A–Z...'
+                          : 'Search Local Companies A–Z...'
+                      }
                       onClearSelection={() => {
                         setAddSelectedOption(null);
                         setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });

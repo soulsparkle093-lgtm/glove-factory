@@ -17,6 +17,7 @@ import {
   Sparkles,
   PackageCheck,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
   Search,
   X,
@@ -43,13 +44,14 @@ import { CustomerOrder, ExportBill, OrderItem, SizeMatrix } from '../types/facto
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
 import { ForceCloseOrderModal } from '../components/orders/ForceCloseOrderModal';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
 import { SearchablePartyDropdown } from '../components/common/SearchablePartyDropdown';
 import { downloadGatePassPdfSlip } from '../utils/gatePassPdf';
+import { openPdfInViewer } from '../utils/pdfViewerBus';
 import { resolveUserPermissions } from '../utils/permissions';
 import { useDragToScroll, DragScrollDiv } from '../hooks/useDragToScroll';
 import {
   generateOrderPdfDocument,
-  GeneratedOrderPdfResult,
   OrderPdfCuttingGroup,
   OrderPdfCuttingTransferRow,
   OrderPdfOrderCreatedRow,
@@ -388,10 +390,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   // Manual Unit Rate inputs for Section C -> 1. Order Created (BLANK by default; manual entry only)
   const [manualRateInputs, setManualRateInputs] = useState<Record<string, string>>({});
 
-  // PDF Export Selection & Preview modal state
+  // PDF Export Selection modal state
   const [isPdfSelectModalOpen, setIsPdfSelectModalOpen] = useState(false);
   const [selectedPdfSections, setSelectedPdfSections] = useState<OrderPdfSectionKey[]>([]);
-  const [pdfPreviewResult, setPdfPreviewResult] = useState<GeneratedOrderPdfResult | null>(null);
 
   // Split / Fix Size Breakdown Modal state
   const [splitItemIndex, setSplitItemIndex] = useState<number | null>(null);
@@ -429,8 +430,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   // Delivery History & Gate Pass state
   const [deliverySearch, setDeliverySearch] = useState('');
   const [deliveryEntryFilter, setDeliveryEntryFilter] = useState<'all' | 'delivery' | 'return_inward'>('all');
+  const [deliveryDateFrom, setDeliveryDateFrom] = useState('');
+  const [deliveryDateTo, setDeliveryDateTo] = useState('');
+  const [deliveryGatePassFilter, setDeliveryGatePassFilter] = useState('');
+  const [deliveryArticleFilter, setDeliveryArticleFilter] = useState('all');
   const [selectedGatePass, setSelectedGatePass] = useState<OrderDeliveryRow | null>(null);
-  const [expandedPassIds, setExpandedPassIds] = useState<Record<string, boolean>>({});
+  const [expandedDeliveryPassKey, setExpandedDeliveryPassKey] = useState<string | null>(null);
 
   // Bulk Multi-Article Delivery Modal state
   const [isBulkDeliverOpen, setIsBulkDeliverOpen] = useState(false);
@@ -589,6 +594,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   useEffect(() => {
     isHeaderCompactRef.current = false;
     setIsHeaderCompact(false);
+    setExpandedDeliveryPassKey(null);
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [orderId]);
 
@@ -647,7 +653,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       !isSellExtraOpen &&
       !isTransferExtraOpen &&
       !isPdfSelectModalOpen &&
-      !pdfPreviewResult &&
       splitItemIndex === null &&
       !editingSizeRow &&
       !isEditOrderNoOpen &&
@@ -668,9 +673,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         setSplitItemIndex(null);
         setEditingSizeRow(null);
         setIsEditOrderNoOpen(false);
-        if (pdfPreviewResult) {
-          setPdfPreviewResult(null);
-        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -685,7 +687,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     isSellExtraOpen,
     isTransferExtraOpen,
     isPdfSelectModalOpen,
-    pdfPreviewResult,
     splitItemIndex,
     editingSizeRow,
     isEditOrderNoOpen
@@ -695,6 +696,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const getOrderLedgerScope = (targetOrder?: CustomerOrder | null): 'export' | 'local' => {
     if (!targetOrder) return 'export';
+    if (targetOrder.ledgerScope === 'local') return 'local';
+    if (targetOrder.ledgerScope === 'export') return 'export';
     const normCust = normalizePartyName(targetOrder.customerName || '');
     const matchedParty =
       parties.find(p => targetOrder.customerId && p.id === targetOrder.customerId) ||
@@ -1276,11 +1279,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const hasUnspecifiedDeliverySizes = orderDeliveryBreakdown.hasUnspecifiedSizeEntries;
 
   const filteredDeliveryRecords = useMemo(() => {
-    return orderDeliveryRecords.filter(r => {
+    const gpFilterNorm = deliveryGatePassFilter.trim().toLowerCase();
+    const q = deliverySearch.trim().toLowerCase();
+    const filtered = orderDeliveryRecords.filter(r => {
       if (deliveryEntryFilter === 'delivery' && r.entryType !== 'delivery') return false;
       if (deliveryEntryFilter === 'return_inward' && r.entryType !== 'return_inward') return false;
-      if (!deliverySearch.trim()) return true;
-      const q = deliverySearch.trim().toLowerCase();
+      const rDate = toPlainDateYMD(r.date) || r.date || '';
+      if (deliveryDateFrom && rDate && rDate < deliveryDateFrom) return false;
+      if (deliveryDateTo && rDate && rDate > deliveryDateTo) return false;
+      if (gpFilterNorm) {
+        const gpStr = (r.gatePassNo || '').toLowerCase();
+        const rtStr = (r.returnNo || '').toLowerCase();
+        if (!gpStr.includes(gpFilterNorm) && !rtStr.includes(gpFilterNorm)) return false;
+      }
+      if (deliveryArticleFilter !== 'all') {
+        if ((r.article || '').trim().toLowerCase() !== deliveryArticleFilter.trim().toLowerCase()) return false;
+      }
+      if (!q) return true;
       return (
         r.gatePassNo.toLowerCase().includes(q) ||
         (r.returnNo || '').toLowerCase().includes(q) ||
@@ -1294,7 +1309,70 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         (r.returnReason || '').toLowerCase().includes(q)
       );
     });
-  }, [orderDeliveryRecords, deliveryEntryFilter, deliverySearch]);
+    // Sort: Newest Date first, then Gate Pass No descending, then Article A-Z
+    return [...filtered].sort((a, b) => {
+      const dateA = toPlainDateYMD(a.date) || a.date || '';
+      const dateB = toPlainDateYMD(b.date) || b.date || '';
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      const gpA = (a.entryType === 'return_inward' ? (a.returnNo || a.gatePassNo) : a.gatePassNo) || '';
+      const gpB = (b.entryType === 'return_inward' ? (b.returnNo || b.gatePassNo) : b.gatePassNo) || '';
+      const gpCmp = gpB.localeCompare(gpA, undefined, { numeric: true });
+      if (gpCmp !== 0) return gpCmp;
+      const artCmp = (a.article || '').localeCompare(b.article || '');
+      if (artCmp !== 0) return artCmp;
+      return (a.size || '').localeCompare(b.size || '', undefined, { numeric: true });
+    });
+  }, [
+    orderDeliveryRecords,
+    deliveryEntryFilter,
+    deliveryDateFrom,
+    deliveryDateTo,
+    deliveryGatePassFilter,
+    deliveryArticleFilter,
+    deliverySearch
+  ]);
+
+  const deliveryArticleFilterOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    validOrderItems.forEach(itm => {
+      const name = (itm.title || itm.gloveType || itm.article || '').trim();
+      if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+    });
+    orderDeliveryRecords.forEach(r => {
+      const name = (r.article || '').trim();
+      if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+    });
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }, [validOrderItems, orderDeliveryRecords]);
+
+  const openGatePassSlipForRow = (row: OrderDeliveryRow) => {
+    const targetToken = (row.entryType === 'return_inward' ? (row.returnNo || row.gatePassNo) : row.gatePassNo || '').trim().toLowerCase();
+    const matchingRows = orderDeliveryRecords.filter(r => {
+      if (r.entryType !== row.entryType) return false;
+      const tok = (r.entryType === 'return_inward' ? (r.returnNo || r.gatePassNo) : r.gatePassNo || '').trim().toLowerCase();
+      if (targetToken && targetToken !== '-') return tok === targetToken;
+      if (row.deliveryGroupId && r.deliveryGroupId) return r.deliveryGroupId === row.deliveryGroupId;
+      return r.id === row.id;
+    });
+    const rowsToUse = matchingRows.length > 0 ? matchingRows : [row];
+    const totalSlipQty = rowsToUse.reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
+    const totalSlipAmt = rowsToUse.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const uniqueArts = Array.from(new Set(rowsToUse.map(r => r.article)));
+    setSelectedGatePass({
+      ...rowsToUse[0],
+      gatePassNo: rowsToUse[0].entryType === 'return_inward' ? (rowsToUse[0].returnNo || rowsToUse[0].gatePassNo) : rowsToUse[0].gatePassNo,
+      article: uniqueArts.join(', '),
+      size: rowsToUse.length === 1 ? rowsToUse[0].size : `${rowsToUse.length} item(s)`,
+      qty: totalSlipQty,
+      amount: totalSlipAmt,
+      bulkItems: rowsToUse.map(r => ({
+        id: r.id,
+        article: r.article,
+        size: r.size,
+        qty: Math.abs(Number(r.qty) || 0)
+      }))
+    });
+  };
 
   // Catalog of ONLY this order's articles & their live ordered / net delivered / balance per size (No Size-10 guessing)
   const orderArticleCatalog = useMemo(() => {
@@ -1506,8 +1584,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         }
       });
 
-    // Keep newest Gate Passes first
-    groups.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.primaryRow.id, a.primaryRow.id));
+    // Keep newest Date first, then Gate Pass No descending
+    groups.sort((a, b) => {
+      const dateA = toPlainDateYMD(a.date) || a.date || '';
+      const dateB = toPlainDateYMD(b.date) || b.date || '';
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      const gpCmp = (b.gatePassNo || '').localeCompare(a.gatePassNo || '', undefined, { numeric: true });
+      if (gpCmp !== 0) return gpCmp;
+      return safeStringCompare(b.primaryRow.id, a.primaryRow.id);
+    });
     return groups;
   }, [orderDeliveryRecords, deliveryEntryFilter]);
 
@@ -2010,24 +2095,47 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     setIsCloseConfirmOpen(true);
   };
 
-  const handleDownloadGatePassPdf = (gpRow: OrderDeliveryRow) => {
+  const handleDownloadGatePassPdf = (gpRow: OrderDeliveryRow, explicitGroupItems?: OrderDeliveryRow[]) => {
     if (!order) return;
-    const pdfItems =
-      Array.isArray(gpRow.bulkItems) && gpRow.bulkItems.length > 0
-        ? gpRow.bulkItems.map(bi => ({
-            article: bi.article,
-            size: bi.size,
-            quantity: bi.qty
-          }))
-        : [
-            {
-              article: gpRow.article,
-              size: gpRow.size,
-              quantity: gpRow.qty
-            }
-          ];
-    downloadGatePassPdfSlip({
-      passNo: gpRow.gatePassNo || gpRow.billNo || 'GP-1',
+    let resolvedRows: Array<{ article: string; size: string; quantity: number }> = [];
+    if (explicitGroupItems && explicitGroupItems.length > 0) {
+      resolvedRows = explicitGroupItems.map(r => ({
+        article: r.article,
+        size: r.size,
+        quantity: Math.abs(Number(r.qty) || 0)
+      }));
+    } else if (Array.isArray(gpRow.bulkItems) && gpRow.bulkItems.length > 0) {
+      resolvedRows = gpRow.bulkItems.map(bi => ({
+        article: bi.article,
+        size: bi.size,
+        quantity: Math.abs(Number(bi.qty) || 0)
+      }));
+    } else {
+      const targetToken = (
+        gpRow.entryType === 'return_inward' ? gpRow.returnNo || gpRow.gatePassNo : gpRow.gatePassNo || ''
+      )
+        .trim()
+        .toLowerCase();
+      const matchingRows = orderDeliveryRecords.filter(r => {
+        if (r.entryType !== gpRow.entryType) return false;
+        const tok = (r.entryType === 'return_inward' ? r.returnNo || r.gatePassNo : r.gatePassNo || '').trim().toLowerCase();
+        if (targetToken && targetToken !== '-') return tok === targetToken;
+        if (gpRow.deliveryGroupId && r.deliveryGroupId) return r.deliveryGroupId === gpRow.deliveryGroupId;
+        return r.id === gpRow.id;
+      });
+      const rowsToUse = matchingRows.length > 0 ? matchingRows : [gpRow];
+      resolvedRows = rowsToUse.map(r => ({
+        article: r.article,
+        size: r.size,
+        quantity: Math.abs(Number(r.qty) || 0)
+      }));
+    }
+
+    const fileName = downloadGatePassPdfSlip({
+      passNo:
+        gpRow.entryType === 'return_inward'
+          ? gpRow.returnNo || gpRow.gatePassNo || 'RT-1'
+          : gpRow.gatePassNo || gpRow.billNo || 'GP-1',
       passDate: gpRow.date,
       partyName: gpRow.deliveredTo || order.customerName,
       billNo: gpRow.billNo,
@@ -2036,12 +2144,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       biltyNo: gpRow.biltyNo,
       notes: gpRow.notes || gpRow.returnNote,
       isReturn: gpRow.entryType === 'return_inward',
-      items: pdfItems,
+      items: resolvedRows,
       order,
       factoryName: settings.factoryName || 'HIGH AIMS ENTERPRISES',
       factoryAddress: settings.address,
       factoryPhone: settings.phone
     });
+    showToast(`Opened ${fileName} in PDF Viewer`);
   };
 
   const handleOpenTransferExtraModal = () => {
@@ -3634,10 +3743,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     );
   };
 
-  const handleClosePdfPreview = () => {
-    setPdfPreviewResult(null);
-  };
-
   const handleGenerateOrderPdf = (overrideSections?: OrderPdfSectionKey[]) => {
     const sectionsToExport = overrideSections && overrideSections.length > 0 ? overrideSections : selectedPdfSections;
     if (sectionsToExport.length === 0) {
@@ -3890,7 +3995,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     const orderedKeys: OrderPdfSectionKey[] = overrideSections && overrideSections.length > 0
       ? overrideSections
       : (
-          ['full_order', 'order_status', 'original_order', 'summary', 'cutting_detail', 'order_history'] as OrderPdfSectionKey[]
+          ['full_order', 'order_status', 'original_order', 'summary', 'cutting_detail', 'delivery_detail', 'order_history'] as OrderPdfSectionKey[]
         ).filter(k => sectionsToExport.includes(k));
 
     const pdfDeliveryRows = orderDeliveryRecords.map(d => {
@@ -3899,7 +4004,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return {
         date: d.date,
         billNo: d.billNo,
-        gatePassNo: d.gatePassNo,
+        gatePassNo: d.entryType === 'return_inward' ? (d.returnNo || d.gatePassNo) : d.gatePassNo,
         article: d.article,
         size: d.size,
         qty: d.qty,
@@ -3907,7 +4012,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         billRemainingQty: d.entryType === 'return_inward' ? 0 : matchedBillSz?.pendingBillQty,
         entryType: d.entryType,
         returnReason: d.returnReason,
-        deliveredTo: d.deliveredTo,
+        deliveredTo: d.deliveredTo || order.customerName,
         vehicleNo: d.vehicleNo,
         driverName: d.driverName,
         balanceRemaining: d.balanceRemaining,
@@ -3936,20 +4041,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         cuttingBalancePairs,
         extraCuttingPairs,
         totalDeliveredPairs,
+        returnInwardPairs: totalReturnInwardPairs,
+        billedPairs: orderBillSummary.billedPairs,
         remainingToDeliverPairs,
         isOrderCompleted
       }
     });
 
     try {
-      window.open(result.blobUrl, '_blank', 'noopener,noreferrer');
+      URL.revokeObjectURL(result.blobUrl);
     } catch {
-      // Fallback: user can still open/download in the PDF modal below
+      // ignore revoke error
     }
-
-    setPdfPreviewResult(result);
+    openPdfInViewer(result.doc, result.fileName, {
+      title: `#${order.orderNo} — ${order.customerName}`
+    });
     setIsPdfSelectModalOpen(false);
-    showToast('PDF generated successfully.');
+    showToast('Opened PDF in viewer.');
   };
 
   return (
@@ -6040,6 +6148,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <FileText className="h-3.5 w-3.5 text-blue-600" />
                   <span>PDF - Cutting History</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateOrderPdf(['delivery_detail'])}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800 shadow-2xs cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>PDF - Delivery History</span>
+                </button>
               </div>
             </div>
 
@@ -6200,12 +6316,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${hasMismatch ? 'border-orange-300' : isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
                           <button
                             type="button"
-                            onClick={() =>
+                            onMouseDown={e => e.stopPropagation()}
+                            onClick={e => {
+                              e.preventDefault();
+                              e.stopPropagation();
                               setExpandedCuttingGroups(prev => ({
                                 ...prev,
                                 [group.key]: !expanded
-                              }))
-                            }
+                              }));
+                            }}
                             title={expanded ? 'Click to collapse cutting & transfer details' : 'Click to expand cutting & transfer details'}
                             aria-expanded={expanded}
                             className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(190px,1.4fr)_minmax(90px,.45fr)_repeat(2,minmax(125px,.75fr))_auto] sm:items-center cursor-pointer ${expanded ? 'bg-amber-50/60' : ''}`}
@@ -6270,7 +6389,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </button>
 
                           {expanded && (
-                            <div className="border-t border-slate-200 bg-white p-3 sm:p-4 space-y-4">
+                            <div
+                              data-no-drag-scroll="true"
+                              onMouseDown={e => e.stopPropagation()}
+                              onClick={e => e.stopPropagation()}
+                              className="border-t border-slate-200 bg-white p-3 sm:p-4 space-y-4 select-text cursor-auto"
+                            >
                               {/* PART 1: ORIGINAL CUTTING (TOP PART — STRICTLY CLEAN, NO TRANSFER ROWS MIXED IN) */}
                               {cuttingTypeFilter !== 'transfer_only' && (
                                 <div className="space-y-2">
@@ -6701,41 +6825,71 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           </div>
         )}
 
-        {/* 3. DELIVERY HISTORY SECTION — ALL DELIVERIES WITH GATE PASS (Shown in 'all' or 'delivery') */}
-        {(activeTab === 'all' || activeTab === 'delivery') && (
-          <div>
-            <div className="bg-[#F8F9FA] px-4 py-3 sm:px-5 border-b border-slate-200 space-y-2.5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg border border-slate-300 bg-white text-slate-800 flex items-center justify-center text-xs font-black">3</span>
-                    <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
-                      <Truck className="w-4 h-4 text-emerald-600" />
-                      <span>Delivery History — Outward Gate Passes &amp; Return Inward</span>
-                    </h3>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Complete dispatch &amp; return inward log with auto-generated Gate Pass / Return Slip No., linked Bill No., and live remaining balance.
-                  </p>
+        {/* 3. DELIVERY HISTORY SECTION (ORIGINAL LAYOUT — Shown in 'all' or 'delivery') */}
+        {(activeTab === 'all' || activeTab === 'delivery') && (() => {
+          const visibleGroupKeys = deliveryPassGroups.map(g => g.key);
+          const activeSelectedGroupKeys = selectedDeliveryPassKeys.filter(k => visibleGroupKeys.includes(k));
+
+          return (
+            <div>
+              {/* Header Bar */}
+              <div className="bg-[#F8F9FA] px-4 py-3 sm:px-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-lg border border-slate-300 bg-white text-slate-800 flex items-center justify-center text-xs font-black">3</span>
+                  <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                    <Truck className="w-4 h-4 text-emerald-600" />
+                    <span>DELIVERY HISTORY &mdash; OUTWARD GATE PASSES &amp; RETURN INWARD</span>
+                  </h3>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative w-full sm:w-auto">
-                    <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <div className="inline-flex items-center rounded-lg bg-white border border-slate-200 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryEntryFilter('all')}
+                      className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                        deliveryEntryFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryEntryFilter('delivery')}
+                      className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                        deliveryEntryFilter === 'delivery' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-emerald-50'
+                      }`}
+                    >
+                      Delivered
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryEntryFilter('return_inward')}
+                      className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                        deliveryEntryFilter === 'return_inward' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-orange-50'
+                      }`}
+                    >
+                      Return Inward
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
                     <input
                       type="search"
                       value={deliverySearch}
                       onChange={e => setDeliverySearch(e.target.value)}
-                      placeholder="Search Gate Pass, Return No, Bill, Vehicle..."
-                      className="rounded-xl border border-slate-300 py-1.5 pl-8 pr-3 text-xs bg-white w-full sm:w-56 shadow-xs"
+                      placeholder="Search GP no, article, party..."
+                      className="rounded-lg border border-slate-300 py-1 pl-8 pr-2 text-xs bg-white"
                     />
                   </div>
+
                   {canAddDelivery && !isOrderClosed && (
                     <>
                       <button
                         type="button"
                         onClick={handleOpenBulkDeliver}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
                       >
                         <Truck className="w-3.5 h-3.5" />
                         <span>Bulk Deliver (Multi-Article)</span>
@@ -6743,7 +6897,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       <button
                         type="button"
                         onClick={() => handleOpenQuickDeliver()}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Deliver Stock / Gate Pass</span>
@@ -6751,99 +6905,51 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       <button
                         type="button"
                         onClick={() => handleOpenReturnModal()}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>+ Return Inward</span>
+                        <span>Add Return Inward</span>
                       </button>
                     </>
                   )}
                   <button
                     type="button"
                     onClick={() => handleGenerateOrderPdf(['delivery_detail'])}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-bold text-blue-800 shadow-2xs cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800 shadow-2xs cursor-pointer"
+                    title="Download Full Delivery History PDF (All Gate Passes Date Wise)"
                   >
-                    <FileText className="w-3.5 h-3.5 text-blue-600" />
-                    <span>PDF - Delivery / Gate Pass</span>
+                    <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>PDF - Delivery History</span>
                   </button>
                 </div>
               </div>
 
-              {/* Filter Tabs: [All Gate Passes] [Delivered Only] [Return Inward Only] */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-white border border-slate-200 p-0.5 text-[11px] font-bold">
-                  <button
-                    type="button"
-                    onClick={() => setDeliveryEntryFilter('all')}
-                    className={`px-3 py-1 rounded-md transition cursor-pointer ${
-                      deliveryEntryFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    All Gate Passes ({allDeliveryPassGroups.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeliveryEntryFilter('delivery')}
-                    className={`px-3 py-1 rounded-md transition cursor-pointer ${
-                      deliveryEntryFilter === 'delivery' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    Delivered Only ({allDeliveryPassGroups.filter(g => g.entryType === 'delivery').length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeliveryEntryFilter('return_inward')}
-                    className={`px-3 py-1 rounded-md transition cursor-pointer ${
-                      deliveryEntryFilter === 'return_inward' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    Return Inward Only ({allDeliveryPassGroups.filter(g => g.entryType === 'return_inward' || g.returnItems.length > 0).length})
-                  </button>
-                </div>
-                {totalReturnInwardPairs > 0 && (
-                  <div className="text-[11px] font-mono font-bold text-slate-700 flex flex-wrap items-center gap-2">
-                    <span>Delivered: {totalGrossDeliveredPairs.toLocaleString()}</span>
-                    <span className="text-slate-300">|</span>
-                    <span className="text-orange-700">Return Inward: {totalReturnInwardPairs.toLocaleString()}</span>
-                    <span className="text-slate-300">|</span>
-                    <span className="text-emerald-800">Net Delivered: {totalDeliveredPairs.toLocaleString()}</span>
-                    <span className="text-slate-300">|</span>
-                    <span className="text-blue-800">Remaining Balance: {remainingToDeliverPairs.toLocaleString()}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {deliveryPassGroups.length > 0 && (() => {
-              const allKeys = deliveryPassGroups.map(g => g.key);
-              const activeSelectedKeys = selectedDeliveryPassKeys.filter(k => allKeys.includes(k));
-              return (
+              {deliveryPassGroups.length > 0 && (
                 <div className="px-4 py-2.5 bg-white border-b border-slate-200">
                   <BulkDeleteBar
-                    selectedCount={activeSelectedKeys.length}
-                    totalCount={allKeys.length}
+                    selectedCount={activeSelectedGroupKeys.length}
+                    totalCount={visibleGroupKeys.length}
                     itemLabel="gate passes"
                     onToggleSelectAll={() =>
                       setSelectedDeliveryPassKeys(
-                        activeSelectedKeys.length === allKeys.length && allKeys.length > 0 ? [] : allKeys
+                        activeSelectedGroupKeys.length === visibleGroupKeys.length && visibleGroupKeys.length > 0
+                          ? []
+                          : visibleGroupKeys
                       )
                     }
                     onClearSelection={() => setSelectedDeliveryPassKeys([])}
                     onDeleteSelected={() => setIsBulkDeliveryDeleteOpen(true)}
                   />
                 </div>
-              );
-            })()}
+              )}
 
-            {/* Unified Gate-Pass-Grouped Delivery History (Every Gate Pass = 1 Collapsible Group Card/Row, Mobile & Desktop) */}
-            <div className="p-3 sm:p-4 space-y-2.5 bg-slate-50/40" ref={deliveryTableScrollRef}>
               {deliveryPassGroups.length === 0 ? (
-                <div className="p-8 text-center text-slate-400 bg-white rounded-xl border border-slate-200">
+                <div className="p-8 text-center text-slate-400 bg-white">
                   <Truck className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-600" />
                   <p className="text-sm font-semibold text-slate-600">
-                    {deliverySearch ? `No Gate Passes matching "${deliverySearch}"` : 'No deliveries or returns recorded yet for this order.'}
+                    No delivery or return gate passes recorded yet.
                   </p>
-                  {canAddDelivery && !isOrderClosed && (
+                  {canAddDelivery && !isOrderClosed && orderDeliveryRecords.length === 0 && (
                     <button
                       type="button"
                       onClick={() => handleOpenQuickDeliver()}
@@ -6854,362 +6960,604 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   )}
                 </div>
               ) : (
-                deliveryPassGroups.map(grp => {
-                  const isReturn = grp.entryType === 'return_inward';
-                  const uniqueArticles = Array.from(new Set(grp.items.map(i => i.article)));
-                  const isExpanded = Boolean(expandedPassIds[grp.key]);
-                  const returnTotalInGroup = grp.returnItems.reduce((s, r) => s + r.qty, 0);
-                  const passForModal: OrderDeliveryRow = {
-                    ...grp.primaryRow,
-                    article: uniqueArticles.join(', '),
-                    size: grp.items.length === 1 ? grp.primaryRow.size : `${grp.items.length} size(s)`,
-                    qty: grp.totalQty,
-                    amount: grp.totalAmount,
-                    bulkItems: grp.items.map(i => ({
-                      id: i.id,
-                      article: i.article,
-                      size: i.size,
-                      qty: i.qty
-                    }))
-                  };
+                <>
+                  {/* Mobile Cards */}
+                  <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+                    {deliveryPassGroups.map(grp => {
+                      const isReturn = grp.entryType === 'return_inward';
+                      const isExpanded = expandedDeliveryPassKey === grp.key;
+                      const uniqueArticles = Array.from(new Set(grp.items.map(i => i.article)));
+                      const uniqueSizes = Array.from(new Set(grp.items.map(i => i.size)));
+                      const returnedInGrp = grp.returnItems.reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
 
-                  return (
-                    <div
-                      key={grp.key}
-                      className={`rounded-xl border overflow-hidden shadow-2xs transition ${
-                        isReturn
-                          ? 'border-orange-300 bg-orange-50/50'
-                          : 'border-slate-200 bg-white'
-                      }`}
-                    >
-                      {/* COLLAPSED GATE PASS GROUP HEADER */}
-                      <div
-                        onClick={() =>
-                          setExpandedPassIds(prev => ({ ...prev, [grp.key]: !prev[grp.key] }))
-                        }
-                        className={`p-3 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 cursor-pointer transition ${
-                          isReturn
-                            ? 'bg-orange-50/80 hover:bg-orange-100/60'
-                            : isExpanded
-                              ? 'bg-emerald-50/70 hover:bg-emerald-50'
-                              : 'bg-white hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-                          <div onClick={e => e.stopPropagation()} className="pt-0.5 sm:pt-0 shrink-0">
-                            <input
-                              type="checkbox"
-                              checked={selectedDeliveryPassKeys.includes(grp.key)}
-                              onChange={() =>
-                                setSelectedDeliveryPassKeys(prev =>
-                                  prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
-                                )
-                              }
-                              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                              aria-label={`Select pass ${grp.gatePassNo}`}
-                            />
-                          </div>
-                          <span className="shrink-0 text-slate-600 pt-0.5 sm:pt-0">
-                            {isExpanded ? (
-                              <ChevronDown className={`w-4 h-4 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`} />
-                            ) : (
-                              <ChevronRight className={`w-4 h-4 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`} />
-                            )}
-                          </span>
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span
-                                className={`inline-flex items-center gap-1 font-mono font-black px-2 py-0.5 rounded-md border ${
-                                  isReturn
-                                    ? 'bg-orange-100 text-orange-900 border-orange-300'
-                                    : 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                }`}
-                              >
-                                <FileText className="w-3 h-3" />
-                                <span>{isReturn ? `Return Slip ${grp.gatePassNo}` : `Gate Pass ${grp.gatePassNo}`}</span>
-                              </span>
-                              <span className="font-mono font-bold text-slate-700">{formatDate(grp.date)}</span>
-                              <span className="text-slate-300 hidden sm:inline">|</span>
-                              <span className="font-bold text-slate-900 truncate">
-                                {grp.deliveredTo || order.customerName} &minus; #{order.orderNo}
-                              </span>
-                              <span className="text-slate-300 hidden sm:inline">|</span>
-                              <span className={`font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                                Total: {isReturn ? `- ${grp.totalQty.toLocaleString()}` : grp.totalQty.toLocaleString()} Pairs
-                              </span>
-                              <span className="text-slate-300 hidden sm:inline">|</span>
-                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[11px]">
-                                Articles: {uniqueArticles.length} ({grp.items.length} Line{grp.items.length > 1 ? 's' : ''})
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                                  isReturn ? 'bg-orange-600 text-white' : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {isReturn ? 'RETURN INWARD' : grp.primaryRow.status}
-                              </span>
-                              {grp.returnItems.length > 0 && (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-800 border border-orange-300">
-                                  + Return Inward ({returnTotalInGroup.toLocaleString()} Pairs)
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
-                              <span className="truncate max-w-md font-medium text-slate-700">
-                                {uniqueArticles.join(', ')}
-                              </span>
-                              {!isReturn && grp.billNo && grp.billNo !== '-' && (
-                                <span className="font-mono font-bold text-blue-700">&bull; Bill No: {grp.billNo}</span>
-                              )}
-                              {grp.primaryRow.vehicleNo && (
-                                <span className="font-mono">&bull; Vehicle: {grp.primaryRow.vehicleNo}</span>
-                              )}
-                              <span className={`font-mono font-bold ${grp.balanceRemaining < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
-                                &bull; Bal Remaining: {grp.balanceRemaining < 0 ? `Extra ${Math.abs(grp.balanceRemaining).toLocaleString()}` : `${grp.balanceRemaining.toLocaleString()} Pairs`}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div
-                          className="flex flex-wrap items-center gap-1.5 shrink-0"
-                          onClick={e => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedPassIds(prev => ({ ...prev, [grp.key]: !prev[grp.key] }))
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 cursor-pointer"
-                          >
-                            {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                            <span>{isExpanded ? 'Collapse' : 'View'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedGatePass(passForModal)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold border cursor-pointer ${
-                              isReturn
-                                ? 'text-orange-900 bg-orange-100 hover:bg-orange-200 border-orange-300'
-                                : 'text-blue-700 bg-white hover:bg-blue-50 border-blue-200'
-                            }`}
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            <span>{isReturn ? 'Print Return Slip' : 'Print GP'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadGatePassPdf(passForModal)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 cursor-pointer"
-                            title="Download Single Gate Pass PDF Slip"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>PDF Slip</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => (isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items))}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold text-slate-700 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 bg-white cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-blue-600" />
-                            <span>Edit</span>
-                          </button>
-                          {canDeleteRecords && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPendingDeletePass({
-                                  isBulk: grp.items.length > 1 || Boolean(grp.primaryRow.deliveryGroupId),
-                                  entryType: grp.entryType,
-                                  deliveryIds: grp.items.map(i => i.id),
-                                  gatePassNo: grp.gatePassNo,
-                                  billNo: grp.billNo,
-                                  customerName: grp.deliveredTo || order.customerName,
-                                  date: grp.date,
-                                  totalQty: grp.totalQty,
-                                  summaryLabel: `${uniqueArticles.join(', ')} (${grp.items.length} line entry/entries)`
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                              title="Delete Gate Pass (Private Key Required)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Delete</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* EXPANDED GATE PASS DETAIL */}
-                      {isExpanded && (
-                        <div className="border-t border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
-                            <div>
-                              <h4 className={`text-xs sm:text-sm font-black uppercase tracking-wide ${isReturn ? 'text-orange-900' : 'text-slate-900'}`}>
-                                {isReturn ? `Return Slip ${grp.gatePassNo} - Detail` : `Gate Pass ${grp.gatePassNo} - Detail`}
-                              </h4>
-                              <div className="text-[11px] font-mono text-slate-600 mt-0.5 flex flex-wrap items-center gap-2">
-                                <span>Date: <strong>{formatDate(grp.date)}</strong></span>
-                                <span>|</span>
-                                <span>Vehicle: <strong>{grp.primaryRow.vehicleNo || '-'}</strong></span>
-                                <span>|</span>
-                                <span>Driver: <strong>{grp.primaryRow.driverName || '-'}</strong></span>
-                                <span>|</span>
-                                <span>Bill No: <strong>{isReturn ? '-' : grp.billNo || '-'}</strong></span>
-                                <span>|</span>
-                                <span>Status: <strong>{isReturn ? 'RETURN INWARD' : grp.primaryRow.status}</strong></span>
+                      return (
+                        <div key={`${grp.key}-mob`} className={`p-3.5 space-y-2.5 ${isReturn ? 'bg-orange-50/50' : 'bg-white'}`}>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={selectedDeliveryPassKeys.includes(grp.key)}
+                                onChange={() =>
+                                  setSelectedDeliveryPassKeys(prev =>
+                                    prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
+                                  )
+                                }
+                                className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-xs font-bold text-slate-600">{formatDate(grp.date)}</span>
+                                  <span
+                                    className={`font-mono font-black text-xs px-2 py-0.5 rounded border ${
+                                      isReturn
+                                        ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                        : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                    }`}
+                                  >
+                                    {grp.gatePassNo}
+                                  </span>
+                                </div>
+                                <div className="text-sm font-black text-slate-900 mt-1 erp-wrap-text">
+                                  {uniqueArticles.join(', ')} &bull; Size {uniqueSizes.join(', ')}
+                                </div>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedPassIds(prev => ({ ...prev, [grp.key]: false }))
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                            >
-                              <span>^ Collapse</span>
-                            </button>
-                          </div>
-
-                          <div className="overflow-x-auto rounded-lg border border-slate-200">
-                            <table className="w-full text-left text-xs border-collapse">
-                              <thead>
-                                <tr className="bg-slate-100 text-[10px] uppercase font-bold text-slate-700 border-b border-slate-200">
-                                  <th className="py-2 px-3 w-12">#</th>
-                                  <th className="py-2 px-3">Article Description</th>
-                                  <th className="py-2 px-3">Size</th>
-                                  <th className="py-2 px-3 text-right">Quantity (Pairs)</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100 bg-white">
-                                {grp.items.map((sub, subIdx) => (
-                                  <tr key={sub.id} className="hover:bg-slate-50">
-                                    <td className="py-2 px-3 font-mono text-slate-500">{subIdx + 1}</td>
-                                    <td className="py-2 px-3 font-bold text-slate-900">{sub.article}</td>
-                                    <td className="py-2 px-3 font-mono font-bold text-slate-700">{sub.size}</td>
-                                    <td className={`py-2 px-3 text-right font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                                      {isReturn ? `-${sub.qty.toLocaleString()}` : sub.qty.toLocaleString()} Pairs
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                              <tfoot>
-                                <tr className={`border-t-2 font-black ${isReturn ? 'bg-orange-50 border-orange-300 text-orange-950' : 'bg-slate-50 border-slate-300 text-slate-900'}`}>
-                                  <td colSpan={3} className="py-2.5 px-3 uppercase text-[11px]">
-                                    {isReturn ? 'TOTAL QUANTITY RETURNED' : 'TOTAL QUANTITY DISPATCHED'}
-                                  </td>
-                                  <td className={`py-2.5 px-3 text-right font-mono text-sm ${isReturn ? 'text-orange-800' : 'text-emerald-800'}`}>
-                                    {grp.totalQty.toLocaleString()} Pairs
-                                  </td>
-                                </tr>
-                              </tfoot>
-                            </table>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50/70 border border-blue-200 px-3 py-2 text-xs font-bold text-blue-900">
-                            <span>Balance Remaining After This Gate Pass:</span>
-                            <span className="font-mono font-black">
-                              {grp.balanceRemaining < 0
-                                ? `Extra Delivered: ${Math.abs(grp.balanceRemaining).toLocaleString()} Pairs`
-                                : `${grp.balanceRemaining.toLocaleString()} Pairs`}
+                            <span className={`font-mono font-black text-sm shrink-0 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                              {isReturn ? `-${grp.totalQty.toLocaleString()}` : grp.totalQty.toLocaleString()} Pairs
                             </span>
                           </div>
 
-                          {/* ATTACHED RETURN INWARD SUB-SECTION (WHEN LINKED TO THIS GATE PASS) */}
-                          {grp.returnItems.length > 0 && (
-                            <div className="rounded-xl border border-orange-300 bg-orange-50/60 overflow-hidden">
-                              <div className="px-3.5 py-2 bg-orange-100 border-b border-orange-200 flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-xs font-black text-orange-950">
-                                  Return Inward for Gate Pass {grp.gatePassNo}:
-                                </span>
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenReturnModal(grp.returnItems)}
-                                    className="px-2 py-0.5 rounded bg-white border border-orange-300 text-[11px] font-bold text-orange-900 hover:bg-orange-100 cursor-pointer"
-                                  >
-                                    Edit Return
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setSelectedGatePass({
-                                        ...grp.returnItems[0],
-                                        article: Array.from(new Set(grp.returnItems.map(r => r.article))).join(', '),
-                                        size: grp.returnItems.length === 1 ? grp.returnItems[0].size : `${grp.returnItems.length} size(s)`,
-                                        qty: returnTotalInGroup,
-                                        bulkItems: grp.returnItems.map(r => ({
-                                          id: r.id,
-                                          article: r.article,
-                                          size: r.size,
-                                          qty: r.qty
-                                        }))
-                                      })
-                                    }
-                                    className="px-2 py-0.5 rounded bg-orange-600 text-[11px] font-bold text-white hover:bg-orange-700 cursor-pointer"
-                                  >
-                                    Print Return Slip
-                                  </button>
-                                  {canDeleteRecords && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPendingDeletePass({
-                                          isBulk: grp.returnItems.length > 1,
-                                          entryType: 'return_inward',
-                                          deliveryIds: grp.returnItems.map(r => r.id),
-                                          gatePassNo: grp.returnItems[0].returnNo || grp.returnItems[0].gatePassNo,
-                                          billNo: '-',
-                                          customerName: grp.deliveredTo || order.customerName,
-                                          date: grp.returnItems[0].date,
-                                          totalQty: returnTotalInGroup,
-                                          summaryLabel: `Return Inward (${grp.returnItems.length} line(s))`
-                                        })
-                                      }
-                                      className="px-2 py-0.5 rounded bg-rose-600 text-[11px] font-bold text-white hover:bg-rose-700 cursor-pointer"
-                                    >
-                                      Delete Return
-                                    </button>
-                                  )}
+                          <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-2">
+                            <span>Party: <strong>{grp.deliveredTo || order.customerName}</strong></span>
+                            {grp.primaryRow.vehicleNo && <span>&bull; Vehicle: <strong>{grp.primaryRow.vehicleNo}</strong></span>}
+                            {grp.primaryRow.driverName && <span>&bull; Driver: <strong>{grp.primaryRow.driverName}</strong></span>}
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isReturn ? 'bg-orange-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                              {isReturn ? 'RETURN INWARD' : 'DELIVERED'}
+                            </span>
+                            {returnedInGrp > 0 && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-800">
+                                Returned: -{returnedInGrp.toLocaleString()}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-[11px] font-mono font-bold text-slate-700">
+                            Balance Remaining:{' '}
+                            <span className={grp.balanceRemaining > 0 ? 'text-orange-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                              {grp.balanceRemaining > 0
+                                ? `${grp.balanceRemaining.toLocaleString()} Pairs`
+                                : grp.balanceRemaining === 0
+                                  ? '0 - Complete'
+                                  : `Extra ${Math.abs(grp.balanceRemaining).toLocaleString()}`}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onMouseDown={e => e.stopPropagation()}
+                              onClick={e => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setExpandedDeliveryPassKey(prev => (prev === grp.key ? null : grp.key));
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border cursor-pointer transition ${
+                                isExpanded
+                                  ? 'border-slate-800 bg-slate-800 text-white'
+                                  : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                              <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={e => e.stopPropagation()}
+                              onClick={e => {
+                                e.stopPropagation();
+                                isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border border-slate-200 bg-white text-slate-700 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3 text-blue-600" />
+                              <span>Edit</span>
+                            </button>
+                            {canDeleteRecords && (
+                              <button
+                                type="button"
+                                onMouseDown={e => e.stopPropagation()}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setPendingDeletePass({
+                                    isBulk: grp.isBulk || grp.items.length > 1,
+                                    entryType: grp.entryType,
+                                    deliveryIds: grp.items.map(i => i.id),
+                                    gatePassNo: grp.gatePassNo,
+                                    billNo: grp.billNo,
+                                    customerName: grp.deliveredTo || order.customerName,
+                                    date: grp.date,
+                                    totalQty: grp.totalQty,
+                                    summaryLabel: uniqueArticles.join(', ')
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-rose-600 text-white cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onMouseDown={e => e.stopPropagation()}
+                              onClick={e => {
+                                e.stopPropagation();
+                                openGatePassSlipForRow(grp.primaryRow);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border border-blue-200 bg-blue-50 text-blue-700 cursor-pointer"
+                            >
+                              <Printer className="w-3 h-3" />
+                              <span>Print GP</span>
+                            </button>
+                            <button
+                              type="button"
+                              onMouseDown={e => e.stopPropagation()}
+                              onClick={e => {
+                                e.stopPropagation();
+                                handleDownloadGatePassPdf(grp.primaryRow, grp.items);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border border-indigo-200 bg-indigo-50 text-indigo-700 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>PDF</span>
+                            </button>
+                          </div>
+
+                          {isExpanded && (
+                            <div
+                              data-no-drag-scroll="true"
+                              onMouseDown={e => e.stopPropagation()}
+                              onClick={e => e.stopPropagation()}
+                              className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-2 text-[11px] select-text cursor-auto shadow-2xs"
+                            >
+                              <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-2">
+                                <div className="space-y-0.5">
+                                  <div className="font-black text-slate-900">
+                                    {isReturn ? 'Return Slip No' : 'Gate Pass No'}: <span className="font-mono">{grp.gatePassNo}</span> &bull; Date:{' '}
+                                    <span className="font-mono">{formatDate(grp.date)}</span>
+                                  </div>
+                                  <div className="font-bold text-slate-700">
+                                    Party: {grp.deliveredTo || order.customerName} &minus; {order.orderNo}
+                                  </div>
                                 </div>
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setExpandedDeliveryPassKey(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-bold cursor-pointer shrink-0"
+                                  title="Close Details"
+                                >
+                                  <X className="w-3 h-3" />
+                                  <span>Close</span>
+                                </button>
                               </div>
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-left text-[11px]">
-                                  <thead className="bg-orange-50 text-orange-900 font-bold border-b border-orange-200">
-                                    <tr>
-                                      <th className="py-1.5 px-3">Date</th>
-                                      <th className="py-1.5 px-3">Return No</th>
-                                      <th className="py-1.5 px-3">Article</th>
-                                      <th className="py-1.5 px-3">Size</th>
-                                      <th className="py-1.5 px-3 text-right">Returned Qty</th>
-                                      <th className="py-1.5 px-3">Reason / Note</th>
+                              <div className="text-slate-700 flex flex-wrap gap-x-3 gap-y-1">
+                                <span>Vehicle No: <strong className="font-mono">{grp.primaryRow.vehicleNo || '-'}</strong></span>
+                                <span>Driver Name: <strong>{grp.primaryRow.driverName || '-'}</strong></span>
+                                <span>Status: <strong>{isReturn ? 'RETURN INWARD' : 'DELIVERED'}</strong></span>
+                                <span>Bill No: <strong className="font-mono">{grp.billNo || '-'}</strong></span>
+                              </div>
+                              <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                                <table className="w-full text-left text-[11px] border-collapse">
+                                  <thead>
+                                    <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 uppercase text-[10px]">
+                                      <th className="py-1.5 px-2.5">Article</th>
+                                      <th className="py-1.5 px-2.5">Size</th>
+                                      <th className="py-1.5 px-2.5 text-right">Qty (Pairs)</th>
                                     </tr>
                                   </thead>
-                                  <tbody className="divide-y divide-orange-200/60 bg-white">
+                                  <tbody className="divide-y divide-slate-100">
+                                    {grp.items.map(item => (
+                                      <tr key={item.id}>
+                                        <td className="py-1.5 px-2.5 font-bold text-slate-900">{item.article}</td>
+                                        <td className="py-1.5 px-2.5 font-mono text-slate-700">{item.size}</td>
+                                        <td className={`py-1.5 px-2.5 text-right font-mono font-bold ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                          {isReturn ? `-${Math.abs(item.qty).toLocaleString()}` : Math.abs(item.qty).toLocaleString()} Pairs
+                                        </td>
+                                      </tr>
+                                    ))}
                                     {grp.returnItems.map(ret => (
-                                      <tr key={ret.id}>
-                                        <td className="py-1.5 px-3 font-mono">{formatDate(ret.date)}</td>
-                                        <td className="py-1.5 px-3 font-mono font-bold text-orange-800">{ret.returnNo || ret.gatePassNo}</td>
-                                        <td className="py-1.5 px-3 font-bold">{ret.article}</td>
-                                        <td className="py-1.5 px-3 font-mono">{ret.size}</td>
-                                        <td className="py-1.5 px-3 text-right font-mono font-black text-orange-700">-{ret.qty.toLocaleString()} Pairs</td>
-                                        <td className="py-1.5 px-3 text-slate-700">{ret.returnReason || '-'}{ret.returnNote ? ` — ${ret.returnNote}` : ''}</td>
+                                      <tr key={ret.id} className="bg-orange-50/70">
+                                        <td className="py-1.5 px-2.5 font-bold text-orange-900">
+                                          {ret.article} ({ret.returnNo || ret.gatePassNo})
+                                        </td>
+                                        <td className="py-1.5 px-2.5 font-mono text-orange-800">{ret.size}</td>
+                                        <td className="py-1.5 px-2.5 text-right font-mono font-bold text-orange-700">
+                                          -{Math.abs(ret.qty).toLocaleString()} Pairs
+                                        </td>
                                       </tr>
                                     ))}
                                   </tbody>
                                 </table>
                               </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 font-mono font-black text-slate-900">
+                                <span>Total: {grp.totalQty.toLocaleString()} Pairs</span>
+                                <span className={grp.balanceRemaining > 0 ? 'text-orange-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                                  Balance Remaining:{' '}
+                                  {grp.balanceRemaining >= 0
+                                    ? `${grp.balanceRemaining.toLocaleString()} Pairs`
+                                    : `Extra ${Math.abs(grp.balanceRemaining).toLocaleString()} Pairs`}
+                                </span>
+                              </div>
                             </div>
                           )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Original Delivery History Table */}
+                  <div className="erp-desktop-only overflow-x-auto bg-white" ref={deliveryTableScrollRef}>
+                    <table className="w-full min-w-[1080px] border-collapse text-left text-xs bg-white">
+                      <thead>
+                        <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0] uppercase text-[10px]">
+                          <th className="py-2.5 px-2.5 text-center w-9">
+                            <input
+                              type="checkbox"
+                              checked={activeSelectedGroupKeys.length === visibleGroupKeys.length && visibleGroupKeys.length > 0}
+                              onChange={() =>
+                                setSelectedDeliveryPassKeys(
+                                  activeSelectedGroupKeys.length === visibleGroupKeys.length && visibleGroupKeys.length > 0
+                                    ? []
+                                    : visibleGroupKeys
+                                )
+                              }
+                              className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                              aria-label="Select all visible gate passes"
+                            />
+                          </th>
+                          <th className="py-2.5 px-3">Date</th>
+                          <th className="py-2.5 px-3">GP / Return No</th>
+                          <th className="py-2.5 px-3">Article</th>
+                          <th className="py-2.5 px-3">Size</th>
+                          <th className="py-2.5 px-3 text-right">Qty (Pairs)</th>
+                          <th className="py-2.5 px-3">Party</th>
+                          <th className="py-2.5 px-3">Vehicle No</th>
+                          <th className="py-2.5 px-3">Driver Name</th>
+                          <th className="py-2.5 px-3">Status</th>
+                          <th className="py-2.5 px-3 text-right">Balance Remaining</th>
+                          <th className="py-2.5 px-3 text-center">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {deliveryPassGroups.map(grp => {
+                          const isReturn = grp.entryType === 'return_inward';
+                          const isExpanded = expandedDeliveryPassKey === grp.key;
+                          const uniqueArticles = Array.from(new Set(grp.items.map(i => i.article)));
+                          const uniqueSizes = Array.from(new Set(grp.items.map(i => i.size)));
+                          const returnedInGrp = grp.returnItems.reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
+
+                          return (
+                            <React.Fragment key={grp.key}>
+                              <tr
+                                className={`transition ${
+                                  isExpanded
+                                    ? isReturn
+                                      ? 'bg-orange-50'
+                                      : 'bg-emerald-50/50'
+                                    : isReturn
+                                      ? 'bg-orange-50/50 hover:bg-orange-50'
+                                      : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <td className="py-2.5 px-2.5 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedDeliveryPassKeys.includes(grp.key)}
+                                    onChange={() =>
+                                      setSelectedDeliveryPassKeys(prev =>
+                                        prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
+                                      )
+                                    }
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                                    aria-label={`Select gate pass ${grp.gatePassNo}`}
+                                  />
+                                </td>
+                                <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                                  {formatDate(grp.date)}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex items-center gap-1 font-mono font-black px-2 py-0.5 rounded border ${
+                                      isReturn
+                                        ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                        : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                    }`}
+                                  >
+                                    {grp.gatePassNo}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 font-bold text-slate-900 max-w-[200px]">
+                                  <span>{uniqueArticles.join(', ')}</span>
+                                  {grp.items.length > 1 && (
+                                    <span className="ml-1.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                      {grp.items.length} items
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 font-mono font-semibold text-slate-700">
+                                  {uniqueSizes.join(', ')}
+                                </td>
+                                <td className={`py-2.5 px-3 text-right font-mono font-black whitespace-nowrap ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                  <div>{isReturn ? `-${grp.totalQty.toLocaleString()}` : grp.totalQty.toLocaleString()} Pairs</div>
+                                  {returnedInGrp > 0 && (
+                                    <div className="text-[10px] font-bold text-orange-700">
+                                      Returned: -{returnedInGrp.toLocaleString()}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 font-semibold text-slate-800">{grp.deliveredTo || order.customerName}</td>
+                                <td className="py-2.5 px-3 font-mono text-slate-700">{grp.primaryRow.vehicleNo || '-'}</td>
+                                <td className="py-2.5 px-3 text-slate-700">{grp.primaryRow.driverName || '-'}</td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                      isReturn
+                                        ? 'bg-orange-600 text-white'
+                                        : 'bg-emerald-100 text-emerald-800'
+                                    }`}
+                                  >
+                                    {isReturn ? 'RETURN INWARD' : 'DELIVERED'}
+                                  </span>
+                                </td>
+                                <td
+                                  className={`py-2.5 px-3 text-right font-mono font-black whitespace-nowrap ${
+                                    grp.balanceRemaining > 0
+                                      ? 'text-orange-700'
+                                      : grp.balanceRemaining === 0
+                                        ? 'text-emerald-700'
+                                        : 'text-rose-700'
+                                  }`}
+                                >
+                                  {grp.balanceRemaining > 0
+                                    ? `${grp.balanceRemaining.toLocaleString()} Pairs`
+                                    : grp.balanceRemaining === 0
+                                      ? '0 - Complete'
+                                      : `Extra ${Math.abs(grp.balanceRemaining).toLocaleString()}`}
+                                </td>
+                                <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      aria-expanded={isExpanded}
+                                      onMouseDown={e => e.stopPropagation()}
+                                      onClick={e => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        setExpandedDeliveryPassKey(prev => (prev === grp.key ? null : grp.key));
+                                      }}
+                                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-bold cursor-pointer transition ${
+                                        isExpanded
+                                          ? 'border-slate-800 bg-slate-800 text-white'
+                                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                      }`}
+                                      title={isExpanded ? 'Hide Gate Pass Details' : 'Show Gate Pass Details'}
+                                    >
+                                      {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                      <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onMouseDown={e => e.stopPropagation()}
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:text-blue-700 hover:bg-blue-50 text-[11px] font-bold cursor-pointer"
+                                      title="Edit Gate Pass"
+                                    >
+                                      <Pencil className="w-3 h-3 text-blue-600" />
+                                      <span>Edit</span>
+                                    </button>
+                                    {canDeleteRecords && (
+                                      <button
+                                        type="button"
+                                        onMouseDown={e => e.stopPropagation()}
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          setPendingDeletePass({
+                                            isBulk: grp.isBulk || grp.items.length > 1,
+                                            entryType: grp.entryType,
+                                            deliveryIds: grp.items.map(i => i.id),
+                                            gatePassNo: grp.gatePassNo,
+                                            billNo: grp.billNo,
+                                            customerName: grp.deliveredTo || order.customerName,
+                                            date: grp.date,
+                                            totalQty: grp.totalQty,
+                                            summaryLabel: uniqueArticles.join(', ')
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-600 text-white hover:bg-rose-700 text-[11px] font-bold cursor-pointer"
+                                        title="Delete Gate Pass"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>Delete</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onMouseDown={e => e.stopPropagation()}
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        openGatePassSlipForRow(grp.primaryRow);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-bold cursor-pointer"
+                                      title={`Print Gate Pass ${grp.gatePassNo}`}
+                                    >
+                                      <Printer className="w-3 h-3" />
+                                      <span>Print GP</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onMouseDown={e => e.stopPropagation()}
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        handleDownloadGatePassPdf(grp.primaryRow, grp.items);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-bold cursor-pointer"
+                                      title={`View PDF for ONLY Gate Pass ${grp.gatePassNo}`}
+                                    >
+                                      <FileText className="w-3 h-3" />
+                                      <span>PDF</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {isExpanded && (
+                                <tr
+                                  data-no-drag-scroll="true"
+                                  onMouseDown={e => e.stopPropagation()}
+                                  onClick={e => e.stopPropagation()}
+                                  className="bg-slate-50/95 cursor-auto select-text"
+                                >
+                                  <td colSpan={12} className="px-6 py-3.5 border-t border-slate-200 select-text">
+                                    <div
+                                      data-no-drag-scroll="true"
+                                      onMouseDown={e => e.stopPropagation()}
+                                      onClick={e => e.stopPropagation()}
+                                      className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-xs select-text cursor-auto"
+                                    >
+                                      <div className="px-4 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+                                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-bold">
+                                          <span className="font-mono text-emerald-300">
+                                            {isReturn ? 'Return Slip No' : 'Gate Pass No'}: {grp.gatePassNo}
+                                          </span>
+                                          <span className="text-slate-400">|</span>
+                                          <span className="font-mono">Date: {formatDate(grp.date)}</span>
+                                          <span className="text-slate-400">|</span>
+                                          <span>
+                                            Party: {grp.deliveredTo || order.customerName} &minus; {order.orderNo}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={e => {
+                                              e.stopPropagation();
+                                              openGatePassSlipForRow(grp.primaryRow);
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                                          >
+                                            <Printer className="w-3 h-3" />
+                                            <span>Print GP</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={e => {
+                                              e.stopPropagation();
+                                              handleDownloadGatePassPdf(grp.primaryRow, grp.items);
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                                          >
+                                            <Download className="w-3 h-3" />
+                                            <span>PDF</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={e => {
+                                              e.stopPropagation();
+                                              setExpandedDeliveryPassKey(null);
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold cursor-pointer"
+                                            title="Close Details"
+                                          >
+                                            <X className="w-3 h-3" />
+                                            <span>Close</span>
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-700">
+                                        <span>Vehicle No: <strong className="font-mono text-slate-900">{grp.primaryRow.vehicleNo || '-'}</strong></span>
+                                        <span className="text-slate-300">|</span>
+                                        <span>Driver Name: <strong className="text-slate-900">{grp.primaryRow.driverName || '-'}</strong></span>
+                                        <span className="text-slate-300">|</span>
+                                        <span>Status: <strong className={isReturn ? 'text-orange-700' : 'text-emerald-700'}>{isReturn ? 'RETURN INWARD' : 'DELIVERED'}</strong></span>
+                                        <span className="text-slate-300">|</span>
+                                        <span>Bill No: <strong className="font-mono text-slate-900">{grp.billNo || '-'}</strong></span>
+                                        <span className="text-slate-300">|</span>
+                                        <span>Bilty No: <strong className="font-mono text-slate-900">{grp.primaryRow.biltyNo || '-'}</strong></span>
+                                        {grp.primaryRow.notes && (
+                                          <>
+                                            <span className="text-slate-300">|</span>
+                                            <span>Notes: <strong className="text-slate-900">{grp.primaryRow.notes}</strong></span>
+                                          </>
+                                        )}
+                                      </div>
+
+                                      <table className="w-full text-left text-xs border-collapse">
+                                        <thead>
+                                          <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 uppercase text-[10px]">
+                                            <th className="py-2 px-4 w-10">#</th>
+                                            <th className="py-2 px-4">Article</th>
+                                            <th className="py-2 px-4">Size</th>
+                                            <th className="py-2 px-4 text-right">Qty (Pairs)</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {grp.items.map((item, idx) => (
+                                            <tr key={item.id} className="hover:bg-slate-50/70">
+                                              <td className="py-2 px-4 font-mono text-slate-500">{idx + 1}</td>
+                                              <td className="py-2 px-4 font-bold text-slate-900">{item.article}</td>
+                                              <td className="py-2 px-4 font-mono text-slate-700">{item.size}</td>
+                                              <td className={`py-2 px-4 text-right font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                                {isReturn ? `-${Math.abs(item.qty).toLocaleString()}` : Math.abs(item.qty).toLocaleString()} Pairs
+                                              </td>
+                                            </tr>
+                                          ))}
+                                          {grp.returnItems.map(ret => (
+                                            <tr key={ret.id} className="bg-orange-50/60">
+                                              <td className="py-2 px-4 font-mono text-orange-700">RT</td>
+                                              <td className="py-2 px-4 font-bold text-orange-900">
+                                                {ret.article} ({ret.returnNo || ret.gatePassNo})
+                                                {ret.returnReason ? ` — ${ret.returnReason}` : ''}
+                                              </td>
+                                              <td className="py-2 px-4 font-mono text-orange-800">{ret.size}</td>
+                                              <td className="py-2 px-4 text-right font-mono font-bold text-orange-700">
+                                                -{Math.abs(ret.qty).toLocaleString()} Pairs
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+
+                                      <div className="px-4 py-2.5 bg-emerald-50 border-t border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs font-mono font-black text-emerald-950">
+                                        <span>Total: {grp.totalQty.toLocaleString()} Pairs</span>
+                                        <span className={grp.balanceRemaining > 0 ? 'text-orange-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                                          Balance Remaining:{' '}
+                                          {grp.balanceRemaining >= 0
+                                            ? `${grp.balanceRemaining.toLocaleString()} Pairs`
+                                            : `Extra ${Math.abs(grp.balanceRemaining).toLocaleString()} Pairs`}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
-          </div>
-        )}
+          );
+        })()}
       </section>
 
       {/* SINGLE CONSOLIDATED GRAND TOTAL BAR — Clean White Design */}
@@ -8566,8 +8914,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     label: '5. Cutting Detail PDF - Only Cutting History (Work Batches Issued & Received, Cutting Status)'
                   },
                   {
+                    key: 'delivery_detail',
+                    label: '6. Delivery History PDF - All Gate Passes Date Wise'
+                  },
+                  {
                     key: 'order_history',
-                    label: '6. Order History PDF - Only Section C - Order History'
+                    label: '7. Order History PDF - Only Section C - Order History'
                   }
                 ] as Array<{ key: OrderPdfSectionKey; label: string }>
               ).map(opt => {
@@ -8598,14 +8950,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   type="button"
                   onClick={() =>
                     setSelectedPdfSections(
-                      selectedPdfSections.length === 6
+                      selectedPdfSections.length === 7
                         ? []
-                        : ['full_order', 'order_status', 'original_order', 'summary', 'cutting_detail', 'order_history']
+                        : ['full_order', 'order_status', 'original_order', 'summary', 'cutting_detail', 'delivery_detail', 'order_history']
                     )
                   }
                   className="font-bold text-indigo-600 hover:underline cursor-pointer"
                 >
-                  {selectedPdfSections.length === 6 ? 'Clear All' : 'Select All'}
+                  {selectedPdfSections.length === 7 ? 'Clear All' : 'Select All'}
                 </button>
               </div>
             </div>
@@ -8627,119 +8979,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <FileText className="w-4 h-4" />
                 <span>Generate PDF</span>
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =========================================================================
-          GENERATED PDF READY / DOWNLOAD / PRINT / NEW TAB MODAL (NO IFRAME)
-          ========================================================================= */}
-      {pdfPreviewResult && (
-        <div
-          onClick={e => {
-            if (e.target === e.currentTarget) handleClosePdfPreview();
-          }}
-          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/75 p-4 backdrop-blur-xs"
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="w-full max-w-xl rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col border border-slate-200"
-          >
-            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
-                  <FileText className="w-4 h-4 text-indigo-300" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
-                    {settings.factoryName || 'Glove Factory ERP'}
-                  </div>
-                  <h3 className="font-mono font-bold text-sm truncate">
-                    #{order.orderNo} &mdash; {order.customerName}
-                  </h3>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleClosePdfPreview}
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
-                title="Back to Order (Esc)"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4">
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex items-start gap-3">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                <div className="text-xs text-slate-700 space-y-1">
-                  <div className="font-black text-slate-900 text-sm">PDF Report Ready</div>
-                  <div>
-                    File: <span className="font-mono font-bold text-slate-900">{pdfPreviewResult.fileName}</span>
-                  </div>
-                  <div>
-                    Order Date: <span className="font-semibold text-slate-900">{formatDate(order.orderDate)}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">Order Qty</div>
-                  <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{totalOriginalPairs.toLocaleString()}</div>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">Cutting</div>
-                  <div className="text-sm font-black font-mono text-amber-700 mt-0.5">{cuttingReceivedPairs.toLocaleString()}</div>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">Delivered</div>
-                  <div className="text-sm font-black font-mono text-emerald-700 mt-0.5">{totalDeliveredPairs.toLocaleString()}</div>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">Remaining</div>
-                  <div className="text-sm font-black font-mono text-indigo-700 mt-0.5">{Math.max(0, totalOriginalPairs - totalDeliveredPairs).toLocaleString()}</div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={handleClosePdfPreview}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Back to Order</span>
-                </button>
-                <a
-                  href={pdfPreviewResult.blobUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open PDF in New Tab</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => pdfPreviewResult.doc.save(pdfPreviewResult.fileName)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    window.open(pdfPreviewResult.blobUrl, '_blank', 'noopener,noreferrer');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print</span>
-                </button>
-              </div>
             </div>
           </div>
         </div>
@@ -9014,7 +9253,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       {/* =========================================================================
           PRIVATE KEY DELETE CONFIRMATIONS (SIZE ROW & GATE PASS)
           ========================================================================= */}
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={Boolean(pendingDeleteSizeRow)}
         title="Delete Size Row?"
         itemLabel={
@@ -9028,7 +9267,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         onConfirm={handleConfirmDeleteSizeRowWithKey}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={Boolean(pendingDeletePass)}
         title={pendingDeletePass?.entryType === 'return_inward' ? 'Delete Return Inward Slip?' : 'Delete Delivery Gate Pass?'}
         itemLabel={
@@ -9048,34 +9287,49 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         onConfirm={handleConfirmDeletePassWithKey}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkDeliveryDeleteOpen}
         title="Delete Selected Items?"
-        itemLabel={`${selectedDeliveryPassKeys.length} Delivery / Return Pass(es)`}
-        description={`Deleting ${selectedDeliveryPassKeys.length} selected pass(es) will move them to the Recycle Bin and restore stock & order balance automatically.`}
+        itemLabel={`${selectedDeliveryPassKeys.length} Delivery / Return Entry(ies)`}
+        description={`Deleting ${selectedDeliveryPassKeys.length} selected entry(ies) will move them to the Recycle Bin and restore stock & order balance automatically.`}
         confirmButtonLabel={`Delete Selected (${selectedDeliveryPassKeys.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkDeliveryDeleteOpen(false)}
         onConfirm={async reason => {
-          const targets = deliveryPassGroups.filter(g => selectedDeliveryPassKeys.includes(g.key));
+          const selectedRowTargets = orderDeliveryRecords.filter(r => selectedDeliveryPassKeys.includes(r.id));
           let count = 0;
-          for (const grp of targets) {
-            const ids = grp.items.map(i => i.id);
-            if (grp.entryType === 'return_inward' && deleteReturnInward) {
-              await deleteReturnInward(ids, { reason });
-            } else if (grp.isBulk || ids.length > 1) {
-              await deleteBulkDeliveryPass(ids, order.id, { reason });
-            } else if (ids[0]) {
-              await deleteStockDelivery(
-                ids[0],
-                { orderId: order.id, quantity: grp.totalQty },
-                { reason }
-              );
+          if (selectedRowTargets.length > 0) {
+            for (const row of selectedRowTargets) {
+              if (row.entryType === 'return_inward' && deleteReturnInward) {
+                await deleteReturnInward([row.id], { reason });
+              } else {
+                await deleteStockDelivery(
+                  row.id,
+                  { orderId: order.id, quantity: Math.abs(Number(row.qty) || 0) },
+                  { reason }
+                );
+              }
+              count++;
             }
-            if (grp.returnItems && grp.returnItems.length > 0 && deleteReturnInward) {
-              await deleteReturnInward(grp.returnItems.map(r => r.id), { reason });
+          } else {
+            const targets = deliveryPassGroups.filter(g => selectedDeliveryPassKeys.includes(g.key));
+            for (const grp of targets) {
+              const ids = grp.items.map(i => i.id);
+              if (grp.entryType === 'return_inward' && deleteReturnInward) {
+                await deleteReturnInward(ids, { reason });
+              } else if (grp.isBulk || ids.length > 1) {
+                await deleteBulkDeliveryPass(ids, order.id, { reason });
+              } else if (ids[0]) {
+                await deleteStockDelivery(
+                  ids[0],
+                  { orderId: order.id, quantity: grp.totalQty },
+                  { reason }
+                );
+              }
+              if (grp.returnItems && grp.returnItems.length > 0 && deleteReturnInward) {
+                await deleteReturnInward(grp.returnItems.map(r => r.id), { reason });
+              }
+              count++;
             }
-            count++;
           }
           setSelectedDeliveryPassKeys([]);
           setIsBulkDeliveryDeleteOpen(false);

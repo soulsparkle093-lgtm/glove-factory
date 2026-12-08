@@ -5,6 +5,7 @@ import { FactorySettings } from '../data/initialFactoryData';
 import { formatGloveItemName } from './formHelpers';
 
 import { toPlainDateYMD } from './factoryFormatters';
+import { openPdfInViewer } from './pdfViewerBus';
 
 const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -157,7 +158,9 @@ export const downloadExportPartyListPdf = (params: {
   });
 
   const slug = tabLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  doc.save(`export-ledger-parties-${slug}.pdf`);
+  openPdfInViewer(doc, `export-ledger-parties-${slug}.pdf`, {
+    title: `${ledgerLabel} — Party List (${tabLabel})`
+  });
 };
 
 export const downloadExportPartyKhataPdf = (params: {
@@ -244,7 +247,9 @@ export const downloadExportPartyKhataPdf = (params: {
   });
 
   const slug = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  doc.save(`${slug}-khata-report.pdf`);
+  openPdfInViewer(doc, `${slug}-khata-report.pdf`, {
+    title: `Party Khata — ${party.name}`
+  });
 };
 
 export const downloadExportBillPdf = (params: {
@@ -387,7 +392,9 @@ export const downloadExportBillPdf = (params: {
   }
 
   const slug = (bill.billNo || 'bill').replace(/[^a-z0-9_-]+/gi, '-');
-  doc.save(`bill-${slug}.pdf`);
+  openPdfInViewer(doc, `bill-${slug}.pdf`, {
+    title: `Bill #${bill.billNo} — ${bill.companyName}`
+  });
 };
 
 export const downloadAllExportBillsPdf = (params: {
@@ -458,7 +465,9 @@ export const downloadAllExportBillsPdf = (params: {
     }
   });
 
-  doc.save('total-export-bills-list.pdf');
+  openPdfInViewer(doc, 'total-export-bills-list.pdf', {
+    title: 'All Bills List'
+  });
 };
 
 export const downloadExportStockPdf = (params: {
@@ -518,7 +527,9 @@ export const downloadExportStockPdf = (params: {
     }
   });
 
-  doc.save('export-stock-report.pdf');
+  openPdfInViewer(doc, 'export-stock-report.pdf', {
+    title: 'Stock Summary Report'
+  });
 };
 
 export const downloadExportPaymentsPdf = (params: {
@@ -582,5 +593,7 @@ export const downloadExportPaymentsPdf = (params: {
     }
   });
 
-  doc.save('export-payments-report.pdf');
+  openPdfInViewer(doc, 'export-payments-report.pdf', {
+    title: 'Payments Summary Report'
+  });
 };

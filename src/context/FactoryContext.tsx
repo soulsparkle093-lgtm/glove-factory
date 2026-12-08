@@ -64,7 +64,9 @@ import {
   AdminSecuritySettings,
   CuttingStockTransfer,
   CustomPartyCategory,
-  CustomCategoryColor
+  CustomCategoryColor,
+  PartyType,
+  ExportPartyCategory
 } from '../types/factory';
 import { ALL_OFF_PERMISSIONS, ADMIN_ALL_PERMISSIONS } from '../utils/permissions';
 import { 
@@ -558,6 +560,10 @@ interface FactoryContextType {
   isBackupReminderOpen: boolean;
   dismissBackupReminder: () => void;
   keysHistory: KeyChangeHistoryEntry[];
+  adminDeleteCodeConfigured: boolean;
+  setAdminDeleteCode: (code: string) => Promise<void>;
+  verifyAdminDeleteCode: (code: string) => Promise<boolean>;
+  changeAdminDeleteCode: (oldCode: string, newCode: string) => Promise<void>;
   verifyExportLedgerKey: (enteredKey: string) => boolean;
   verifyDashboardAdminKey: (enteredKey: string) => boolean;
   revealSecurityKeyForAdmin: (keyId: SecurityKeyId) => Promise<string>;
@@ -1096,6 +1102,7 @@ interface FactoryContextType {
     totalAmount?: number;
     notes?: string;
     status?: CustomerOrder['status'];
+    ledgerScope?: 'export' | 'local';
     createdBy?: string;
   }) => Promise<CustomerOrder>;
   updateCustomerOrder: (
@@ -1106,6 +1113,7 @@ interface FactoryContextType {
       orderDate: string;
       deliveryDate: string;
       orderNo?: string;
+      ledgerScope?: 'export' | 'local';
       items: Array<{
         id?: string;
         title: string;
@@ -1162,6 +1170,17 @@ interface FactoryContextType {
   }) => Promise<CustomPartyCategory>;
   renameCustomPartyCategory: (id: string, name: string, color?: CustomCategoryColor) => Promise<void>;
   deleteCustomPartyCategory: (id: string) => Promise<void>;
+  renameLedgerCategory: (params: {
+    scope: 'local' | 'export';
+    categoryKey: string;
+    name: string;
+    color?: CustomCategoryColor;
+  }) => Promise<void>;
+  deleteLedgerCategory: (params: {
+    scope: 'local' | 'export';
+    categoryKey: string;
+    moveToKey?: string;
+  }) => Promise<void>;
   mergeDuplicateParties: (primaryId: string, duplicateIds: string[]) => Promise<void>;
   transferOrderParty: (params: {
     orderId: string;
@@ -1176,6 +1195,7 @@ interface FactoryContextType {
     poNo: string;
     companyName: string;
     customerId?: string;
+    ledgerScope?: 'export' | 'local';
     poDate: string;
     deliveryDate: string;
     article: string;
@@ -1192,6 +1212,7 @@ interface FactoryContextType {
       poNo: string;
       companyName: string;
       customerId?: string;
+      ledgerScope?: 'export' | 'local';
       poDate: string;
       deliveryDate: string;
       article: string;
@@ -1245,6 +1266,7 @@ interface FactoryContextType {
   createPurchase: (data: {
     supplierId: string;
     supplierName: string;
+    leatherScope?: 'export' | 'local';
     date: string;
     material: string;
     qty: number;
@@ -1257,6 +1279,7 @@ interface FactoryContextType {
   updatePurchase: (id: string, data: {
     supplierId: string;
     supplierName: string;
+    leatherScope?: 'export' | 'local';
     date: string;
     material: string;
     qty: number;
@@ -3081,7 +3104,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ...(data.adminAccessKey || data.companyKey
                 ? { adminAccessKey: (data.adminAccessKey || data.companyKey || '').trim() }
                 : {}),
-              ...(data.managerAccessKey ? { managerAccessKey: data.managerAccessKey.trim() } : {})
+              ...(data.managerAccessKey ? { managerAccessKey: data.managerAccessKey.trim() } : {}),
+              ...(data.adminDeleteCodeHash ? { adminDeleteCodeHash: data.adminDeleteCodeHash } : {})
             };
           });
         } else {
@@ -3849,10 +3873,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateParty = (id: string, updates: Partial<Party>) => {
     const now = new Date().toISOString();
-    const next = parties.map(p => p.id === id ? { ...p, ...updates, updatedAt: now } : p);
+    const shouldClearCustomCat = 'customCategory' in updates && updates.customCategory === undefined;
+    const next = parties.map(p => {
+      if (p.id !== id) return p;
+      const merged: Party = { ...p, ...updates, updatedAt: now };
+      if (shouldClearCustomCat) {
+        delete merged.customCategory;
+      }
+      return merged;
+    });
     setParties(next);
     const updatedDoc = next.find(p => p.id === id);
-    if (updatedDoc) void syncFirestoreDoc('parties', id, updatedDoc);
+    if (updatedDoc) {
+      if (shouldClearCustomCat && db) {
+        void setDoc(
+          doc(db, 'parties', id),
+          { ...stripUndefined(updatedDoc), customCategory: deleteField() },
+          { merge: true }
+        ).catch(err => console.warn('Firestore sync note (parties):', err));
+      } else {
+        void syncFirestoreDoc('parties', id, updatedDoc);
+      }
+    }
     showToast('Party details updated');
   };
 
@@ -4257,6 +4299,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     totalAmount?: number;
     notes?: string;
     status?: CustomerOrder['status'];
+    ledgerScope?: 'export' | 'local';
     createdBy?: string;
   }): Promise<CustomerOrder> => {
     const now = new Date().toISOString();
@@ -4344,15 +4387,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const totalAmount = orderData.totalAmount !== undefined
       ? Number(orderData.totalAmount)
       : orderItems.reduce((sum, i) => sum + (Number(i.amount) || 0), 0);
+    const matchedCustomerParty =
+      (orderData.customerId ? parties.find(p => p.id === orderData.customerId) : undefined) ||
+      parties.find(p => (p.name || '').trim().toLowerCase() === targetCompanyNorm);
+    const resolvedOrderScope: 'export' | 'local' =
+      orderData.ledgerScope ||
+      (matchedCustomerParty?.ledgerScope === 'local' ? 'local' : 'export');
 
     const newOrder: CustomerOrder = {
       id,
       orderNo,
       poId: orderData.poId || undefined,
       poNo: orderData.poNo || undefined,
-      customerId: orderData.customerId || '',
+      customerId: orderData.customerId || matchedCustomerParty?.id || '',
       customerName: orderData.customerName.trim(),
       customerPhone: orderData.customerPhone || '',
+      ledgerScope: resolvedOrderScope,
       orderDate: orderData.orderDate,
       deliveryDate: orderData.deliveryDate,
       totalPairs,
@@ -4399,6 +4449,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderDate: string;
       deliveryDate: string;
       orderNo?: string;
+      ledgerScope?: 'export' | 'local';
       items: Array<{
         id?: string;
         title: string;
@@ -4505,6 +4556,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       notes: orderData.notes || '',
       updatedAt: now
     };
+    if (orderData.ledgerScope) {
+      updates.ledgerScope = orderData.ledgerScope;
+    }
     if (orderData.orderNo && orderData.orderNo.trim()) {
       updates.orderNo = orderData.orderNo.trim();
     }
@@ -9403,13 +9457,43 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const createCustomPartyCategory: FactoryContextType['createCustomPartyCategory'] = async params => {
     const cleanName = (params.name || '').trim();
     if (!cleanName) throw new Error('Category Name is required.');
-    const builtinNames = ['customer', 'customers', 'supplier', 'suppliers', 'bank', 'banks', 'cutter', 'maker', 'cutter / maker', 'all'];
-    const dupBuiltIn = builtinNames.includes(cleanName.toLowerCase());
-    const dupCustom = (customPartyCategories || []).some(
-      c => c.name.trim().toLowerCase() === cleanName.toLowerCase() && (c.ledgerScope === params.ledgerScope || c.ledgerScope === 'both' || params.ledgerScope === 'both')
-    );
-    if (dupBuiltIn || dupCustom) {
-      throw new Error(`Category "${cleanName}" already exists.`);
+    if (cleanName.toLowerCase() === 'all') {
+      throw new Error('All tab cannot be edited or deleted.');
+    }
+    const scope = params.ledgerScope || 'both';
+    const checkScopeDup = (targetScope: 'local' | 'export'): boolean => {
+      const builtInDefaults: Array<{ key: string; defName: string }> =
+        targetScope === 'local'
+          ? [
+              { key: 'customer', defName: 'Customers' },
+              { key: 'supplier', defName: 'Leather Suppliers' },
+              { key: 'cutter_maker', defName: 'Cutter Makers' }
+            ]
+          : [
+              { key: 'customer', defName: 'Customers' },
+              { key: 'supplier', defName: 'Suppliers' },
+              { key: 'bank', defName: 'Banks' }
+            ];
+      const activeBuiltIn = builtInDefaults.some(b => {
+        const meta = settings.ledgerCategoryMeta?.[`${targetScope}_${b.key}`];
+        if (meta?.deleted) return false;
+        const effectiveName = (meta?.name || b.defName).trim().toLowerCase();
+        return effectiveName === cleanName.toLowerCase();
+      });
+      if (activeBuiltIn) return true;
+      return (customPartyCategories || []).some(
+        c =>
+          c.name.trim().toLowerCase() === cleanName.toLowerCase() &&
+          (c.ledgerScope === targetScope || c.ledgerScope === 'both')
+      );
+    };
+
+    const dupExists =
+      scope === 'both'
+        ? checkScopeDup('local') || checkScopeDup('export')
+        : checkScopeDup(scope);
+    if (dupExists) {
+      throw new Error('This category name already exists.');
     }
     const now = new Date().toISOString();
     const cat: CustomPartyCategory = {
@@ -9417,7 +9501,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       companyId: activeCompanyIdRef.current,
       name: cleanName,
       color: params.color || 'blue',
-      ledgerScope: params.ledgerScope || 'both',
+      ledgerScope: scope,
       createdAt: now,
       createdBy: currentUser?.fullName || currentUser?.name || 'Admin',
       updatedAt: now
@@ -9431,36 +9515,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const renameCustomPartyCategory = async (id: string, name: string, color?: CustomCategoryColor): Promise<void> => {
-    if (currentUser && currentUser.role !== 'admin') {
-      throw new Error('Only Admin can rename categories.');
-    }
     const target = (customPartyCategories || []).find(c => c.id === id);
     if (!target) throw new Error('Category not found.');
-    const cleanName = (name || '').trim();
-    if (!cleanName) throw new Error('Category Name cannot be empty.');
-    const dup = (customPartyCategories || []).some(
-      c => c.id !== id && c.name.trim().toLowerCase() === cleanName.toLowerCase()
-    );
-    if (dup) throw new Error(`Category "${cleanName}" already exists.`);
-    const now = new Date().toISOString();
-    const updates = stripUndefined({
-      name: cleanName,
-      ...(color ? { color } : {}),
-      updatedAt: now
-    });
-    if (db) {
-      await rawSetDoc(rawDoc(db, 'custom_party_categories', id), updates, { merge: true });
-    }
-    setCustomPartyCategories(prev =>
-      prev.map(c => (c.id === id ? { ...c, ...updates } : c)).sort((a, b) => a.name.localeCompare(b.name))
-    );
-    showToast(`Category renamed to "${cleanName}".`, 'success');
+    const targetScope: 'local' | 'export' = target.ledgerScope === 'local' ? 'local' : 'export';
+    await renameLedgerCategory({ scope: targetScope, categoryKey: id, name, color });
   };
 
   const deleteCustomPartyCategory = async (id: string): Promise<void> => {
-    if (currentUser && currentUser.role !== 'admin') {
-      throw new Error('Only Admin can delete categories.');
-    }
+    assertCanDelete();
     const target = (customPartyCategories || []).find(c => c.id === id);
     if (!target) throw new Error('Category not found.');
     const usingCount = (parties || []).filter(p => p.customCategory === id).length;
@@ -9472,6 +9534,214 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     setCustomPartyCategories(prev => prev.filter(c => c.id !== id));
     showToast(`Category "${target.name}" deleted.`, 'info');
+  };
+
+  const renameLedgerCategory: FactoryContextType['renameLedgerCategory'] = async params => {
+    const { scope, categoryKey, color } = params;
+    const cleanName = (params.name || '').trim();
+    if (!cleanName) throw new Error('Category Name cannot be empty.');
+    if (categoryKey === 'all' || cleanName.toLowerCase() === 'all') {
+      throw new Error('All tab cannot be edited or deleted.');
+    }
+
+    const builtInDefaults: Array<{ key: string; defName: string }> =
+      scope === 'local'
+        ? [
+            { key: 'customer', defName: 'Customers' },
+            { key: 'supplier', defName: 'Leather Suppliers' },
+            { key: 'cutter_maker', defName: 'Cutter Makers' }
+          ]
+        : [
+            { key: 'customer', defName: 'Customers' },
+            { key: 'supplier', defName: 'Suppliers' },
+            { key: 'bank', defName: 'Banks' }
+          ];
+
+    const dupBuiltIn = builtInDefaults.some(b => {
+      if (b.key === categoryKey) return false;
+      const meta = settings.ledgerCategoryMeta?.[`${scope}_${b.key}`];
+      if (meta?.deleted) return false;
+      const effName = (meta?.name || b.defName).trim().toLowerCase();
+      return effName === cleanName.toLowerCase();
+    });
+    const dupCustom = (customPartyCategories || []).some(
+      c =>
+        c.id !== categoryKey &&
+        (c.ledgerScope === 'both' || c.ledgerScope === scope) &&
+        c.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (dupBuiltIn || dupCustom) {
+      throw new Error('This category name already exists.');
+    }
+
+    const now = new Date().toISOString();
+    const isBuiltInKey = builtInDefaults.some(b => b.key === categoryKey);
+    if (isBuiltInKey) {
+      const metaKey = `${scope}_${categoryKey}`;
+      const nextMeta = {
+        ...(settings.ledgerCategoryMeta || {}),
+        [metaKey]: {
+          ...(settings.ledgerCategoryMeta?.[metaKey] || {}),
+          name: cleanName,
+          ...(color ? { color } : {}),
+          deleted: false
+        }
+      };
+      const cid = activeCompanyIdRef.current;
+      if (db) {
+        await rawSetDoc(
+          rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+          stripUndefined({ companyId: cid, ledgerCategoryMeta: nextMeta, updatedAt: now }),
+          { merge: true }
+        );
+      }
+      setSettings(prev => ({ ...prev, ledgerCategoryMeta: nextMeta }));
+      showToast(`Category renamed to "${cleanName}".`, 'success');
+      return;
+    }
+
+    const target = (customPartyCategories || []).find(c => c.id === categoryKey);
+    if (!target) throw new Error('Category not found.');
+    const updates = stripUndefined({
+      name: cleanName,
+      ...(color ? { color } : {}),
+      updatedAt: now
+    });
+    if (db) {
+      await rawSetDoc(rawDoc(db, 'custom_party_categories', categoryKey), updates, { merge: true });
+    }
+    setCustomPartyCategories(prev =>
+      prev.map(c => (c.id === categoryKey ? { ...c, ...updates } : c)).sort((a, b) => a.name.localeCompare(b.name))
+    );
+    showToast(`Category renamed to "${cleanName}".`, 'success');
+  };
+
+  const deleteLedgerCategory: FactoryContextType['deleteLedgerCategory'] = async params => {
+    assertCanDelete();
+    const { scope, categoryKey, moveToKey = 'all' } = params;
+    if (categoryKey === 'all') {
+      throw new Error('All tab cannot be edited or deleted.');
+    }
+    const builtInKeys = scope === 'local' ? ['customer', 'supplier', 'cutter_maker'] : ['customer', 'supplier', 'bank'];
+    const isBuiltInKey = builtInKeys.includes(categoryKey);
+    const customTarget = !isBuiltInKey ? (customPartyCategories || []).find(c => c.id === categoryKey) : undefined;
+    if (!isBuiltInKey && !customTarget) {
+      throw new Error('Category not found.');
+    }
+
+    const partyInScope = (p: Party) =>
+      scope === 'local' ? p.ledgerScope === 'local' : p.ledgerScope !== 'local';
+
+    const doesPartyBelongToCategory = (p: Party): boolean => {
+      if (!partyInScope(p)) return false;
+      if (!isBuiltInKey) {
+        return p.customCategory === categoryKey;
+      }
+      if (p.customCategory) return false;
+      if (scope === 'local') {
+        if (categoryKey === 'customer') return p.type !== 'supplier' && p.type !== 'cutter_maker';
+        return p.type === categoryKey;
+      }
+      const effExpCat = p.exportCategory || (p.type === 'supplier' ? 'supplier' : 'customer');
+      return effExpCat === categoryKey;
+    };
+
+    const affectedParties = (parties || []).filter(doesPartyBelongToCategory);
+    const now = new Date().toISOString();
+
+    if (affectedParties.length > 0) {
+      if (!moveToKey || moveToKey === categoryKey) {
+        throw new Error('Please choose a valid destination category to move parties.');
+      }
+      const moveIsBuiltIn = builtInKeys.includes(moveToKey);
+      const batch = db ? rawWriteBatch(db) : null;
+      const updatedPartiesMap = new Map<string, Party>();
+
+      affectedParties.forEach(p => {
+        let nextParty: Party;
+        let firestorePatch: Record<string, any>;
+        if (moveToKey === 'all') {
+          nextParty = { ...p, customCategory: '__all_only__', updatedAt: now };
+          firestorePatch = { customCategory: '__all_only__', updatedAt: now };
+        } else if (moveIsBuiltIn) {
+          if (scope === 'local') {
+            const nextType: PartyType =
+              moveToKey === 'supplier'
+                ? 'supplier'
+                : moveToKey === 'cutter_maker'
+                  ? 'cutter_maker'
+                  : 'customer';
+            nextParty = { ...p, type: nextType, updatedAt: now };
+            delete nextParty.customCategory;
+            firestorePatch = { type: nextType, customCategory: deleteField(), updatedAt: now };
+          } else {
+            const nextType: PartyType = moveToKey === 'supplier' ? 'supplier' : 'buyer';
+            const nextExpCat: ExportPartyCategory =
+              moveToKey === 'supplier' || moveToKey === 'bank' ? (moveToKey as ExportPartyCategory) : 'customer';
+            nextParty = { ...p, type: nextType, exportCategory: nextExpCat, updatedAt: now };
+            delete nextParty.customCategory;
+            firestorePatch = { type: nextType, exportCategory: nextExpCat, customCategory: deleteField(), updatedAt: now };
+          }
+        } else {
+          nextParty = { ...p, customCategory: moveToKey, updatedAt: now };
+          firestorePatch = { customCategory: moveToKey, updatedAt: now };
+        }
+        updatedPartiesMap.set(p.id, nextParty);
+        if (batch && db) {
+          batch.update(doc(db, 'parties', p.id), firestorePatch);
+        }
+      });
+
+      if (batch) {
+        await batch.commit();
+      }
+      setParties(prev => prev.map(p => updatedPartiesMap.get(p.id) || p));
+    }
+
+    if (isBuiltInKey) {
+      const metaKey = `${scope}_${categoryKey}`;
+      const nextMeta = {
+        ...(settings.ledgerCategoryMeta || {}),
+        [metaKey]: {
+          ...(settings.ledgerCategoryMeta?.[metaKey] || {}),
+          deleted: true
+        }
+      };
+      const cid = activeCompanyIdRef.current;
+      if (db) {
+        await rawSetDoc(
+          rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+          stripUndefined({ companyId: cid, ledgerCategoryMeta: nextMeta, updatedAt: now }),
+          { merge: true }
+        );
+      }
+      setSettings(prev => ({ ...prev, ledgerCategoryMeta: nextMeta }));
+      const label = settings.ledgerCategoryMeta?.[metaKey]?.name || categoryKey;
+      showToast(`Category "${label}" deleted.`, 'info');
+      return;
+    }
+
+    if (customTarget && customTarget.ledgerScope === 'both') {
+      const remainingScope: 'local' | 'export' = scope === 'local' ? 'export' : 'local';
+      if (db) {
+        await rawSetDoc(
+          rawDoc(db, 'custom_party_categories', categoryKey),
+          { ledgerScope: remainingScope, updatedAt: now },
+          { merge: true }
+        );
+      }
+      setCustomPartyCategories(prev =>
+        prev.map(c => (c.id === categoryKey ? { ...c, ledgerScope: remainingScope, updatedAt: now } : c))
+      );
+      showToast(`Category "${customTarget.name}" deleted.`, 'info');
+      return;
+    }
+
+    if (db) {
+      await deleteDoc(doc(db, 'custom_party_categories', categoryKey));
+    }
+    setCustomPartyCategories(prev => prev.filter(c => c.id !== categoryKey));
+    showToast(`Category "${customTarget?.name || 'Category'}" deleted.`, 'info');
   };
 
   const mergeDuplicateParties = async (primaryId: string, duplicateIds: string[]): Promise<void> => {
@@ -19617,6 +19887,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const createPurchase = (data: {
     supplierId: string;
     supplierName: string;
+    leatherScope?: 'export' | 'local';
     date: string;
     material: string;
     qty: number;
@@ -19630,11 +19901,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const id = uniqueId('pur');
     const total = data.qty * data.rate;
     const remaining = Math.max(0, total - data.paid);
+    const matchedSup =
+      (data.supplierId ? parties.find(p => p.id === data.supplierId) : undefined) ||
+      parties.find(p => (p.name || '').trim().toLowerCase() === data.supplierName.trim().toLowerCase());
+    const resolvedLeatherScope: 'export' | 'local' =
+      data.leatherScope || (matchedSup?.ledgerScope === 'export' ? 'export' : 'local');
 
     const newPurchase: Purchase = {
       id,
       supplierId: data.supplierId,
       supplierName: data.supplierName,
+      leatherScope: resolvedLeatherScope,
       date: data.date,
       material: data.material,
       qty: data.qty,
@@ -19738,6 +20015,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     data: {
       supplierId: string;
       supplierName: string;
+      leatherScope?: 'export' | 'local';
       date: string;
       material: string;
       qty: number;
@@ -19758,6 +20036,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...oldPurchase,
       supplierId: data.supplierId,
       supplierName: data.supplierName,
+      leatherScope: data.leatherScope || oldPurchase.leatherScope,
       date: data.date,
       material: data.material,
       qty: data.qty,
@@ -20477,6 +20756,95 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Factory settings saved successfully');
   };
 
+  const adminDeleteCodeConfigured = Boolean(
+    settings.adminDeleteCodeHash && settings.adminDeleteCodeHash.trim().length > 0
+  );
+
+  const setAdminDeleteCode = async (code: string): Promise<void> => {
+    assertCanDelete();
+    const trimmed = (code || '').trim();
+    if (!/^\d{4,6}$/.test(trimmed)) {
+      throw new Error('Admin Delete Code must be 4 to 6 digits (numbers only).');
+    }
+    const hash = await sha256Hex(trimmed);
+    const cid = activeCompanyIdRef.current;
+    const now = new Date().toISOString();
+    if (db) {
+      await rawSetDoc(
+        rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+        stripUndefined({ companyId: cid, adminDeleteCodeHash: hash, updatedAt: now }),
+        { merge: true }
+      );
+      if (currentUser?.role === 'admin') {
+        await rawSetDoc(
+          rawDoc(db, 'admin_settings', toCompanyScopedDocId('security', cid)),
+          stripUndefined({ companyId: cid, adminDeleteCodeHash: hash, updatedAt: now }),
+          { merge: true }
+        ).catch(() => {});
+      }
+    }
+    setSettings(prev => ({ ...prev, adminDeleteCodeHash: hash }));
+    showToast('Admin Delete Code saved securely.', 'success');
+  };
+
+  const verifyAdminDeleteCode = async (code: string): Promise<boolean> => {
+    const storedHash = (settings.adminDeleteCodeHash || '').trim();
+    if (!storedHash) return false;
+    const trimmed = (code || '').trim();
+    if (!trimmed) return false;
+    const candidateHash = await sha256Hex(trimmed);
+    return candidateHash === storedHash;
+  };
+
+  const changeAdminDeleteCode = async (oldCode: string, newCode: string): Promise<void> => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      throw new Error('Only Admin can change Admin Delete Code.');
+    }
+    const storedHash = (settings.adminDeleteCodeHash || '').trim();
+    if (storedHash) {
+      const ok = await verifyAdminDeleteCode(oldCode);
+      if (!ok) {
+        throw new Error('Old Admin Code is incorrect.');
+      }
+    }
+    const trimmedNew = (newCode || '').trim();
+    if (!/^\d{4,6}$/.test(trimmedNew)) {
+      throw new Error('New Admin Code must be 4 to 6 digits (numbers only).');
+    }
+    const nextHash = await sha256Hex(trimmedNew);
+    const cid = activeCompanyIdRef.current;
+    const now = new Date().toISOString();
+    const historyEntry: KeyChangeHistoryEntry = {
+      id: uniqueId('khist'),
+      keyId: 'deleteKey',
+      keyLabel: 'Admin Delete Code',
+      changedAt: now,
+      changedBy: currentUser.fullName || currentUser.name || 'Admin'
+    };
+    const nextHistory = [historyEntry, ...keysHistory].slice(0, 100);
+    if (db) {
+      await rawSetDoc(
+        rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+        stripUndefined({ companyId: cid, adminDeleteCodeHash: nextHash, updatedAt: now }),
+        { merge: true }
+      );
+      await rawSetDoc(
+        rawDoc(db, 'admin_settings', toCompanyScopedDocId('security', cid)),
+        stripUndefined({
+          companyId: cid,
+          adminDeleteCodeHash: nextHash,
+          keysHistory: nextHistory,
+          updatedAt: now,
+          updatedBy: currentUser.fullName || currentUser.name || 'Admin'
+        }),
+        { merge: true }
+      );
+    }
+    setSettings(prev => ({ ...prev, adminDeleteCodeHash: nextHash }));
+    setKeysHistory(nextHistory);
+    showToast('Admin Delete Code updated successfully.', 'success');
+  };
+
   const getEffectiveAdminAccessKey = (): string =>
     (
       activeCompany?.adminAccessKey ||
@@ -20830,6 +21198,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     poNo: string;
     companyName: string;
     customerId?: string;
+    ledgerScope?: 'export' | 'local';
     poDate: string;
     deliveryDate: string;
     article: string;
@@ -20855,15 +21224,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     const totalPairs = cleanSizes.reduce((s, r) => s + r.quantity, 0);
     const totalAmount = Number(cleanSizes.reduce((s, r) => s + r.amount, 0).toFixed(2));
-    const matchedParty = parties.find(
-      p => p.type === 'customer' && (p.name || '').trim().toLowerCase() === data.companyName.trim().toLowerCase()
-    );
+    const matchedParty =
+      (data.customerId ? parties.find(p => p.id === data.customerId) : undefined) ||
+      parties.find(p => (p.name || '').trim().toLowerCase() === data.companyName.trim().toLowerCase());
+    const resolvedScope: 'export' | 'local' =
+      data.ledgerScope || (matchedParty?.ledgerScope === 'local' ? 'local' : 'export');
 
     const newPo: PurchaseOrder = {
       id,
       poNo: data.poNo.trim(),
       companyName: data.companyName.trim(),
       customerId: data.customerId || matchedParty?.id || '',
+      ledgerScope: resolvedScope,
       poDate: data.poDate,
       deliveryDate: data.deliveryDate,
       article: data.article.trim(),
@@ -20899,6 +21271,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       poNo: string;
       companyName: string;
       customerId?: string;
+      ledgerScope?: 'export' | 'local';
       poDate: string;
       deliveryDate: string;
       article: string;
@@ -20926,15 +21299,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     const totalPairs = cleanSizes.reduce((s, r) => s + r.quantity, 0);
     const totalAmount = Number(cleanSizes.reduce((s, r) => s + r.amount, 0).toFixed(2));
-    const matchedParty = parties.find(
-      p => p.type === 'customer' && (p.name || '').trim().toLowerCase() === updates.companyName.trim().toLowerCase()
-    );
+    const matchedParty =
+      (updates.customerId ? parties.find(p => p.id === updates.customerId) : undefined) ||
+      parties.find(p => (p.name || '').trim().toLowerCase() === updates.companyName.trim().toLowerCase());
 
     const payload: PurchaseOrder = {
       ...existing,
       poNo: updates.poNo.trim(),
       companyName: updates.companyName.trim(),
       customerId: updates.customerId || matchedParty?.id || existing.customerId || '',
+      ledgerScope: updates.ledgerScope || existing.ledgerScope || (matchedParty?.ledgerScope === 'local' ? 'local' : 'export'),
       poDate: updates.poDate,
       deliveryDate: updates.deliveryDate,
       article: updates.article.trim(),
@@ -21033,6 +21407,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customerId: po.customerId || matchedParty?.id || '',
       customerName: po.companyName,
       customerPhone: matchedCompany?.phone || matchedParty?.phone || '',
+      ledgerScope: po.ledgerScope || matchedCompany?.ledgerScope || (matchedParty?.ledgerScope === 'local' ? 'local' : 'export'),
       orderDate: po.poDate || new Date().toISOString().split('T')[0],
       deliveryDate: po.deliveryDate,
       poId: po.id,
@@ -23319,6 +23694,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isBackupReminderOpen,
         dismissBackupReminder,
         keysHistory,
+        adminDeleteCodeConfigured,
+        setAdminDeleteCode,
+        verifyAdminDeleteCode,
+        changeAdminDeleteCode,
         verifyExportLedgerKey,
         verifyDashboardAdminKey,
         revealSecurityKeyForAdmin,
@@ -23416,6 +23795,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createCustomPartyCategory,
         renameCustomPartyCategory,
         deleteCustomPartyCategory,
+        renameLedgerCategory,
+        deleteLedgerCategory,
         mergeDuplicateParties,
         transferOrderParty,
         deleteCustomerOrder,

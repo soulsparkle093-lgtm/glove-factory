@@ -52,6 +52,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [orderScope, setOrderScope] = useState<'export' | 'local'>('export');
   const [orderNo, setOrderNo] = useState('');
   const [isOrderNoManuallyEdited, setIsOrderNoManuallyEdited] = useState(false);
   const [orderDate, setOrderDate] = useState(getTodayKarachiDate);
@@ -108,6 +109,12 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     if (isOpen) {
       if (orderToEdit) {
         // Pre-fill existing order for EDIT
+        const matchedEditParty =
+          (orderToEdit.customerId ? parties.find(p => p.id === orderToEdit.customerId) : undefined) ||
+          parties.find(p => p.name.trim().toLowerCase() === (orderToEdit.customerName || '').trim().toLowerCase());
+        const resolvedEditScope: 'export' | 'local' =
+          orderToEdit.ledgerScope || (matchedEditParty?.ledgerScope === 'local' ? 'local' : 'export');
+        setOrderScope(resolvedEditScope);
         setCustomerName(orderToEdit.customerName || '');
         setCustomerPhone(orderToEdit.customerPhone || '');
         setOrderNo(orderToEdit.orderNo || '');
@@ -190,8 +197,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         if (initName) {
           const matchedParty = parties.find(p => p.name.trim().toLowerCase() === initName.toLowerCase());
           setCustomerPhone(matchedParty?.phone || '');
+          setOrderScope(matchedParty?.ledgerScope === 'local' ? 'local' : 'export');
         } else {
           setCustomerPhone('');
+          setOrderScope('export');
         }
         const todayYmd = getTodayKarachiDate();
         setOrderDate(todayYmd);
@@ -322,6 +331,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             customerName: customerName.trim(),
             customerPhone: customerPhone.trim(),
             orderNo: orderNo.trim() || orderToEdit.orderNo,
+            ledgerScope: orderScope,
             orderDate,
             deliveryDate,
             items: itemsPayload,
@@ -333,6 +343,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             customerName: customerName.trim(),
             customerPhone: customerPhone.trim(),
             orderNo: orderNo.trim() || undefined,
+            ledgerScope: orderScope,
             orderDate,
             deliveryDate,
             items: itemsPayload,
@@ -428,14 +439,58 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
           {/* Order Details Header */}
           <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-            <span className="text-[11px] font-black uppercase tracking-wider text-slate-500 block">
-              Customer & Schedule Details
-            </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                Customer &amp; Schedule Details
+              </span>
+              <div className="inline-flex items-center gap-1 rounded-xl bg-white border border-slate-200 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (orderScope !== 'export') {
+                      setOrderScope('export');
+                      if (!orderToEdit) {
+                        setCustomerName('');
+                        setCustomerPhone('');
+                      }
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                    orderScope === 'export'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Export Customer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (orderScope !== 'local') {
+                      setOrderScope('local');
+                      if (!orderToEdit) {
+                        setCustomerName('');
+                        setCustomerPhone('');
+                      }
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                    orderScope === 'local'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Local Customer
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <SearchablePartyDropdown
                   label="Customer Name"
-                  ledgerFilter="all"
+                  ledgerFilter={orderScope}
+                  defaultCreateScope={orderScope}
+                  lockCreateScope={true}
                   value={customerName}
                   onChangeName={nextName => {
                     setCustomerName(nextName);
@@ -445,6 +500,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   }}
                   onSelectParty={meta => {
                     setCustomerName(meta.name);
+                    if (meta.ledgerScope) {
+                      setOrderScope(meta.ledgerScope);
+                    }
                     if (meta.phone && !customerPhone.trim()) {
                       setCustomerPhone(meta.phone);
                     }
@@ -452,7 +510,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       setOrderNo(meta.name.trim() ? computeNextCompanyOrderNo(meta.name) : 'Order 1');
                     }
                   }}
-                  placeholder="Search or select Company A–Z..."
+                  placeholder={orderScope === 'export' ? 'Search Export Customer A–Z...' : 'Search Local Customer A–Z...'}
                   required
                 />
               </div>
@@ -823,7 +881,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 border-b border-slate-100">
+            <div className="p-4 border-b border-slate-100 space-y-2">
+              <div
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider ${
+                  orderScope === 'local'
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-blue-50 text-blue-800 border border-blue-200'
+                }`}
+              >
+                {orderScope === 'local' ? 'Showing Local Parties Only' : 'Showing Export Parties Only'}
+              </div>
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
@@ -839,6 +906,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
               {parties
                 .filter(p => {
+                  const pScope = p.ledgerScope === 'local' ? 'local' : 'export';
+                  if (pScope !== orderScope) return false;
                   const q = partyPickerSearch.trim().toLowerCase();
                   if (!q) return true;
                   return p.name.toLowerCase().includes(q) || (p.phone || '').toLowerCase().includes(q);

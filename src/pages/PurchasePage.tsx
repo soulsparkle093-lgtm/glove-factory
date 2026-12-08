@@ -5,6 +5,7 @@ import { formatCurrency, formatDate, getTodayKarachiDate, toPlainDateYMD } from 
 import { Purchase } from '../types/factory';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 import { SearchablePartyDropdown } from '../components/common/SearchablePartyDropdown';
@@ -26,15 +27,15 @@ export const PurchasePage: React.FC = () => {
   const suppliers = parties.filter(p => p.type === 'supplier');
 
   const [search, setSearch] = useState('');
+  const [leatherScopeFilter, setLeatherScopeFilter] = useState<'all' | 'local' | 'export'>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPurchase, setEditingPurchase] = useState<Purchase | null>(null);
-  const [confirmModal, setConfirmModal] = useState<{
-    mode: 'confirm' | 'blocked';
+  const [blockedModal, setBlockedModal] = useState<{
     title: string;
     message: string;
     itemLabel?: string;
-    onConfirm?: () => Promise<void> | void;
   } | null>(null);
+  const [purchasePendingDelete, setPurchasePendingDelete] = useState<Purchase | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -56,6 +57,7 @@ export const PurchasePage: React.FC = () => {
   } | null>(null);
 
   // Form
+  const [leatherScope, setLeatherScope] = useState<'local' | 'export'>('local');
   const [supplierId, setSupplierId] = useState('');
   const [supplierName, setSupplierName] = useState('');
   const [date, setDate] = useState(getTodayKarachiDate);
@@ -73,7 +75,18 @@ export const PurchasePage: React.FC = () => {
   const totalPaidValue = purchases.reduce((s, p) => s + p.paid, 0);
   const totalPayableValue = purchases.reduce((s, p) => s + p.remaining, 0);
 
+  const getPurchaseScope = (p: Purchase): 'local' | 'export' => {
+    if (p.leatherScope === 'local' || p.leatherScope === 'export') return p.leatherScope;
+    const matchedSup =
+      (p.supplierId ? parties.find(x => x.id === p.supplierId) : undefined) ||
+      parties.find(x => normalizePartyName(x.name) === normalizePartyName(p.supplierName));
+    return matchedSup?.ledgerScope === 'export' ? 'export' : 'local';
+  };
+
   const filteredPurchases = purchases.filter(p => {
+    if (leatherScopeFilter !== 'all' && getPurchaseScope(p) !== leatherScopeFilter) {
+      return false;
+    }
     if (search.trim()) {
       const q = search.toLowerCase();
       return p.material.toLowerCase().includes(q) || p.supplierName.toLowerCase().includes(q);
@@ -84,12 +97,15 @@ export const PurchasePage: React.FC = () => {
   const handleOpenAdd = () => {
     setEditingPurchase(null);
     setDate(getTodayKarachiDate());
-    if (suppliers.length > 0) {
-      setSupplierId(suppliers[0].id);
-      setSupplierName(suppliers[0].name);
+    const initScope: 'local' | 'export' = leatherScopeFilter === 'export' ? 'export' : 'local';
+    setLeatherScope(initScope);
+    const scopedSuppliers = suppliers.filter(s => (initScope === 'local' ? s.ledgerScope === 'local' : s.ledgerScope !== 'local'));
+    if (scopedSuppliers.length > 0) {
+      setSupplierId(scopedSuppliers[0].id);
+      setSupplierName(scopedSuppliers[0].name);
     } else {
       setSupplierId('');
-      setSupplierName('Tannery Supplier');
+      setSupplierName('');
     }
     setMaterial(RAW_MATERIAL_PRESETS[0]);
     setIsCustomMaterial(false);
@@ -106,6 +122,7 @@ export const PurchasePage: React.FC = () => {
   const handleOpenEdit = (pur: Purchase) => {
     setEditingPurchase(pur);
     setDate(toPlainDateYMD(pur.date) || getTodayKarachiDate());
+    setLeatherScope(getPurchaseScope(pur));
     setSupplierId(pur.supplierId || '');
     setSupplierName(pur.supplierName || '');
     if (RAW_MATERIAL_PRESETS.includes(pur.material)) {
@@ -131,8 +148,7 @@ export const PurchasePage: React.FC = () => {
       rm => rm.material.trim().toLowerCase() === pur.material.trim().toLowerCase()
     );
     if (existingRaw && existingRaw.currentStock < pur.qty) {
-      setConfirmModal({
-        mode: 'blocked',
+      setBlockedModal({
         title: 'Cannot Delete',
         message: 'This material has already been used and cannot be deleted until its usage entries are removed.',
         itemLabel: `${pur.material} — ${pur.qty} ${pur.unit} (Current Stock: ${existingRaw.currentStock} ${existingRaw.unit})`
@@ -140,15 +156,7 @@ export const PurchasePage: React.FC = () => {
       return;
     }
 
-    setConfirmModal({
-      mode: 'confirm',
-      title: 'Delete Purchase?',
-      message: 'Are you sure you want to delete this purchase?',
-      itemLabel: `${pur.material} · ${pur.qty} ${pur.unit} (${pur.supplierName})`,
-      onConfirm: async () => {
-        await deletePurchase(pur.id);
-      }
-    });
+    setPurchasePendingDelete(pur);
   };
 
   const handleSupplierChange = (id: string) => {
@@ -170,6 +178,7 @@ export const PurchasePage: React.FC = () => {
         updatePurchase(editingPurchase.id, {
           supplierId: supplierId || 'generic-supplier',
           supplierName: supplierName || 'Leather Supplier',
+          leatherScope,
           date,
           material: effectiveMaterial,
           qty: numQty,
@@ -183,6 +192,7 @@ export const PurchasePage: React.FC = () => {
         createPurchase({
           supplierId: supplierId || 'generic-supplier',
           supplierName: supplierName || 'Leather Supplier',
+          leatherScope,
           date,
           material: effectiveMaterial,
           qty: numQty,
@@ -223,6 +233,7 @@ export const PurchasePage: React.FC = () => {
               updatePurchase(exactKeyDup.id, {
                 supplierId: supplierId || 'generic-supplier',
                 supplierName: supplierName || 'Leather Supplier',
+                leatherScope,
                 date,
                 material: effectiveMaterial,
                 qty: numQty,
@@ -326,6 +337,35 @@ export const PurchasePage: React.FC = () => {
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+              <button
+                type="button"
+                onClick={() => setLeatherScopeFilter('all')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  leatherScopeFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeatherScopeFilter('local')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  leatherScopeFilter === 'local' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Local Leather
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeatherScopeFilter('export')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  leatherScopeFilter === 'export' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Export Leather
+              </button>
+            </div>
             <div className="relative w-full sm:w-56">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
@@ -522,15 +562,59 @@ export const PurchasePage: React.FC = () => {
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
               <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Leather Scope *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (leatherScope !== 'local') {
+                        setLeatherScope('local');
+                        setSupplierId('');
+                        setSupplierName('');
+                      }
+                    }}
+                    className={`py-2 px-3 rounded-xl text-xs font-black border transition cursor-pointer ${
+                      leatherScope === 'local'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    Local Leather
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (leatherScope !== 'export') {
+                        setLeatherScope('export');
+                        setSupplierId('');
+                        setSupplierName('');
+                      }
+                    }}
+                    className={`py-2 px-3 rounded-xl text-xs font-black border transition cursor-pointer ${
+                      leatherScope === 'export'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    Export Leather
+                  </button>
+                </div>
+              </div>
+              <div>
                 <SearchablePartyDropdown
                   label="Select Supplier"
                   required
                   strictSelectOnly
-                  ledgerFilter="all"
-                  defaultCreateScope="local"
+                  ledgerFilter={leatherScope}
+                  defaultCreateScope={leatherScope}
+                  lockCreateScope={true}
                   defaultCreateCategory="supplier"
                   value={supplierName}
-                  placeholder="Search or select supplier / company A–Z..."
+                  placeholder={
+                    leatherScope === 'local'
+                      ? 'Search Local Supplier A–Z...'
+                      : 'Search Export Supplier A–Z...'
+                  }
                   onClearSelection={() => {
                     setSupplierId('');
                     setSupplierName('');
@@ -549,7 +633,8 @@ export const PurchasePage: React.FC = () => {
                         phone: (res.phone || '').trim(),
                         address: res.address?.trim() || undefined,
                         type: 'supplier',
-                        ledgerScope: 'local',
+                        ledgerScope: leatherScope,
+                        ...(leatherScope === 'export' ? { exportCategory: 'supplier' as const } : {}),
                         openingBalance: 0
                       });
                       setSupplierId(created.id);
@@ -705,13 +790,29 @@ export const PurchasePage: React.FC = () => {
         </div>
       )}
       <ActionConfirmModal
-        isOpen={Boolean(confirmModal)}
-        mode={confirmModal?.mode || 'confirm'}
-        title={confirmModal?.title || ''}
-        message={confirmModal?.message || ''}
-        itemLabel={confirmModal?.itemLabel}
-        onClose={() => setConfirmModal(null)}
-        onConfirm={confirmModal?.onConfirm}
+        isOpen={Boolean(blockedModal)}
+        mode="blocked"
+        title={blockedModal?.title || ''}
+        message={blockedModal?.message || ''}
+        itemLabel={blockedModal?.itemLabel}
+        onClose={() => setBlockedModal(null)}
+      />
+      <AdminDeleteCodeModal
+        isOpen={Boolean(purchasePendingDelete)}
+        title="Delete Purchase?"
+        itemLabel={
+          purchasePendingDelete
+            ? `${purchasePendingDelete.material} · ${purchasePendingDelete.qty} ${purchasePendingDelete.unit} (${purchasePendingDelete.supplierName})`
+            : undefined
+        }
+        description="Are you sure you want to delete this purchase? Stock and supplier ledger balances will adjust automatically."
+        requireReason
+        onClose={() => setPurchasePendingDelete(null)}
+        onConfirm={async reason => {
+          if (!purchasePendingDelete) return;
+          await deletePurchase(purchasePendingDelete.id, { reason });
+          setPurchasePendingDelete(null);
+        }}
       />
       <DuplicateConfirmModal
         isOpen={Boolean(duplicatePrompt)}

@@ -35,7 +35,8 @@ import {
   Ban,
   AlertTriangle,
   GitMerge,
-  Tag
+  Tag,
+  MoreVertical
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
@@ -49,11 +50,14 @@ import {
   PartyType,
   ReceiveBill
 } from '../types/factory';
-import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { SearchablePartyDropdown, SelectedPartyResult } from '../components/common/SearchablePartyDropdown';
+import {
+  UnifiedPartyCategoryDropdown,
+  UnifiedPartyCategoryOption
+} from '../components/khata/UnifiedPartyCategoryDropdown';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import {
   LocalBillSummaryBox,
@@ -146,6 +150,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     createCustomPartyCategory,
     renameCustomPartyCategory,
     deleteCustomPartyCategory,
+    renameLedgerCategory,
+    deleteLedgerCategory,
     mergeDuplicateParties,
     addExportBill,
     updateExportBill,
@@ -217,7 +223,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [type, setType] = useState<PartyType>('customer');
-  const [localCustomCatId, setLocalCustomCatId] = useState('');
+  const [localCategoryKey, setLocalCategoryKey] = useState<string>('customer');
   const [openingBalance, setOpeningBalance] = useState('');
   const [localPartyEntryMode, setLocalPartyEntryMode] = useState<'select' | 'create_new'>('select');
   const [localSelectedExistingPartyId, setLocalSelectedExistingPartyId] = useState<string | null>(null);
@@ -239,12 +245,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const { isLocked: isCancellingBill, runWithLock: runWithCancelBillLock } = useSubmitLock(2000);
   const [billToMove, setBillToMove] = useState<ExportBill | null>(null);
   const [receiveBillToDelete, setReceiveBillToDelete] = useState<ReceiveBill | null>(null);
+  const [txToDelete, setTxToDelete] = useState<PartyTransaction | null>(null);
   const [previewBill, setPreviewBill] = useState<ExportBill | null>(null);
   const [exportLedgerDateFrom, setExportLedgerDateFrom] = useState('');
   const [exportLedgerDateTo, setExportLedgerDateTo] = useState('');
   const [isExportDateFilterOpen, setIsExportDateFilterOpen] = useState(false);
 
-  // Bulk delete selection states (Private Delete Key Protected)
+  // Bulk delete selection states (Admin Delete Code Protected)
   const [selectedLocalPartyIds, setSelectedLocalPartyIds] = useState<string[]>([]);
   const [isBulkLocalPartyDeleteOpen, setIsBulkLocalPartyDeleteOpen] = useState(false);
   const [selectedExportPartyIds, setSelectedExportPartyIds] = useState<string[]>([]);
@@ -267,19 +274,32 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [editPartyName, setEditPartyName] = useState('');
   const [editPartyPhone, setEditPartyPhone] = useState('');
   const [editPartyAddress, setEditPartyAddress] = useState('');
-  const [editPartyCategory, setEditPartyCategory] = useState<ExportPartyCategory>('customer');
-  const [editLocalPartyType, setEditLocalPartyType] = useState<PartyType>('customer');
-  const [editPartyCustomCatId, setEditPartyCustomCatId] = useState('');
+  const [editPartyCategoryKey, setEditPartyCategoryKey] = useState<string>('customer');
   const [editPartyDueDate, setEditPartyDueDate] = useState('');
   const [editPartyReminderNote, setEditPartyReminderNote] = useState('');
 
-  // Custom Party Category Builder Modal State
+  // Party Category Builder / Rename / Delete State (Built-in + Custom)
   const [isAddCategoryModalOpen, setIsAddCategoryModalOpen] = useState(false);
-  const [editingCustomCategory, setEditingCustomCategory] = useState<CustomPartyCategory | null>(null);
+  const [editingCategoryTarget, setEditingCategoryTarget] = useState<{
+    scope: 'local' | 'export';
+    key: string;
+    name: string;
+    color: CustomCategoryColor;
+    isBuiltIn: boolean;
+  } | null>(null);
   const [catNameInput, setCatNameInput] = useState('');
   const [catColorInput, setCatColorInput] = useState<CustomCategoryColor>('indigo');
   const [catLedgerScopeInput, setCatLedgerScopeInput] = useState<'local' | 'export' | 'both'>('export');
-  const [customCategoryToDelete, setCustomCategoryToDelete] = useState<CustomPartyCategory | null>(null);
+  const [categoryToDelete, setCategoryToDelete] = useState<{
+    scope: 'local' | 'export';
+    key: string;
+    name: string;
+    count: number;
+    isBuiltIn: boolean;
+    customCat?: CustomPartyCategory;
+  } | null>(null);
+  const [deleteCatMoveTo, setDeleteCatMoveTo] = useState<string>('all');
+  const [openCategoryMenuKey, setOpenCategoryMenuKey] = useState<string | null>(null);
   const [isSavingCustomCategory, setIsSavingCustomCategory] = useState(false);
 
   // Admin Duplicate Party Merge Modal State
@@ -465,25 +485,68 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     [parties]
   );
 
-  const allMasterPartyOptions = useMemo<PartyLikeOption[]>(
-    () => buildMasterPartyOptions(parties, orderCompanies, orders, 'all'),
+  const localBuiltinCategories = useMemo(() => {
+    const defaults: Array<{ key: 'customer' | 'supplier' | 'cutter_maker'; defaultName: string; defaultColor: CustomCategoryColor }> = [
+      { key: 'customer', defaultName: 'Customers', defaultColor: 'blue' },
+      { key: 'supplier', defaultName: 'Leather Suppliers', defaultColor: 'amber' },
+      { key: 'cutter_maker', defaultName: 'Cutter Makers', defaultColor: 'green' }
+    ];
+    return defaults
+      .map(d => {
+        const meta = settings.ledgerCategoryMeta?.[`local_${d.key}`];
+        if (meta?.deleted) return null;
+        return {
+          key: d.key,
+          name: meta?.name?.trim() || d.defaultName,
+          color: (meta?.color as CustomCategoryColor) || d.defaultColor
+        };
+      })
+      .filter((x): x is { key: 'customer' | 'supplier' | 'cutter_maker'; name: string; color: CustomCategoryColor } => Boolean(x));
+  }, [settings.ledgerCategoryMeta]);
+
+  const exportBuiltinCategories = useMemo(() => {
+    const defaults: Array<{ key: 'customer' | 'supplier' | 'bank'; defaultName: string; defaultColor: CustomCategoryColor }> = [
+      { key: 'customer', defaultName: 'Customers', defaultColor: 'blue' },
+      { key: 'supplier', defaultName: 'Suppliers', defaultColor: 'amber' },
+      { key: 'bank', defaultName: 'Banks', defaultColor: 'green' }
+    ];
+    return defaults
+      .map(d => {
+        const meta = settings.ledgerCategoryMeta?.[`export_${d.key}`];
+        if (meta?.deleted) return null;
+        return {
+          key: d.key,
+          name: meta?.name?.trim() || d.defaultName,
+          color: (meta?.color as CustomCategoryColor) || d.defaultColor
+        };
+      })
+      .filter((x): x is { key: 'customer' | 'supplier' | 'bank'; name: string; color: CustomCategoryColor } => Boolean(x));
+  }, [settings.ledgerCategoryMeta]);
+
+  const localMasterPartyOptions = useMemo<PartyLikeOption[]>(
+    () => buildMasterPartyOptions(parties, orderCompanies, orders, 'local'),
+    [parties, orderCompanies, orders]
+  );
+
+  const exportMasterPartyOptions = useMemo<PartyLikeOption[]>(
+    () => buildMasterPartyOptions(parties, orderCompanies, orders, 'export'),
     [parties, orderCompanies, orders]
   );
 
   const addLocalSimilarMatches = useMemo(
     () =>
       localPartyEntryMode === 'create_new' && !editingParty
-        ? findSimilarParties(name, allMasterPartyOptions, undefined, 0.78)
+        ? findSimilarParties(name, localMasterPartyOptions, undefined, 0.78)
         : [],
-    [name, allMasterPartyOptions, localPartyEntryMode, editingParty]
+    [name, localMasterPartyOptions, localPartyEntryMode, editingParty]
   );
 
   const addExportSimilarMatches = useMemo(
     () =>
       expPartyEntryMode === 'create_new'
-        ? findSimilarParties(expCompName, allMasterPartyOptions, undefined, 0.78)
+        ? findSimilarParties(expCompName, exportMasterPartyOptions, undefined, 0.78)
         : [],
-    [expCompName, allMasterPartyOptions, expPartyEntryMode]
+    [expCompName, exportMasterPartyOptions, expPartyEntryMode]
   );
 
   // Separate Local vs Export parties cleanly:
@@ -595,7 +658,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     setSelectedExportBillId(null);
   }, [selectedExportBillId, exportBills, setSelectedExportBillId, isExportUnlocked]);
 
-  // Close open modals on Escape key
+  // Close open modals & category menus on Escape key
   useEffect(() => {
     const hasModal =
       isExportLockModalOpen ||
@@ -608,15 +671,26 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       isPartySettingsOpen ||
       isReminderModalOpen ||
       isSmsModalOpen ||
+      isAddCategoryModalOpen ||
       selectedKhataTx ||
       selectedLocalBillDetail ||
       localEntryModalKind ||
       billToCancel ||
       billToMove;
-    if (!hasModal) return;
+    if (!hasModal && !openCategoryMenuKey) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (openCategoryMenuKey) {
+          setOpenCategoryMenuKey(null);
+        }
+        if (categoryToDelete || txToDelete || partyToDelete || billToDelete || receiveBillToDelete) {
+          return;
+        }
+        if (isAddCategoryModalOpen) {
+          if (!isSavingCustomCategory) setIsAddCategoryModalOpen(false);
+          return;
+        }
         if (isExportLockModalOpen) {
           setIsExportLockModalOpen(false);
           setExportLockKeyInput('');
@@ -643,6 +717,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    openCategoryMenuKey,
+    categoryToDelete,
+    txToDelete,
+    partyToDelete,
+    billToDelete,
+    receiveBillToDelete,
+    isAddCategoryModalOpen,
+    isSavingCustomCategory,
     isExportLockModalOpen,
     isAddOpen,
     isAddExportCompanyOpen,
@@ -659,6 +741,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     billToCancel,
     billToMove
   ]);
+
+  useEffect(() => {
+    if (!openCategoryMenuKey) return;
+    const handleClickOutside = () => setOpenCategoryMenuKey(null);
+    document.addEventListener('click', handleClickOutside);
+    return () => document.removeEventListener('click', handleClickOutside);
+  }, [openCategoryMenuKey]);
 
   // Local Totals (Strictly Local Only)
   const localReceivable = localParties
@@ -744,13 +833,27 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           if (t.billNo) billNoSet.add(t.billNo.toLowerCase());
         });
 
-        const customCat = p.customCategory ? customCatById.get(p.customCategory) : undefined;
+        const isAllOnly = p.customCategory === '__all_only__';
+        const customCat = !isAllOnly && p.customCategory ? customCatById.get(p.customCategory) : undefined;
+        const builtinMeta = settings.ledgerCategoryMeta?.[`export_${category}`];
+        const isBuiltinActive = !builtinMeta?.deleted;
+        const activeCategoryKey = customCat
+          ? customCat.id
+          : isAllOnly || !isBuiltinActive
+            ? '__all_only__'
+            : category;
+        const categoryDisplayLabel = customCat
+          ? customCat.name
+          : isAllOnly || !isBuiltinActive
+            ? 'General'
+            : (builtinMeta?.name?.trim() || CATEGORY_LABELS[category]);
         return {
           party: p,
           category,
+          activeCategoryKey,
           customCategoryId: customCat ? customCat.id : undefined,
           customCategoryObj: customCat,
-          categoryLabel: customCat ? customCat.name : CATEGORY_LABELS[category],
+          categoryLabel: categoryDisplayLabel,
           billCount: activeCompBills.length,
           billNos: Array.from(billNoSet),
           totalBill,
@@ -762,18 +865,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         };
       })
       .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
-  }, [exportParties, scopedExportBills, partyTransactions, liveBalanceByPartyId, customCatById]);
+  }, [exportParties, scopedExportBills, partyTransactions, liveBalanceByPartyId, customCatById, settings.ledgerCategoryMeta]);
 
-  // Filtered by Page 1 Category Tabs ([Customers] [Suppliers] [Banks] [Custom...] [All]) + Search (Party Name / Phone / Bill No)
+  // Filtered by Page 1 Category Tabs ([All] [Customers] [Suppliers] [Banks] [Custom...]) + Search (Party Name / Phone / Bill No)
   const exportCompanyRows = useMemo(() => {
     const q = exportSearch.trim().toLowerCase();
     return allExportCompanyRows.filter(row => {
       if (partyCategoryTab !== 'all') {
-        if (partyCategoryTab === 'customer' || partyCategoryTab === 'supplier' || partyCategoryTab === 'bank') {
-          if (row.category !== partyCategoryTab) return false;
-        } else {
-          if (row.party.customCategory !== partyCategoryTab) return false;
-        }
+        if (row.activeCategoryKey !== partyCategoryTab) return false;
       }
       if (!q) return true;
       return (
@@ -789,17 +888,20 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     const counts = { customer: 0, supplier: 0, bank: 0, all: allExportCompanyRows.length };
     const customCounts: Record<string, number> = {};
     allExportCompanyRows.forEach(r => {
-      counts[r.category] += 1;
-      if (r.party.customCategory) {
-        customCounts[r.party.customCategory] = (customCounts[r.party.customCategory] || 0) + 1;
+      if (
+        r.activeCategoryKey === 'customer' ||
+        r.activeCategoryKey === 'supplier' ||
+        r.activeCategoryKey === 'bank'
+      ) {
+        counts[r.activeCategoryKey] += 1;
+      } else if (r.customCategoryId) {
+        customCounts[r.customCategoryId] = (customCounts[r.customCategoryId] || 0) + 1;
       }
     });
     const activeRows =
       partyCategoryTab === 'all'
         ? allExportCompanyRows
-        : partyCategoryTab === 'customer' || partyCategoryTab === 'supplier' || partyCategoryTab === 'bank'
-          ? allExportCompanyRows.filter(r => r.category === partyCategoryTab)
-          : allExportCompanyRows.filter(r => r.party.customCategory === partyCategoryTab);
+        : allExportCompanyRows.filter(r => r.activeCategoryKey === partyCategoryTab);
     const netTotal = activeRows.reduce((s, r) => s + r.balanceDue, 0);
     const totalGave = activeRows.reduce((s, r) => s + r.totalBill, 0);
     const totalGot = activeRows.reduce((s, r) => s + r.totalReceived, 0);
@@ -812,14 +914,25 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       .map(p => {
         const typeKey: 'customer' | 'supplier' | 'cutter_maker' =
           p.type === 'supplier' ? 'supplier' : p.type === 'cutter_maker' ? 'cutter_maker' : 'customer';
-        const customCat = p.customCategory ? customCatById.get(p.customCategory) : undefined;
+        const isAllOnly = p.customCategory === '__all_only__';
+        const customCat = !isAllOnly && p.customCategory ? customCatById.get(p.customCategory) : undefined;
+        const builtinMeta = settings.ledgerCategoryMeta?.[`local_${typeKey}`];
+        const isBuiltinActive = !builtinMeta?.deleted;
+        const activeCategoryKey = customCat
+          ? customCat.id
+          : isAllOnly || !isBuiltinActive
+            ? '__all_only__'
+            : typeKey;
         const typeLabel = customCat
           ? customCat.name
-          : typeKey === 'supplier'
-            ? 'Leather Supplier'
-            : typeKey === 'cutter_maker'
-              ? 'Cutter Maker'
-              : 'Customer';
+          : isAllOnly || !isBuiltinActive
+            ? 'General'
+            : builtinMeta?.name?.trim() ||
+              (typeKey === 'supplier'
+                ? 'Leather Supplier'
+                : typeKey === 'cutter_maker'
+                  ? 'Cutter Maker'
+                  : 'Customer');
         const allCompBills = scopedLocalBills.filter(b => b.partyId === p.id);
         const activeCompBills = allCompBills.filter(b => !b.isCancelled);
         const compTxs = partyTransactions.filter(t => t.partyId === p.id && t.ledgerScope !== 'export');
@@ -865,6 +978,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         return {
           party: p,
           typeKey,
+          activeCategoryKey,
+          customCategoryId: customCat ? customCat.id : undefined,
           customCategoryObj: customCat,
           categoryLabel: typeLabel,
           billCount: activeCompBills.length,
@@ -880,17 +995,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         };
       })
       .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
-  }, [localParties, scopedLocalBills, partyTransactions, liveBalanceByPartyId, customCatById]);
+  }, [localParties, scopedLocalBills, partyTransactions, liveBalanceByPartyId, customCatById, settings.ledgerCategoryMeta]);
 
   const localCompanyRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allLocalCompanyRows.filter(row => {
       if (activeTab !== 'all') {
-        if (activeTab === 'customer' || activeTab === 'supplier' || activeTab === 'cutter_maker') {
-          if (row.typeKey !== activeTab) return false;
-        } else {
-          if (row.party.customCategory !== activeTab) return false;
-        }
+        if (row.activeCategoryKey !== activeTab) return false;
       }
       if (!q) return true;
       return (
@@ -905,22 +1016,75 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     const counts = { customer: 0, supplier: 0, cutter_maker: 0, all: allLocalCompanyRows.length };
     const customCounts: Record<string, number> = {};
     allLocalCompanyRows.forEach(r => {
-      counts[r.typeKey] += 1;
-      if (r.party.customCategory) {
-        customCounts[r.party.customCategory] = (customCounts[r.party.customCategory] || 0) + 1;
+      if (
+        r.activeCategoryKey === 'customer' ||
+        r.activeCategoryKey === 'supplier' ||
+        r.activeCategoryKey === 'cutter_maker'
+      ) {
+        counts[r.activeCategoryKey] += 1;
+      } else if (r.customCategoryId) {
+        customCounts[r.customCategoryId] = (customCounts[r.customCategoryId] || 0) + 1;
       }
     });
     const activeRows =
       activeTab === 'all'
         ? allLocalCompanyRows
-        : activeTab === 'customer' || activeTab === 'supplier' || activeTab === 'cutter_maker'
-          ? allLocalCompanyRows.filter(r => r.typeKey === activeTab)
-          : allLocalCompanyRows.filter(r => r.party.customCategory === activeTab);
+        : allLocalCompanyRows.filter(r => r.activeCategoryKey === activeTab);
     const netTotal = activeRows.reduce((s, r) => s + r.balanceDue, 0);
     const totalGave = activeRows.reduce((s, r) => s + r.totalGave, 0);
     const totalGot = activeRows.reduce((s, r) => s + r.totalGot, 0);
     return { counts, customCounts, netTotal, totalGave, totalGot };
   }, [allLocalCompanyRows, activeTab]);
+
+  const localCategoryOptions = useMemo<UnifiedPartyCategoryOption[]>(() => {
+    const builtIns: UnifiedPartyCategoryOption[] = localBuiltinCategories.map(b => ({
+      key: b.key,
+      name: b.name,
+      count: localCategoryStats.counts[b.key] || 0,
+      colorDotClass: (CUSTOM_CATEGORY_COLORS[b.color] || CUSTOM_CATEGORY_COLORS.blue).dot,
+      isBuiltIn: true
+    }));
+    const customs: UnifiedPartyCategoryOption[] = localCustomCategories.map(cat => ({
+      key: cat.id,
+      name: cat.name,
+      count: localCategoryStats.customCounts[cat.id] || 0,
+      colorDotClass: (CUSTOM_CATEGORY_COLORS[cat.color] || CUSTOM_CATEGORY_COLORS.indigo).dot,
+      isBuiltIn: false,
+      customCat: cat
+    }));
+    return [...builtIns, ...customs];
+  }, [localBuiltinCategories, localCustomCategories, localCategoryStats]);
+
+  const exportCategoryOptions = useMemo<UnifiedPartyCategoryOption[]>(() => {
+    const builtIns: UnifiedPartyCategoryOption[] = exportBuiltinCategories.map(b => ({
+      key: b.key,
+      name: b.name,
+      count: categoryStats.counts[b.key] || 0,
+      colorDotClass: (CUSTOM_CATEGORY_COLORS[b.color] || CUSTOM_CATEGORY_COLORS.blue).dot,
+      isBuiltIn: true
+    }));
+    const customs: UnifiedPartyCategoryOption[] = exportCustomCategories.map(cat => ({
+      key: cat.id,
+      name: cat.name,
+      count: categoryStats.customCounts[cat.id] || 0,
+      colorDotClass: (CUSTOM_CATEGORY_COLORS[cat.color] || CUSTOM_CATEGORY_COLORS.indigo).dot,
+      isBuiltIn: false,
+      customCat: cat
+    }));
+    return [...builtIns, ...customs];
+  }, [exportBuiltinCategories, exportCustomCategories, categoryStats]);
+
+  useEffect(() => {
+    if (activeTab !== 'all' && !localCategoryOptions.some(c => c.key === activeTab)) {
+      setActiveTab('all');
+    }
+  }, [activeTab, localCategoryOptions]);
+
+  useEffect(() => {
+    if (partyCategoryTab !== 'all' && !exportCategoryOptions.some(c => c.key === partyCategoryTab)) {
+      setPartyCategoryTab('all');
+    }
+  }, [partyCategoryTab, exportCategoryOptions]);
 
   const selectedExportParty = useMemo(
     () => exportParties.find(p => p.id === selectedExportPartyId) || null,
@@ -1382,6 +1546,33 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     }
   };
 
+  const resolveLocalCategoryFields = (catKey: string): { type: PartyType; customCategory?: string } => {
+    if (catKey === 'customer' || catKey === 'supplier' || catKey === 'cutter_maker') {
+      return { type: catKey, customCategory: undefined };
+    }
+    return {
+      type: 'customer',
+      customCategory: catKey && catKey !== '__all_only__' ? catKey : undefined
+    };
+  };
+
+  const resolveExportCategoryFields = (
+    catKey: string
+  ): { exportCategory: ExportPartyCategory; type: PartyType; customCategory?: string } => {
+    if (catKey === 'customer' || catKey === 'supplier' || catKey === 'bank') {
+      return {
+        exportCategory: catKey,
+        type: catKey === 'supplier' ? 'supplier' : 'buyer',
+        customCategory: undefined
+      };
+    }
+    return {
+      exportCategory: 'customer',
+      type: 'buyer',
+      customCategory: catKey && catKey !== '__all_only__' ? catKey : undefined
+    };
+  };
+
   const selectExistingLocalOption = (opt: {
     party?: Party;
     partyId?: string;
@@ -1399,13 +1590,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       showToast(`Party ${existing.name} Selected - Entry Added to Existing Ledger`, 'success');
       return;
     }
+    const catFields = resolveLocalCategoryFields(localCategoryKey);
     const created = addParty({
       name: opt.name.trim(),
       phone: (opt.phone || '').trim(),
       address: opt.address?.trim() || undefined,
-      type,
+      type: catFields.type,
       ledgerScope: 'local',
-      customCategory: localCustomCatId || undefined,
+      customCategory: catFields.customCategory,
       openingBalance: parseFloat(openingBalance) || 0
     });
     setIsAddOpen(false);
@@ -1416,13 +1608,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const finalizeCreateNewLocalParty = () => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    const catFields = resolveLocalCategoryFields(localCategoryKey);
     const created = addParty({
       name: trimmed,
       phone: phone.trim(),
       address: address.trim() || undefined,
-      type,
+      type: catFields.type,
       ledgerScope: 'local',
-      customCategory: localCustomCatId || undefined,
+      customCategory: catFields.customCategory,
       openingBalance: parseFloat(openingBalance) || 0
     });
     setIsAddOpen(false);
@@ -1431,18 +1624,18 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   };
 
   // Local Party Handlers
-  const handleOpenAddLocal = (presetCustomCatId?: string) => {
+  const handleOpenAddLocal = (presetCategoryKey?: string) => {
     setEditingParty(null);
     setName('');
     setPhone('');
     setAddress('');
-    setType('customer');
-    setLocalCustomCatId(
-      presetCustomCatId ||
-        (activeTab !== 'all' && activeTab !== 'customer' && activeTab !== 'supplier' && activeTab !== 'cutter_maker'
-          ? activeTab
-          : '')
+    const defaultCat =
+      presetCategoryKey ||
+      (activeTab !== 'all' ? activeTab : localCategoryOptions[0]?.key || 'customer');
+    setType(
+      defaultCat === 'supplier' || defaultCat === 'cutter_maker' ? defaultCat : 'customer'
     );
+    setLocalCategoryKey(defaultCat);
     setOpeningBalance('');
     setLocalPartyEntryMode('select');
     setLocalSelectedExistingPartyId(null);
@@ -1457,7 +1650,15 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     setPhone(p.phone);
     setAddress(p.address || '');
     setType(p.type);
-    setLocalCustomCatId(p.customCategory || '');
+    const initialCat =
+      p.customCategory && p.customCategory !== '__all_only__' && customCatById.has(p.customCategory)
+        ? p.customCategory
+        : p.customCategory === '__all_only__'
+          ? ''
+          : p.type === 'supplier' || p.type === 'cutter_maker'
+            ? p.type
+            : 'customer';
+    setLocalCategoryKey(initialCat);
     setOpeningBalance(p.openingBalance ? p.openingBalance.toString() : '');
     setLocalPartyEntryMode('create_new');
     setLocalSelectedExistingPartyId(p.id);
@@ -1472,13 +1673,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     await runWithLocalPartyLock(async () => {
       if (editingParty) {
         if (!name.trim()) return;
+        const catFields = resolveLocalCategoryFields(localCategoryKey);
         updateParty(editingParty.id, {
           name: name.trim(),
           phone: phone.trim(),
           address: address.trim() || undefined,
-          type,
+          type: catFields.type,
           ledgerScope: 'local',
-          customCategory: localCustomCatId || undefined
+          customCategory: catFields.customCategory
         });
         setIsAddOpen(false);
         return;
@@ -1487,7 +1689,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       if (localPartyEntryMode === 'select') {
         const matchedOption =
           localSelectedOption ||
-          allMasterPartyOptions.find(o => normalizePartyName(o.name) === normalizePartyName(name));
+          localMasterPartyOptions.find(o => normalizePartyName(o.name) === normalizePartyName(name));
         if (!matchedOption || !matchedOption.name.trim()) {
           showToast('Please select a company from the list or click + Add New Company.', 'error');
           return;
@@ -1651,7 +1853,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     setExpCompAddress('');
     const fallbackCat =
       presetCategory ||
-      (partyCategoryTab !== 'all' ? partyCategoryTab : 'customer');
+      (partyCategoryTab !== 'all' ? partyCategoryTab : exportCategoryOptions[0]?.key || 'customer');
     setExpCompCategory(fallbackCat);
     setExpCompOpening('');
     setExpPartyEntryMode('select');
@@ -1667,7 +1869,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       if (expPartyEntryMode === 'select') {
         const matchedOption =
           expSelectedOption ||
-          allMasterPartyOptions.find(o => normalizePartyName(o.name) === normalizePartyName(expCompName));
+          exportMasterPartyOptions.find(o => normalizePartyName(o.name) === normalizePartyName(expCompName));
         if (!matchedOption || !matchedOption.name.trim()) {
           showToast('Please select an existing company from the list or click + Add New Company.', 'error');
           return;
@@ -1712,30 +1914,97 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   };
 
   const handleOpenAddCustomCategory = (defaultScope: 'local' | 'export' | 'both' = 'export') => {
-    setEditingCustomCategory(null);
+    setOpenCategoryMenuKey(null);
+    setEditingCategoryTarget(null);
     setCatNameInput('');
     setCatColorInput('indigo');
     setCatLedgerScopeInput(defaultScope);
     setIsAddCategoryModalOpen(true);
   };
 
-  const handleOpenRenameCustomCategory = (cat: CustomPartyCategory) => {
-    setEditingCustomCategory(cat);
-    setCatNameInput(cat.name);
-    setCatColorInput(cat.color || 'indigo');
-    setCatLedgerScopeInput(cat.ledgerScope);
+  const handleOpenRenameCategory = (scope: 'local' | 'export', categoryKey: string) => {
+    setOpenCategoryMenuKey(null);
+    if (categoryKey === 'all') {
+      showToast('All tab cannot be edited or deleted.', 'error');
+      return;
+    }
+    const list = scope === 'local' ? localCategoryOptions : exportCategoryOptions;
+    const target = list.find(c => c.key === categoryKey);
+    if (!target) return;
+    const resolvedColor: CustomCategoryColor = target.customCat
+      ? target.customCat.color
+      : ((settings.ledgerCategoryMeta?.[`${scope}_${target.key}`]?.color as CustomCategoryColor) || 'indigo');
+    setEditingCategoryTarget({
+      scope,
+      key: target.key,
+      name: target.name,
+      color: resolvedColor,
+      isBuiltIn: target.isBuiltIn
+    });
+    setCatNameInput(target.name);
+    setCatColorInput(resolvedColor);
+    setCatLedgerScopeInput(target.customCat?.ledgerScope || scope);
     setIsAddCategoryModalOpen(true);
+  };
+
+  const handleOpenDeleteCategory = (scope: 'local' | 'export', categoryKey: string) => {
+    setOpenCategoryMenuKey(null);
+    if (categoryKey === 'all') {
+      showToast('All tab cannot be edited or deleted.', 'error');
+      return;
+    }
+    const list = scope === 'local' ? localCategoryOptions : exportCategoryOptions;
+    const target = list.find(c => c.key === categoryKey);
+    if (!target) return;
+    setDeleteCatMoveTo('all');
+    setCategoryToDelete({
+      scope,
+      key: target.key,
+      name: target.name,
+      count: target.count,
+      isBuiltIn: target.isBuiltIn,
+      customCat: target.customCat
+    });
   };
 
   const handleSaveCustomCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = catNameInput.trim();
     if (!trimmed || isSavingCustomCategory) return;
+    if (trimmed.toLowerCase() === 'all') {
+      showToast('All tab cannot be edited or deleted.', 'error');
+      return;
+    }
     setIsSavingCustomCategory(true);
     try {
-      if (editingCustomCategory) {
-        await renameCustomPartyCategory(editingCustomCategory.id, trimmed, catColorInput);
+      if (editingCategoryTarget) {
+        const list = editingCategoryTarget.scope === 'local' ? localCategoryOptions : exportCategoryOptions;
+        const dup = list.find(
+          c => c.key !== editingCategoryTarget.key && c.name.trim().toLowerCase() === trimmed.toLowerCase()
+        );
+        if (dup) {
+          showToast('This category name already exists.', 'error');
+          setIsSavingCustomCategory(false);
+          return;
+        }
+        await renameLedgerCategory({
+          scope: editingCategoryTarget.scope,
+          categoryKey: editingCategoryTarget.key,
+          name: trimmed,
+          color: catColorInput
+        });
       } else {
+        const scopesToCheck =
+          catLedgerScopeInput === 'both'
+            ? [...localCategoryOptions, ...exportCategoryOptions]
+            : catLedgerScopeInput === 'local'
+              ? localCategoryOptions
+              : exportCategoryOptions;
+        if (scopesToCheck.some(c => c.name.trim().toLowerCase() === trimmed.toLowerCase())) {
+          showToast('This category name already exists.', 'error');
+          setIsSavingCustomCategory(false);
+          return;
+        }
         const created = await createCustomPartyCategory({
           name: trimmed,
           color: catColorInput,
@@ -1743,14 +2012,16 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         });
         if (isAddExportCompanyOpen && (created.ledgerScope === 'export' || created.ledgerScope === 'both')) {
           setExpCompCategory(created.id);
-        } else if (isAddOpen && (created.ledgerScope === 'local' || created.ledgerScope === 'both')) {
-          setLocalCustomCatId(created.id);
-        } else if (isPartySettingsOpen) {
-          setEditPartyCustomCatId(created.id);
+        }
+        if (isAddOpen && (created.ledgerScope === 'local' || created.ledgerScope === 'both')) {
+          setLocalCategoryKey(created.id);
+        }
+        if (isPartySettingsOpen) {
+          setEditPartyCategoryKey(created.id);
         }
       }
       setIsAddCategoryModalOpen(false);
-      setEditingCustomCategory(null);
+      setEditingCategoryTarget(null);
     } catch (err: any) {
       showToast(err?.message || 'Could not save category.', 'error');
     } finally {
@@ -1762,11 +2033,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     setEditPartyName(party.name);
     setEditPartyPhone(party.phone || '');
     setEditPartyAddress(party.address || '');
-    setEditPartyCategory(getPartyExportCategory(party));
-    setEditLocalPartyType(
-      party.type === 'supplier' || party.type === 'cutter_maker' ? party.type : 'customer'
-    );
-    setEditPartyCustomCatId(party.customCategory || '');
+    if (party.customCategory && party.customCategory !== '__all_only__' && customCatById.has(party.customCategory)) {
+      setEditPartyCategoryKey(party.customCategory);
+    } else if (party.customCategory === '__all_only__') {
+      setEditPartyCategoryKey('');
+    } else if (ledgerMode === 'local') {
+      setEditPartyCategoryKey(
+        party.type === 'supplier' || party.type === 'cutter_maker' ? party.type : 'customer'
+      );
+    } else {
+      setEditPartyCategoryKey(getPartyExportCategory(party));
+    }
     setEditPartyDueDate(party.dueDate || '');
     setEditPartyReminderNote(party.reminderNote || '');
     setIsPartySettingsOpen(true);
@@ -1777,25 +2054,27 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     const targetParty = activeModalParty;
     if (!targetParty || !editPartyName.trim()) return;
     if (ledgerMode === 'local') {
+      const catFields = resolveLocalCategoryFields(editPartyCategoryKey);
       updateParty(targetParty.id, {
         name: editPartyName.trim(),
         phone: editPartyPhone.trim(),
         address: editPartyAddress.trim() || undefined,
-        type: editLocalPartyType,
+        type: catFields.type,
         ledgerScope: 'local',
-        customCategory: editPartyCustomCatId || undefined,
+        customCategory: editPartyCategoryKey ? catFields.customCategory : '__all_only__',
         dueDate: editPartyDueDate || undefined,
         reminderNote: editPartyReminderNote.trim() || undefined
       });
     } else {
+      const catFields = resolveExportCategoryFields(editPartyCategoryKey);
       updateParty(targetParty.id, {
         name: editPartyName.trim(),
         phone: editPartyPhone.trim(),
         address: editPartyAddress.trim() || undefined,
         ledgerScope: 'export',
-        exportCategory: editPartyCategory,
-        customCategory: editPartyCustomCatId || undefined,
-        type: editPartyCategory === 'supplier' ? 'supplier' : 'buyer',
+        exportCategory: catFields.exportCategory,
+        customCategory: editPartyCategoryKey ? catFields.customCategory : '__all_only__',
+        type: catFields.type,
         dueDate: editPartyDueDate || undefined,
         reminderNote: editPartyReminderNote.trim() || undefined
       });
@@ -1857,16 +2136,9 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     });
   };
 
-  const handleDeleteKhataTx = async () => {
+  const handleDeleteKhataTx = () => {
     if (!selectedKhataTx || isSavingTxEdit) return;
-    await runWithTxEditLock(async () => {
-      try {
-        await deleteExportTransaction(selectedKhataTx.id);
-        setSelectedKhataTx(null);
-      } catch (err: any) {
-        showToast(err?.message || 'Could not delete entry.', 'error');
-      }
-    });
+    setTxToDelete(selectedKhataTx);
   };
 
   const handleSaveInlineBillAddress = (partyId: string) => {
@@ -3484,7 +3756,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         rows: selectedLocalLedgerRows,
                         settings
                       });
-                      showToast(`${selectedLocalParty.name} Ledger PDF downloaded`);
+                      showToast(`Opened ${selectedLocalParty.name} Ledger PDF`);
                     } else {
                       downloadExportPartyListPdf({
                         tabLabel: activeTab === 'all' ? 'All Local' : activeTab.replace('_', ' '),
@@ -3493,13 +3765,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         settings,
                         ledgerLabel: 'Local Ledger'
                       });
-                      showToast('Local Party List PDF downloaded');
+                      showToast('Opened Local Party List PDF');
                     }
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black bg-white hover:bg-blue-50 text-blue-800 border-2 border-blue-300 shadow-xs transition cursor-pointer whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download PDF</span>
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>View PDF</span>
                 </button>
               </div>
             </div>
@@ -3602,7 +3874,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           rows: selectedLocalLedgerRows,
                           settings
                         });
-                        showToast('Party Khata PDF Report downloaded');
+                        showToast('Opened Party Khata PDF Report');
                       }}
                       className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition cursor-pointer whitespace-nowrap"
                     >
@@ -3979,74 +4251,76 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
                       )}
 
-                      {/* Category Tabs + Custom Categories + [+ Add Category] */}
+                      {/* Category Tabs: [All (N)] FIXED FIRST + Editable/Deletable Built-in & Custom Tabs + [+ Add Category] */}
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl w-fit">
-                          {([
-                            { key: 'customer', label: 'Customers', count: localCategoryStats.counts.customer },
-                            { key: 'supplier', label: 'Leather Suppliers', count: localCategoryStats.counts.supplier },
-                            { key: 'cutter_maker', label: 'Cutter Makers', count: localCategoryStats.counts.cutter_maker },
-                            { key: 'all', label: 'All', count: localCategoryStats.counts.all }
-                          ] as const).map(tab => (
-                            <button
-                              key={tab.key}
-                              type="button"
-                              onClick={() => setActiveTab(tab.key)}
-                              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                                activeTab === tab.key
-                                  ? 'bg-white text-blue-700 shadow-xs border border-blue-200/70'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
-                            >
-                              {tab.label} ({tab.count})
-                            </button>
-                          ))}
-                          {localCustomCategories.map(cat => {
-                            const palette = CUSTOM_CATEGORY_COLORS[cat.color] || CUSTOM_CATEGORY_COLORS.indigo;
-                            const isActive = activeTab === cat.id;
-                            const cnt = localCategoryStats.customCounts[cat.id] || 0;
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('all')}
+                            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                              activeTab === 'all'
+                                ? 'bg-white text-blue-700 shadow-xs border border-blue-200/70'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            All ({localCategoryStats.counts.all})
+                          </button>
+
+                          {localCategoryOptions.map(cat => {
+                            const isActive = activeTab === cat.key;
+                            const menuId = `local_${cat.key}`;
+                            const isMenuOpen = openCategoryMenuKey === menuId;
                             return (
                               <div
-                                key={cat.id}
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                                key={cat.key}
+                                className={`relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
                                   isActive
-                                    ? `${palette.activeTab} shadow-xs`
-                                    : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-white'
+                                    ? 'bg-white text-blue-700 shadow-xs border-blue-200/80'
+                                    : 'bg-white/70 text-slate-700 border-slate-200 hover:bg-white'
                                 }`}
                               >
                                 <button
                                   type="button"
-                                  onClick={() => setActiveTab(cat.id)}
+                                  onClick={() => setActiveTab(cat.key)}
                                   className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
-                                  <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : palette.dot}`} />
-                                  <span>{cat.name} ({cnt})</span>
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass || 'bg-blue-500'}`} />
+                                  <span>{cat.name} ({cat.count})</span>
                                 </button>
-                                {isAdminUser && (
-                                  <span className="inline-flex items-center gap-0.5 ml-1">
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
+                                  }}
+                                  title={`Manage ${cat.name}`}
+                                  aria-label={`Manage ${cat.name}`}
+                                  className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                >
+                                  <MoreVertical className="w-3.5 h-3.5" />
+                                </button>
+                                {isMenuOpen && (
+                                  <div
+                                    onClick={e => e.stopPropagation()}
+                                    className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
+                                  >
                                     <button
                                       type="button"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        handleOpenRenameCustomCategory(cat);
-                                      }}
-                                      title="Rename Category"
-                                      className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${isActive ? 'text-white/90' : 'text-slate-400 hover:text-slate-700'}`}
+                                      onClick={() => handleOpenRenameCategory('local', cat.key)}
+                                      className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
                                     >
-                                      <Pencil className="w-3 h-3" />
+                                      <Pencil className="w-3.5 h-3.5" />
+                                      <span>Rename Category</span>
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        setCustomCategoryToDelete(cat);
-                                      }}
-                                      title="Delete Category"
-                                      className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${isActive ? 'text-white/90' : 'text-slate-400 hover:text-rose-600'}`}
+                                      onClick={() => handleOpenDeleteCategory('local', cat.key)}
+                                      className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
                                     >
-                                      <Trash2 className="w-3 h-3" />
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Delete Category</span>
                                     </button>
-                                  </span>
+                                  </div>
                                 )}
                               </div>
                             );
@@ -4068,13 +4342,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700 block">
                             {activeTab === 'all'
                               ? 'All Parties Total'
-                              : activeTab === 'supplier'
-                                ? 'Leather Suppliers Total'
-                                : activeTab === 'cutter_maker'
-                                  ? 'Cutter Makers Total'
-                                  : activeTab === 'customer'
-                                    ? 'Customers Total'
-                                    : `${customCatById.get(activeTab)?.name || 'Category'} Total`}
+                              : `${localCategoryOptions.find(c => c.key === activeTab)?.name || 'Category'} Total`}
                           </span>
                           <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
                             <span
@@ -4904,74 +5172,76 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
                       )}
 
-                      {/* Category Tabs: [ Customers ] [ Suppliers ] [ Banks ] [ Custom... ] [ All ] + [+ Add Category] */}
+                      {/* Category Tabs: [All (N)] FIXED FIRST + Editable/Deletable Built-in & Custom Tabs + [+ Add Category] */}
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl w-fit">
-                          {([
-                            { key: 'customer', label: 'Customers', count: categoryStats.counts.customer },
-                            { key: 'supplier', label: 'Suppliers', count: categoryStats.counts.supplier },
-                            { key: 'bank', label: 'Banks', count: categoryStats.counts.bank },
-                            { key: 'all', label: 'All', count: categoryStats.counts.all }
-                          ] as const).map(tab => (
-                            <button
-                              key={tab.key}
-                              type="button"
-                              onClick={() => setPartyCategoryTab(tab.key)}
-                              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                                partyCategoryTab === tab.key
-                                  ? 'bg-white text-blue-700 shadow-xs border border-blue-200/70'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
-                            >
-                              {tab.label} ({tab.count})
-                            </button>
-                          ))}
-                          {exportCustomCategories.map(cat => {
-                            const palette = CUSTOM_CATEGORY_COLORS[cat.color] || CUSTOM_CATEGORY_COLORS.indigo;
-                            const isActive = partyCategoryTab === cat.id;
-                            const cnt = categoryStats.customCounts[cat.id] || 0;
+                          <button
+                            type="button"
+                            onClick={() => setPartyCategoryTab('all')}
+                            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                              partyCategoryTab === 'all'
+                                ? 'bg-white text-blue-700 shadow-xs border border-blue-200/70'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            All ({categoryStats.counts.all})
+                          </button>
+
+                          {exportCategoryOptions.map(cat => {
+                            const isActive = partyCategoryTab === cat.key;
+                            const menuId = `export_${cat.key}`;
+                            const isMenuOpen = openCategoryMenuKey === menuId;
                             return (
                               <div
-                                key={cat.id}
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                                key={cat.key}
+                                className={`relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
                                   isActive
-                                    ? `${palette.activeTab} shadow-xs`
-                                    : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-white'
+                                    ? 'bg-white text-blue-700 shadow-xs border-blue-200/80'
+                                    : 'bg-white/70 text-slate-700 border-slate-200 hover:bg-white'
                                 }`}
                               >
                                 <button
                                   type="button"
-                                  onClick={() => setPartyCategoryTab(cat.id)}
+                                  onClick={() => setPartyCategoryTab(cat.key)}
                                   className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
-                                  <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : palette.dot}`} />
-                                  <span>{cat.name} ({cnt})</span>
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass || 'bg-blue-500'}`} />
+                                  <span>{cat.name} ({cat.count})</span>
                                 </button>
-                                {isAdminUser && (
-                                  <span className="inline-flex items-center gap-0.5 ml-1">
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
+                                  }}
+                                  title={`Manage ${cat.name}`}
+                                  aria-label={`Manage ${cat.name}`}
+                                  className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                >
+                                  <MoreVertical className="w-3.5 h-3.5" />
+                                </button>
+                                {isMenuOpen && (
+                                  <div
+                                    onClick={e => e.stopPropagation()}
+                                    className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
+                                  >
                                     <button
                                       type="button"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        handleOpenRenameCustomCategory(cat);
-                                      }}
-                                      title="Rename Category"
-                                      className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${isActive ? 'text-white/90' : 'text-slate-400 hover:text-slate-700'}`}
+                                      onClick={() => handleOpenRenameCategory('export', cat.key)}
+                                      className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
                                     >
-                                      <Pencil className="w-3 h-3" />
+                                      <Pencil className="w-3.5 h-3.5" />
+                                      <span>Rename Category</span>
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        setCustomCategoryToDelete(cat);
-                                      }}
-                                      title="Delete Category"
-                                      className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${isActive ? 'text-white/90' : 'text-slate-400 hover:text-rose-600'}`}
+                                      onClick={() => handleOpenDeleteCategory('export', cat.key)}
+                                      className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
                                     >
-                                      <Trash2 className="w-3 h-3" />
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Delete Category</span>
                                     </button>
-                                  </span>
+                                  </div>
                                 )}
                               </div>
                             );
@@ -4993,9 +5263,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700 block">
                             {partyCategoryTab === 'all'
                               ? 'All Parties Total'
-                              : partyCategoryTab === 'customer' || partyCategoryTab === 'supplier' || partyCategoryTab === 'bank'
-                                ? `${CATEGORY_LABELS[partyCategoryTab]}s Total`
-                                : `${customCatById.get(partyCategoryTab)?.name || 'Category'} Total`}
+                              : `${exportCategoryOptions.find(c => c.key === partyCategoryTab)?.name || 'Category'} Total`}
                           </span>
                           <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
                             <span
@@ -5794,7 +6062,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           rows: selectedExportLedgerRows,
                           settings
                         });
-                        showToast('Party Khata PDF Report downloaded');
+                        showToast('Opened Party Khata PDF Report');
                       }}
                       className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition cursor-pointer whitespace-nowrap"
                     >
@@ -6476,12 +6744,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         type="button"
                         onClick={() => {
                           downloadExportBillPdf({ bill: billDetail, party: linkedParty, settings });
-                          showToast(`Bill ${billDetail.billNo} PDF downloaded`);
+                          showToast(`Opened Bill ${billDetail.billNo} PDF`);
                         }}
                         className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white shadow-sm cursor-pointer transition"
                       >
-                        <Download className="w-4 h-4" />
-                        <span>Download This Bill PDF</span>
+                        <FileText className="w-4 h-4" />
+                        <span>View This Bill PDF</span>
                       </button>
 
                       <button
@@ -6680,12 +6948,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         type="button"
                         onClick={() => {
                           downloadExportBillPdf({ bill: pvBill, party: linkedParty, settings });
-                          showToast(`Bill ${pvBill.billNo} PDF downloaded`);
+                          showToast(`Opened Bill ${pvBill.billNo} PDF`);
                         }}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-2xs cursor-pointer transition"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Download</span>
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>View PDF</span>
                       </button>
                       <button
                         type="button"
@@ -6758,81 +7026,19 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
                   />
                 </div>
-                {ledgerMode === 'local' ? (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Party Type *</label>
-                      <select
-                        value={editLocalPartyType}
-                        onChange={e => setEditLocalPartyType(e.target.value as PartyType)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                      >
-                        <option value="customer">Customer / Local Buyer</option>
-                        <option value="supplier">Leather / Raw Material Supplier</option>
-                        <option value="cutter_maker">Cutter Maker / Outside Contractor</option>
-                      </select>
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="block font-bold text-slate-700">Custom Category (Optional)</label>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAddCustomCategory('local')}
-                          className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                        >
-                          + Add New Category
-                        </button>
-                      </div>
-                      <select
-                        value={editPartyCustomCatId}
-                        onChange={e => setEditPartyCustomCatId(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                      >
-                        <option value="">-- Standard Type Only --</option>
-                        {localCustomCategories.map(c => (
-                          <option key={c.id} value={c.id}>{c.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Category *</label>
-                      <select
-                        value={editPartyCategory}
-                        onChange={e => setEditPartyCategory(e.target.value as ExportPartyCategory)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                      >
-                        <option value="customer">Customer</option>
-                        <option value="supplier">Supplier</option>
-                        <option value="bank">Bank</option>
-                      </select>
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="block font-bold text-slate-700">Custom Category (Optional)</label>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAddCustomCategory('export')}
-                          className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                        >
-                          + Add New Category
-                        </button>
-                      </div>
-                      <select
-                        value={editPartyCustomCatId}
-                        onChange={e => setEditPartyCustomCatId(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                      >
-                        <option value="">-- Standard Category Only --</option>
-                        {exportCustomCategories.map(c => (
-                          <option key={c.id} value={c.id}>{c.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
+                <div>
+                  <UnifiedPartyCategoryDropdown
+                    label="Party Type / Category"
+                    categories={ledgerMode === 'local' ? localCategoryOptions : exportCategoryOptions}
+                    value={editPartyCategoryKey}
+                    onChange={key => setEditPartyCategoryKey(key)}
+                    onAddCategory={() => handleOpenAddCustomCategory(ledgerMode === 'local' ? 'local' : 'export')}
+                    onRenameCategory={key => handleOpenRenameCategory(ledgerMode === 'local' ? 'local' : 'export', key)}
+                    onDeleteCategory={key => handleOpenDeleteCategory(ledgerMode === 'local' ? 'local' : 'export', key)}
+                    required={true}
+                    placeholder="-- Select Category --"
+                  />
+                </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Phone / WhatsApp</label>
                   <input
@@ -7169,32 +7375,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               </div>
               <div className="p-6 space-y-4 text-xs">
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block font-bold text-slate-700">Party Category *</label>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAddCustomCategory('export')}
-                      className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      + Add New Category
-                    </button>
-                  </div>
-                  <select
+                  <UnifiedPartyCategoryDropdown
+                    label="Party Type / Category"
+                    categories={exportCategoryOptions}
                     value={expCompCategory}
-                    onChange={e => setExpCompCategory(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
-                  >
-                    <option value="customer">Customer</option>
-                    <option value="supplier">Supplier</option>
-                    <option value="bank">Bank</option>
-                    {exportCustomCategories.length > 0 && (
-                      <optgroup label="Custom Categories">
-                        {exportCustomCategories.map(cat => (
-                          <option key={cat.id} value={cat.id}>{cat.name}</option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+                    onChange={key => setExpCompCategory(key)}
+                    onAddCategory={() => handleOpenAddCustomCategory('export')}
+                    onRenameCategory={key => handleOpenRenameCategory('export', key)}
+                    onDeleteCategory={key => handleOpenDeleteCategory('export', key)}
+                    required={true}
+                    placeholder="-- Select Category --"
+                  />
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -7224,11 +7415,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <SearchablePartyDropdown
                         required
                         strictSelectOnly
-                        ledgerFilter="all"
+                        ledgerFilter="export"
+                        lockCreateScope={true}
                         defaultCreateScope="export"
                         defaultCreateCategory={expCompCategory}
                         value={expCompName}
-                        placeholder="Search or select existing company A–Z..."
+                        placeholder="Search or select Export party A–Z..."
                         onClearSelection={() => {
                           setExpCompName('');
                           setExpCompPhone('');
@@ -7248,7 +7440,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               ? String(res.party.openingBalance)
                               : ''
                           );
-                          if (res.party?.customCategory) {
+                          if (res.party?.customCategory && res.party.customCategory !== '__all_only__' && customCatById.has(res.party.customCategory)) {
                             setExpCompCategory(res.party.customCategory);
                           } else if (res.party?.exportCategory) {
                             setExpCompCategory(res.party.exportCategory);
@@ -7465,9 +7657,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <SearchablePartyDropdown
                         required
                         value={parties.find(p => p.id === billCompanyId)?.name || ''}
-                        ledgerFilter="all"
+                        ledgerFilter={billModalScope}
+                        lockCreateScope={true}
                         defaultCreateScope={billModalScope}
-                        placeholder="Search or select company A–Z..."
+                        placeholder={
+                          billModalScope === 'local'
+                            ? 'Search or select Local party A–Z...'
+                            : 'Search or select Export party A–Z...'
+                        }
                         onSelectParty={res => {
                           const targetParty = ensurePartyRecordForSelection(res, billModalScope);
                           if (targetParty) setBillCompanyId(targetParty.id);
@@ -7745,9 +7942,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             <>
                               <SearchablePartyDropdown
                                 value={selectedBillParty?.name || ''}
-                                ledgerFilter="all"
+                                ledgerFilter={billModalScope}
+                                lockCreateScope={true}
                                 defaultCreateScope={billModalScope}
-                                placeholder="-- Search Company A–Z or leave empty (Unassigned) --"
+                                placeholder={`-- Search ${billModalScope === 'local' ? 'Local' : 'Export'} party A–Z or leave empty (Unassigned) --`}
                                 onChangeName={nm => {
                                   if (!nm.trim()) setBillCompanyId('');
                                 }}
@@ -7826,7 +8024,18 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               ? `-- No Order / Direct ${billModalScope === 'local' ? 'Local' : 'Export'} Bill --`
                               : `-- No Order / Direct ${billModalScope === 'local' ? 'Local' : 'Export'} Bill --`}
                           </option>
-                          {orders.map(o => {
+                          {orders
+                            .filter(o => {
+                              if (o.id === billOrderIdInput) return true;
+                              if (o.ledgerScope === 'local' || o.ledgerScope === 'export') {
+                                return o.ledgerScope === billModalScope;
+                              }
+                              const normCust = normalizePartyName(o.customerName || '');
+                              const matchedP = parties.find(p => normalizePartyName(p.name) === normCust);
+                              const inferredScope = matchedP?.ledgerScope === 'local' ? 'local' : 'export';
+                              return inferredScope === billModalScope;
+                            })
+                            .map(o => {
                             const delQty = orderDeliveredById.get(o.id) || 0;
                             const ordQty = Number(o.totalPairs) || 0;
                             const ordAn = getOrderBillRemainingAnalysis(o.id, editingExportBillId, false);
@@ -8802,9 +9011,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         <SearchablePartyDropdown
                           required
                           value={parties.find(p => p.id === payCompanyId)?.name || selectedPayParty?.name || ''}
-                          ledgerFilter="all"
+                          ledgerFilter={payModalScope}
+                          lockCreateScope={true}
                           defaultCreateScope={payModalScope}
-                          placeholder="Search or select company A–Z..."
+                          placeholder={
+                            payModalScope === 'local'
+                              ? 'Search or select Local party A–Z...'
+                              : 'Search or select Export party A–Z...'
+                          }
                           onSelectParty={res => {
                             const matched = ensurePartyRecordForSelection(res, payModalScope);
                             if (matched) {
@@ -9088,9 +9302,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     </label>
                     <SearchablePartyDropdown
                       value={parties.find(p => p.id === rcvPartyId)?.name || rcvSelectedParty?.name || rcvLegacyCutterFallback?.name || ''}
-                      ledgerFilter="all"
+                      ledgerFilter={rcvScope}
+                      lockCreateScope={true}
                       defaultCreateScope={rcvScope}
-                      placeholder="-- Search Company A–Z or leave empty (Unassigned) --"
+                      placeholder={`-- Search ${rcvScope === 'local' ? 'Local' : 'Export'} party A–Z or leave empty (Unassigned) --`}
                       onChangeName={nm => {
                         if (!nm.trim()) setRcvPartyId('');
                       }}
@@ -10115,11 +10330,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <SearchablePartyDropdown
                         required
                         strictSelectOnly
-                        ledgerFilter="all"
+                        ledgerFilter="local"
+                        lockCreateScope={true}
                         defaultCreateScope="local"
-                        defaultCreateCategory={type}
+                        defaultCreateCategory={localCategoryKey}
                         value={name}
-                        placeholder="Search or select existing company A–Z..."
+                        placeholder="Search or select Local party A–Z..."
                         onClearSelection={() => {
                           setName('');
                           setPhone('');
@@ -10139,11 +10355,11 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               ? String(res.party.openingBalance)
                               : ''
                           );
-                          if (res.party?.type === 'supplier' || res.party?.type === 'cutter_maker' || res.party?.type === 'customer') {
+                          if (res.party?.customCategory && res.party.customCategory !== '__all_only__' && customCatById.has(res.party.customCategory)) {
+                            setLocalCategoryKey(res.party.customCategory);
+                          } else if (res.party?.type === 'supplier' || res.party?.type === 'cutter_maker' || res.party?.type === 'customer') {
                             setType(res.party.type);
-                          }
-                          if (res.party?.customCategory) {
-                            setLocalCustomCatId(res.party.customCategory);
+                            setLocalCategoryKey(res.party.type);
                           }
                         }}
                         onRequestCreateNew={() => {
@@ -10243,39 +10459,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Party Type *</label>
-                  <select
-                    value={type}
-                    onChange={e => setType(e.target.value as any)}
-                    className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white"
-                  >
-                    <option value="customer">Customer / Local Buyer</option>
-                    <option value="supplier">Leather / Raw Material Supplier</option>
-                    <option value="cutter_maker">Cutter Maker / Outside Contractor</option>
-                  </select>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700">Custom Category (Optional)</label>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAddCustomCategory('local')}
-                      className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      + Add New Category
-                    </button>
-                  </div>
-                  <select
-                    value={localCustomCatId}
-                    onChange={e => setLocalCustomCatId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white"
-                  >
-                    <option value="">-- Standard Type Only --</option>
-                    {localCustomCategories.map(c => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
-                  </select>
+                  <UnifiedPartyCategoryDropdown
+                    label="Party Type / Category"
+                    categories={localCategoryOptions}
+                    value={localCategoryKey}
+                    onChange={key => setLocalCategoryKey(key)}
+                    onAddCategory={() => handleOpenAddCustomCategory('local')}
+                    onRenameCategory={key => handleOpenRenameCategory('local', key)}
+                    onDeleteCategory={key => handleOpenDeleteCategory('local', key)}
+                    required={true}
+                    placeholder="-- Select Category --"
+                  />
                 </div>
 
                 <div>
@@ -10546,7 +10740,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={Boolean(partyToDelete)}
           title="Delete Party?"
           itemLabel={partyToDelete ? `${partyToDelete.name} (${partyToDelete.type.replace('_', ' ')})` : ''}
@@ -10556,26 +10750,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           onConfirm={handleConfirmDeleteParty}
         />
 
-        <ActionConfirmModal
+        <AdminDeleteCodeModal
           isOpen={Boolean(billToDelete)}
-          mode="confirm"
           title="Delete Bill?"
-          message="Are you sure you want to delete this bill?"
           itemLabel={billToDelete ? `${billToDelete.billNo} — ${billToDelete.companyName || 'Unassigned'} (${formatCurrency(billToDelete.billAmount, settings.currency)})` : ''}
-          confirmText="Yes"
-          cancelText="No"
+          description="Are you sure you want to delete this bill? Party balance and stock records will be recalculated automatically."
+          confirmButtonLabel="Delete Bill"
           onClose={() => setBillToDelete(null)}
           onConfirm={handleConfirmDeleteExportBill}
         />
 
-        <ActionConfirmModal
+        <AdminDeleteCodeModal
           isOpen={Boolean(receiveBillToDelete)}
-          mode="confirm"
           title="Delete Receive Bill?"
-          message="Are you sure you want to delete this bill?"
           itemLabel={receiveBillToDelete ? `${receiveBillToDelete.billNo} — ${receiveBillToDelete.partyName || 'Unassigned'} (${formatCurrency(receiveBillToDelete.amount, settings.currency)})` : ''}
-          confirmText="Yes"
-          cancelText="No"
+          description="Are you sure you want to delete this receive bill? Party balance will be recalculated automatically."
+          confirmButtonLabel="Delete Receive Bill"
           onClose={() => setReceiveBillToDelete(null)}
           onConfirm={async () => {
             if (!receiveBillToDelete) return;
@@ -10588,13 +10778,27 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
+          isOpen={Boolean(txToDelete)}
+          title="Delete Ledger Entry?"
+          itemLabel={txToDelete ? `${txToDelete.billNo || 'Entry'} — ${formatCurrency(txToDelete.amount, settings.currency)}` : ''}
+          description="This ledger entry will be deleted and the party balance will be recalculated automatically."
+          confirmButtonLabel="Delete Entry"
+          onClose={() => setTxToDelete(null)}
+          onConfirm={async () => {
+            if (!txToDelete) return;
+            await deleteExportTransaction(txToDelete.id);
+            setTxToDelete(null);
+            setSelectedKhataTx(null);
+          }}
+        />
+
+        <AdminDeleteCodeModal
           isOpen={isBulkLocalPartyDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedLocalPartyIds.length} Local Party(s)`}
           description="Selected local parties and their ledger transactions will be archived safely in Recycle Bin."
           confirmButtonLabel={`Delete Selected (${selectedLocalPartyIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkLocalPartyDeleteOpen(false)}
           onConfirm={async reason => {
             let count = 0;
@@ -10609,13 +10813,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={isBulkExportPartyDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedExportPartyIds.length} Export Party(s)`}
           description="Selected export parties and their ledger transactions will be archived safely in Recycle Bin."
           confirmButtonLabel={`Delete Selected (${selectedExportPartyIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkExportPartyDeleteOpen(false)}
           onConfirm={async reason => {
             let count = 0;
@@ -10630,13 +10833,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={isBulkLocalBillDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedLocalBillIds.length} Local Bill(s)`}
           description="Selected local bills will be deleted and party balances recalculated."
           confirmButtonLabel={`Delete Selected (${selectedLocalBillIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkLocalBillDeleteOpen(false)}
           onConfirm={async () => {
             let count = 0;
@@ -10652,13 +10854,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={isBulkLocalReceiveBillDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedLocalReceiveBillIds.length} Local Receive Bill(s)`}
           description="Selected receive bills will be deleted and party balances recalculated."
           confirmButtonLabel={`Delete Selected (${selectedLocalReceiveBillIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkLocalReceiveBillDeleteOpen(false)}
           onConfirm={async () => {
             let count = 0;
@@ -10673,13 +10874,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={isBulkExportBillDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedExportBillIds.length} Export Bill(s)`}
           description="Selected export bills will be deleted and party balances recalculated."
           confirmButtonLabel={`Delete Selected (${selectedExportBillIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkExportBillDeleteOpen(false)}
           onConfirm={async () => {
             let count = 0;
@@ -10695,13 +10895,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={isBulkExportReceiveBillDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedExportReceiveBillIds.length} Export Receive Bill(s)`}
           description="Selected export receive bills will be deleted and party balances recalculated."
           confirmButtonLabel={`Delete Selected (${selectedExportReceiveBillIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkExportReceiveBillDeleteOpen(false)}
           onConfirm={async () => {
             let count = 0;
@@ -10716,13 +10915,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={isBulkLocalLedgerDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedLocalLedgerRowIds.length} Local Ledger Entry(s)`}
           description="Selected ledger entries will be deleted and party balances recalculated."
           confirmButtonLabel={`Delete Selected (${selectedLocalLedgerRowIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkLocalLedgerDeleteOpen(false)}
           onConfirm={async () => {
             const targets = selectedLocalLedgerRows.filter(
@@ -10746,13 +10944,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           }}
         />
 
-        <PrivateKeyDeleteModal
+        <AdminDeleteCodeModal
           isOpen={isBulkExportLedgerDeleteOpen}
           title="Delete Selected Items?"
           itemLabel={`${selectedExportLedgerRowIds.length} Export Ledger Entry(s)`}
           description="Selected ledger entries will be deleted and party balances recalculated."
           confirmButtonLabel={`Delete Selected (${selectedExportLedgerRowIds.length})`}
-          wrongKeyMessage="Wrong Delete Key"
           onClose={() => setIsBulkExportLedgerDeleteOpen(false)}
           onConfirm={async () => {
             const targets = selectedExportLedgerRows.filter(
@@ -10872,12 +11069,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         rows: buildPartyKhataRows(targetParty),
                         settings
                       });
-                      showToast(`${targetParty.name} Ledger PDF downloaded`);
+                      showToast(`Opened ${targetParty.name} Ledger PDF`);
                     }}
                     className="flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-black font-bold border-2 border-slate-300 hover:border-blue-500 shadow-2xs transition cursor-pointer text-left"
                   >
                     <span>1. Full Party Ledger PDF</span>
-                    <Download className="w-4 h-4 shrink-0 text-black" />
+                    <FileText className="w-4 h-4 shrink-0 text-black" />
                   </button>
 
                   <button
@@ -10891,24 +11088,24 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       }
                       const linked = exportParties.find(p => p.id === targetBill.partyId) || null;
                       downloadExportBillPdf({ bill: targetBill, party: linked, settings });
-                      showToast(`Bill ${targetBill.billNo} PDF downloaded`);
+                      showToast(`Opened Bill ${targetBill.billNo} PDF`);
                     }}
                     className="flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-black font-bold border-2 border-slate-300 hover:border-blue-500 shadow-2xs transition cursor-pointer text-left"
                   >
                     <span>2. Single Bill PDF</span>
-                    <Download className="w-4 h-4 shrink-0 text-black" />
+                    <FileText className="w-4 h-4 shrink-0 text-black" />
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
                       downloadAllExportBillsPdf({ bills: scopedExportBills, settings });
-                      showToast('All Bills List PDF downloaded');
+                      showToast('Opened All Bills List PDF');
                     }}
                     className="flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-black font-bold border-2 border-slate-300 hover:border-blue-500 shadow-2xs transition cursor-pointer text-left"
                   >
                     <span>3. All Bills List PDF</span>
-                    <Download className="w-4 h-4 shrink-0 text-black" />
+                    <FileText className="w-4 h-4 shrink-0 text-black" />
                   </button>
 
                   <button
@@ -10920,12 +11117,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         netTotal: exportMetrics.balanceDue,
                         settings
                       });
-                      showToast('Party Summary List PDF downloaded');
+                      showToast('Opened Party Summary List PDF');
                     }}
                     className="flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-black font-bold border-2 border-slate-300 hover:border-blue-500 shadow-2xs transition cursor-pointer text-left"
                   >
                     <span>4. Party Summary List PDF</span>
-                    <Download className="w-4 h-4 shrink-0 text-black" />
+                    <FileText className="w-4 h-4 shrink-0 text-black" />
                   </button>
 
                   <button
@@ -10957,12 +11154,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 unit: 'Pairs'
                               }));
                       downloadExportStockPdf({ items: stockRows, settings });
-                      showToast('Stock Summary PDF downloaded');
+                      showToast('Opened Stock Summary PDF');
                     }}
                     className="flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-black font-bold border-2 border-slate-300 hover:border-blue-500 shadow-2xs transition cursor-pointer text-left"
                   >
                     <span>5. Stock Summary PDF</span>
-                    <Download className="w-4 h-4 shrink-0 text-black" />
+                    <FileText className="w-4 h-4 shrink-0 text-black" />
                   </button>
 
                   <button
@@ -10979,12 +11176,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         parties: exportParties,
                         settings
                       });
-                      showToast('Payments Summary PDF downloaded');
+                      showToast('Opened Payments Summary PDF');
                     }}
                     className="flex items-center justify-between gap-2 px-4 py-3.5 rounded-xl bg-white hover:bg-blue-50 text-black font-bold border-2 border-slate-300 hover:border-blue-500 shadow-2xs transition cursor-pointer text-left"
                   >
                     <span>6. Payments Summary PDF</span>
-                    <Download className="w-4 h-4 shrink-0 text-black" />
+                    <FileText className="w-4 h-4 shrink-0 text-black" />
                   </button>
                 </div>
               </div>
@@ -11475,7 +11672,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         </div>
       )}
 
-      {/* Custom Party Category Builder Modal */}
+      {/* Party Category Builder / Rename Modal (NO Admin Delete Code required) */}
       {isAddCategoryModalOpen && (
         <div
           onClick={e => {
@@ -11492,7 +11689,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               <div className="flex items-center gap-2">
                 <Tag className="w-4 h-4" />
                 <h3 className="font-bold text-base">
-                  {editingCustomCategory ? `Rename Category — ${editingCustomCategory.name}` : 'Create Custom Party Category'}
+                  {editingCategoryTarget ? `Rename Category — ${editingCategoryTarget.name}` : 'Create Party Category'}
                 </h3>
               </div>
               <button
@@ -11517,7 +11714,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
                 />
               </div>
-              {!editingCustomCategory && (
+              {!editingCategoryTarget && (
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Ledger Type *</label>
                   <select
@@ -11568,29 +11765,90 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 disabled={isSavingCustomCategory || !catNameInput.trim()}
                 className="px-5 py-2 rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer disabled:opacity-50"
               >
-                {isSavingCustomCategory ? 'Saving...' : editingCustomCategory ? 'Save Changes' : 'Create Category'}
+                {isSavingCustomCategory ? 'Saving...' : editingCategoryTarget ? 'Save Changes' : 'Create Category'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Delete Custom Party Category Confirm Modal */}
-      <ActionConfirmModal
-        isOpen={Boolean(customCategoryToDelete)}
-        mode="confirm"
-        title="Delete Custom Category?"
-        message={`Are you sure you want to delete category "${customCategoryToDelete?.name || ''}"? Existing parties in this category will NOT be deleted — they remain visible under standard tabs.`}
-        confirmText="Delete Category"
-        cancelText="Cancel"
-        onClose={() => setCustomCategoryToDelete(null)}
+      {/* Delete Party Category — 2-Step (Move Parties Choice -> Admin Delete Code) */}
+      <AdminDeleteCodeModal
+        isOpen={Boolean(categoryToDelete)}
+        title={
+          categoryToDelete && categoryToDelete.count > 0
+            ? `Delete Category '${categoryToDelete.name}'?`
+            : `Delete '${categoryToDelete?.name || ''}'?`
+        }
+        itemLabel={
+          categoryToDelete
+            ? `${categoryToDelete.name} (${categoryToDelete.count} ${categoryToDelete.count === 1 ? 'party' : 'parties'})`
+            : undefined
+        }
+        description={
+          categoryToDelete
+            ? categoryToDelete.count === 0
+              ? `Delete '${categoryToDelete.name}'? No parties inside. Are you sure?`
+              : `What to do with its ${categoryToDelete.count} ${categoryToDelete.count === 1 ? 'party' : 'parties'}? Choose where to move them before deleting this category.`
+            : undefined
+        }
+        confirmButtonLabel="Delete Category"
+        extraConfirmContent={
+          categoryToDelete && categoryToDelete.count > 0 ? (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Move parties to:
+              </label>
+              <select
+                value={deleteCatMoveTo}
+                onChange={e => setDeleteCatMoveTo(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+              >
+                <option value="all">All (Keep parties without category)</option>
+                {(categoryToDelete.scope === 'local' ? localCategoryOptions : exportCategoryOptions)
+                  .filter(c => c.key !== categoryToDelete.key)
+                  .map(c => (
+                    <option key={c.key} value={c.key}>
+                      {c.name} ({c.count})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ) : undefined
+        }
+        onClose={() => setCategoryToDelete(null)}
         onConfirm={async () => {
-          if (!customCategoryToDelete) return;
-          const delId = customCategoryToDelete.id;
-          await deleteCustomPartyCategory(delId);
-          if (activeTab === delId) setActiveTab('all');
-          if (partyCategoryTab === delId) setPartyCategoryTab('all');
-          setCustomCategoryToDelete(null);
+          if (!categoryToDelete) return;
+          await deleteLedgerCategory({
+            scope: categoryToDelete.scope,
+            categoryKey: categoryToDelete.key,
+            moveToKey: categoryToDelete.count > 0 ? deleteCatMoveTo : 'all'
+          });
+          if (categoryToDelete.scope === 'local' && activeTab === categoryToDelete.key) {
+            setActiveTab('all');
+          }
+          if (categoryToDelete.scope === 'export' && partyCategoryTab === categoryToDelete.key) {
+            setPartyCategoryTab('all');
+          }
+          const remainingOpts = (
+            categoryToDelete.scope === 'local' ? localCategoryOptions : exportCategoryOptions
+          ).filter(c => c.key !== categoryToDelete.key);
+          const nextFallback =
+            categoryToDelete.count > 0 && deleteCatMoveTo !== 'all'
+              ? deleteCatMoveTo
+              : remainingOpts[0]?.key || '';
+          if (isAddExportCompanyOpen && expCompCategory === categoryToDelete.key) {
+            setExpCompCategory(nextFallback);
+          }
+          if (isAddOpen && localCategoryKey === categoryToDelete.key) {
+            setLocalCategoryKey(nextFallback);
+          }
+          if (isPartySettingsOpen && editPartyCategoryKey === categoryToDelete.key) {
+            setEditPartyCategoryKey(
+              categoryToDelete.count > 0 ? (deleteCatMoveTo === 'all' ? '' : deleteCatMoveTo) : nextFallback
+            );
+          }
+          setCategoryToDelete(null);
         }}
       />
 

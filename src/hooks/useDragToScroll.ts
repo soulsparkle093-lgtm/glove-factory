@@ -26,10 +26,10 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
     let suppressNextClick = false;
 
     const onMouseDown = (e: MouseEvent) => {
-      // Ignore if clicking on buttons, inputs, links, or dropdowns
+      // Ignore if clicking on buttons, inputs, links, dropdowns, or protected detail panels
       const target = e.target as HTMLElement | null;
       if (
-        target?.closest('button, input, select, textarea, a, label, [role="button"], [contenteditable="true"]')
+        target?.closest('button, input, select, textarea, a, label, [role="button"], [contenteditable="true"], [data-no-drag-scroll="true"]')
       ) {
         return;
       }

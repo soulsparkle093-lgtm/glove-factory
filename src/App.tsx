@@ -10,6 +10,7 @@ import { FactorySidebar } from './components/layout/FactorySidebar';
 import { FactoryHeader } from './components/layout/FactoryHeader';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { ToastContainer } from './components/common/ToastContainer';
+import { GlobalPdfViewerModal } from './components/common/GlobalPdfViewerModal';
 import { BillUnlockModal } from './components/common/BillUnlockModal';
 import { SplashScreen } from './components/common/SplashScreen';
 import { AuthFlow } from './components/auth/AuthFlow';
@@ -498,6 +499,9 @@ const FactoryAppContent: React.FC = () => {
 
       {/* Real-time Notifications */}
       <ToastContainer />
+
+      {/* Global In-App PDF Viewer (View First, Download Only on Demand) */}
+      <GlobalPdfViewerModal />
     </div>
   );
 };

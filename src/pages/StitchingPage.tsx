@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExport';
+import { openPdfInViewer } from '../utils/pdfViewerBus';
 import {
   ArrowDownLeft, ArrowLeft, ArrowUpRight, BookOpen, Boxes, Building, CheckCircle2, Clock3,
   Download, FileSpreadsheet, FileText, Minus, Pencil, Phone, Plus, Printer, RotateCcw, Search,
@@ -1603,8 +1604,10 @@ export const StitchingPage: React.FC = () => {
     });
 
     const slug = selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-');
-    pdf.save(`Cash_Book_${slug}_${getTodayKarachiDate()}.pdf`);
-    showToast('Cash Book PDF downloaded.');
+    openPdfInViewer(pdf, `Cash_Book_${slug}_${getTodayKarachiDate()}.pdf`, {
+      title: `Stitching Cash Book — ${selectedStitcher.name}`
+    });
+    showToast('Opened Cash Book PDF in viewer.');
   };
 
   const printChallan = (order: StitchingOrder) => {
@@ -1665,7 +1668,11 @@ export const StitchingPage: React.FC = () => {
         }
       }
     });
-    pdf.save(`${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-${title.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}.pdf`);
+    openPdfInViewer(
+      pdf,
+      `${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-${title.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}.pdf`,
+      { title: `${title} — ${selectedStitcher.name}` }
+    );
   };
 
   const printKhata = () => generateKhataPdf(filteredLedgerRows, 'Full Stitching Ledger');
@@ -2174,7 +2181,9 @@ export const StitchingPage: React.FC = () => {
         }
       }
     });
-    pdf.save(`${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-stitching-summary.pdf`);
+    openPdfInViewer(pdf, `${selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-')}-stitching-summary.pdf`, {
+      title: `Stitching Summary — ${selectedStitcher.name}`
+    });
   };
 
   const updateStatus = async (orderId: string, status: StitchingOrderStatus) => {

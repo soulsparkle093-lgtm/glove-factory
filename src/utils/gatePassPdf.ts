@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { CustomerOrder, DeliveryHistoryEntry } from '../types/factory';
 import { formatDate } from './factoryFormatters';
+import { openPdfInViewer } from './pdfViewerBus';
 
 export interface GatePassSlipItemRow {
   gpOrReturnNo: string;
@@ -289,6 +290,8 @@ export function downloadGatePassPdfSlip(input: GatePassPdfInput): string {
   doc.text('Computer generated Gate Pass Slip', pageW - margin, pageH - 12, { align: 'right' });
 
   const fileName = `GatePass-${sanitizeFilePart(gpNoDisplay)}-${sanitizeFilePart(partyDisplay)}.pdf`;
-  doc.save(fileName);
+  openPdfInViewer(doc, fileName, {
+    title: `${isReturn ? 'Return Slip' : 'Gate Pass'} ${gpNoDisplay} — ${partyDisplay}`
+  });
   return fileName;
 }

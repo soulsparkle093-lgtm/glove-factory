@@ -30,7 +30,7 @@ import { useFactory } from '../context/FactoryContext';
 import { formatDate, getOrderStatusBadge, isOrderClosedStatus, safeStringCompare } from '../utils/factoryFormatters';
 import { CustomerOrder, CompanyOrderStats, OrderCompany, CuttingEntry } from '../types/factory';
 import { OrderDetailPage } from './OrderDetailPage';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { ForceCloseOrderModal } from '../components/orders/ForceCloseOrderModal';
@@ -842,7 +842,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   const sharedDeleteModalsJSX = (
     <>
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={Boolean(orderToDelete)}
         title="Delete Customer Order?"
         itemLabel={orderToDelete ? `Order #${orderToDelete.orderNo} (${orderToDelete.customerName})` : ''}
@@ -856,7 +856,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         onConfirm={handleConfirmDeleteOrder}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={Boolean(companyToDelete)}
         title={`Delete Customer: ${companyToDelete?.name || ''}?`}
         itemLabel={companyToDelete ? `${companyToDelete.name} (${companyToDelete.totalOrdersCount} orders)` : ''}
@@ -874,13 +874,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         onConfirm={handleConfirmDeleteCompany}
       />
 
-      <PrivateKeyDeleteModal
+      <AdminDeleteCodeModal
         isOpen={isBulkOrderDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedOrderIds.length} Selected Order${selectedOrderIds.length === 1 ? '' : 's'}`}
-        description={`You have selected ${selectedOrderIds.length} items. Are you sure you want to delete them? (Enter Delete Key)`}
+        description={`You have selected ${selectedOrderIds.length} items. Are you sure you want to delete them?`}
         confirmButtonLabel={`Delete Selected (${selectedOrderIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkOrderDeleteOpen(false)}
         onConfirm={async reason => {
           const toDelete = [...selectedOrderIds];

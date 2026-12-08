@@ -23,7 +23,10 @@ import { useFactory } from '../context/FactoryContext';
 import { POStatus, PurchaseOrder, PurchaseOrderSizeRow } from '../types/factory';
 import { formatCurrency, formatDate, getTodayKarachiDate, isOrderClosedStatus, toPlainDateYMD } from '../utils/factoryFormatters';
 import { useSubmitLock } from '../utils/formHelpers';
-import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
+import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
+import { SearchablePartyDropdown } from '../components/common/SearchablePartyDropdown';
+import { normalizePartyName } from '../utils/partySimilarity';
+import { openPdfUrlInViewer } from '../utils/pdfViewerBus';
 
 const PO_FORM_STATUS_OPTIONS: POStatus[] = [
   'Pending',
@@ -124,6 +127,7 @@ export const POOrdersPage: React.FC = () => {
   const {
     purchaseOrders,
     orders,
+    parties,
     cuttingEntries,
     cuttingTransactions,
     deliveryHistory,
@@ -147,9 +151,11 @@ export const POOrdersPage: React.FC = () => {
 
   const [isCreateFormOpen, setIsCreateFormOpen] = useState(false);
   const [editingPoId, setEditingPoId] = useState<string | null>(null);
+  const [poScope, setPoScope] = useState<'export' | 'local'>('export');
   const [poNo, setPoNo] = useState<string>(() => getNextAutoPONumber(purchaseOrders));
   const [poNoEditedManually, setPoNoEditedManually] = useState(false);
   const [companyName, setCompanyName] = useState<string>('');
+  const [customerId, setCustomerId] = useState<string>('');
   const [poDate, setPoDate] = useState<string>(today);
   const [deliveryDate, setDeliveryDate] = useState<string>('');
   const [article, setArticle] = useState<string>('');
@@ -165,6 +171,7 @@ export const POOrdersPage: React.FC = () => {
   // History Filters & Modals
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | POStatus>('ALL');
+  const [scopeFilter, setScopeFilter] = useState<'ALL' | 'export' | 'local'>('ALL');
   const [viewingPo, setViewingPo] = useState<PurchaseOrder | null>(null);
   const [poPendingDelete, setPoPendingDelete] = useState<PurchaseOrder | null>(null);
   const [convertingPoId, setConvertingPoId] = useState<string | null>(null);
@@ -301,11 +308,21 @@ export const POOrdersPage: React.FC = () => {
     };
   }, [sizes]);
 
+  const getPoLedgerScope = (po: PurchaseOrder): 'export' | 'local' => {
+    if (po.ledgerScope === 'local' || po.ledgerScope === 'export') return po.ledgerScope;
+    const matchedParty =
+      (po.customerId ? parties.find(p => p.id === po.customerId) : undefined) ||
+      parties.find(p => normalizePartyName(p.name) === normalizePartyName(po.companyName));
+    return matchedParty?.ledgerScope === 'local' ? 'local' : 'export';
+  };
+
   const resetForm = (nextList?: PurchaseOrder[], keepOpen = false) => {
     setEditingPoId(null);
+    setPoScope(scopeFilter === 'local' ? 'local' : 'export');
     setPoNo(getNextAutoPONumber(nextList || purchaseOrders));
     setPoNoEditedManually(false);
     setCompanyName('');
+    setCustomerId('');
     setPoDate(getTodayKarachiDate());
     setDeliveryDate('');
     setArticle('');
@@ -325,9 +342,11 @@ export const POOrdersPage: React.FC = () => {
   const handleEditPO = (po: PurchaseOrder) => {
     setEditingPoId(po.id);
     setIsCreateFormOpen(true);
+    setPoScope(getPoLedgerScope(po));
     setPoNo(po.poNo);
     setPoNoEditedManually(true);
     setCompanyName(po.companyName);
+    setCustomerId(po.customerId || '');
     setPoDate(toPlainDateYMD(po.poDate) || getTodayKarachiDate());
     setDeliveryDate(toPlainDateYMD(po.deliveryDate));
     setArticle(po.article || '');
@@ -484,6 +503,8 @@ export const POOrdersPage: React.FC = () => {
           await updatePurchaseOrder(editingPoId, {
             poNo: cleanPoNo,
             companyName: cleanCompany,
+            customerId: customerId || undefined,
+            ledgerScope: poScope,
             poDate,
             deliveryDate,
             article: cleanArticle,
@@ -499,6 +520,8 @@ export const POOrdersPage: React.FC = () => {
           const created = await createPurchaseOrder({
             poNo: cleanPoNo,
             companyName: cleanCompany,
+            customerId: customerId || undefined,
+            ledgerScope: poScope,
             poDate,
             deliveryDate,
             article: cleanArticle,
@@ -556,13 +579,14 @@ export const POOrdersPage: React.FC = () => {
   const filteredPOs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return purchaseOrders.filter(po => {
+      if (scopeFilter !== 'ALL' && getPoLedgerScope(po) !== scopeFilter) return false;
       const effStatus = effectivePOStatusMap.get(po.id) || po.status;
       if (statusFilter !== 'ALL' && effStatus !== statusFilter) return false;
       if (!q) return true;
       const hay = `${po.poNo} ${po.companyName} ${po.article} ${po.convertedOrderNo || ''} ${po.remarks || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [purchaseOrders, effectivePOStatusMap, statusFilter, searchTerm]);
+  }, [purchaseOrders, effectivePOStatusMap, statusFilter, scopeFilter, searchTerm, parties]);
 
   const summaryStats = useMemo(() => {
     let totalPOs = purchaseOrders.length;
@@ -696,6 +720,43 @@ export const POOrdersPage: React.FC = () => {
           )}
 
           {/* Top Fields Grid */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <span className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+              PO Ledger Scope &amp; Party Details
+            </span>
+            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (poScope !== 'export') {
+                    setPoScope('export');
+                    setCompanyName('');
+                    setCustomerId('');
+                  }
+                }}
+                className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                  poScope === 'export' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                Export Customer
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (poScope !== 'local') {
+                    setPoScope('local');
+                    setCompanyName('');
+                    setCustomerId('');
+                  }
+                }}
+                className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                  poScope === 'local' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:bg-white'
+                }`}
+              >
+                Local Customer
+              </button>
+            </div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -716,25 +777,29 @@ export const POOrdersPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Select Customer <span className="text-rose-500">*</span>
-              </label>
-              <select
+              <SearchablePartyDropdown
+                label="Select Customer"
                 required
+                ledgerFilter={poScope}
+                defaultCreateScope={poScope}
+                lockCreateScope={true}
                 value={companyName}
-                onChange={e => {
-                  setCompanyName(e.target.value);
+                placeholder={poScope === 'export' ? 'Search Export Customer A–Z...' : 'Search Local Customer A–Z...'}
+                onChangeName={val => {
+                  setCompanyName(val);
+                  setCustomerId('');
                   if (formError) setFormError('');
                 }}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
-              >
-                <option value="">-- Select Customer --</option>
-                {companyOptions.map(comp => (
-                  <option key={comp} value={comp}>
-                    {comp}
-                  </option>
-                ))}
-              </select>
+                onClearSelection={() => {
+                  setCompanyName('');
+                  setCustomerId('');
+                }}
+                onSelectParty={res => {
+                  setCompanyName(res.name);
+                  setCustomerId(res.partyId || '');
+                  if (formError) setFormError('');
+                }}
+              />
             </div>
 
             <div>
@@ -1030,6 +1095,35 @@ export const POOrdersPage: React.FC = () => {
               />
             </div>
 
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+              <button
+                type="button"
+                onClick={() => setScopeFilter('ALL')}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  scopeFilter === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeFilter('export')}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  scopeFilter === 'export' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Export
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeFilter('local')}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  scopeFilter === 'local' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                Local
+              </button>
+            </div>
             <select
               value={statusFilter}
               onChange={e => setStatusFilter(e.target.value as 'ALL' | POStatus)}
@@ -1461,17 +1555,22 @@ export const POOrdersPage: React.FC = () => {
                       <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="text-xs text-slate-600">
                           <p className="font-bold text-slate-900">PDF Document Ready</p>
-                          <p className="text-[11px] text-slate-500">Open in a new browser tab or download to view this PO PDF safely.</p>
+                          <p className="text-[11px] text-slate-500">Click View PDF to open and inspect this PO PDF before downloading.</p>
                         </div>
-                        <a
-                          href={viewingPo.attachmentUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openPdfUrlInViewer(
+                              viewingPo.attachmentUrl!,
+                              viewingPo.attachmentName || `${viewingPo.poNo}-document.pdf`,
+                              { title: `Customer PO #${viewingPo.poNo}` }
+                            )
+                          }
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0 cursor-pointer"
                         >
                           <FileText className="w-3.5 h-3.5" />
-                          <span>Open PDF in New Tab</span>
-                        </a>
+                          <span>View PDF</span>
+                        </button>
                       </div>
                     ) : (
                       <img
@@ -1511,8 +1610,8 @@ export const POOrdersPage: React.FC = () => {
         );
       })()}
 
-      {/* Private Key Delete Modal */}
-      <PrivateKeyDeleteModal
+      {/* Admin Delete Code Modal */}
+      <AdminDeleteCodeModal
         isOpen={Boolean(poPendingDelete)}
         title="Delete PO Order"
         itemLabel={
