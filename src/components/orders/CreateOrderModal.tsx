@@ -3,6 +3,7 @@ import { X, Plus, Trash2, FileText, CheckCircle2, User, Calendar, ArrowLeft, Arr
 import { useFactory } from '../../context/FactoryContext';
 import { CustomerOrder, SizeMatrix } from '../../types/factory';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
+import { SearchablePartyDropdown } from '../common/SearchablePartyDropdown';
 import { findDuplicateOrderNo, useSubmitLock } from '../../utils/formHelpers';
 import { addDaysToYMD, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
 
@@ -432,31 +433,28 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Customer Name <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    required
-                    list="registered-customers"
-                    placeholder="Enter Customer Name"
-                    value={customerName}
-                    onChange={e => {
-                      const nextName = e.target.value;
-                      setCustomerName(nextName);
-                      if (!orderToEdit && !isOrderNoManuallyEdited) {
-                        setOrderNo(nextName.trim() ? computeNextCompanyOrderNo(nextName) : 'Order 1');
-                      }
-                    }}
-                    className="w-full px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
-                  />
-                  <datalist id="registered-customers">
-                    {customers.map(c => (
-                      <option key={c.id} value={c.name} />
-                    ))}
-                  </datalist>
-                </div>
+                <SearchablePartyDropdown
+                  label="Customer Name"
+                  ledgerFilter="all"
+                  value={customerName}
+                  onChangeName={nextName => {
+                    setCustomerName(nextName);
+                    if (!orderToEdit && !isOrderNoManuallyEdited) {
+                      setOrderNo(nextName.trim() ? computeNextCompanyOrderNo(nextName) : 'Order 1');
+                    }
+                  }}
+                  onSelectParty={meta => {
+                    setCustomerName(meta.name);
+                    if (meta.phone && !customerPhone.trim()) {
+                      setCustomerPhone(meta.phone);
+                    }
+                    if (!orderToEdit && !isOrderNoManuallyEdited) {
+                      setOrderNo(meta.name.trim() ? computeNextCompanyOrderNo(meta.name) : 'Order 1');
+                    }
+                  }}
+                  placeholder="Search or select Company A–Z..."
+                  required
+                />
               </div>
 
               <div>

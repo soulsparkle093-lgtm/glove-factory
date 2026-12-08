@@ -178,6 +178,10 @@ export const formatStockInDateTime = (
   return { dateFormatted, timeFormatted, fullFormatted };
 };
 
+export const isOrderClosedStatus = (status?: string): boolean => {
+  return status === 'Closed' || status === 'Closed - Force Closed';
+};
+
 export const getOrderStatusBadge = (status: string) => {
   switch (status) {
     case 'Pending':
@@ -215,6 +219,18 @@ export const getOrderStatusBadge = (status: string) => {
         bg: 'bg-teal-100 text-teal-900 border-teal-300',
         label: 'Completed',
         color: 'teal'
+      };
+    case 'Closed':
+      return {
+        bg: 'bg-slate-200 text-slate-800 border-slate-300',
+        label: 'Closed',
+        color: 'slate'
+      };
+    case 'Closed - Force Closed':
+      return {
+        bg: 'bg-amber-100 text-amber-950 border-amber-400',
+        label: 'Closed (Force Closed)',
+        color: 'amber'
       };
     default:
       return {

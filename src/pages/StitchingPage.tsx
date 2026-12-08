@@ -14,7 +14,8 @@ import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModa
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useSubmitLock } from '../utils/formHelpers';
-import { collection, db, deleteDoc, doc, onSnapshot, setDoc } from '../firebase';
+import { limit } from 'firebase/firestore';
+import { collection, db, deleteDoc, doc, onSnapshot, query, setDoc } from '../firebase';
 
 type StitchingView = 'dashboard' | 'orders' | 'ready' | 'khata';
 type HistoryViewMode = 'ALL' | 'ISSUE' | 'RECEIVE';
@@ -39,6 +40,8 @@ const STITCHING_DATE_FILTERS: StitchingDateFilter[] = [
   'Custom Date Range'
 ];
 
+type CashPaymentMethod = 'Cash' | 'Bank' | 'JazzCash' | 'Easypaisa';
+
 interface StitchingCashbookEntry {
   id: string;
   companyId?: string;
@@ -47,7 +50,7 @@ interface StitchingCashbookEntry {
   type: 'cash_in' | 'cash_out';
   date: string;
   amount: number;
-  article?: string;
+  paymentMethod?: CashPaymentMethod | string;
   note?: string;
   createdAt: string;
 }
@@ -219,20 +222,23 @@ export const StitchingPage: React.FC = () => {
   const [isBulkLedgerDeleteOpen, setIsBulkLedgerDeleteOpen] = useState(false);
   const [selectedSummaryIds, setSelectedSummaryIds] = useState<string[]>([]);
   const [isBulkSummaryDeleteOpen, setIsBulkSummaryDeleteOpen] = useState(false);
-  const [selectedCashbookIds, setSelectedCashbookIds] = useState<string[]>([]);
-  const [isBulkCashbookDeleteOpen, setIsBulkCashbookDeleteOpen] = useState(false);
-  const [deletingCashbookEntry, setDeletingCashbookEntry] = useState<StitchingCashbookEntry | null>(null);
 
-  // Stitching Cash Book state (Kept strictly separate from Giving / Receive / Return pairs)
+  // Per-Stitcher Cash Book state (Strictly isolated inside individual Ledger, separate from Giving/Receive/Return)
   const [cashbookEntries, setCashbookEntries] = useState<StitchingCashbookEntry[]>([]);
   const [cashbookModalType, setCashbookModalType] = useState<'cash_in' | 'cash_out' | null>(null);
   const [cashbookForm, setCashbookForm] = useState({
     date: today(),
-    amount: '',
     stitcherId: '',
-    article: '',
-    note: ''
+    amount: '',
+    note: '',
+    paymentMethod: 'Cash' as CashPaymentMethod
   });
+  const [isCashBookModalOpen, setIsCashBookModalOpen] = useState(false);
+  const [cashBookSearch, setCashBookSearch] = useState('');
+  const [cashBookDateFilter, setCashBookDateFilter] = useState<StitchingDateFilter>('All Time');
+  const [cashBookFromDate, setCashBookFromDate] = useState('');
+  const [cashBookToDate, setCashBookToDate] = useState('');
+  const [deletingCashbookEntry, setDeletingCashbookEntry] = useState<StitchingCashbookEntry | null>(null);
 
   const [saving, setSaving] = useState(false);
   const submitBusyRef = useRef(false);
@@ -313,7 +319,8 @@ export const StitchingPage: React.FC = () => {
   useEffect(() => {
     const companyTarget = activeCompanyId || 'company-a';
     if (!db) return;
-    const unsub = onSnapshot(collection(db, 'stitching_cashbook'), snap => {
+    const cashbookQuery = query(collection(db, 'stitching_cashbook'), limit(2000));
+    const unsub = onSnapshot(cashbookQuery, snap => {
       const list: StitchingCashbookEntry[] = [];
       snap.forEach(docSnap => {
         const data = docSnap.data() as Record<string, any>;
@@ -327,15 +334,15 @@ export const StitchingPage: React.FC = () => {
           type: data.type === 'cash_in' ? 'cash_in' : 'cash_out',
           date: String(data.date || today()),
           amount: Number(data.amount) || 0,
-          article: data.article ? String(data.article) : '',
-          note: data.note ? String(data.note) : '',
+          paymentMethod: data.paymentMethod ? String(data.paymentMethod) : 'Cash',
+          note: data.note ? String(data.note) : (data.article ? String(data.article) : ''),
           createdAt: String(data.createdAt || '')
         });
       });
-      list.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
+      list.sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.createdAt, b.createdAt) || safeStringCompare(a.id, b.id));
       setCashbookEntries(list);
     }, err => {
-      console.error('Stitching cashbook snapshot error:', err);
+      console.error('Stitching cashbook snapshot error (collection: stitching_cashbook):', err);
     });
     return () => unsub();
   }, [activeCompanyId]);
@@ -343,7 +350,8 @@ export const StitchingPage: React.FC = () => {
   useEffect(() => {
     const hasAnyModal = isGiveModalOpen || isReceiveModalOpen || isReturnModalOpen ||
       isStitcherModalOpen || Boolean(editingLedgerRow) || Boolean(cashbookModalType) ||
-      Boolean(deletingLedgerRow) || Boolean(deleteStitcherTarget) || Boolean(deletingCashbookEntry) || isDatePdfModalOpen;
+      isCashBookModalOpen || Boolean(deletingCashbookEntry) ||
+      Boolean(deletingLedgerRow) || Boolean(deleteStitcherTarget) || isDatePdfModalOpen;
     if (!hasAnyModal) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -357,8 +365,9 @@ export const StitchingPage: React.FC = () => {
         setEditingLedgerRow(null);
         setDeletingLedgerRow(null);
         setDeleteStitcherTarget(null);
-        setDeletingCashbookEntry(null);
         setCashbookModalType(null);
+        setIsCashBookModalOpen(false);
+        setDeletingCashbookEntry(null);
         setIsDatePdfModalOpen(false);
       }
     };
@@ -366,7 +375,8 @@ export const StitchingPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     isGiveModalOpen, isReceiveModalOpen, isReturnModalOpen, isStitcherModalOpen,
-    editingLedgerRow, deletingLedgerRow, deleteStitcherTarget, deletingCashbookEntry, cashbookModalType, isDatePdfModalOpen
+    editingLedgerRow, deletingLedgerRow, deleteStitcherTarget, cashbookModalType,
+    isCashBookModalOpen, deletingCashbookEntry, isDatePdfModalOpen
   ]);
 
   // Distinct Article / Style No. options from Products, ArticlesMaster, Orders, and existing Stitching entries
@@ -662,6 +672,9 @@ export const StitchingPage: React.FC = () => {
     let totalReceived = 0;
     let totalReturned = 0;
     const byArticle: Record<string, { issue: number; receive: number; ret: number; netReceive: number; pending: number }> = {};
+    const issueOrderIdsInRange = new Set(
+      selectedStitcherDateFilteredHistory.filter(h => h.type === 'ISSUE' && h.stitchingOrderId).map(h => h.stitchingOrderId)
+    );
     selectedStitcherDateFilteredHistory.forEach(entry => {
       const artKey = normArticle(entry.article);
       if (!byArticle[artKey]) {
@@ -679,6 +692,23 @@ export const StitchingPage: React.FC = () => {
         byArticle[artKey].ret += qty;
       }
     });
+    stitchingOrders.forEach(order => {
+      if (
+        order.stitcherId === selectedStitcherId &&
+        !issueOrderIdsInRange.has(order.id) &&
+        !stitchingHistory.some(h => h.type === 'ISSUE' && h.stitchingOrderId === order.id) &&
+        order.status !== 'Cancelled' &&
+        isStitchingDateInRange(order.issueDate, ledgerDateFilter, ledgerFromDate, ledgerToDate)
+      ) {
+        const artKey = normArticle(order.article);
+        if (!byArticle[artKey]) {
+          byArticle[artKey] = { issue: 0, receive: 0, ret: 0, netReceive: 0, pending: 0 };
+        }
+        const qty = Number(order.qty) || 0;
+        totalIssued += qty;
+        byArticle[artKey].issue += qty;
+      }
+    });
     const netReceived = totalReceived - totalReturned;
     let pendingBalance = 0;
     Object.values(byArticle).forEach(b => {
@@ -687,7 +717,7 @@ export const StitchingPage: React.FC = () => {
       pendingBalance += b.pending;
     });
     return { totalIssued, totalReceived, totalReturned, netReceived, pendingBalance, byArticle };
-  }, [selectedStitcherId, ledgerDateFilter, selectedStitcherDateFilteredHistory, getStitcherPairStats]);
+  }, [selectedStitcherId, ledgerDateFilter, ledgerFromDate, ledgerToDate, selectedStitcherDateFilteredHistory, getStitcherPairStats, stitchingOrders, stitchingHistory]);
 
   const ledgerRows = useMemo(() => {
     const rows: Omit<StitcherLedgerRow, 'balance'>[] = selectedStitcherDateFilteredHistory.map(entry => {
@@ -781,19 +811,11 @@ export const StitchingPage: React.FC = () => {
     return { returnsByParentReceiveId: childrenMap };
   }, [ledgerRows]);
 
-  // Return entries NEVER show as separate standalone rows; they render inside their parent Receive row
-  const filteredLedgerRows = useMemo(() => ledgerRows.filter(row => {
-    if (row.type === 'return') return false;
-    const modeMatches =
-      historyViewMode === 'ALL'
-        ? true
-        : historyViewMode === 'ISSUE'
-          ? row.type === 'issue'
-          : row.type === 'receiving';
-    const q = ledgerSearch.trim().toLowerCase();
+  const ledgerRowMatchesSearch = (row: StitcherLedgerRow, q: string) => {
+    if (!q) return true;
     const attachedReturns = returnsByParentReceiveId.get(row.id) || [];
     const qtyVal = row.issueQty || row.receiveQty || 0;
-    const searchMatches = !q ||
+    return (
       row.date.toLowerCase().includes(q) ||
       formatDate(row.date).toLowerCase().includes(q) ||
       row.customerName.toLowerCase().includes(q) ||
@@ -801,15 +823,74 @@ export const StitchingPage: React.FC = () => {
       row.size.toLowerCase().includes(q) ||
       String(qtyVal).includes(q) ||
       String(row.rate || '').includes(q) ||
+      String(row.amount || '').includes(q) ||
+      (row.remarks || '').toLowerCase().includes(q) ||
       row.orderNo.toLowerCase().includes(q) ||
       row.stitcherName.toLowerCase().includes(q) ||
       attachedReturns.some(ret =>
         (ret.returnReason || '').toLowerCase().includes(q) ||
         ret.article.toLowerCase().includes(q) ||
-        String(ret.returnQty).includes(q)
-      );
-    return modeMatches && searchMatches;
-  }), [ledgerRows, historyViewMode, ledgerSearch, returnsByParentReceiveId]);
+        String(ret.returnQty).includes(q) ||
+        String(ret.rate || '').includes(q)
+      )
+    );
+  };
+
+  // Return entries NEVER show as separate standalone rows; they render inside their parent Receive row
+  const filteredLedgerRows = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    return ledgerRows.filter(row => {
+      if (row.type === 'return') return false;
+      const modeMatches =
+        historyViewMode === 'ALL'
+          ? true
+          : historyViewMode === 'ISSUE'
+            ? row.type === 'issue'
+            : row.type === 'receiving';
+      return modeMatches && ledgerRowMatchesSearch(row, q);
+    });
+  }, [ledgerRows, historyViewMode, ledgerSearch, returnsByParentReceiveId]);
+
+  // Ledger stats respecting BOTH ledgerDateFilter and ledgerSearch
+  const ledgerDisplayStats = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    if (!q) return selectedStitcherStats;
+
+    const matchingBaseRows = ledgerRows.filter(row => row.type !== 'return' && ledgerRowMatchesSearch(row, q));
+    let totalIssued = 0;
+    let totalReceived = 0;
+    let totalReturned = 0;
+    const byArticle: Record<string, { issue: number; receive: number; ret: number; netReceive: number; pending: number }> = {};
+
+    matchingBaseRows.forEach(row => {
+      const artKey = normArticle(row.article);
+      if (!byArticle[artKey]) {
+        byArticle[artKey] = { issue: 0, receive: 0, ret: 0, netReceive: 0, pending: 0 };
+      }
+      if (row.type === 'issue') {
+        totalIssued += row.issueQty;
+        byArticle[artKey].issue += row.issueQty;
+      } else if (row.type === 'receiving') {
+        totalReceived += row.receiveQty;
+        byArticle[artKey].receive += row.receiveQty;
+      }
+      const attached = returnsByParentReceiveId.get(row.id) || [];
+      attached.forEach(ret => {
+        totalReturned += ret.returnQty;
+        byArticle[artKey].ret += ret.returnQty;
+      });
+    });
+
+    const netReceived = totalReceived - totalReturned;
+    let pendingBalance = 0;
+    Object.values(byArticle).forEach(b => {
+      b.netReceive = b.receive - b.ret;
+      b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+      pendingBalance += b.pending;
+    });
+
+    return { totalIssued, totalReceived, totalReturned, netReceived, pendingBalance, byArticle };
+  }, [ledgerSearch, selectedStitcherStats, ledgerRows, returnsByParentReceiveId]);
 
   const metrics = useMemo(() => ({
     total: stitchingOrders.length,
@@ -1308,32 +1389,49 @@ export const StitchingPage: React.FC = () => {
 
   const handleBulkDeleteSummaryEntries = async (reason?: string) => {
     const visibleIds = new Set(combinedSummaryData.rows.map(r => r.id));
-    const targetIds = selectedSummaryIds.filter(id => visibleIds.has(id));
-    if (targetIds.length === 0) return;
-    const deletedCount = await bulkDeleteStitchingHistoryEntries(targetIds, { reason });
+    const selectedRowIds = selectedSummaryIds.filter(id => visibleIds.has(id));
+    if (selectedRowIds.length === 0) return;
+    const idsToDelete = new Set<string>();
+    combinedSummaryData.rows.forEach(r => {
+      if (!selectedRowIds.includes(r.id)) return;
+      if (r.type === 'RETURN') {
+        r.attachedReturns.forEach(ret => idsToDelete.add(ret.id));
+      } else {
+        idsToDelete.add(r.id);
+      }
+    });
+    const deletedCount = await bulkDeleteStitchingHistoryEntries(Array.from(idsToDelete), { reason });
     setSelectedSummaryIds([]);
     setIsBulkSummaryDeleteOpen(false);
-    showToast(`${deletedCount || targetIds.length} selected entry/entries deleted & summary recalculated.`);
+    showToast(`${deletedCount || selectedRowIds.length} selected entry/entries deleted & summary recalculated.`);
   };
 
-  // Stitching Cash Book (Cash In / Cash Out / Cash Book PDF) - strictly separate from Giving / Receive / Return pairs
-  const openCashbookModal = (type: 'cash_in' | 'cash_out', preselectStitcherId?: string) => {
-    const defaultStitcherId = preselectStitcherId || selectedStitcherId || sortedStitchers.find(s => s.isActive !== false)?.id || sortedStitchers[0]?.id || '';
+  // Per-Stitcher Cash In / Cash Out / Cash Book handlers (Strictly for the active Stitcher inside Ledger)
+  const openCashbookModal = (type: 'cash_in' | 'cash_out', stitcherId: string) => {
     setCashbookForm({
       date: today(),
+      stitcherId,
       amount: '',
-      stitcherId: defaultStitcherId,
-      article: '',
-      note: ''
+      note: '',
+      paymentMethod: 'Cash'
     });
     setCashbookModalType(type);
+  };
+
+  const openCashBookModal = () => {
+    setCashBookSearch('');
+    setCashBookDateFilter('All Time');
+    setCashBookFromDate('');
+    setCashBookToDate('');
+    setIsCashBookModalOpen(true);
   };
 
   const handleSaveCashbookEntry = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!cashbookModalType || submitBusyRef.current || saving || isSaveLocked) return;
-    if (!cashbookForm.stitcherId) {
-      showToast('Select a person / stitcher.', 'error');
+    const targetStitcher = stitchers.find(s => s.id === cashbookForm.stitcherId) || selectedStitcher;
+    if (!targetStitcher) {
+      showToast('Select a stitcher.', 'error');
       return;
     }
     if (!cashbookForm.date) {
@@ -1345,11 +1443,6 @@ export const StitchingPage: React.FC = () => {
       showToast('Enter an amount greater than zero.', 'error');
       return;
     }
-    const stitcher = stitchers.find(s => s.id === cashbookForm.stitcherId);
-    if (!stitcher) {
-      showToast('Selected stitcher could not be found.', 'error');
-      return;
-    }
     if (!db) {
       showToast('Database connection is unavailable.', 'error');
       return;
@@ -1359,12 +1452,12 @@ export const StitchingPage: React.FC = () => {
     const payload: StitchingCashbookEntry = {
       id: entryId,
       companyId: activeCompanyId || 'company-a',
-      stitcherId: stitcher.id,
-      stitcherName: stitcher.name,
+      stitcherId: targetStitcher.id,
+      stitcherName: targetStitcher.name,
       type: cashbookModalType,
       date: cashbookForm.date,
       amount: amt,
-      article: cashbookForm.article.trim(),
+      paymentMethod: cashbookForm.paymentMethod || 'Cash',
       note: cashbookForm.note.trim(),
       createdAt: new Date().toISOString()
     };
@@ -1374,11 +1467,17 @@ export const StitchingPage: React.FC = () => {
       setSaving(true);
       try {
         await setDoc(doc(db!, 'stitching_cashbook', entryId), payload);
+        setCashbookEntries(prev => {
+          const next = [...prev.filter(e => e.id !== entryId), payload];
+          next.sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.createdAt, b.createdAt) || safeStringCompare(a.id, b.id));
+          return next;
+        });
+        const savedType = cashbookModalType;
         setCashbookModalType(null);
-        showToast(`${cashbookModalType === 'cash_in' ? 'Cash In' : 'Cash Out'} saved: Rs. ${amt.toLocaleString()}`);
+        showToast(savedType === 'cash_in' ? 'Cash In added' : 'Cash Out added');
       } catch (err) {
-        console.error('Unable to save stitching cashbook entry:', err);
-        showToast(err instanceof Error ? err.message : 'Unable to save cashbook entry.', 'error');
+        console.error('Unable to save stitching cashbook entry (collection: stitching_cashbook):', err);
+        showToast(err instanceof Error ? err.message : 'Unable to save cash entry.', 'error');
       } finally {
         setSaving(false);
         submitBusyRef.current = false;
@@ -1386,132 +1485,126 @@ export const StitchingPage: React.FC = () => {
     });
   };
 
-  const deleteCashbookIds = async (ids: string[], reason?: string) => {
-    if (!db || ids.length === 0) return;
-    for (const id of ids) {
-      const target = cashbookEntries.find(e => e.id === id);
-      if (target) {
-        void archiveToRecycleBin({
-          whatWasDeleted: `Stitching ${target.type === 'cash_in' ? 'Cash In' : 'Cash Out'}: Rs. ${target.amount.toLocaleString()} (${target.stitcherName})`,
-          module: 'Stitching Management',
-          itemType: 'stitching_cashbook',
-          deletedBy: 'Admin',
-          reason,
-          originalData: target
-        }).catch(err => console.error('Recycle bin archive warning (stitching cashbook):', err));
-      }
-      await deleteDoc(doc(db, 'stitching_cashbook', id));
+  const handleDeleteSingleCashbookEntry = async (reason?: string) => {
+    if (!deletingCashbookEntry || !db) return;
+    const target = deletingCashbookEntry;
+    try {
+      await archiveToRecycleBin({
+        whatWasDeleted: `Stitching ${target.type === 'cash_in' ? 'Cash In' : 'Cash Out'}: Rs. ${target.amount.toLocaleString()} (${target.stitcherName})`,
+        module: 'Stitching Management',
+        itemType: 'stitching_cashbook',
+        deletedBy: 'Admin',
+        reason,
+        originalData: target
+      }).catch(err => console.error('Recycle bin archive warning (stitching cashbook):', err));
+      await deleteDoc(doc(db, 'stitching_cashbook', target.id));
+      setCashbookEntries(prev => prev.filter(e => e.id !== target.id));
+      setDeletingCashbookEntry(null);
+      showToast('Cash entry deleted & balance updated.');
+    } catch (err) {
+      console.error('Unable to delete stitching cashbook entry (collection: stitching_cashbook):', err);
+      showToast(err instanceof Error ? err.message : 'Unable to delete cash entry.', 'error');
     }
   };
 
-  const handleDeleteSingleCashbookEntry = async (reason?: string) => {
-    if (!deletingCashbookEntry) return;
-    await deleteCashbookIds([deletingCashbookEntry.id], reason);
-    setSelectedCashbookIds(prev => prev.filter(id => id !== deletingCashbookEntry.id));
-    setDeletingCashbookEntry(null);
-    showToast('Cash book entry deleted & moved to Recycle Bin.');
-  };
-
-  const handleBulkDeleteCashbookEntries = async (reason?: string) => {
-    if (selectedCashbookIds.length === 0) return;
-    const count = selectedCashbookIds.length;
-    await deleteCashbookIds(selectedCashbookIds, reason);
-    setSelectedCashbookIds([]);
-    setIsBulkCashbookDeleteOpen(false);
-    showToast(`${count} cash book entry/entries deleted & moved to Recycle Bin.`);
-  };
-
-  const mainCashbookFiltered = useMemo(() => {
-    const q = stitcherSearch.trim().toLowerCase();
-    return cashbookEntries.filter(entry => {
-      if (!isStitchingDateInRange(entry.date, mainDateFilter, mainFromDate, mainToDate)) return false;
-      if (!q) return true;
-      return [
-        entry.date,
-        formatDate(entry.date),
-        entry.stitcherName,
-        entry.article || '',
-        entry.note || '',
-        String(entry.amount)
-      ].some(val => val.toLowerCase().includes(q));
-    });
-  }, [cashbookEntries, mainDateFilter, mainFromDate, mainToDate, stitcherSearch]);
-
-  const mainCashbookTotals = useMemo(() => {
-    const totalIn = mainCashbookFiltered.filter(e => e.type === 'cash_in').reduce((s, e) => s + e.amount, 0);
-    const totalOut = mainCashbookFiltered.filter(e => e.type === 'cash_out').reduce((s, e) => s + e.amount, 0);
-    return { totalIn, totalOut, balance: totalIn - totalOut };
-  }, [mainCashbookFiltered]);
-
-  const ledgerCashbookFiltered = useMemo(() => {
-    if (!selectedStitcherId) return [];
-    const q = ledgerSearch.trim().toLowerCase();
-    return cashbookEntries.filter(entry => {
+  const activeStitcherCashbookData = useMemo(() => {
+    if (!selectedStitcherId) {
+      return { rows: [] as Array<StitchingCashbookEntry & { runningBalance: number }>, totalIn: 0, totalOut: 0, balance: 0 };
+    }
+    const q = cashBookSearch.trim().toLowerCase();
+    const filtered = cashbookEntries.filter(entry => {
       if (entry.stitcherId !== selectedStitcherId) return false;
-      if (!isStitchingDateInRange(entry.date, ledgerDateFilter, ledgerFromDate, ledgerToDate)) return false;
+      if (!isStitchingDateInRange(entry.date, cashBookDateFilter, cashBookFromDate, cashBookToDate)) return false;
       if (!q) return true;
+      const typeLabel = entry.type === 'cash_in' ? 'cash in' : 'cash out';
       return [
         entry.date,
         formatDate(entry.date),
-        entry.stitcherName,
-        entry.article || '',
-        entry.note || '',
-        String(entry.amount)
+        typeLabel,
+        String(entry.amount),
+        entry.paymentMethod || '',
+        entry.note || ''
       ].some(val => val.toLowerCase().includes(q));
     });
-  }, [cashbookEntries, selectedStitcherId, ledgerDateFilter, ledgerFromDate, ledgerToDate, ledgerSearch]);
 
-  const ledgerCashbookTotals = useMemo(() => {
-    const totalIn = ledgerCashbookFiltered.filter(e => e.type === 'cash_in').reduce((s, e) => s + e.amount, 0);
-    const totalOut = ledgerCashbookFiltered.filter(e => e.type === 'cash_out').reduce((s, e) => s + e.amount, 0);
-    return { totalIn, totalOut, balance: totalIn - totalOut };
-  }, [ledgerCashbookFiltered]);
+    let running = 0;
+    let totalIn = 0;
+    let totalOut = 0;
+    const rows = filtered.map(entry => {
+      if (entry.type === 'cash_in') {
+        totalIn += entry.amount;
+        running += entry.amount;
+      } else {
+        totalOut += entry.amount;
+        running -= entry.amount;
+      }
+      return { ...entry, runningBalance: running };
+    });
 
-  const handleStitchingCashbookPdf = (scope: 'main' | 'ledger') => {
-    const rows = scope === 'ledger' ? ledgerCashbookFiltered : mainCashbookFiltered;
-    const rangeLabel = scope === 'ledger'
-      ? formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)
-      : formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate);
-    const totals = scope === 'ledger' ? ledgerCashbookTotals : mainCashbookTotals;
-    const titleName = scope === 'ledger' && selectedStitcher ? selectedStitcher.name : 'All Stitchers';
-    const pdf = new jsPDF({ orientation: 'landscape' });
+    return {
+      rows,
+      totalIn,
+      totalOut,
+      balance: totalIn - totalOut
+    };
+  }, [cashbookEntries, selectedStitcherId, cashBookSearch, cashBookDateFilter, cashBookFromDate, cashBookToDate]);
+
+  const exportStitcherCashBookPdf = () => {
+    if (!selectedStitcher) return;
+    const { rows, totalIn, totalOut, balance } = activeStitcherCashbookData;
+    const rangeLabel = formatStitchingDateRange(cashBookDateFilter, cashBookFromDate, cashBookToDate);
+    const pdf = new jsPDF({ orientation: 'portrait' });
     pdf.setFontSize(15);
-    pdf.text(`Stitching Cash Book - ${titleName}`, 14, 15);
+    pdf.text(`Cash Book - ${selectedStitcher.name}`, 14, 16);
     pdf.setFontSize(9.5);
-    pdf.text(`Period: ${rangeLabel}  |  Transactions: ${rows.length}  |  Cash Balance: Rs. ${totals.balance.toLocaleString()}`, 14, 22);
+    pdf.text(
+      `Period: ${rangeLabel}  |  Total Cash In: Rs. ${totalIn.toLocaleString()}  |  Total Cash Out: Rs. ${totalOut.toLocaleString()}  |  Cash Balance: Rs. ${balance.toLocaleString()}`,
+      14,
+      23
+    );
 
     autoTable(pdf, {
-      startY: 28,
+      startY: 29,
       theme: 'grid',
-      head: [['Date', 'Person (Stitcher)', 'Type', 'Article', 'Note', 'Cash In (Rs.)', 'Cash Out (Rs.)']],
+      head: [['Date', 'Type', 'Method', 'Amount (Rs.)', 'Note', 'Balance (Rs.)']],
       body: rows.length > 0
         ? rows.map(item => [
             formatDate(item.date),
-            item.stitcherName || '-',
             item.type === 'cash_in' ? 'Cash In' : 'Cash Out',
-            item.article || '-',
+            item.paymentMethod || 'Cash',
+            `${item.type === 'cash_in' ? '+' : '-'}Rs. ${item.amount.toLocaleString()}`,
             item.note || '-',
-            item.type === 'cash_in' ? `Rs. ${item.amount.toLocaleString()}` : '-',
-            item.type === 'cash_out' ? `Rs. ${item.amount.toLocaleString()}` : '-'
+            `Rs. ${item.runningBalance.toLocaleString()}`
           ])
-        : [['No cash transactions found in this period', '', '', '', '', '', '']],
+        : [['No cash entries found in this filter', '', '', '', '', '']],
       foot: [[
         'TOTAL',
+        `In: Rs. ${totalIn.toLocaleString()}`,
+        `Out: Rs. ${totalOut.toLocaleString()}`,
         '',
-        `Cash Balance: Rs. ${totals.balance.toLocaleString()}`,
-        '',
-        '',
-        `Rs. ${totals.totalIn.toLocaleString()}`,
-        `Rs. ${totals.totalOut.toLocaleString()}`
+        'Cash Balance:',
+        `Rs. ${balance.toLocaleString()}`
       ]],
-      styles: { fontSize: 8.5, cellPadding: 3, lineColor: [51, 65, 85], textColor: [15, 23, 42] },
-      headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255], fontStyle: 'bold' },
-      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
+      styles: { fontSize: 8.5, cellPadding: 3, lineColor: [51, 65, 85], lineWidth: 0.25, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255], fontStyle: 'bold', lineWidth: 0.3 },
+      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', lineWidth: 0.3 },
+      didParseCell: hookData => {
+        if (hookData.section === 'body' && hookData.column.index === 3) {
+          const val = String(hookData.cell.raw);
+          if (val.startsWith('+')) {
+            hookData.cell.styles.textColor = [4, 120, 87];
+            hookData.cell.styles.fontStyle = 'bold';
+          } else if (val.startsWith('-')) {
+            hookData.cell.styles.textColor = [220, 38, 38];
+            hookData.cell.styles.fontStyle = 'bold';
+          }
+        }
+      }
     });
 
-    const slug = titleName.replace(/[^a-z0-9]+/gi, '-');
-    pdf.save(`Stitching_CashBook_${slug}_${getTodayKarachiDate()}.pdf`);
-    showToast('Stitching Cash Book PDF downloaded.');
+    const slug = selectedStitcher.name.replace(/[^a-z0-9]+/gi, '-');
+    pdf.save(`Cash_Book_${slug}_${getTodayKarachiDate()}.pdf`);
+    showToast('Cash Book PDF downloaded.');
   };
 
   const printChallan = (order: StitchingOrder) => {
@@ -1591,12 +1684,6 @@ export const StitchingPage: React.FC = () => {
     );
     setIsDatePdfModalOpen(false);
   };
-  const printCustomerKhata = () => generateKhataPdf(
-    ledgerSearch.trim()
-      ? ledgerRows.filter(row => row.type !== 'return' && row.customerName.toLowerCase().includes(ledgerSearch.trim().toLowerCase()))
-      : ledgerRows.filter(row => row.type !== 'return'),
-    'Customer Stitching Ledger'
-  );
 
   const exportKhata = async () => {
     if (!selectedStitcher) return;
@@ -1761,6 +1848,7 @@ export const StitchingPage: React.FC = () => {
       article: string;
       size: string;
       qty: number;
+      rate: number;
       reason: string;
       afterBalance: number;
     }
@@ -1771,6 +1859,7 @@ export const StitchingPage: React.FC = () => {
       date: string;
       article: string;
       size: string;
+      rate: number;
       giving: number | null;
       receive: number | null;
       balance: number;
@@ -1817,6 +1906,7 @@ export const StitchingPage: React.FC = () => {
           article: ret.article || entry.article || '-',
           size: ret.size || entry.size || '-',
           qty: rQty,
+          rate: Number(ret.rate) || 0,
           reason: ret.returnReason || 'Damage',
           afterBalance: computeArtDisplayBalance(artKey)
         };
@@ -1831,6 +1921,7 @@ export const StitchingPage: React.FC = () => {
         date: entry.date,
         article: entry.article || '-',
         size: entry.size || '-',
+        rate: Number(entry.rate) || 0,
         giving: entry.type === 'ISSUE' ? qty : null,
         receive: entry.type === 'RECEIVE' ? qty : null,
         balance: rowBalance,
@@ -1860,6 +1951,7 @@ export const StitchingPage: React.FC = () => {
             article: ret.article || '-',
             size: ret.size || '-',
             qty: rQty,
+            rate: Number(ret.rate) || 0,
             reason: ret.returnReason || 'Damage',
             afterBalance: computeArtDisplayBalance(artKey)
           };
@@ -1871,6 +1963,7 @@ export const StitchingPage: React.FC = () => {
           date: first.date,
           article: first.article || '-',
           size: first.size || '-',
+          rate: Number(first.rate) || 0,
           giving: null,
           receive: null,
           balance: finalBalance,
@@ -1886,10 +1979,12 @@ export const StitchingPage: React.FC = () => {
           formatDate(r.date).toLowerCase().includes(q) ||
           r.article.toLowerCase().includes(q) ||
           r.size.toLowerCase().includes(q) ||
+          String(r.rate || '').includes(q) ||
           (r.giving !== null && String(r.giving).includes(q)) ||
           (r.receive !== null && String(r.receive).includes(q)) ||
           r.attachedReturns.some(ret =>
             String(ret.qty).includes(q) ||
+            String(ret.rate || '').includes(q) ||
             ret.reason.toLowerCase().includes(q)
           )
         )
@@ -2100,7 +2195,12 @@ export const StitchingPage: React.FC = () => {
     setLedgerToDate('');
     setSelectedLedgerIds([]);
     setSelectedSummaryIds([]);
-    setSelectedCashbookIds([]);
+    setCashbookModalType(null);
+    setIsCashBookModalOpen(false);
+    setCashBookSearch('');
+    setCashBookDateFilter('All Time');
+    setCashBookFromDate('');
+    setCashBookToDate('');
     setHistoryViewMode('ALL');
     setIsSummaryViewOpen(false);
     setView('khata');
@@ -2111,9 +2211,10 @@ export const StitchingPage: React.FC = () => {
     setView(section);
     setSelectedStitcherId(null);
     setIsSummaryViewOpen(false);
+    setCashbookModalType(null);
+    setIsCashBookModalOpen(false);
     setSelectedLedgerIds([]);
     setSelectedSummaryIds([]);
-    setSelectedCashbookIds([]);
     setHistoryViewMode('ALL');
     if (window.location.pathname.startsWith('/stitching/khata/')) {
       window.history.pushState(null, '', '/stitching');
@@ -2148,28 +2249,75 @@ export const StitchingPage: React.FC = () => {
     return stitcherType === category || (category === 'stitching_maker' && stitcherType === 'outside_contractor');
   };
 
-  const filteredStitchers = stitchers.filter(person => {
-    const isCategoryMatch = belongsToStitcherCategory(person, stitcherCategory);
-    const isStatusMatch = stitcherStatusFilter === 'all' ||
-      (stitcherStatusFilter === 'active' ? person.isActive !== false : person.isActive === false);
+  const filteredStitchers = useMemo(() => {
     const query = stitcherSearch.trim().toLowerCase();
-    if (!query) return isCategoryMatch && isStatusMatch;
-    const profileMatches = [person.name, person.phone || '', person.city || '']
-      .some(value => value.toLowerCase().includes(query));
-    const historyMatches = stitchingHistory.some(h => {
-      if (h.stitcherId !== person.id) return false;
-      if (!isStitchingDateInRange(h.date, mainDateFilter, mainFromDate, mainToDate)) return false;
-      return [
-        h.date,
-        formatDate(h.date),
-        h.article || '',
-        h.size || '',
-        String(h.quantity || ''),
-        String(h.rate || '')
-      ].some(val => val.toLowerCase().includes(query));
+    return stitchers.filter(person => {
+      const isCategoryMatch = belongsToStitcherCategory(person, stitcherCategory);
+      const isStatusMatch = stitcherStatusFilter === 'all' ||
+        (stitcherStatusFilter === 'active' ? person.isActive !== false : person.isActive === false);
+      if (!isCategoryMatch || !isStatusMatch) return false;
+
+      if (mainDateFilter !== 'All Time' && !query) {
+        const pStats = mainFilteredPairStats.statsByStitcher[person.id];
+        const hasPairWork = Boolean(
+          pStats && (pStats.totalIssued > 0 || pStats.totalReceived > 0 || pStats.totalReturned > 0)
+        );
+        if (!hasPairWork) return false;
+      }
+
+      if (!query) return true;
+      const profileMatches = [person.name, person.phone || '', person.city || '']
+        .some(value => value.toLowerCase().includes(query));
+      const historyMatches = stitchingHistory.some(h => {
+        if (h.stitcherId !== person.id) return false;
+        if (!isStitchingDateInRange(h.date, mainDateFilter, mainFromDate, mainToDate)) return false;
+        return [
+          h.date,
+          formatDate(h.date),
+          h.article || '',
+          h.size || '',
+          String(h.quantity || ''),
+          String(h.rate || ''),
+          String(h.amount || ''),
+          h.customerName || '',
+          h.orderNo || ''
+        ].some(val => val.toLowerCase().includes(query));
+      });
+      const orderMatches = stitchingOrders.some(o => {
+        if (o.stitcherId !== person.id || o.status === 'Cancelled') return false;
+        if (!isStitchingDateInRange(o.issueDate, mainDateFilter, mainFromDate, mainToDate)) return false;
+        return [
+          o.issueDate,
+          formatDate(o.issueDate),
+          o.article || '',
+          o.size || '',
+          String(o.qty || ''),
+          String(o.rate || ''),
+          o.customerName || '',
+          o.orderNo || ''
+        ].some(val => val.toLowerCase().includes(query));
+      });
+      return profileMatches || historyMatches || orderMatches;
     });
-    return isCategoryMatch && isStatusMatch && (profileMatches || historyMatches);
-  });
+  }, [stitchers, stitcherCategory, stitcherStatusFilter, stitcherSearch, mainDateFilter, mainFromDate, mainToDate, mainFilteredPairStats, stitchingHistory, stitchingOrders]);
+
+  const mainRosterTotals = useMemo(() => {
+    let totalIssued = 0;
+    let totalReceived = 0;
+    let totalReturned = 0;
+    let netReceived = 0;
+    let pendingBalance = 0;
+    filteredStitchers.forEach(s => {
+      const st = mainFilteredPairStats.statsByStitcher[s.id];
+      if (!st) return;
+      totalIssued += st.totalIssued;
+      totalReceived += st.totalReceived;
+      totalReturned += st.totalReturned;
+      netReceived += st.netReceived;
+      pendingBalance += st.pendingBalance;
+    });
+    return { totalIssued, totalReceived, totalReturned, netReceived, pendingBalance };
+  }, [filteredStitchers, mainFilteredPairStats]);
 
   const stitcherCategories: Array<{ id: StitcherCategory; title: string; subtitle: string; color: string; label: string }> = [
     { id: 'factory_worker', title: 'Stitching Man', subtitle: 'In-house operator who stitches leather gloves', color: 'amber', label: 'Active Stitchers' },
@@ -2177,58 +2325,60 @@ export const StitchingPage: React.FC = () => {
     { id: 'product', title: 'Product / Purchase', subtitle: 'Material Product related stitching & fabrication', color: 'indigo', label: 'Active Units' }
   ];
 
-  // Reusable 3 Action Buttons bar (Give / Receive / Return) + Cash Book PDF + Cash In + Cash Out
-  const renderThreeActionButtons = (preselectStitcherId?: string, compact = false, cashbookScope: 'main' | 'ledger' = 'main') => {
-    const pad = compact ? 'px-3.5 py-2 text-xs' : 'px-4 py-2.5 text-sm';
+  // Reusable Action Buttons bar inside an individual Stitcher Ledger:
+  // Give Stitching | Receive Stitching | Return Stitching | Cash In | Cash Out | Cash Book (all on ONE single line)
+  const renderThreeActionButtons = (preselectStitcherId?: string, compact = false) => {
+    const pad = compact ? 'px-3 py-2 text-xs' : 'px-4 py-2.5 text-sm';
+    const targetId = preselectStitcherId || selectedStitcher?.id || '';
     return (
       <>
         <button
           type="button"
           onClick={() => openGiveModal(preselectStitcherId)}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-orange-500 ${pad} font-bold text-white shadow-md shadow-orange-500/20 transition hover:bg-orange-600 cursor-pointer`}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-orange-500 ${pad} font-bold text-white shadow-md shadow-orange-500/20 transition hover:bg-orange-600 cursor-pointer`}
         >
-          <ArrowUpRight className="h-4 w-4" />
+          <ArrowUpRight className="h-4 w-4 shrink-0" />
           Give Stitching
         </button>
         <button
           type="button"
           onClick={() => openReceiveModal(preselectStitcherId)}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-green-600 ${pad} font-bold text-white shadow-sm transition hover:bg-green-700 cursor-pointer`}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-green-600 ${pad} font-bold text-white shadow-sm transition hover:bg-green-700 cursor-pointer`}
         >
-          <ArrowDownLeft className="h-4 w-4" />
+          <ArrowDownLeft className="h-4 w-4 shrink-0" />
           Receive Stitching
         </button>
         <button
           type="button"
           onClick={() => openReturnModal(preselectStitcherId)}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 ${pad} font-bold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer`}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-rose-600 ${pad} font-bold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer`}
         >
-          <RotateCcw className="h-4 w-4" />
+          <RotateCcw className="h-4 w-4 shrink-0" />
           Return Stitching
         </button>
         <button
           type="button"
-          onClick={() => handleStitchingCashbookPdf(cashbookScope)}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-700 ${pad} font-bold text-white shadow-sm transition hover:bg-slate-800 cursor-pointer`}
+          onClick={() => openCashbookModal('cash_in', targetId)}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 ${pad} font-bold text-white shadow-sm transition hover:bg-emerald-700 cursor-pointer`}
         >
-          <FileText className="h-4 w-4" />
-          Cash Book PDF
-        </button>
-        <button
-          type="button"
-          onClick={() => openCashbookModal('cash_in', preselectStitcherId)}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 ${pad} font-bold text-white shadow-sm transition hover:bg-emerald-700 cursor-pointer`}
-        >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-4 w-4 shrink-0" />
           Cash In
         </button>
         <button
           type="button"
-          onClick={() => openCashbookModal('cash_out', preselectStitcherId)}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 ${pad} font-bold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer`}
+          onClick={() => openCashbookModal('cash_out', targetId)}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-red-600 ${pad} font-bold text-white shadow-sm transition hover:bg-red-700 cursor-pointer`}
         >
-          <Minus className="h-4 w-4" />
+          <Minus className="h-4 w-4 shrink-0" />
           Cash Out
+        </button>
+        <button
+          type="button"
+          onClick={openCashBookModal}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-slate-800 ${pad} font-bold text-white shadow-sm transition hover:bg-slate-900 cursor-pointer`}
+        >
+          <BookOpen className="h-4 w-4 shrink-0" />
+          Cash Book
         </button>
       </>
     );
@@ -2535,6 +2685,16 @@ export const StitchingPage: React.FC = () => {
                 <tr><td colSpan={canDeleteRecords ? 8 : 7} className="px-4 py-10 text-center text-slate-500">No stitching orders match the current filters.</td></tr>
               )}
             </tbody>
+            {rows.length > 0 && (
+              <tfoot>
+                <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900">
+                  <td colSpan={canDeleteRecords ? 3 : 2} className="px-4 py-3 uppercase">Total ({rows.length} Orders)</td>
+                  <td className="px-4 py-3 font-mono">{rows.reduce((s, r) => s + (Number(r.qty) || 0), 0).toLocaleString()} Pairs</td>
+                  <td className="px-4 py-3 font-mono">{formatCurrency(rows.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0))}</td>
+                  <td colSpan={3}></td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </DragScrollDiv>
       </div>
@@ -2543,14 +2703,11 @@ export const StitchingPage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 pb-12">
-      {/* PLACE A: Top of Stitching Management main page */}
+      {/* PLACE A: Clean top of Stitching Management page (no action buttons on main page) */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-2xl font-black text-slate-900">Stitching Management</h1>
           <p className="mt-1 text-sm text-slate-500">Leather Gloves Manufacturing ERP System</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {renderThreeActionButtons(selectedStitcher?.id, false, selectedStitcher ? 'ledger' : 'main')}
         </div>
       </div>
 
@@ -2947,25 +3104,9 @@ export const StitchingPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* PLACE C: 3 Action Buttons + Cash Book PDF + Cash In + Cash Out + Summary */}
-                <div className="flex flex-wrap gap-2">
-                  {renderThreeActionButtons(selectedStitcher.id, true, 'ledger')}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSummaryDateFilter('All Time');
-                      setSummarySearch('');
-                      setSummaryFromDate('');
-                      setSummaryToDate('');
-                      setSummaryArticleFilter('all');
-                      setSelectedSummaryIds([]);
-                      setIsSummaryViewOpen(true);
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-600 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-700 shadow-sm transition hover:bg-blue-100 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="h-4 w-4" />
-                    Summary
-                  </button>
+                {/* PLACE C: Top line inside single Stitcher Ledger — Give | Receive | Return | Cash In | Cash Out | Cash Book */}
+                <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 overflow-x-auto">
+                  {renderThreeActionButtons(selectedStitcher.id, true)}
                 </div>
               </div>
 
@@ -2978,7 +3119,7 @@ export const StitchingPage: React.FC = () => {
                 >
                   <span className="block text-[11px] font-bold uppercase tracking-wider text-amber-800">Total Giving (Click History)</span>
                   <div className="mt-1 font-mono text-2xl font-black text-amber-700">
-                    {selectedStitcherStats.totalIssued.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                    {ledgerDisplayStats.totalIssued.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-600">
                     {historyViewMode === 'ISSUE' ? 'Showing Giving History Only' : 'Click to view Giving History only'}
@@ -2992,10 +3133,10 @@ export const StitchingPage: React.FC = () => {
                 >
                   <span className="block text-[11px] font-bold uppercase tracking-wider text-emerald-800">Total Received (Click History)</span>
                   <div className="mt-1 font-mono text-2xl font-black text-emerald-700">
-                    {selectedStitcherStats.totalReceived.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                    {ledgerDisplayStats.totalReceived.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-600">
-                    Net Received: <b>{selectedStitcherStats.netReceived.toLocaleString()}</b> Pairs
+                    Net Received: <b>{ledgerDisplayStats.netReceived.toLocaleString()}</b> Pairs
                   </p>
                 </button>
 
@@ -3006,27 +3147,12 @@ export const StitchingPage: React.FC = () => {
                 >
                   <span className="block text-[11px] font-bold uppercase tracking-wider text-blue-800">Total Balance</span>
                   <div className="mt-1 font-mono text-2xl font-black text-blue-700">
-                    {selectedStitcherStats.pendingBalance.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                    {ledgerDisplayStats.pendingBalance.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-600">Per-Article Giving - Net Receive · Click for All</p>
                 </button>
               </div>
 
-              {/* Separate Stitching Cash Book Summary Strip (NOT mixed into Giving/Receive/Return pairs) */}
-              <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">Cash In ({formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)})</span>
-                  <p className="mt-0.5 font-mono text-lg font-black text-emerald-700">Rs. {ledgerCashbookTotals.totalIn.toLocaleString()}</p>
-                </div>
-                <div className="rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-rose-800">Cash Out ({formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)})</span>
-                  <p className="mt-0.5 font-mono text-lg font-black text-rose-700">Rs. {ledgerCashbookTotals.totalOut.toLocaleString()}</p>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-700">Cash Balance (Cash In - Cash Out)</span>
-                  <p className="mt-0.5 font-mono text-lg font-black text-slate-900">Rs. {ledgerCashbookTotals.balance.toLocaleString()}</p>
-                </div>
-              </div>
             </section>
 
             {/* Notebook Ledger / Filtered History View */}
@@ -3045,9 +3171,23 @@ export const StitchingPage: React.FC = () => {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button onClick={() => setIsDatePdfModalOpen(true)} className="rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer">Date-Range PDF</button>
-                    <button onClick={printCustomerKhata} className="rounded-lg bg-sky-100 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-200 cursor-pointer">Customer PDF</button>
                     <button onClick={printKhata} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer">Full Ledger PDF</button>
                     <button onClick={() => void exportKhata()} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"><Download className="h-3.5 w-3.5" />Excel</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSummaryDateFilter('All Time');
+                        setSummarySearch('');
+                        setSummaryFromDate('');
+                        setSummaryToDate('');
+                        setSummaryArticleFilter('all');
+                        setSelectedSummaryIds([]);
+                        setIsSummaryViewOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-600 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />Summary
+                    </button>
                   </div>
                 </div>
 
@@ -3321,8 +3461,8 @@ export const StitchingPage: React.FC = () => {
                           {historyViewMode === 'ISSUE'
                             ? `${filteredLedgerRows.reduce((s, r) => s + r.issueQty, 0).toLocaleString()} Pairs`
                             : historyViewMode === 'RECEIVE'
-                              ? `${filteredLedgerRows.reduce((s, r) => s + r.receiveQty, 0).toLocaleString()} Pairs`
-                              : `Iss: ${selectedStitcherStats.totalIssued.toLocaleString()} | Net Rec: ${selectedStitcherStats.netReceived.toLocaleString()}`}
+                              ? `Rec: ${filteredLedgerRows.reduce((s, r) => s + r.receiveQty, 0).toLocaleString()} | Net: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`
+                              : `Iss: ${ledgerDisplayStats.totalIssued.toLocaleString()} | Net Rec: ${ledgerDisplayStats.netReceived.toLocaleString()}`}
                         </td>
                         <td></td>
                         <td className="px-4 py-3 text-right font-mono">
@@ -3330,152 +3470,12 @@ export const StitchingPage: React.FC = () => {
                         </td>
                         {historyViewMode !== 'RECEIVE' && (
                           <td className="px-4 py-3 text-right font-mono text-blue-700">
-                            {`${selectedStitcherStats.pendingBalance.toLocaleString()} Pairs`}
+                            {`${ledgerDisplayStats.pendingBalance.toLocaleString()} Pairs`}
                           </td>
                         )}
                         <td></td>
                       </tr>
                     </tfoot>
-                  </table>
-                )}
-              </DragScrollDiv>
-            </section>
-
-            {/* Inside Stitcher Ledger: Stitching Cash Book Table (Separate from Giving/Receive/Return) */}
-            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4 sm:p-5">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Cash Book · {selectedStitcher.name}</h3>
-                  <p className="text-xs text-slate-500">Cash In / Cash Out entries ({formatStitchingDateRange(ledgerDateFilter, ledgerFromDate, ledgerToDate)}), counted separately from pair quantities.</p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleStitchingCashbookPdf('ledger')}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-                  >
-                    <FileText className="h-3.5 w-3.5" />Cash Book PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openCashbookModal('cash_in', selectedStitcher.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />Cash In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openCashbookModal('cash_out', selectedStitcher.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
-                  >
-                    <Minus className="h-3.5 w-3.5" />Cash Out
-                  </button>
-                </div>
-              </div>
-              {ledgerCashbookFiltered.length > 0 && (() => {
-                const visibleIds = ledgerCashbookFiltered.map(c => c.id);
-                const activeSelected = selectedCashbookIds.filter(id => visibleIds.includes(id));
-                return (
-                  <div className="border-b border-slate-100 px-4 py-2.5 sm:px-5">
-                    <BulkDeleteBar
-                      selectedCount={activeSelected.length}
-                      totalCount={visibleIds.length}
-                      allSelected={activeSelected.length === visibleIds.length && visibleIds.length > 0}
-                      itemLabel="cash entries"
-                      onToggleSelectAll={() =>
-                        setSelectedCashbookIds(
-                          activeSelected.length === visibleIds.length && visibleIds.length > 0 ? [] : visibleIds
-                        )
-                      }
-                      onClearSelection={() => setSelectedCashbookIds([])}
-                      onDeleteSelected={() => setIsBulkCashbookDeleteOpen(true)}
-                      deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
-                    />
-                  </div>
-                );
-              })()}
-              <DragScrollDiv className="overflow-x-auto">
-                {ledgerCashbookFiltered.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-slate-400">
-                    No Cash In / Cash Out transactions recorded for {selectedStitcher.name} in this period.
-                  </div>
-                ) : (
-                  <table className="w-full min-w-[780px] text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                      <tr>
-                        {canDeleteRecords && (
-                          <th className="w-10 px-3 py-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={ledgerCashbookFiltered.every(e => selectedCashbookIds.includes(e.id))}
-                              onChange={() => {
-                                const visibleIds = ledgerCashbookFiltered.map(e => e.id);
-                                const allSel = visibleIds.every(id => selectedCashbookIds.includes(id));
-                                setSelectedCashbookIds(allSel ? [] : visibleIds);
-                              }}
-                              aria-label="Select all cashbook entries"
-                              className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                            />
-                          </th>
-                        )}
-                        <th className="px-4 py-3">Date</th>
-                        <th className="px-4 py-3">Type</th>
-                        <th className="px-4 py-3">Article</th>
-                        <th className="px-4 py-3">Note</th>
-                        <th className="px-4 py-3 text-right">Cash In</th>
-                        <th className="px-4 py-3 text-right">Cash Out</th>
-                        {canDeleteRecords && <th className="px-4 py-3 text-center">Actions</th>}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {ledgerCashbookFiltered.map(item => {
-                        const isChecked = selectedCashbookIds.includes(item.id);
-                        return (
-                          <tr key={item.id} className={isChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'}>
-                            {canDeleteRecords && (
-                              <td className="px-3 py-3 text-center">
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked}
-                                  onChange={() =>
-                                    setSelectedCashbookIds(prev =>
-                                      prev.includes(item.id) ? prev.filter(id => id !== item.id) : [...prev, item.id]
-                                    )
-                                  }
-                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                                />
-                              </td>
-                            )}
-                            <td className="px-4 py-3 font-mono whitespace-nowrap">{formatDate(item.date)}</td>
-                            <td className="px-4 py-3">
-                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${item.type === 'cash_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                                {item.type === 'cash_in' ? 'Cash In' : 'Cash Out'}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 font-semibold text-slate-800">{item.article || '-'}</td>
-                            <td className="px-4 py-3 text-slate-600">{item.note || '-'}</td>
-                            <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
-                              {item.type === 'cash_in' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono font-bold text-rose-700">
-                              {item.type === 'cash_out' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
-                            </td>
-                            {canDeleteRecords && (
-                              <td className="px-4 py-3 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => setDeletingCashbookEntry(item)}
-                                  className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
-                                  title="Delete cash entry"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
                   </table>
                 )}
               </DragScrollDiv>
@@ -3493,11 +3493,10 @@ export const StitchingPage: React.FC = () => {
                     <UserRound className="h-5 w-5 text-amber-500" />
                     Factory Stitchers Roster &amp; Ledger List
                   </h2>
-                  <p className="text-xs text-slate-500">Select a stitcher to open their individual stitching ledger, or use the quick action buttons.</p>
+                  <p className="text-xs text-slate-500">Select a stitcher to open their individual stitching ledger.</p>
                 </div>
-                {/* PLACE B: 3 Action Buttons + Cash Book PDF + Cash In + Cash Out + Add Stitcher */}
+                {/* Clean Roster Header: Only 1 Add Stitcher button like Cutting Management */}
                 <div className="flex flex-wrap gap-2">
-                  {renderThreeActionButtons(undefined, true, 'main')}
                   <button
                     type="button"
                     onClick={() => openStitcherEditor()}
@@ -3558,6 +3557,27 @@ export const StitchingPage: React.FC = () => {
                   );
                 })}
               </div>
+              {/* Main Roster Filtered Totals Strip (Always updates with Date Range & Search) */}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                    Total Giving ({formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)})
+                  </span>
+                  <p className="mt-0.5 font-mono text-base font-black text-amber-700">{mainRosterTotals.totalIssued.toLocaleString()} Pairs</p>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">Net Received</span>
+                  <p className="mt-0.5 font-mono text-base font-black text-emerald-700">{mainRosterTotals.netReceived.toLocaleString()} Pairs</p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-rose-800">Total Returned</span>
+                  <p className="mt-0.5 font-mono text-base font-black text-rose-700">{mainRosterTotals.totalReturned > 0 ? `-${mainRosterTotals.totalReturned.toLocaleString()}` : '0'} Pairs</p>
+                </div>
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-blue-800">Pending Balance</span>
+                  <p className="mt-0.5 font-mono text-base font-black text-blue-700">{mainRosterTotals.pendingBalance.toLocaleString()} Pairs</p>
+                </div>
+              </div>
             </div>
 
             {filteredStitchers.length > 0 && (() => {
@@ -3587,8 +3607,28 @@ export const StitchingPage: React.FC = () => {
               {filteredStitchers.length === 0 ? (
                 <div className="p-12 text-center text-slate-400">
                   <UserRound className="mx-auto mb-2 h-10 w-10 opacity-30" />
-                  <p className="text-sm font-semibold">{stitcherSearch ? 'No matching stitchers found' : 'No stitchers have been added yet'}</p>
-                  <p className="mt-1 text-xs">Click "+ Add Stitcher" above to create a profile.</p>
+                  <p className="text-sm font-semibold">
+                    {stitcherSearch
+                      ? 'No matching stitchers found'
+                      : mainDateFilter !== 'All Time'
+                        ? `No stitching activity found in ${formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)}`
+                        : 'No stitchers have been added yet'}
+                  </p>
+                  {mainDateFilter !== 'All Time' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMainDateFilter('All Time');
+                        setMainFromDate('');
+                        setMainToDate('');
+                      }}
+                      className="mt-2 inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                    >
+                      Show All Time
+                    </button>
+                  ) : (
+                    <p className="mt-1 text-xs">Click "+ Add Stitcher" above to create a profile.</p>
+                  )}
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
@@ -3689,166 +3729,6 @@ export const StitchingPage: React.FC = () => {
                 </div>
               )}
             </div>
-          </section>
-
-          {/* Main Stitching Cash Book Section (Separate from Giving / Receive / Return Pairs) */}
-          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="space-y-3 border-b border-slate-200 p-4 sm:p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-base font-black text-slate-900">Stitching Cash Book</h3>
-                  <p className="text-xs text-slate-500">Period: {formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)} · Counted separately from pair quantities.</p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleStitchingCashbookPdf('main')}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-                  >
-                    <FileText className="h-4 w-4" />Cash Book PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openCashbookModal('cash_in')}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                  >
-                    <Plus className="h-4 w-4" />Cash In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openCashbookModal('cash_out')}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
-                  >
-                    <Minus className="h-4 w-4" />Cash Out
-                  </button>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-800">Total Cash In</span>
-                  <p className="mt-0.5 font-mono text-lg font-black text-emerald-700">Rs. {mainCashbookTotals.totalIn.toLocaleString()}</p>
-                </div>
-                <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-rose-800">Total Cash Out</span>
-                  <p className="mt-0.5 font-mono text-lg font-black text-rose-700">Rs. {mainCashbookTotals.totalOut.toLocaleString()}</p>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5">
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-700">Cash Balance</span>
-                  <p className="mt-0.5 font-mono text-lg font-black text-slate-900">Rs. {mainCashbookTotals.balance.toLocaleString()}</p>
-                </div>
-              </div>
-            </div>
-
-            {mainCashbookFiltered.length > 0 && (() => {
-              const visibleIds = mainCashbookFiltered.map(c => c.id);
-              const activeSelected = selectedCashbookIds.filter(id => visibleIds.includes(id));
-              return (
-                <div className="border-b border-slate-100 px-4 py-2.5 sm:px-5">
-                  <BulkDeleteBar
-                    selectedCount={activeSelected.length}
-                    totalCount={visibleIds.length}
-                    allSelected={activeSelected.length === visibleIds.length && visibleIds.length > 0}
-                    itemLabel="cash entries"
-                    onToggleSelectAll={() =>
-                      setSelectedCashbookIds(
-                        activeSelected.length === visibleIds.length && visibleIds.length > 0 ? [] : visibleIds
-                      )
-                    }
-                    onClearSelection={() => setSelectedCashbookIds([])}
-                    onDeleteSelected={() => setIsBulkCashbookDeleteOpen(true)}
-                    deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
-                  />
-                </div>
-              );
-            })()}
-
-            <DragScrollDiv className="overflow-x-auto">
-              {mainCashbookFiltered.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400">
-                  No Cash In / Cash Out entries recorded for {formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)}.
-                </div>
-              ) : (
-                <table className="w-full min-w-[820px] text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                    <tr>
-                      {canDeleteRecords && (
-                        <th className="w-10 px-3 py-3 text-center">
-                          <input
-                            type="checkbox"
-                            checked={mainCashbookFiltered.every(e => selectedCashbookIds.includes(e.id))}
-                            onChange={() => {
-                              const visibleIds = mainCashbookFiltered.map(e => e.id);
-                              const allSel = visibleIds.every(id => selectedCashbookIds.includes(id));
-                              setSelectedCashbookIds(allSel ? [] : visibleIds);
-                            }}
-                            aria-label="Select all cashbook rows"
-                            className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                          />
-                        </th>
-                      )}
-                      <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3">Person (Stitcher)</th>
-                      <th className="px-4 py-3">Type</th>
-                      <th className="px-4 py-3">Article</th>
-                      <th className="px-4 py-3">Note</th>
-                      <th className="px-4 py-3 text-right">Cash In</th>
-                      <th className="px-4 py-3 text-right">Cash Out</th>
-                      {canDeleteRecords && <th className="px-4 py-3 text-center">Actions</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {mainCashbookFiltered.map(item => {
-                      const isChecked = selectedCashbookIds.includes(item.id);
-                      return (
-                        <tr key={item.id} className={isChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'}>
-                          {canDeleteRecords && (
-                            <td className="px-3 py-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() =>
-                                  setSelectedCashbookIds(prev =>
-                                    prev.includes(item.id) ? prev.filter(id => id !== item.id) : [...prev, item.id]
-                                  )
-                                }
-                                className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                              />
-                            </td>
-                          )}
-                          <td className="px-4 py-3 font-mono whitespace-nowrap">{formatDate(item.date)}</td>
-                          <td className="px-4 py-3 font-bold text-slate-900">{item.stitcherName}</td>
-                          <td className="px-4 py-3">
-                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${item.type === 'cash_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                              {item.type === 'cash_in' ? 'Cash In' : 'Cash Out'}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 font-semibold text-slate-700">{item.article || '-'}</td>
-                          <td className="px-4 py-3 text-slate-600">{item.note || '-'}</td>
-                          <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
-                            {item.type === 'cash_in' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono font-bold text-rose-700">
-                            {item.type === 'cash_out' ? `Rs. ${item.amount.toLocaleString()}` : '-'}
-                          </td>
-                          {canDeleteRecords && (
-                            <td className="px-4 py-3 text-center">
-                              <button
-                                type="button"
-                                onClick={() => setDeletingCashbookEntry(item)}
-                                className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
-                                title="Delete cash entry"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </DragScrollDiv>
           </section>
         </div>
       ))}
@@ -4471,119 +4351,6 @@ export const StitchingPage: React.FC = () => {
         </div>
       )}
 
-      {/* CASH IN / CASH OUT MODAL (Stitching Cash Book - Separate from Pairs) */}
-      {cashbookModalType && (
-        <div
-          onClick={e => { if (e.target === e.currentTarget) setCashbookModalType(null); }}
-          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
-        >
-          <form
-            onClick={e => e.stopPropagation()}
-            onSubmit={handleSaveCashbookEntry}
-            className="my-auto max-h-[92vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
-          >
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className={`text-lg font-black ${cashbookModalType === 'cash_in' ? 'text-emerald-700' : 'text-rose-700'}`}>
-                  {cashbookModalType === 'cash_in' ? 'Stitching Cash In' : 'Stitching Cash Out'}
-                </h2>
-                <p className="text-xs text-slate-500">Saved in Stitching Cash Book separately from Giving / Receive / Return pair counts.</p>
-              </div>
-              <button type="button" onClick={() => setCashbookModalType(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer" aria-label="Close">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block text-xs font-bold text-slate-700">
-                Date *
-                <input
-                  required
-                  type="date"
-                  value={cashbookForm.date}
-                  onChange={e => setCashbookForm(curr => ({ ...curr, date: e.target.value }))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
-                />
-              </label>
-              <label className="block text-xs font-bold text-slate-700">
-                Amount (Rs.) *
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  step="any"
-                  placeholder="e.g. 5000"
-                  value={cashbookForm.amount}
-                  onFocus={e => e.target.select()}
-                  onChange={e => setCashbookForm(curr => ({ ...curr, amount: e.target.value }))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-mono font-bold"
-                />
-              </label>
-            </div>
-
-            <label className="block text-xs font-bold text-slate-700">
-              Person (Stitcher) *
-              <select
-                required
-                value={cashbookForm.stitcherId}
-                onChange={e => setCashbookForm(curr => ({ ...curr, stitcherId: e.target.value }))}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
-              >
-                <option value="">Select stitcher</option>
-                {sortedStitchers.map(worker => (
-                  <option key={worker.id} value={worker.id}>
-                    {worker.name}{worker.phone ? ` · ${worker.phone}` : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block text-xs font-bold text-slate-700">
-              Article <span className="font-normal text-slate-400">(Optional)</span>
-              <input
-                type="text"
-                list="stitching-cashbook-articles"
-                value={cashbookForm.article}
-                onChange={e => setCashbookForm(curr => ({ ...curr, article: e.target.value }))}
-                placeholder="Optional article or style no."
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
-              />
-              <datalist id="stitching-cashbook-articles">
-                {articleOptions.map(art => <option key={art} value={art} />)}
-              </datalist>
-            </label>
-
-            <label className="block text-xs font-bold text-slate-700">
-              Note <span className="font-normal text-slate-400">(Optional)</span>
-              <textarea
-                rows={2}
-                value={cashbookForm.note}
-                onChange={e => setCashbookForm(curr => ({ ...curr, note: e.target.value }))}
-                placeholder="Optional remarks..."
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-              />
-            </label>
-
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-              <button
-                type="button"
-                onClick={() => setCashbookModalType(null)}
-                className="flex items-center gap-1 rounded-xl px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving || isSaveLocked}
-                className={`rounded-xl px-5 py-2 text-sm font-bold text-white disabled:opacity-60 cursor-pointer ${cashbookModalType === 'cash_in' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'}`}
-              >
-                {saving || isSaveLocked ? 'Saving...' : cashbookModalType === 'cash_in' ? 'Save Cash In' : 'Save Cash Out'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
       <PrivateKeyDeleteModal
         isOpen={Boolean(deletingLedgerRow)}
         title="Delete Stitching Ledger Entry?"
@@ -4604,70 +4371,363 @@ export const StitchingPage: React.FC = () => {
         onConfirm={handleDeleteStitcher}
       />
 
-      <PrivateKeyDeleteModal
-        isOpen={isBulkMainStitcherDeleteOpen}
-        title={`Are you sure? Delete ${selectedMainStitcherIds.length} selected entries?`}
-        itemLabel={`${selectedMainStitcherIds.length} Stitcher Profile(s)`}
-        description="Selected stitchers will be archived safely in Recycle Bin. Existing ledger entries are not affected."
-        confirmButtonLabel={`Yes, Delete Selected (${selectedMainStitcherIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
-        onClose={() => setIsBulkMainStitcherDeleteOpen(false)}
-        onConfirm={handleBulkDeleteMainStitchers}
-      />
+      {(() => {
+        const visibleMainIds = new Set(filteredStitchers.map(s => s.id));
+        const activeMainCount = selectedMainStitcherIds.filter(id => visibleMainIds.has(id)).length;
+        const activeOrdersList = view === 'ready' ? orderRows.filter(row => readyOrderIds.has(row.orderId)) : orderRows;
+        const visibleOrderIds = new Set(activeOrdersList.map(o => o.id));
+        const activeOrderCount = selectedOrderIds.filter(id => visibleOrderIds.has(id)).length;
+        const visibleLedgerIds = new Set(filteredLedgerRows.map(r => r.id));
+        const activeLedgerCount = selectedLedgerIds.filter(id => visibleLedgerIds.has(id)).length;
+        const visibleSummaryIds = new Set(combinedSummaryData.rows.map(r => r.id));
+        const activeSummaryCount = selectedSummaryIds.filter(id => visibleSummaryIds.has(id)).length;
+        return (
+          <>
+            <PrivateKeyDeleteModal
+              isOpen={isBulkMainStitcherDeleteOpen}
+              title={`Are you sure? Delete ${activeMainCount} selected entries?`}
+              itemLabel={`${activeMainCount} Stitcher Profile(s)`}
+              description="Selected stitchers will be archived safely in Recycle Bin. Existing ledger entries are not affected."
+              confirmButtonLabel={`Yes, Delete Selected (${activeMainCount})`}
+              wrongKeyMessage="Wrong Delete Key"
+              onClose={() => setIsBulkMainStitcherDeleteOpen(false)}
+              onConfirm={handleBulkDeleteMainStitchers}
+            />
 
-      <PrivateKeyDeleteModal
-        isOpen={isBulkOrderDeleteOpen}
-        title={`Are you sure? Delete ${selectedOrderIds.length} selected entries?`}
-        itemLabel={`${selectedOrderIds.length} Stitching Order(s)`}
-        description="Only selected orders will be deleted and moved to Recycle Bin."
-        confirmButtonLabel={`Yes, Delete Selected (${selectedOrderIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
-        onClose={() => setIsBulkOrderDeleteOpen(false)}
-        onConfirm={handleBulkDeleteOrders}
-      />
+            <PrivateKeyDeleteModal
+              isOpen={isBulkOrderDeleteOpen}
+              title={`Are you sure? Delete ${activeOrderCount} selected entries?`}
+              itemLabel={`${activeOrderCount} Stitching Order(s)`}
+              description="Only selected orders will be deleted and moved to Recycle Bin."
+              confirmButtonLabel={`Yes, Delete Selected (${activeOrderCount})`}
+              wrongKeyMessage="Wrong Delete Key"
+              onClose={() => setIsBulkOrderDeleteOpen(false)}
+              onConfirm={handleBulkDeleteOrders}
+            />
 
-      <PrivateKeyDeleteModal
-        isOpen={isBulkLedgerDeleteOpen}
-        title={`Are you sure? Delete ${selectedLedgerIds.length} selected entries?`}
-        itemLabel={`${selectedLedgerIds.length} Ledger Entry/Entries`}
-        description="Only selected entries will be deleted and moved to Recycle Bin. Totals will recalculate immediately."
-        confirmButtonLabel={`Yes, Delete Selected (${selectedLedgerIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
-        onClose={() => setIsBulkLedgerDeleteOpen(false)}
-        onConfirm={handleBulkDeleteLedgerEntries}
-      />
+            <PrivateKeyDeleteModal
+              isOpen={isBulkLedgerDeleteOpen}
+              title={`Are you sure? Delete ${activeLedgerCount} selected entries?`}
+              itemLabel={`${activeLedgerCount} Ledger Entry/Entries`}
+              description="Only selected entries will be deleted and moved to Recycle Bin. Totals will recalculate immediately."
+              confirmButtonLabel={`Yes, Delete Selected (${activeLedgerCount})`}
+              wrongKeyMessage="Wrong Delete Key"
+              onClose={() => setIsBulkLedgerDeleteOpen(false)}
+              onConfirm={handleBulkDeleteLedgerEntries}
+            />
 
-      <PrivateKeyDeleteModal
-        isOpen={isBulkSummaryDeleteOpen}
-        title={`Are you sure? Delete ${selectedSummaryIds.length} selected entries?`}
-        itemLabel={`${selectedSummaryIds.length} Summary Entry/Entries`}
-        description="Only selected entries will be deleted and moved to Recycle Bin. Summary totals will recalculate immediately."
-        confirmButtonLabel={`Yes, Delete Selected (${selectedSummaryIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
-        onClose={() => setIsBulkSummaryDeleteOpen(false)}
-        onConfirm={handleBulkDeleteSummaryEntries}
-      />
+            <PrivateKeyDeleteModal
+              isOpen={isBulkSummaryDeleteOpen}
+              title={`Are you sure? Delete ${activeSummaryCount} selected entries?`}
+              itemLabel={`${activeSummaryCount} Summary Entry/Entries`}
+              description="Only selected entries will be deleted and moved to Recycle Bin. Summary totals will recalculate immediately."
+              confirmButtonLabel={`Yes, Delete Selected (${activeSummaryCount})`}
+              wrongKeyMessage="Wrong Delete Key"
+              onClose={() => setIsBulkSummaryDeleteOpen(false)}
+              onConfirm={handleBulkDeleteSummaryEntries}
+            />
 
-      <PrivateKeyDeleteModal
-        isOpen={Boolean(deletingCashbookEntry)}
-        title="Delete Cash Book Entry?"
-        itemLabel={deletingCashbookEntry ? `${deletingCashbookEntry.type === 'cash_in' ? 'Cash In' : 'Cash Out'} · Rs. ${deletingCashbookEntry.amount.toLocaleString()} (${deletingCashbookEntry.stitcherName})` : ''}
-        description="This cash entry will be archived safely in Recycle Bin."
-        confirmButtonLabel="Delete Entry"
-        onClose={() => setDeletingCashbookEntry(null)}
-        onConfirm={handleDeleteSingleCashbookEntry}
-      />
+            <PrivateKeyDeleteModal
+              isOpen={Boolean(deletingCashbookEntry)}
+              title="Delete Cash Entry?"
+              itemLabel={deletingCashbookEntry ? `${deletingCashbookEntry.type === 'cash_in' ? 'Cash In' : 'Cash Out'} · Rs. ${deletingCashbookEntry.amount.toLocaleString()} (${deletingCashbookEntry.stitcherName})` : ''}
+              description="Entry will be safely archived in Recycle Bin and Cash Book balance will recalculate immediately."
+              confirmButtonLabel="Delete Entry"
+              onClose={() => setDeletingCashbookEntry(null)}
+              onConfirm={handleDeleteSingleCashbookEntry}
+            />
+          </>
+        );
+      })()}
 
-      <PrivateKeyDeleteModal
-        isOpen={isBulkCashbookDeleteOpen}
-        title={`Are you sure? Delete ${selectedCashbookIds.length} selected entries?`}
-        itemLabel={`${selectedCashbookIds.length} Cash Book Entry/Entries`}
-        description="Only selected cash entries will be deleted and moved to Recycle Bin."
-        confirmButtonLabel={`Yes, Delete Selected (${selectedCashbookIds.length})`}
-        wrongKeyMessage="Wrong Delete Key"
-        onClose={() => setIsBulkCashbookDeleteOpen(false)}
-        onConfirm={handleBulkDeleteCashbookEntries}
-      />
+      {/* CASH IN / CASH OUT MODAL (Strictly for current Stitcher Ledger, matching Cutting Management fields) */}
+      {cashbookModalType && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setCashbookModalType(null); }}
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
+        >
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleSaveCashbookEntry}
+            className="my-auto max-h-[92vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className={`flex items-center gap-2 text-lg font-black ${cashbookModalType === 'cash_in' ? 'text-emerald-700' : 'text-red-700'}`}>
+                  {cashbookModalType === 'cash_in' ? <Plus className="h-5 w-5 stroke-[3]" /> : <Minus className="h-5 w-5 stroke-[3]" />}
+                  {cashbookModalType === 'cash_in' ? 'Record Cash In' : 'Record Cash Out'}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {cashbookModalType === 'cash_in'
+                    ? `Cash received / credit for ${selectedStitcher?.name || 'Stitcher'} (separate from pair totals)`
+                    : `Cash paid out to ${selectedStitcher?.name || 'Stitcher'} (separate from pair totals)`}
+                </p>
+              </div>
+              <button type="button" onClick={() => setCashbookModalType(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer" aria-label="Close">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                Date *
+                <input
+                  required
+                  type="date"
+                  value={cashbookForm.date}
+                  onChange={e => setCashbookForm(curr => ({ ...curr, date: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Person (Stitcher) *
+                <input
+                  readOnly
+                  type="text"
+                  value={stitchers.find(s => s.id === cashbookForm.stitcherId)?.name || selectedStitcher?.name || ''}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-bold text-slate-800"
+                />
+              </label>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-bold text-slate-700">
+                Amount (Rs.) *
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  step="any"
+                  placeholder="e.g. 5000"
+                  value={cashbookForm.amount}
+                  onFocus={e => e.target.select()}
+                  onChange={e => setCashbookForm(curr => ({ ...curr, amount: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono font-bold"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Payment Method *
+                <select
+                  required
+                  value={cashbookForm.paymentMethod}
+                  onChange={e => setCashbookForm(curr => ({ ...curr, paymentMethod: e.target.value as CashPaymentMethod }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  {(['Cash', 'Bank', 'JazzCash', 'Easypaisa'] as const).map(method => (
+                    <option key={method} value={method}>{method}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <label className="block text-xs font-bold text-slate-700">
+              Note / Reason <span className="font-normal text-slate-400">(Optional)</span>
+              <textarea
+                rows={2}
+                value={cashbookForm.note}
+                onChange={e => setCashbookForm(curr => ({ ...curr, note: e.target.value }))}
+                placeholder="e.g. Advance, Weekly payment..."
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setCashbookModalType(null)}
+                disabled={saving || isSaveLocked}
+                className="flex items-center gap-1 rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving || isSaveLocked}
+                className={`rounded-xl px-5 py-2 text-sm font-bold text-white shadow-sm disabled:opacity-60 cursor-pointer ${cashbookModalType === 'cash_in' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-600 hover:bg-red-700'}`}
+              >
+                {saving || isSaveLocked ? 'Saving...' : cashbookModalType === 'cash_in' ? 'Save Cash In' : 'Save Cash Out'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* PER-STITCHER CASH BOOK MODAL (Strictly for current Stitcher only) */}
+      {isCashBookModalOpen && selectedStitcher && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setIsCashBookModalOpen(false); }}
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/60 p-3 sm:p-5 backdrop-blur-xs overflow-y-auto"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="my-auto flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            {/* Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+              <div>
+                <h2 className="flex items-center gap-2 text-lg font-black text-slate-900 sm:text-xl">
+                  <BookOpen className="h-5 w-5 text-slate-700" />
+                  Cash Book - {selectedStitcher.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Cash In &amp; Cash Out ledger strictly for {selectedStitcher.name} · Period: {formatStitchingDateRange(cashBookDateFilter, cashBookFromDate, cashBookToDate)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={exportStitcherCashBookPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  <Printer className="h-4 w-4" />
+                  Export PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCashBookModalOpen(false)}
+                  className="rounded-xl border border-slate-200 p-2 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  aria-label="Close Cash Book"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              {/* Top Totals: Total Cash In | Total Cash Out | Cash Balance */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-emerald-800">Total Cash In</span>
+                  <p className="mt-1 font-mono text-xl font-black text-emerald-700">
+                    Rs. {activeStitcherCashbookData.totalIn.toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-red-200 bg-red-50/70 px-4 py-3">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-red-800">Total Cash Out</span>
+                  <p className="mt-1 font-mono text-xl font-black text-red-700">
+                    Rs. {activeStitcherCashbookData.totalOut.toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3">
+                  <span className="block text-[11px] font-bold uppercase tracking-wider text-blue-800">Cash Balance (In - Out)</span>
+                  <p className={`mt-1 font-mono text-xl font-black ${activeStitcherCashbookData.balance < 0 ? 'text-red-700' : 'text-blue-800'}`}>
+                    Rs. {activeStitcherCashbookData.balance.toLocaleString()}
+                  </p>
+                </div>
+              </div>
+
+              {/* Search + All Time Date Filter */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[220px] flex-1">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="search"
+                    value={cashBookSearch}
+                    onChange={e => setCashBookSearch(e.target.value)}
+                    placeholder="Search Date, Type, Amount, Method, Note..."
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs sm:text-sm"
+                  />
+                </div>
+                <select
+                  value={cashBookDateFilter}
+                  onChange={e => setCashBookDateFilter(e.target.value as StitchingDateFilter)}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold sm:text-sm"
+                >
+                  {STITCHING_DATE_FILTERS.map(f => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                </select>
+                {cashBookDateFilter === 'Custom Date Range' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                      From
+                      <input type="date" value={cashBookFromDate} onChange={e => setCashBookFromDate(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
+                    </label>
+                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                      To
+                      <input type="date" value={cashBookToDate} onChange={e => setCashBookToDate(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Table: Date | Type (Cash In / Cash Out) | Amount | Note | Balance */}
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                {activeStitcherCashbookData.rows.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400">
+                    No Cash In / Cash Out entries recorded for {selectedStitcher.name} in this period.
+                  </div>
+                ) : (
+                  <table className="w-full min-w-[660px] text-left text-xs sm:text-sm">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                      <tr>
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3">Type</th>
+                        <th className="px-4 py-3 text-right">Amount</th>
+                        <th className="px-4 py-3">Note</th>
+                        <th className="px-4 py-3 text-right">Balance</th>
+                        {canDeleteRecords && <th className="w-14 px-3 py-3 text-center">Del</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeStitcherCashbookData.rows.map(item => (
+                        <tr key={item.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3 font-mono whitespace-nowrap">{formatDate(item.date)}</td>
+                          <td className="px-4 py-3">
+                            <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${item.type === 'cash_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
+                              {item.type === 'cash_in' ? 'Cash In' : 'Cash Out'}
+                            </span>
+                            {item.paymentMethod && (
+                              <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                {item.paymentMethod}
+                              </span>
+                            )}
+                          </td>
+                          <td className={`px-4 py-3 text-right font-mono font-bold whitespace-nowrap ${item.type === 'cash_in' ? 'text-emerald-700' : 'text-red-700'}`}>
+                            {item.type === 'cash_in' ? '+' : '-'}Rs. {item.amount.toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700">{item.note || '-'}</td>
+                          <td className={`px-4 py-3 text-right font-mono font-black whitespace-nowrap ${item.runningBalance < 0 ? 'text-red-700' : 'text-slate-900'}`}>
+                            Rs. {item.runningBalance.toLocaleString()}
+                          </td>
+                          {canDeleteRecords && (
+                            <td className="px-3 py-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setDeletingCashbookEntry(item)}
+                                className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                title="Delete cash entry"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900">
+                        <td className="px-4 py-3 uppercase">TOTAL ({activeStitcherCashbookData.rows.length})</td>
+                        <td className="px-4 py-3">
+                          <span className="text-emerald-700">In: Rs. {activeStitcherCashbookData.totalIn.toLocaleString()}</span>
+                          <span className="mx-1.5 text-slate-300">|</span>
+                          <span className="text-red-700">Out: Rs. {activeStitcherCashbookData.totalOut.toLocaleString()}</span>
+                        </td>
+                        <td></td>
+                        <td className="px-4 py-3 text-right uppercase text-slate-600">Cash Balance:</td>
+                        <td className={`px-4 py-3 text-right font-mono ${activeStitcherCashbookData.balance < 0 ? 'text-red-700' : 'text-blue-800'}`}>
+                          Rs. {activeStitcherCashbookData.balance.toLocaleString()}
+                        </td>
+                        {canDeleteRecords && <td></td>}
+                      </tr>
+                    </tfoot>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

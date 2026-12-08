@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FileText,
   ArrowDownLeft,
@@ -10,10 +10,25 @@ import {
   UserCheck,
   Check,
   XCircle,
-  Clock
+  Clock,
+  Lock,
+  Unlock,
+  Eye,
+  EyeOff,
+  Globe2,
+  Building2,
+  ShieldAlert
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate, getOrderStatusBadge, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
+import {
+  formatCurrency,
+  formatDate,
+  getOrderStatusBadge,
+  getTodayKarachiDate,
+  isOrderClosedStatus,
+  toPlainDateYMD
+} from '../utils/factoryFormatters';
+import { resolveUserPermissions } from '../utils/permissions';
 
 interface DashboardPageProps {
   onOpenNewOrder: () => void;
@@ -46,17 +61,96 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     currentUser,
     erpUsers = [],
     approveManagerUser,
-    rejectManagerUser
+    rejectManagerUser,
+    verifySecurityKey
   } = useFactory();
 
   const todayStr = getTodayKarachiDate();
+  const isAdmin = !currentUser || currentUser.role === 'admin';
+  const perms = React.useMemo(() => resolveUserPermissions(currentUser), [currentUser]);
 
-  // 1. Today Orders
+  // Dashboard Lock state (session-persisted, cleared on logout)
+  const isDashboardLockEnabled = settings.dashboardLockEnabled !== false;
+  const unlockStorageKey = React.useMemo(
+    () => `dashboard_admin_unlocked_${currentUser?.companyId || 'default'}_${currentUser?.id || 'guest'}`,
+    [currentUser?.companyId, currentUser?.id]
+  );
+
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
+    if (!isDashboardLockEnabled) return true;
+    try {
+      return sessionStorage.getItem(unlockStorageKey) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [adminKeyInput, setAdminKeyInput] = useState('');
+  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [lockError, setLockError] = useState('');
+  const [isVerifyingKey, setIsVerifyingKey] = useState(false);
+
+  useEffect(() => {
+    if (!isDashboardLockEnabled) {
+      setIsUnlocked(true);
+      setLockError('');
+      return;
+    }
+    try {
+      setIsUnlocked(sessionStorage.getItem(unlockStorageKey) === 'true');
+    } catch {
+      setIsUnlocked(false);
+    }
+  }, [isDashboardLockEnabled, unlockStorageKey]);
+
+  const handleUnlockDashboard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isVerifyingKey) return;
+    const trimmed = adminKeyInput.trim();
+    if (!trimmed) {
+      setLockError('Please enter the Dashboard Admin Key.');
+      return;
+    }
+    setIsVerifyingKey(true);
+    setLockError('');
+    try {
+      const check = await verifySecurityKey('dashboardAdminKey', trimmed);
+      const fallbackAdminMatch =
+        trimmed === (settings.adminAccessKey || '').trim() ||
+        trimmed === (settings.settingsAdminKey || '').trim();
+      if (check.ok || fallbackAdminMatch) {
+        try {
+          sessionStorage.setItem(unlockStorageKey, 'true');
+        } catch {
+          // ignore storage failures
+        }
+        setIsUnlocked(true);
+        setAdminKeyInput('');
+        setShowKeyInput(false);
+        setLockError('');
+      } else {
+        setLockError('Wrong Admin Key');
+      }
+    } finally {
+      setIsVerifyingKey(false);
+    }
+  };
+
+  const handleLockDashboard = () => {
+    try {
+      sessionStorage.removeItem(unlockStorageKey);
+    } catch {
+      // ignore storage failures
+    }
+    setAdminKeyInput('');
+    setLockError('');
+    setIsUnlocked(false);
+  };
+
+  // 1. Today Orders & Active Orders (exclude Closed / Force Closed / Completed)
   const todayOrders = orders.filter(o => toPlainDateYMD(o.orderDate) === todayStr);
-  const activeOrders = orders.filter(o => o.status !== 'Completed');
+  const activeOrders = orders.filter(o => !isOrderClosedStatus(o.status));
 
   // Pending user approvals (Admin only)
-  const isAdmin = !currentUser || currentUser.role === 'admin';
   const pendingApprovalUsers = React.useMemo(
     () => (isAdmin ? erpUsers.filter(u => u.id !== currentUser?.id && u.status === 'pending') : []),
     [erpUsers, isAdmin, currentUser?.id]
@@ -79,11 +173,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return map;
   }, [parties, partyTransactions]);
 
-  // Total Receivable (customers owe us)
-  const totalReceivable = parties.reduce((sum, p) => {
-    const bal = liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
-    return bal > 0 ? sum + bal : sum;
-  }, 0);
+  // Separate Export Receivable vs Local Receivable (customers owe us)
+  const { exportReceivable, localReceivable } = React.useMemo(() => {
+    let expSum = 0;
+    let locSum = 0;
+    parties.forEach(p => {
+      const bal = liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
+      if (bal <= 0) return;
+      if (p.ledgerScope === 'local') {
+        locSum += bal;
+      } else {
+        expSum += bal;
+      }
+    });
+    return { exportReceivable: expSum, localReceivable: locSum };
+  }, [parties, liveBalanceByPartyId]);
+
+  const totalReceivable =
+    (perms.canViewExportLedger || perms.canViewBills ? exportReceivable : 0) +
+    (perms.canViewLocalLedger || perms.canViewBills ? localReceivable : 0);
 
   // Total Payable (we owe suppliers & cutters)
   const totalPayable = parties.reduce((sum, p) => {
@@ -112,8 +220,85 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const todayProfit = todaySales - todayPurchases - todayExpenses - todayCuttingWages;
 
-  const canViewBills = !currentUser || currentUser.role === 'admin' || currentUser.permissions?.canViewBills !== false;
-  const canViewOrders = !currentUser || currentUser.role === 'admin' || currentUser.permissions?.canViewOrders !== false;
+  const canViewOrders = perms.canViewOrders;
+  const canEditOrders = perms.canEditOrders;
+  const canViewAnyLedger = perms.canViewExportLedger || perms.canViewLocalLedger || perms.canViewBills;
+  const canViewFinance = perms.canViewBills || perms.canViewExpenses || perms.canViewExportLedger || perms.canViewLocalLedger;
+
+  // Dashboard Locked View
+  if (isDashboardLockEnabled && !isUnlocked) {
+    return (
+      <div className="max-w-lg mx-auto mt-8 sm:mt-14 space-y-4">
+        <div className="bg-white rounded-2xl border-2 border-blue-200 shadow-lg overflow-hidden">
+          <div className="bg-gradient-to-r from-blue-700 via-blue-800 to-indigo-900 px-6 py-5 text-white flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <Lock className="w-5 h-5 text-blue-100" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-black tracking-tight">
+                Enter Admin Key To Open Dashboard
+              </h2>
+              <p className="text-xs text-blue-100 mt-0.5">
+                Factory totals, receivables, payables, and production KPIs are protected.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleUnlockDashboard} className="p-5 sm:p-6 space-y-4">
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Enter the Dashboard Admin Key configured in System Settings to reveal financial summaries and order overview.
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Dashboard Admin Key *
+              </label>
+              <div className="relative">
+                <input
+                  type={showKeyInput ? 'text' : 'password'}
+                  autoFocus
+                  required
+                  autoComplete="off"
+                  value={adminKeyInput}
+                  onChange={e => {
+                    setAdminKeyInput(e.target.value);
+                    if (lockError) setLockError('');
+                  }}
+                  placeholder="Enter Admin Key..."
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKeyInput(prev => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label={showKeyInput ? 'Hide Key' : 'Show Key'}
+                >
+                  {showKeyInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {lockError && (
+                <p className="mt-1.5 text-xs font-black text-rose-600">{lockError}</p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={isVerifyingKey}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-black shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                <Unlock className="w-4 h-4" />
+                <span>{isVerifyingKey ? 'Verifying...' : 'Unlock Dashboard'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
@@ -138,8 +323,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </p>
           </div>
 
-          {canViewOrders && (
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isDashboardLockEnabled && (
+              <button
+                type="button"
+                onClick={handleLockDashboard}
+                className="px-3.5 py-2.5 rounded-xl font-bold text-xs bg-white/15 hover:bg-white/25 text-white border border-white/25 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Lock Dashboard with Admin Key"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Lock Dashboard</span>
+              </button>
+            )}
+            {canEditOrders && (
               <button
                 onClick={onOpenNewOrder}
                 className="w-full sm:w-auto px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm bg-white text-blue-800 hover:bg-blue-50 shadow-md transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
@@ -147,8 +343,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <Plus className="w-4 h-4" />
                 <span>New Order</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
@@ -240,7 +436,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div
           onClick={() => canViewOrders && setActiveModule('orders')}
           className={`bg-white rounded-2xl p-3.5 sm:p-4 border border-blue-100 shadow-xs transition group min-w-0 ${
-            canViewOrders ? 'hover:shadow-md cursor-pointer' : 'opacity-80'
+            canViewOrders ? 'hover:shadow-md cursor-pointer' : 'opacity-75'
           }`}
         >
           <div className="flex items-center justify-between gap-1">
@@ -253,44 +449,85 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
           <div className="mt-2">
             <div className="text-xl sm:text-2xl font-black text-slate-900 group-hover:text-blue-700 transition">
-              {todayOrders.length}
+              {canViewOrders ? todayOrders.length : 'Restricted'}
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              {activeOrders.length} active in production
+              {canViewOrders ? `${activeOrders.length} active in production` : 'Orders permission required'}
             </p>
           </div>
         </div>
 
-        {/* 2. Total Receivable */}
-        <div
-          onClick={() => canViewBills && setActiveModule('khata')}
-          className={`bg-white rounded-2xl p-3.5 sm:p-4 border border-emerald-100 shadow-xs transition group min-w-0 ${
-            canViewBills ? 'hover:shadow-md cursor-pointer' : 'opacity-80'
-          }`}
-        >
+        {/* 2. Separate Export Receivable & Local Receivable */}
+        <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-emerald-100 shadow-xs transition min-w-0 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-700 truncate">
-              Receivable
+              Receivables (Split)
             </span>
-            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
               <ArrowDownLeft className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2">
-            <div className="text-lg sm:text-xl font-black text-emerald-700 truncate">
-              {canViewBills ? formatCurrency(totalReceivable, settings.currency) : 'Restricted'}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              From Customers
-            </p>
+
+          <div className="mt-2 space-y-1.5">
+            {canViewAnyLedger ? (
+              <>
+                <div className="text-base sm:text-lg font-black text-emerald-700 truncate">
+                  {formatCurrency(totalReceivable, settings.currency)}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-emerald-100/80">
+                  <button
+                    type="button"
+                    disabled={!perms.canViewExportLedger && !perms.canViewBills}
+                    onClick={() => setActiveModule('export_ledger')}
+                    className="text-left rounded-lg bg-indigo-50/80 hover:bg-indigo-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-indigo-700">
+                      <Globe2 className="w-2.5 h-2.5 shrink-0" />
+                      <span>Export</span>
+                    </span>
+                    <span className="block text-[11px] font-black text-indigo-900 truncate">
+                      {perms.canViewExportLedger || perms.canViewBills
+                        ? formatCurrency(exportReceivable, settings.currency)
+                        : 'Restricted'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!perms.canViewLocalLedger && !perms.canViewBills}
+                    onClick={() => setActiveModule('local_ledger')}
+                    className="text-left rounded-lg bg-emerald-50/80 hover:bg-emerald-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-emerald-700">
+                      <Building2 className="w-2.5 h-2.5 shrink-0" />
+                      <span>Local</span>
+                    </span>
+                    <span className="block text-[11px] font-black text-emerald-900 truncate">
+                      {perms.canViewLocalLedger || perms.canViewBills
+                        ? formatCurrency(localReceivable, settings.currency)
+                        : 'Restricted'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-lg sm:text-xl font-black text-slate-400 truncate">Restricted</div>
+                <p className="text-[11px] text-slate-500 mt-0.5 truncate">Ledger permission required</p>
+              </>
+            )}
           </div>
         </div>
 
         {/* 3. Total Payable */}
         <div
-          onClick={() => canViewBills && setActiveModule('khata')}
+          onClick={() => {
+            if (perms.canViewLocalLedger) setActiveModule('local_ledger');
+            else if (perms.canViewExportLedger) setActiveModule('export_ledger');
+            else if (perms.canViewBills) setActiveModule('khata');
+          }}
           className={`bg-white rounded-2xl p-3.5 sm:p-4 border border-purple-100 shadow-xs transition group min-w-0 ${
-            canViewBills ? 'hover:shadow-md cursor-pointer' : 'opacity-80'
+            canViewAnyLedger ? 'hover:shadow-md cursor-pointer' : 'opacity-75'
           }`}
         >
           <div className="flex items-center justify-between gap-1">
@@ -303,7 +540,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
           <div className="mt-2">
             <div className="text-lg sm:text-xl font-black text-purple-700 truncate">
-              {canViewBills ? formatCurrency(totalPayable, settings.currency) : 'Restricted'}
+              {canViewAnyLedger ? formatCurrency(totalPayable, settings.currency) : 'Restricted'}
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
               Suppliers &amp; Cutters
@@ -328,10 +565,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="mt-2">
             <div
               className={`text-lg sm:text-xl font-black truncate ${
-                todayProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                canViewFinance
+                  ? todayProfit >= 0
+                    ? 'text-emerald-700'
+                    : 'text-rose-700'
+                  : 'text-slate-400'
               }`}
             >
-              {canViewBills ? formatCurrency(todayProfit, settings.currency) : 'Restricted'}
+              {canViewFinance ? formatCurrency(todayProfit, settings.currency) : 'Restricted'}
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5 truncate">
               Bills - Purchases - Wages
@@ -341,22 +582,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {/* Main Active Production Orders */}
-      <div className="grid grid-cols-1 gap-6">
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold shrink-0">
-                  <FileText className="w-4 h-4" />
+      {canViewOrders && (
+        <div className="grid grid-cols-1 gap-6">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-slate-900 text-sm truncate">Active Customer Orders</h3>
+                    <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                      Live production stages &amp; delivery schedule
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h3 className="font-bold text-slate-900 text-sm truncate">Active Customer Orders</h3>
-                  <p className="text-[11px] sm:text-xs text-slate-500 truncate">
-                    Live production stages &amp; delivery schedule
-                  </p>
-                </div>
-              </div>
-              {canViewOrders && (
                 <button
                   onClick={() => setActiveModule('orders')}
                   className="text-xs font-bold text-blue-600 hover:text-blue-700 flex items-center gap-0.5 shrink-0 cursor-pointer"
@@ -364,126 +605,121 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <span>View All ({orders.length})</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
-              )}
-            </div>
+              </div>
 
-            <div className="divide-y divide-slate-100 mt-2">
-              {activeOrders.length === 0 ? (
-                <div className="py-12 text-center text-slate-400 text-xs">
-                  <PackageCheck className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                  <p>No active customer orders currently.</p>
-                  {canViewOrders && (
-                    <button
-                      onClick={onOpenNewOrder}
-                      className="mt-2 font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      + Create First Customer Order
-                    </button>
-                  )}
-                </div>
-              ) : (
-                activeOrders.slice(0, 4).map(ord => {
-                  const badge = getOrderStatusBadge(ord.status);
-                  const custNorm = (ord.customerName || '').trim().toLowerCase();
-                  const matchesOrdLoose = (rec: { orderId?: string; customerOrderId?: string; orderNo?: string; customerName?: string }) => {
-                    if (rec.orderId) return rec.orderId === ord.id;
-                    if (rec.customerOrderId) return rec.customerOrderId === ord.id;
-                    if (!ord.orderNo || rec.orderNo !== ord.orderNo) return false;
-                    if (rec.customerName && custNorm && rec.customerName.trim().toLowerCase() !== custNorm) return false;
-                    return true;
-                  };
-                  const ordCuttingRefIds = new Set<string>([
-                    ...cuttingEntries.filter(e => !e.isDeleted && !deletedCuttingIdSet.has(e.id) && matchesOrdLoose(e)).map(e => e.id),
-                    ...cuttingTransactions.filter(t => !t.isDeleted && !deletedCuttingIdSet.has(t.id) && matchesOrdLoose(t)).map(t => t.id),
-                    ...cuttings.filter(c => !(c as any).isDeleted && !deletedCuttingIdSet.has(c.id) && matchesOrdLoose(c)).map(c => c.id)
-                  ]);
-                  const stitchHistRcv = stitchingHistory
-                    .filter(h => matchesOrdLoose(h) && h.type === 'RECEIVE')
-                    .reduce((s, h) => s + (Number(h.quantity) || 0), 0);
-                  const stitchOrderRcv = stitchingOrders
-                    .filter(so => matchesOrdLoose(so))
-                    .reduce((s, so) => s + (Number(so.receivedQuantity) || 0), 0);
-                  const nonCuttingStockIn = stockLedger
-                    .filter(s => {
-                      if ((s as any).isDeleted) return false;
-                      if (!matchesOrdLoose(s) || s.type !== 'in') return false;
-                      if (s.id.startsWith('stk-') || (s.referenceId && ordCuttingRefIds.has(s.referenceId))) return false;
-                      if ((s.notes || '').toLowerCase().includes('cutting')) return false;
+              <div className="divide-y divide-slate-100 mt-2">
+                {activeOrders.length === 0 ? (
+                  <div className="py-12 text-center text-slate-400 text-xs">
+                    <PackageCheck className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    <p>No active customer orders currently.</p>
+                    {canEditOrders && (
+                      <button
+                        onClick={onOpenNewOrder}
+                        className="mt-2 font-bold text-blue-600 hover:underline cursor-pointer"
+                      >
+                        + Create First Customer Order
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  activeOrders.slice(0, 4).map(ord => {
+                    const badge = getOrderStatusBadge(ord.status);
+                    const custNorm = (ord.customerName || '').trim().toLowerCase();
+                    const matchesOrdLoose = (rec: { orderId?: string; customerOrderId?: string; orderNo?: string; customerName?: string }) => {
+                      if (rec.orderId) return rec.orderId === ord.id;
+                      if (rec.customerOrderId) return rec.customerOrderId === ord.id;
+                      if (!ord.orderNo || rec.orderNo !== ord.orderNo) return false;
+                      if (rec.customerName && custNorm && rec.customerName.trim().toLowerCase() !== custNorm) return false;
                       return true;
-                    })
-                    .reduce((s, sl) => s + (Number(sl.qty) || 0), 0);
-                  const totalRcvd = (stitchHistRcv > 0 ? stitchHistRcv : stitchOrderRcv) + nonCuttingStockIn;
-                  const totalBilled = exportBills
-                    .filter(b => !b.isCancelled && (b.orderId === ord.id || (ord.orderNo && b.orderNo === ord.orderNo)))
-                    .reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
-                  const totalOrdQty = Number(ord.originalTotalPairs) || Number(ord.totalPairs) || Number(ord.totalQty) || 0;
-                  const stockPct = totalOrdQty > 0 ? Math.min(100, Math.round((totalRcvd / totalOrdQty) * 100)) : 0;
+                    };
+                    const ordCuttingRefIds = new Set<string>([
+                      ...cuttingEntries.filter(e => !e.isDeleted && !deletedCuttingIdSet.has(e.id) && matchesOrdLoose(e)).map(e => e.id),
+                      ...cuttingTransactions.filter(t => !t.isDeleted && !deletedCuttingIdSet.has(t.id) && matchesOrdLoose(t)).map(t => t.id),
+                      ...cuttings.filter(c => !(c as any).isDeleted && !deletedCuttingIdSet.has(c.id) && matchesOrdLoose(c)).map(c => c.id)
+                    ]);
+                    const stitchHistRcv = stitchingHistory
+                      .filter(h => matchesOrdLoose(h) && h.type === 'RECEIVE')
+                      .reduce((s, h) => s + (Number(h.quantity) || 0), 0);
+                    const stitchOrderRcv = stitchingOrders
+                      .filter(so => matchesOrdLoose(so))
+                      .reduce((s, so) => s + (Number(so.receivedQuantity) || 0), 0);
+                    const nonCuttingStockIn = stockLedger
+                      .filter(s => {
+                        if ((s as any).isDeleted) return false;
+                        if (!matchesOrdLoose(s) || s.type !== 'in') return false;
+                        if (s.id.startsWith('stk-') || (s.referenceId && ordCuttingRefIds.has(s.referenceId))) return false;
+                        if ((s.notes || '').toLowerCase().includes('cutting')) return false;
+                        return true;
+                      })
+                      .reduce((s, sl) => s + (Number(sl.qty) || 0), 0);
+                    const totalRcvd = (stitchHistRcv > 0 ? stitchHistRcv : stitchOrderRcv) + nonCuttingStockIn;
+                    const totalBilled = exportBills
+                      .filter(b => !b.isCancelled && (b.orderId === ord.id || (ord.orderNo && b.orderNo === ord.orderNo)))
+                      .reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
+                    const totalOrdQty = Number(ord.originalTotalPairs) || Number(ord.totalPairs) || Number(ord.totalQty) || 0;
+                    const stockPct = totalOrdQty > 0 ? Math.min(100, Math.round((totalRcvd / totalOrdQty) * 100)) : 0;
 
-                  return (
-                    <div
-                      key={ord.id}
-                      onClick={() => {
-                        if (!canViewOrders) return;
-                        setSelectedCompanyName(ord.customerName);
-                        setSelectedOrderId(ord.id);
-                        setActiveModule('order_detail');
-                      }}
-                      className={`py-3 p-2 rounded-xl transition ${
-                        canViewOrders ? 'hover:bg-slate-50/70 cursor-pointer' : 'opacity-80'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="font-mono font-bold text-blue-700 text-xs mr-1.5">
-                            #{ord.orderNo}
+                    return (
+                      <div
+                        key={ord.id}
+                        onClick={() => {
+                          setSelectedCompanyName(ord.customerName);
+                          setSelectedOrderId(ord.id);
+                          setActiveModule('order_detail');
+                        }}
+                        className="py-3 p-2 rounded-xl transition hover:bg-slate-50/70 cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-mono font-bold text-blue-700 text-xs mr-1.5">
+                              #{ord.orderNo}
+                            </span>
+                            <span className="font-bold text-slate-900 text-sm erp-wrap-text">
+                              {ord.customerName}
+                            </span>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${badge.bg}`}>
+                            {badge.label}
                           </span>
-                          <span className="font-bold text-slate-900 text-sm erp-wrap-text">
-                            {ord.customerName}
-                          </span>
                         </div>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${badge.bg}`}>
-                          {badge.label}
-                        </span>
-                      </div>
 
-                      <div className="text-[11px] sm:text-xs text-slate-500 mt-1 flex flex-wrap items-center justify-between gap-1">
-                        <span>{(ord.totalPairs || ord.totalQty || 0).toLocaleString()} Pairs &bull; Due: {formatDate(ord.deliveryDate)}</span>
-                        <span className="font-bold text-blue-700 font-mono">{ord.items?.length || 1} Models</span>
-                      </div>
+                        <div className="text-[11px] sm:text-xs text-slate-500 mt-1 flex flex-wrap items-center justify-between gap-1">
+                          <span>{(ord.totalPairs || ord.totalQty || 0).toLocaleString()} Pairs &bull; Due: {formatDate(ord.deliveryDate)}</span>
+                          <span className="font-bold text-blue-700 font-mono">{ord.items?.length || 1} Models</span>
+                        </div>
 
-                      <div className="mt-2 space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 font-medium">
-                          <span>Billed: {totalBilled.toLocaleString()} / {ord.totalQty.toLocaleString()}</span>
-                          <span>Stock Ready: {totalRcvd.toLocaleString()} ({stockPct}%)</span>
-                        </div>
-                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden flex">
-                          <div
-                            style={{ width: `${stockPct}%` }}
-                            className="bg-emerald-500 h-full transition-all"
-                            title={`Stock Ready: ${stockPct}%`}
-                          />
+                        <div className="mt-2 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 font-medium">
+                            <span>Billed: {totalBilled.toLocaleString()} / {ord.totalQty.toLocaleString()}</span>
+                            <span>Stock Ready: {totalRcvd.toLocaleString()} ({stockPct}%)</span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden flex">
+                            <div
+                              style={{ width: `${stockPct}%` }}
+                              className="bg-emerald-500 h-full transition-all"
+                              title={`Stock Ready: ${stockPct}%`}
+                            />
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })
-              )}
+                    );
+                  })
+                )}
+              </div>
             </div>
-          </div>
 
-          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-            <span className="text-slate-500">Auto workflow active</span>
-            {canViewOrders && (
+            <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+              <span className="text-slate-500">Auto workflow active</span>
               <button
                 onClick={() => setActiveModule('orders')}
                 className="text-blue-600 font-bold hover:underline cursor-pointer"
               >
                 Open Orders Hub &rarr;
               </button>
-            )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

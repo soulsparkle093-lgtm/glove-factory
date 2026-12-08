@@ -34,6 +34,14 @@ interface OrderHistoryDetailReportProps {
     size: string;
     availableExtra: number;
   }) => void;
+  onTransferCuttingStockRow?: (row: {
+    article: string;
+    size: string;
+    cuttingReceived: number;
+    delivered: number;
+    availableStock: number;
+  }) => void;
+  isOrderClosed?: boolean;
   onExportSummaryPdf?: () => void;
 }
 
@@ -53,6 +61,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
   onOpenBillDetail,
   onTransferBalanceRow,
   onTransferExtraRow,
+  onTransferCuttingStockRow,
+  isOrderClosed = false,
   onExportSummaryPdf
 }) => {
   const {
@@ -65,6 +75,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     deliveryHistory,
     orderDispatchHistory,
     extraCuttingTransfers = [],
+    cuttingStockTransfers = [],
     extraCuttingSales = [],
     exportBills = [],
     balanceTransfers = []
@@ -248,7 +259,15 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
             normalizeSize(t.size) === normalizeSize(group.size)
         )
         .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
-      group.cutting = Math.max(0, group.rawCutting - transferredOut);
+      const cuttingStockOut = cuttingStockTransfers
+        .filter(
+          t =>
+            t.sourceOrderId === orderId &&
+            normalize(t.sourceArticle) === normalize(group.article) &&
+            normalizeSize(t.sourceSize) === normalizeSize(group.size)
+        )
+        .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+      group.cutting = Math.max(0, group.rawCutting - transferredOut - cuttingStockOut);
     });
 
     // 3. Deliveries (Single Source of Truth: deduplicated Net Delivered = Gross - Return Inward, no Size-10 guessing)
@@ -307,6 +326,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     deletedDeliveryIdsList,
     deliveryHistory,
     extraCuttingTransfers,
+    cuttingStockTransfers,
     order,
     orderDispatchHistory,
     orderId,
@@ -396,6 +416,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       const artTotalOrder = sortedSizes.reduce((sum, r) => sum + r.totalOrder, 0);
       const artCutting = sortedSizes.reduce((sum, r) => sum + r.cutting, 0);
       const artDelivered = sortedSizes.reduce((sum, r) => sum + r.delivered, 0);
+      const artCuttingStock = sortedSizes.reduce((sum, r) => sum + Math.max(0, r.cutting - r.delivered), 0);
       const artExtra = sortedSizes.reduce((sum, r) => sum + computeDisplayExtraCutting(r), 0);
       const artBalance = artTotalOrder - artDelivered;
       return {
@@ -404,6 +425,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
         totalOrder: artTotalOrder,
         cutting: artCutting,
         delivered: artDelivered,
+        cuttingStock: artCuttingStock,
         balance: artBalance,
         extraCutting: artExtra
       };
@@ -416,9 +438,10 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       cutting: summary.cutting + group.cutting,
       totalOrder: summary.totalOrder + group.totalOrder,
       delivered: summary.delivered + group.delivered,
+      cuttingStock: summary.cuttingStock + group.cuttingStock,
       extraCutting: summary.extraCutting + group.extraCutting
     }),
-    { cutting: 0, totalOrder: 0, delivered: 0, extraCutting: 0 }
+    { cutting: 0, totalOrder: 0, delivered: 0, cuttingStock: 0, extraCutting: 0 }
   );
 
   const grandOrderBalance = totals.totalOrder - totals.delivered;
@@ -603,6 +626,37 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                                 -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
                               </span>
                             )}
+                            <div className="mt-1 pt-1 border-t border-slate-100">
+                              <span className="text-[10px] text-slate-500 block">Cutting Stock</span>
+                              {(() => {
+                                const cuttingStock = Math.max(0, row.cutting - row.delivered);
+                                return (
+                                  <>
+                                    <span className={`font-mono font-black block ${cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                      {cuttingStock > 0 ? `${cuttingStock.toLocaleString()} Pairs` : '0'}
+                                    </span>
+                                    {cuttingStock > 0 && !isOrderClosed && onTransferCuttingStockRow && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onTransferCuttingStockRow({
+                                            article: row.article,
+                                            size: row.size,
+                                            cuttingReceived: row.cutting,
+                                            delivered: row.delivered,
+                                            availableStock: cuttingStock
+                                          })
+                                        }
+                                        className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                                      >
+                                        <ArrowRightLeft className="w-2.5 h-2.5" />
+                                        <span>Transfer Stock</span>
+                                      </button>
+                                    )}
+                                  </>
+                                );
+                              })()}
+                            </div>
                           </div>
 
                           <div className="text-right">
@@ -701,9 +755,12 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] text-blue-700 block font-sans">Billed / Rem</span>
-                        <strong className="text-blue-950">
+                        <strong className="text-blue-950 block">
                           {groupBilled.toLocaleString()} / {groupRemainingBill.toLocaleString()}
                         </strong>
+                        <span className="text-[10px] font-bold text-emerald-700 block">
+                          Stock: {group.cuttingStock.toLocaleString()}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -713,8 +770,13 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
 
             {/* Clean White GRAND TOTAL Card on Mobile */}
             <div className="bg-white border-t border-b border-[#D0D0D0] p-3.5 text-black">
-              <div className="text-[14px] font-bold uppercase tracking-wider text-black mb-2">
-                GRAND TOTAL
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="text-[14px] font-bold uppercase tracking-wider text-black">
+                  GRAND TOTAL
+                </div>
+                <div className="text-xs font-mono font-black text-emerald-700">
+                  Cutting Stock: {totals.cuttingStock > 0 ? `${totals.cuttingStock.toLocaleString()} Pairs` : '0'}
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-2.5 text-xs">
                 <div>
@@ -828,6 +890,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">
                 Delivered
               </th>
+              <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-emerald-900">
+                Cutting Stock <span className="block text-[10px] font-semibold normal-case text-slate-600">(Cut - Del)</span>
+              </th>
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">
                 BILL <span className="block text-[10px] font-semibold normal-case text-slate-600">(Billed | Remaining)</span>
               </th>
@@ -938,6 +1003,37 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                         )}
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-right font-mono tabular-nums text-xs bg-white">
+                        {(() => {
+                          const cuttingStock = Math.max(0, row.cutting - row.delivered);
+                          return (
+                            <>
+                              <span className={`block font-black ${cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                {cuttingStock > 0 ? `${cuttingStock.toLocaleString()} Pairs` : '0'}
+                              </span>
+                              {cuttingStock > 0 && !isOrderClosed && onTransferCuttingStockRow && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onTransferCuttingStockRow({
+                                      article: row.article,
+                                      size: row.size,
+                                      cuttingReceived: row.cutting,
+                                      delivered: row.delivered,
+                                      availableStock: cuttingStock
+                                    })
+                                  }
+                                  className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white shadow-2xs cursor-pointer"
+                                  title={`Transfer ${cuttingStock} pairs cutting stock to another order`}
+                                >
+                                  <ArrowRightLeft className="w-2.5 h-2.5" />
+                                  <span>Transfer Stock</span>
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </td>
+                      <td className="border border-slate-200 px-3 py-2.5 text-right font-mono tabular-nums text-xs bg-white">
                         <div className="text-right space-y-0.5">
                           {(billRow?.billEntries && billRow.billEntries.length > 0) ? (
                             billRow.billEntries.map((be, biIdx) => (
@@ -1045,6 +1141,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </span>
                     )}
                   </td>
+                  <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black text-emerald-800">
+                    {group.cuttingStock > 0 ? `${group.cuttingStock.toLocaleString()} Pairs` : '0'}
+                  </td>
                   <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-[11px] font-bold text-blue-950">
                     <div>
                       <span className="text-emerald-700">Billed: {groupBilled.toLocaleString()}</span>
@@ -1058,7 +1157,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
             })}
             {groupedArticles.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-slate-500 bg-white">
+                <td colSpan={7} className="px-4 py-8 text-center text-slate-500 bg-white">
                   No order summary details are available yet.
                 </td>
               </tr>
@@ -1109,6 +1208,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       -{Math.abs(grandOrderBalance).toLocaleString()} (Extra Delivered)
                     </span>
                   )}
+                </td>
+                <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-black text-emerald-700">
+                  {totals.cuttingStock > 0 ? `${totals.cuttingStock.toLocaleString()} Pairs` : '0'}
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[12px] font-bold text-black">
                   <div className="text-right space-y-0.5">

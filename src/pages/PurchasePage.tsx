@@ -7,6 +7,8 @@ import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModa
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
+import { SearchablePartyDropdown } from '../components/common/SearchablePartyDropdown';
+import { normalizePartyName } from '../utils/partySimilarity';
 
 const RAW_MATERIAL_PRESETS = [
   'Goatskin Leather (Grade A)',
@@ -19,7 +21,7 @@ const RAW_MATERIAL_PRESETS = [
 ];
 
 export const PurchasePage: React.FC = () => {
-  const { purchases, rawMaterials, parties, createPurchase, updatePurchase, deletePurchase, settings, canDeleteRecords } = useFactory();
+  const { purchases, rawMaterials, parties, addParty, createPurchase, updatePurchase, deletePurchase, settings, canDeleteRecords } = useFactory();
 
   const suppliers = parties.filter(p => p.type === 'supplier');
 
@@ -520,27 +522,41 @@ export const PurchasePage: React.FC = () => {
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Select Supplier *</label>
-                {suppliers.length > 0 ? (
-                  <select
-                    value={supplierId}
-                    onChange={e => handleSupplierChange(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
-                  >
-                    {suppliers.map(s => (
-                      <option key={s.id} value={s.id}>{s.name} ({s.phone})</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    required
-                    placeholder="Enter supplier name..."
-                    value={supplierName}
-                    onChange={e => setSupplierName(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300"
-                  />
-                )}
+                <SearchablePartyDropdown
+                  label="Select Supplier"
+                  required
+                  strictSelectOnly
+                  ledgerFilter="all"
+                  defaultCreateScope="local"
+                  defaultCreateCategory="supplier"
+                  value={supplierName}
+                  placeholder="Search or select supplier / company A–Z..."
+                  onClearSelection={() => {
+                    setSupplierId('');
+                    setSupplierName('');
+                  }}
+                  onSelectParty={res => {
+                    const existing =
+                      res.party ||
+                      (res.partyId ? parties.find(p => p.id === res.partyId) : undefined) ||
+                      parties.find(p => normalizePartyName(p.name) === normalizePartyName(res.name));
+                    if (existing) {
+                      setSupplierId(existing.id);
+                      setSupplierName(existing.name);
+                    } else {
+                      const created = addParty({
+                        name: res.name.trim(),
+                        phone: (res.phone || '').trim(),
+                        address: res.address?.trim() || undefined,
+                        type: 'supplier',
+                        ledgerScope: 'local',
+                        openingBalance: 0
+                      });
+                      setSupplierId(created.id);
+                      setSupplierName(created.name);
+                    }
+                  }}
+                />
               </div>
 
               <div>

@@ -86,6 +86,19 @@ export interface OrderPdfOrderCreatedRow {
   totalValue: number | null;
 }
 
+export interface OrderPdfCuttingTransferRow {
+  date: string;
+  fromOrder: string;
+  fromArticle: string;
+  fromSize: string;
+  qty: number;
+  toOrder: string;
+  toArticle: string;
+  toSize: string;
+  note: string;
+  transferredBy: string;
+}
+
 export interface OrderPdfExportInput {
   order: CustomerOrder;
   factoryName?: string;
@@ -94,6 +107,8 @@ export interface OrderPdfExportInput {
   summaryRows: OrderPdfSummaryRow[];
   cuttingGroups: OrderPdfCuttingGroup[];
   cuttingBatches: OrderPdfCuttingBatchRow[];
+  cuttingTransferOutRows?: OrderPdfCuttingTransferRow[];
+  cuttingTransferInRows?: OrderPdfCuttingTransferRow[];
   stitchingOrders: StitchingOrder[];
   stitchingHistory: StitchingHistoryEntry[];
   deliveryRows: OrderPdfDeliveryRow[];
@@ -154,6 +169,8 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     summaryRows,
     cuttingGroups,
     cuttingBatches,
+    cuttingTransferOutRows = [],
+    cuttingTransferInRows = [],
     stitchingOrders,
     stitchingHistory,
     deliveryRows,
@@ -540,37 +557,24 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     registerPageRange(startPage, endPage, sectionHeading);
     curY = getAutoTableFinalY() + 6;
 
-    curY = drawSubHeading('Cutting Work Batches — Issued & Received Log', curY, sectionHeading);
-    const batchBody = cuttingBatches.map((b, idx) => [
+    curY = drawSubHeading('Cutting Work Batches — Original Issued & Received Log', curY, sectionHeading);
+    const originalBatchesOnly = cuttingBatches.filter(
+      b => b.type !== 'TRANSFER_OUT' && !b.isExtraTransferCredit
+    );
+    const batchBody = originalBatchesOnly.map((b, idx) => [
       idx + 1,
       formatDate(b.date),
-      b.type === 'TRANSFER_OUT'
-        ? 'TRANSFER OUT - EXTRA'
-        : b.isExtraTransferCredit
-          ? 'TRANSFER IN - EXTRA'
-          : b.cutterName,
+      b.cutterName,
       b.article,
       `Size ${b.size}`,
-      b.type === 'GIVE'
-        ? 'Issued'
-        : b.type === 'RETURN'
-          ? 'Returned'
-          : b.type === 'TRANSFER_OUT'
-            ? 'TRANSFER OUT - EXTRA'
-            : b.isExtraTransferCredit
-              ? 'TRANSFER IN - EXTRA'
-              : 'Received',
-      b.type === 'TRANSFER_OUT'
-        ? `-${b.qty.toLocaleString()}`
-        : b.isExtraTransferCredit
-          ? `+${b.qty.toLocaleString()}`
-          : b.qty.toLocaleString(),
+      b.type === 'GIVE' ? 'Issued' : b.type === 'RETURN' ? 'Returned' : 'Received',
+      b.qty.toLocaleString(),
       b.status,
       b.notes || '-'
     ]);
 
     if (batchBody.length === 0) {
-      batchBody.push(['-', '-', 'No cutting work batches recorded for this order', '-', '-', '-', '0', '-', '-']);
+      batchBody.push(['-', '-', 'No original cutting work batches recorded for this order', '-', '-', '-', '0', '-', '-']);
     }
 
     startPage = doc.getNumberOfPages();
@@ -589,7 +593,125 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     });
     endPage = doc.getNumberOfPages();
     registerPageRange(startPage, endPage, sectionHeading);
-    return getAutoTableFinalY() + 6;
+    curY = getAutoTableFinalY() + 6;
+
+    // Transfer History Sub-Table 1 (Transferred Out to Other Orders)
+    curY = drawSubHeading('TRANSFER HISTORY - CUTTING TRANSFERRED TO OTHER ORDERS', curY, sectionHeading);
+    const outTotal = cuttingTransferOutRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const outBody: Array<Array<string | number>> =
+      cuttingTransferOutRows.length > 0
+        ? cuttingTransferOutRows.map(r => [
+            formatDate(r.date),
+            r.fromOrder,
+            r.fromArticle,
+            r.fromSize,
+            `${r.qty.toLocaleString()} Pairs`,
+            r.toOrder,
+            r.toArticle,
+            r.toSize,
+            r.note || '-',
+            r.transferredBy || '-'
+          ])
+        : [['-', '-', 'No Transfer History - No Cutting Transferred Yet', '-', '-', '-', '-', '-', '-', '-']];
+
+    if (cuttingTransferOutRows.length > 0) {
+      outBody.push([
+        'TOTAL',
+        '',
+        'Total Transferred Out:',
+        '',
+        `${outTotal.toLocaleString()} Pairs`,
+        '',
+        '',
+        '',
+        '',
+        ''
+      ]);
+    }
+
+    startPage = doc.getNumberOfPages();
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Date', 'From Order', 'From Article', 'From Size', 'Transfer Qty', 'To Order / To PO', 'To Article', 'To Size', 'Note', 'Transferred By']],
+      body: outBody,
+      styles: { fontSize: 7, cellPadding: 1.9, textColor: [30, 41, 59], lineColor: [253, 186, 116] },
+      headStyles: { fillColor: [234, 88, 12], textColor: 255, fontStyle: 'bold', fontSize: 7 },
+      bodyStyles: { fillColor: [255, 247, 237] },
+      columnStyles: {
+        4: { halign: 'right', fontStyle: 'bold', textColor: [194, 65, 12] }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL') {
+          data.cell.styles.fillColor = [254, 215, 170];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [124, 45, 18];
+        }
+      }
+    });
+    endPage = doc.getNumberOfPages();
+    registerPageRange(startPage, endPage, sectionHeading);
+    curY = getAutoTableFinalY() + 6;
+
+    // Transfer History Sub-Table 2 (Received In from Other Orders)
+    if (cuttingTransferInRows.length > 0) {
+      curY = drawSubHeading('TRANSFER HISTORY - CUTTING RECEIVED FROM OTHER ORDERS', curY, sectionHeading);
+      const inTotal = cuttingTransferInRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+      const inBody: Array<Array<string | number>> = cuttingTransferInRows.map(r => [
+        formatDate(r.date),
+        r.fromOrder,
+        r.fromArticle,
+        r.fromSize,
+        `+${r.qty.toLocaleString()} Pairs`,
+        r.toOrder,
+        r.toArticle,
+        r.toSize,
+        r.note || '-',
+        r.transferredBy || '-'
+      ]);
+      inBody.push([
+        'TOTAL',
+        '',
+        'Total Transferred In:',
+        '',
+        `+${inTotal.toLocaleString()} Pairs`,
+        '',
+        '',
+        '',
+        '',
+        ''
+      ]);
+
+      startPage = doc.getNumberOfPages();
+      autoTable(doc, {
+        startY: curY,
+        margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+        theme: 'grid',
+        head: [['Date', 'From Order', 'From Article', 'From Size', 'Transfer Qty', 'To Order / To PO', 'To Article', 'To Size', 'Note', 'Transferred By']],
+        body: inBody,
+        styles: { fontSize: 7, cellPadding: 1.9, textColor: [30, 41, 59], lineColor: [167, 243, 208] },
+        headStyles: { fillColor: [5, 150, 105], textColor: 255, fontStyle: 'bold', fontSize: 7 },
+        bodyStyles: { fillColor: [236, 253, 245] },
+        columnStyles: {
+          4: { halign: 'right', fontStyle: 'bold', textColor: [4, 120, 87] }
+        },
+        didParseCell: data => {
+          const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+          if (firstVal === 'TOTAL') {
+            data.cell.styles.fillColor = [167, 243, 208];
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.textColor = [6, 95, 70];
+          }
+        }
+      });
+      endPage = doc.getNumberOfPages();
+      registerPageRange(startPage, endPage, sectionHeading);
+      curY = getAutoTableFinalY() + 6;
+    }
+
+    return curY;
   };
 
   // Helper: Render Stitching Section (for Full Order PDF)

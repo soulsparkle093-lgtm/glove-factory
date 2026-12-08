@@ -17,11 +17,14 @@ import {
   ChevronRight, 
   RotateCcw,
   Layers,
-  Sparkles
+  Sparkles,
+  AlertTriangle
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { CompanyOrderStats, OrderCompany } from '../types/factory';
 import { formatDate } from '../utils/factoryFormatters';
+import { findSimilarParties, buildMasterPartyOptions, normalizePartyName, PartyLikeOption } from '../utils/partySimilarity';
+import { SearchablePartyDropdown, SelectedPartyResult } from '../components/common/SearchablePartyDropdown';
 
 interface OrderCompaniesPageProps {
   onBackToOrders: () => void;
@@ -34,7 +37,16 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
   onSelectCompany,
   onOpenCreateOrderForCompany
 }) => {
-  const { getCompanyStats, updateCompanyAndSyncOrders, toggleCompanyComplete, upsertOrderCompany } = useFactory();
+  const {
+    getCompanyStats,
+    updateCompanyAndSyncOrders,
+    toggleCompanyComplete,
+    upsertOrderCompany,
+    parties = [],
+    orders = [],
+    orderCompanies = [],
+    showToast
+  } = useFactory();
 
   const [search, setSearch] = useState('');
   const [filterTab, setFilterTab] = useState<'all' | 'active' | 'completed'>('all');
@@ -60,9 +72,30 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
     notes: ''
   });
   const [isSavingAdd, setIsSavingAdd] = useState(false);
+  const [addEntryMode, setAddEntryMode] = useState<'select' | 'create_new'>('select');
+  const [addSelectedOption, setAddSelectedOption] = useState<SelectedPartyResult | null>(null);
+  const [addForceCreateAnyway, setAddForceCreateAnyway] = useState(false);
 
   // Computed companies list from context (already sorted: active on top, completed at bottom)
   const allCompanyStats = useMemo(() => getCompanyStats(), [getCompanyStats]);
+
+  const allMasterOptions = useMemo<PartyLikeOption[]>(
+    () => buildMasterPartyOptions(parties, orderCompanies, orders, 'all'),
+    [parties, orderCompanies, orders]
+  );
+
+  const addSimilarMatches = useMemo(
+    () =>
+      addEntryMode === 'create_new'
+        ? findSimilarParties(addForm.name, allMasterOptions, undefined, 0.78)
+        : [],
+    [addForm.name, allMasterOptions, addEntryMode]
+  );
+
+  const editSimilarMatches = useMemo(
+    () => findSimilarParties(editForm.name, allCompanyStats.map(c => ({ name: c.name })), editingCompany?.name, 0.78),
+    [editForm.name, allCompanyStats, editingCompany?.name]
+  );
 
   // Search and Tab filtering
   const filteredCompanies = useMemo(() => {
@@ -121,15 +154,21 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
     }
   };
 
-  // Handlers for Add
-  const handleSaveAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!addForm.name.trim()) return;
+  const handleOpenAddModal = () => {
+    setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });
+    setAddEntryMode('select');
+    setAddSelectedOption(null);
+    setAddForceCreateAnyway(false);
+    setIsAddModalOpen(true);
+  };
 
+  const finalizeCreateNewCompany = async () => {
+    const trimmed = addForm.name.trim();
+    if (!trimmed) return;
     setIsSavingAdd(true);
     try {
       await upsertOrderCompany({
-        name: addForm.name.trim(),
+        name: trimmed,
         contactPerson: addForm.contactPerson.trim(),
         phone: addForm.phone.trim(),
         address: addForm.address.trim(),
@@ -139,11 +178,62 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
       });
       setIsAddModalOpen(false);
       setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });
+      showToast('New Company Created - Ledger Added Successfully', 'success');
     } catch (err) {
       console.error('Failed to add company:', err);
     } finally {
       setIsSavingAdd(false);
     }
+  };
+
+  // Handlers for Add
+  const handleSaveAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (addEntryMode === 'select') {
+      const matched =
+        addSelectedOption ||
+        allMasterOptions.find(o => normalizePartyName(o.name) === normalizePartyName(addForm.name));
+      if (!matched || !matched.name.trim()) {
+        showToast('Please select a company from the list or click + Add New Company.', 'error');
+        return;
+      }
+      setIsSavingAdd(true);
+      try {
+        const existingStats = allCompanyStats.find(
+          c => normalizePartyName(c.name) === normalizePartyName(matched.name)
+        );
+        const canonicalName = existingStats?.name || matched.name.trim();
+        await upsertOrderCompany({
+          name: canonicalName,
+          contactPerson: addForm.contactPerson.trim() || existingStats?.company.contactPerson || '',
+          phone: addForm.phone.trim() || existingStats?.company.phone || matched.phone || '',
+          address: addForm.address.trim() || existingStats?.company.address || matched.address || '',
+          notes: addForm.notes.trim() || existingStats?.company.notes || '',
+          status: existingStats?.company.status || 'active',
+          isCompleted: existingStats?.isCompleted || false
+        });
+        setIsAddModalOpen(false);
+        setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });
+        showToast(`Party ${canonicalName} Selected - Entry Added to Existing Ledger`, 'success');
+        onSelectCompany(canonicalName);
+      } catch (err) {
+        console.error('Failed to select company:', err);
+      } finally {
+        setIsSavingAdd(false);
+      }
+      return;
+    }
+
+    if (!addForm.name.trim()) return;
+    if (addSimilarMatches.length > 0 && !addForceCreateAnyway) {
+      showToast(
+        `Similar party already exists: ${addSimilarMatches[0].item.name}. Please choose Select Existing or Yes, Create New Anyway.`,
+        'info'
+      );
+      return;
+    }
+    await finalizeCreateNewCompany();
   };
 
   return (
@@ -180,7 +270,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
           {/* Quick Actions */}
           <div className="flex items-center gap-2.5">
             <button
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={handleOpenAddModal}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -548,6 +638,14 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-bold"
                   placeholder="e.g. traders, best way, Burlas"
                 />
+                {editSimilarMatches.length > 0 && (
+                  <div className="mt-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Similar customer already exists: <strong>{editSimilarMatches[0].item.name}</strong>. Please verify to avoid duplicates.
+                    </span>
+                  </div>
+                )}
                 <p className="text-[11px] text-slate-500 mt-1">
                   Note: If you change the customer name, all its past orders and history records will automatically be updated.
                 </p>
@@ -641,17 +739,118 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
 
             <form onSubmit={handleSaveAdd} className="p-5 space-y-4 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Customer / Buyer Name <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={addForm.name}
-                  onChange={e => setAddForm(prev => ({ ...prev, name: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-bold"
-                  placeholder="e.g. traders, best way, Burlas"
-                />
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-bold text-slate-700">
+                    Customer / Buyer Name <span className="text-red-500">*</span>
+                  </label>
+                  {addEntryMode === 'create_new' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddEntryMode('select');
+                        setAddSelectedOption(null);
+                        setAddForceCreateAnyway(false);
+                        setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });
+                      }}
+                      className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                    >
+                      ← Select Existing Company
+                    </button>
+                  )}
+                </div>
+
+                {addEntryMode === 'select' ? (
+                  <>
+                    <SearchablePartyDropdown
+                      required
+                      strictSelectOnly
+                      ledgerFilter="all"
+                      defaultCreateScope="export"
+                      value={addForm.name}
+                      placeholder="Search or select existing company A–Z..."
+                      onClearSelection={() => {
+                        setAddSelectedOption(null);
+                        setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });
+                      }}
+                      onSelectParty={res => {
+                        setAddSelectedOption(res);
+                        const existingComp = allCompanyStats.find(
+                          c => normalizePartyName(c.name) === normalizePartyName(res.name)
+                        )?.company;
+                        setAddForm({
+                          name: res.name,
+                          contactPerson: existingComp?.contactPerson || '',
+                          phone: res.phone || existingComp?.phone || res.party?.phone || '',
+                          address: res.address || existingComp?.address || res.party?.address || '',
+                          notes: existingComp?.notes || ''
+                        });
+                      }}
+                      onRequestCreateNew={() => {
+                        setAddEntryMode('create_new');
+                        setAddSelectedOption(null);
+                        setAddForceCreateAnyway(false);
+                        setAddForm({ name: '', contactPerson: '', phone: '', address: '', notes: '' });
+                      }}
+                    />
+                    {addSelectedOption && (
+                      <p className="mt-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                        Selected: {addSelectedOption.name} — uses existing company record
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="mb-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[11px]">
+                      Creating New Company - This will create a new Ledger
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      value={addForm.name}
+                      onChange={e => {
+                        setAddForceCreateAnyway(false);
+                        setAddForm(prev => ({ ...prev, name: e.target.value }));
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 font-bold"
+                      placeholder="Enter New Company Name"
+                    />
+                    {addSimilarMatches.length > 0 && !addForceCreateAnyway && (
+                      <div className="mt-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900 space-y-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            Similar party already exists: <strong>{addSimilarMatches[0].item.name}</strong>. Did you mean this?
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const match = addSimilarMatches[0].item;
+                              setIsAddModalOpen(false);
+                              showToast(`Party ${match.name} Selected - Entry Added to Existing Ledger`, 'success');
+                              onSelectCompany(match.name);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                          >
+                            Select Existing ({addSimilarMatches[0].item.name})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddForceCreateAnyway(true);
+                              void finalizeCreateNewCompany();
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                          >
+                            Yes, Create New Anyway
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
 
               <div>
@@ -709,10 +908,17 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingAdd || !addForm.name.trim()}
+                  disabled={
+                    isSavingAdd ||
+                    (addEntryMode === 'select' ? !addSelectedOption : !addForm.name.trim())
+                  }
                   className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold transition shadow-xs disabled:opacity-50 cursor-pointer"
                 >
-                  {isSavingAdd ? 'Creating...' : '+ Create Customer'}
+                  {isSavingAdd
+                    ? 'Saving...'
+                    : addEntryMode === 'select'
+                      ? 'Select Customer'
+                      : '+ Create Customer'}
                 </button>
               </div>
             </form>

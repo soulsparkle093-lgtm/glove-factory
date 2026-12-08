@@ -2,6 +2,8 @@ import React from 'react';
 import { LayoutDashboard, FileText, Scissors, PackageCheck, BookOpen, Menu } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
+import { canAccessModule } from '../../utils/permissions';
+import { isOrderClosedStatus } from '../../utils/factoryFormatters';
 
 interface MobileBottomNavProps {
   onOpenMobileMenu: () => void;
@@ -10,7 +12,7 @@ interface MobileBottomNavProps {
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMenu }) => {
   const { activeModule, setActiveModule, setSelectedOrderId, setSelectedCompanyName, orders, settings, currentUser } = useFactory();
 
-  const activeOrdersCount = orders.filter(o => o.status !== 'Completed').length;
+  const activeOrdersCount = (orders || []).filter(o => !isOrderClosedStatus(o.status)).length;
 
   const items: {
     id: FactoryModule | 'menu';
@@ -26,16 +28,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMe
     { id: 'menu', labelEn: 'Menu', icon: Menu }
   ];
 
-  const isManager = Boolean(currentUser && currentUser.role !== 'admin');
-  const perms = currentUser?.permissions;
-
   const visibleItems = items.filter(item => {
-    if (item.id === 'cuttings' && settings.moduleVisibility?.cutting === false) return false;
-    if (isManager) {
-      if (item.id === 'orders' && perms?.canViewOrders === false) return false;
-      if (item.id === 'khata' && perms?.canViewBills === false) return false;
-    }
-    return true;
+    if (item.id === 'menu') return true;
+    return canAccessModule(currentUser, item.id, settings);
   });
 
   return (
@@ -44,6 +39,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMe
         const Icon = item.icon;
         const isActive =
           activeModule === item.id ||
+          (item.id === 'khata' &&
+            (activeModule === 'export_ledger' || activeModule === 'local_ledger')) ||
           (item.id === 'orders' &&
             (activeModule === 'order_detail' ||
               activeModule === 'po_orders' ||
@@ -62,12 +59,15 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMe
                   setSelectedCompanyName(null);
                   window.dispatchEvent(new Event('factory:reset-orders-view'));
                 }
+                if (item.id === 'khata') {
+                  window.dispatchEvent(new Event('factory:reset-khata-home'));
+                }
                 setActiveModule(item.id);
               }
             }}
             className={`relative flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition min-w-0 ${
-              isActive 
-                ? 'text-blue-600 font-bold' 
+              isActive
+                ? 'text-blue-600 font-bold'
                 : 'text-slate-500 font-medium hover:text-slate-800'
             }`}
           >

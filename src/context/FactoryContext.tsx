@@ -61,8 +61,12 @@ import {
   ErpCompany,
   SecurityKeyId,
   KeyChangeHistoryEntry,
-  AdminSecuritySettings
+  AdminSecuritySettings,
+  CuttingStockTransfer,
+  CustomPartyCategory,
+  CustomCategoryColor
 } from '../types/factory';
+import { ALL_OFF_PERMISSIONS, ADMIN_ALL_PERMISSIONS } from '../utils/permissions';
 import { 
   defaultFactorySettings, 
   FactorySettings, 
@@ -419,12 +423,15 @@ interface FactoryContextType {
   deletedCuttingIdsList: string[];
   deletedDeliveryIdsList: string[];
   extraCuttingTransfers: ExtraCuttingTransfer[];
+  cuttingStockTransfers: CuttingStockTransfer[];
+  customPartyCategories: CustomPartyCategory[];
   extraCuttingSales: ExtraCuttingSale[];
   balanceTransfers: BalanceTransfer[];
   recycleBin: RecycleBinItem[];
   exportBills: ExportBill[];
   receiveBills: ReceiveBill[];
   purchaseOrders: PurchaseOrder[];
+  orderCompanies: OrderCompany[];
 
   // Notification Toast
   toasts: ToastMessage[];
@@ -552,6 +559,7 @@ interface FactoryContextType {
   dismissBackupReminder: () => void;
   keysHistory: KeyChangeHistoryEntry[];
   verifyExportLedgerKey: (enteredKey: string) => boolean;
+  verifyDashboardAdminKey: (enteredKey: string) => boolean;
   revealSecurityKeyForAdmin: (keyId: SecurityKeyId) => Promise<string>;
   verifySecurityKey: (keyId: SecurityKeyId, oldKeyInput: string) => Promise<{ ok: boolean; error?: string }>;
   updateSecurityKey: (params: {
@@ -1132,7 +1140,29 @@ interface FactoryContextType {
   ) => Promise<void>;
   updateCustomerOrderNo: (orderId: string, newOrderNo: string) => Promise<void>;
   closeCustomerOrder: (orderId: string) => Promise<void>;
+  forceCloseCustomerOrder: (orderId: string, reason: string, closedRemainingPairs?: number) => Promise<void>;
   reopenCustomerOrder: (orderId: string) => Promise<void>;
+  transferCuttingStockToOrder: (params: {
+    sourceOrderId: string;
+    sourceArticle: string;
+    sourceSize: string;
+    qty: number;
+    targetMode: 'existing' | 'new';
+    targetOrderId?: string;
+    targetArticle?: string;
+    newCustomerName?: string;
+    newOrderNo?: string;
+    notes?: string;
+    date?: string;
+  }) => Promise<CuttingStockTransfer>;
+  createCustomPartyCategory: (params: {
+    name: string;
+    color: CustomCategoryColor;
+    ledgerScope: 'local' | 'export' | 'both';
+  }) => Promise<CustomPartyCategory>;
+  renameCustomPartyCategory: (id: string, name: string, color?: CustomCategoryColor) => Promise<void>;
+  deleteCustomPartyCategory: (id: string) => Promise<void>;
+  mergeDuplicateParties: (primaryId: string, duplicateIds: string[]) => Promise<void>;
   transferOrderParty: (params: {
     orderId: string;
     targetPartyId: string;
@@ -1455,6 +1485,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [rawDeletedDeliveryIds, setRawDeletedDeliveryIds] = useState<ScopedStringBlockItem[]>([]);
   const [rawDeletedCompanies, setRawDeletedCompanies] = useState<ScopedStringBlockItem[]>([]);
   const [rawExtraCuttingTransfers, setRawExtraCuttingTransfers] = useState<ExtraCuttingTransfer[]>([]);
+  const [rawCuttingStockTransfers, setRawCuttingStockTransfers] = useState<CuttingStockTransfer[]>([]);
+  const [rawCustomPartyCategories, setRawCustomPartyCategories] = useState<CustomPartyCategory[]>([]);
   const [rawExtraCuttingSales, setRawExtraCuttingSales] = useState<ExtraCuttingSale[]>([]);
   const [rawBalanceTransfers, setRawBalanceTransfers] = useState<BalanceTransfer[]>([]);
   const [rawRecycleBin, setRawRecycleBin] = useState<RecycleBinItem[]>(() => readRecycleBinFromStorage());
@@ -1750,6 +1782,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     () => rawExtraCuttingTransfers.filter(x => isSameCompany(x, activeCompanyId)),
     [rawExtraCuttingTransfers, activeCompanyId]
   );
+  const cuttingStockTransfers = useMemo(
+    () => rawCuttingStockTransfers.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawCuttingStockTransfers, activeCompanyId]
+  );
+  const customPartyCategories = useMemo(
+    () => rawCustomPartyCategories.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawCustomPartyCategories, activeCompanyId]
+  );
   const extraCuttingSales = useMemo(
     () => rawExtraCuttingSales.filter(x => isSameCompany(x, activeCompanyId)),
     [rawExtraCuttingSales, activeCompanyId]
@@ -1832,6 +1872,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setScopedList(setRawOrderCompanies, orderCompanies, u);
   const setExtraCuttingTransfers = (u: React.SetStateAction<ExtraCuttingTransfer[]>) =>
     setScopedList(setRawExtraCuttingTransfers, extraCuttingTransfers, u);
+  const setCuttingStockTransfers = (u: React.SetStateAction<CuttingStockTransfer[]>) =>
+    setScopedList(setRawCuttingStockTransfers, cuttingStockTransfers, u);
+  const setCustomPartyCategories = (u: React.SetStateAction<CustomPartyCategory[]>) =>
+    setScopedList(setRawCustomPartyCategories, customPartyCategories, u);
   const setExtraCuttingSales = (u: React.SetStateAction<ExtraCuttingSale[]>) =>
     setScopedList(setRawExtraCuttingSales, extraCuttingSales, u);
   const setBalanceTransfers = (u: React.SetStateAction<BalanceTransfer[]>) =>
@@ -1884,6 +1928,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const trimmed = (enteredKey || '').trim();
     if (!trimmed) return false;
     return trimmed === resolveEffectiveExportLedgerKey(settings);
+  };
+
+  const verifyDashboardAdminKey = (enteredKey: string): boolean => {
+    const trimmed = (enteredKey || '').trim();
+    if (!trimmed) return false;
+    const dashExpected = (settings.dashboardAdminKey || settings.settingsAdminKey || '1234').trim();
+    const admAccess = (settings.adminAccessKey || activeCompany?.adminAccessKey || '').trim();
+    return trimmed === dashExpected || (Boolean(admAccess) && trimmed === admAccess);
   };
 
   const verifyLocalManagerKey = async (enteredKey: string): Promise<boolean> => {
@@ -2820,6 +2872,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setRawBalanceTransfers(list);
       }, err => console.error('Firestore onSnapshot error (balance_transfers):', err)));
 
+      unsubs.push(onSnapshot(rawCollection(db, 'cutting_stock_transfers'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as CuttingStockTransfer)));
+        list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setRawCuttingStockTransfers(list);
+      }, err => console.error('Firestore onSnapshot error (cutting_stock_transfers):', err)));
+
+      unsubs.push(onSnapshot(rawCollection(db, 'custom_party_categories'), snap => {
+        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as CustomPartyCategory)));
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setRawCustomPartyCategories(list);
+      }, err => console.error('Firestore onSnapshot error (custom_party_categories):', err)));
+
       unsubs.push(onSnapshot(rawCollection(db, 'recycle_bin'), snap => {
         const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as RecycleBinItem)));
         list.sort((a, b) => safeStringCompare(b.deletedAt, a.deletedAt));
@@ -3011,6 +3075,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ...(data.exportLedgerKey ? { exportLedgerKey: data.exportLedgerKey } : {}),
               ...(resolvedExportCustomized ? { exportLedgerKeyCustomized: true } : {}),
               ...(data.settingsAdminKey ? { settingsAdminKey: data.settingsAdminKey } : {}),
+              ...(data.dashboardAdminKey ? { dashboardAdminKey: data.dashboardAdminKey } : {}),
               ...(data.deletePin ? { deletePin: data.deletePin } : {}),
               ...(data.localManagerKey ? { localManagerKey: data.localManagerKey } : {}),
               ...(data.adminAccessKey || data.companyKey
@@ -5620,6 +5685,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     markPaid?: boolean;
     linkedDeliveryIds?: string[];
   }): Promise<ExportBill> => {
+    if (params.orderId) {
+      const linkedOrd = orders.find(o => o.id === params.orderId);
+      if (linkedOrd && (linkedOrd.status === 'Closed' || linkedOrd.status === 'Closed - Force Closed')) {
+        throw new Error(`Order ${linkedOrd.orderNo} is closed. Re-Open the order first to create a Bill.`);
+      }
+    }
     const now = new Date().toISOString();
     const billId = uniqueId('exb');
     const effEntryType: 'give' | 'take' = params.entryType === 'give' ? 'give' : 'take';
@@ -8959,16 +9030,50 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(`Order number updated to #${trimmed}`);
   };
 
+  const writeOrderAuditHistory = async (
+    orderId: string,
+    payload: {
+      action: string;
+      message: string;
+      performedBy?: string;
+      reason?: string;
+      extra?: Record<string, any>;
+    }
+  ) => {
+    if (!db) return;
+    const histId = uniqueId('oh');
+    await rawSetDoc(
+      rawDoc(db, 'customer_orders', orderId, 'order_history', histId),
+      stripUndefined({
+        id: histId,
+        orderId,
+        companyId: activeCompanyIdRef.current,
+        action: payload.action,
+        message: payload.message,
+        performedBy: payload.performedBy || currentUser?.fullName || currentUser?.name || 'Admin',
+        reason: payload.reason,
+        ...payload.extra,
+        createdAt: new Date().toISOString()
+      })
+    ).catch(() => {});
+  };
+
   const closeCustomerOrder = async (orderId: string): Promise<void> => {
     const targetOrder = orders.find(o => o.id === orderId);
     if (!targetOrder) throw new Error('Order not found.');
     const now = new Date().toISOString();
+    const actor = currentUser?.fullName || currentUser?.name || 'Admin';
     if (db) {
       await updateDoc(doc(db, 'customer_orders', orderId), {
         status: 'Closed',
         updatedAt: now
       });
     }
+    await writeOrderAuditHistory(orderId, {
+      action: 'close',
+      message: `Order ${targetOrder.orderNo} closed (all steps completed).`,
+      performedBy: actor
+    });
     setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, status: 'Closed', updatedAt: now } : o)));
     const linkedPos = purchaseOrders.filter(po => po.convertedOrderId === orderId && po.status !== 'Cancelled' && po.status !== 'Completed');
     for (const po of linkedPos) {
@@ -8980,19 +9085,104 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(`Order ${targetOrder.orderNo} closed.`);
   };
 
+  const forceCloseCustomerOrder = async (
+    orderId: string,
+    reason: string,
+    closedRemainingPairs?: number
+  ): Promise<void> => {
+    const targetOrder = orders.find(o => o.id === orderId);
+    if (!targetOrder) throw new Error('Order not found.');
+    const cleanReason = (reason || 'Other').trim();
+    const now = new Date().toISOString();
+    const actor = currentUser?.fullName || currentUser?.name || 'Admin';
+    const remPairs = Math.max(0, Math.round(Number(closedRemainingPairs) || 0));
+
+    if (db) {
+      await updateDoc(
+        doc(db, 'customer_orders', orderId),
+        stripUndefined({
+          status: 'Closed - Force Closed',
+          forceClosedAt: now,
+          forceClosedBy: actor,
+          forceCloseReason: cleanReason,
+          closedRemainingPairs: remPairs,
+          updatedAt: now
+        })
+      );
+    }
+    await writeOrderAuditHistory(orderId, {
+      action: 'force_close',
+      message: `Order ${targetOrder.orderNo} Force Closed (${cleanReason}). Closed Remaining: ${remPairs} Pairs - Not Delivered.`,
+      performedBy: actor,
+      reason: cleanReason,
+      extra: {
+        forceClosedAt: now,
+        forceClosedBy: actor,
+        forceCloseReason: cleanReason,
+        closedRemainingPairs: remPairs
+      }
+    });
+    setOrders(prev =>
+      prev.map(o =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: 'Closed - Force Closed',
+              forceClosedAt: now,
+              forceClosedBy: actor,
+              forceCloseReason: cleanReason,
+              closedRemainingPairs: remPairs,
+              updatedAt: now
+            }
+          : o
+      )
+    );
+    const linkedPos = purchaseOrders.filter(
+      po => po.convertedOrderId === orderId && po.status !== 'Cancelled' && po.status !== 'Completed'
+    );
+    for (const po of linkedPos) {
+      setPurchaseOrders(prev => prev.map(x => (x.id === po.id ? { ...x, status: 'Completed', updatedAt: now } : x)));
+      if (db) {
+        await updateDoc(doc(db, 'purchase_orders', po.id), { status: 'Completed', updatedAt: now }).catch(() => {});
+      }
+    }
+    showToast(`Order ${targetOrder.orderNo} Force Closed Successfully`, 'success');
+  };
+
   const reopenCustomerOrder = async (orderId: string): Promise<void> => {
+    if (currentUser && currentUser.role !== 'admin') {
+      throw new Error('Only Admin can re-open a closed order.');
+    }
     const targetOrder = orders.find(o => o.id === orderId);
     if (!targetOrder) throw new Error('Order not found.');
     const now = new Date().toISOString();
+    const actor = currentUser?.fullName || currentUser?.name || 'Admin';
     const totalOrdered = Number(targetOrder.originalTotalPairs || targetOrder.totalPairs || targetOrder.totalQty || 0);
     const nextStatus: CustomerOrder['status'] = totalOrdered === 0 ? 'Zero Order - Editable' : 'In-Production';
     if (db) {
-      await updateDoc(doc(db, 'customer_orders', orderId), {
-        status: nextStatus,
-        updatedAt: now
-      });
+      await updateDoc(
+        doc(db, 'customer_orders', orderId),
+        stripUndefined({
+          status: nextStatus,
+          reopenedAt: now,
+          reopenedBy: actor,
+          updatedAt: now
+        })
+      );
     }
-    setOrders(prev => prev.map(o => (o.id === orderId ? { ...o, status: nextStatus, updatedAt: now } : o)));
+    await writeOrderAuditHistory(orderId, {
+      action: 'reopen',
+      message: `Order ${targetOrder.orderNo} re-opened by ${actor}.`,
+      performedBy: actor,
+      extra: { reopenedAt: now, reopenedBy: actor }
+    });
+    setOrders(prev =>
+      prev.map(o =>
+        o.id === orderId
+          ? { ...o, status: nextStatus, reopenedAt: now, reopenedBy: actor, updatedAt: now }
+          : o
+      )
+    );
     const linkedPos = purchaseOrders.filter(po => po.convertedOrderId === orderId && po.status === 'Completed');
     for (const po of linkedPos) {
       setPurchaseOrders(prev => prev.map(x => (x.id === po.id ? { ...x, status: 'Converted to Order', updatedAt: now } : x)));
@@ -9001,6 +9191,389 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
     showToast(`Order ${targetOrder.orderNo} re-opened.`);
+  };
+
+  const transferCuttingStockToOrder: FactoryContextType['transferCuttingStockToOrder'] = async params => {
+    const qty = Math.round(Number(params.qty) || 0);
+    if (qty <= 0) throw new Error('Enter transfer quantity greater than 0.');
+    const sourceOrder = orders.find(o => o.id === params.sourceOrderId);
+    if (!sourceOrder) throw new Error('Source order not found.');
+
+    const normArt = (s?: string) => (s || '').trim().toLowerCase();
+    const normSz = (s?: string) => (s || '').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+    const srcArtNorm = normArt(params.sourceArticle);
+    const srcSzNorm = normSz(params.sourceSize);
+
+    // Compute live Cutting Received - Delivered - Already Transferred Out for this article + size
+    let cutReceivedForSize = 0;
+    cuttingEntries.forEach(e => {
+      if (e.isDeleted || e.hideInOrder) return;
+      const matchesOrd = e.orderId === sourceOrder.id || (!e.orderId && e.orderNo === sourceOrder.orderNo);
+      if (!matchesOrd) return;
+      if (normArt(e.articleTitle || e.article || '') !== srcArtNorm) return;
+      if (normSz(e.sizeName || e.size || 'Standard') !== srcSzNorm) return;
+      const q = Math.abs(Number(e.pairs ?? e.totalQty ?? e.quantity ?? 0));
+      if (e.type === 'RECEIVE') cutReceivedForSize += q;
+      else if (e.type === 'RETURN') cutReceivedForSize -= q;
+    });
+
+    const deliveredForSize = (deliveryHistory || [])
+      .filter(d => {
+        if (d.article && d.article.includes(',')) return false;
+        const matchesOrd = d.orderId === sourceOrder.id || d.customerOrderId === sourceOrder.id || (!d.orderId && !d.customerOrderId && d.orderNo === sourceOrder.orderNo);
+        if (!matchesOrd) return false;
+        if (normArt(d.article) !== srcArtNorm) return false;
+        if (normSz(d.size) !== srcSzNorm) return false;
+        return true;
+      })
+      .reduce((s, d) => {
+        const q = Math.abs(Number(d.quantity) || 0);
+        return s + (d.entryType === 'return_inward' ? -q : q);
+      }, 0);
+
+    const transferredOutFromStock = (cuttingStockTransfers || [])
+      .filter(
+        t =>
+          t.sourceOrderId === sourceOrder.id &&
+          normArt(t.sourceArticle) === srcArtNorm &&
+          normSz(t.sourceSize) === srcSzNorm
+      )
+      .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+
+    const transferredOutExtra = (extraCuttingTransfers || [])
+      .filter(
+        t =>
+          t.sourceOrderId === sourceOrder.id &&
+          normArt(t.article) === srcArtNorm &&
+          normSz(t.size) === srcSzNorm
+      )
+      .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+
+    const availableStock = Math.max(0, cutReceivedForSize - deliveredForSize - transferredOutFromStock - transferredOutExtra);
+    if (qty > availableStock) {
+      throw new Error(`Only ${availableStock} pairs of Cutting Stock available for ${params.sourceArticle} (${params.sourceSize}).`);
+    }
+
+    const now = new Date().toISOString();
+    const transferDate = params.date || now.slice(0, 10);
+    const cleanSourceArticle = params.sourceArticle.trim();
+    const cleanSourceSize = params.sourceSize.trim() || 'Standard';
+    const cleanTargetArticle = (params.targetArticle || cleanSourceArticle).trim() || cleanSourceArticle;
+    const tgtArtNorm = normArt(cleanTargetArticle);
+
+    let targetOrder: CustomerOrder;
+    let targetIsNewOrder = false;
+
+    if (params.targetMode === 'new') {
+      const custName = (params.newCustomerName || '').trim();
+      const newOrderName = (params.newOrderNo || '').trim();
+      if (!custName) throw new Error('Customer name is required for New Order.');
+      if (!newOrderName) throw new Error('Order number is required for New Order.');
+      targetIsNewOrder = true;
+      targetOrder = await createCustomerOrder({
+        customerName: custName,
+        orderDate: transferDate,
+        deliveryDate: transferDate,
+        orderNo: newOrderName,
+        status: 'Zero Order - Editable',
+        cuttingArticleSizes: [{ article: cleanTargetArticle, size: cleanSourceSize }],
+        items: [],
+        notes: `Stock Transferred from ${sourceOrder.orderNo} (${cleanSourceArticle} - ${qty} Pairs)`
+      });
+    } else {
+      const existing = orders.find(o => o.id === params.targetOrderId);
+      if (!existing) throw new Error('Target order not found.');
+      if (existing.id === sourceOrder.id && tgtArtNorm === srcArtNorm) {
+        throw new Error('Select a different target order or article.');
+      }
+      if (existing.status === 'Closed' || existing.status === 'Closed - Force Closed') {
+        throw new Error(`Target order ${existing.orderNo} is closed.`);
+      }
+      const existingCas = Array.isArray(existing.cuttingArticleSizes) ? existing.cuttingArticleSizes : [];
+      const hasInItems = (existing.items || []).some(itm => {
+        if (normArt(itm.title || itm.gloveType || itm.article || '') !== tgtArtNorm) return false;
+        const list = extractOrderItemSizesNormalized(itm);
+        return list.some(cs => normSz(cs.size) === srcSzNorm);
+      });
+      const hasInCas = existingCas.some(
+        c => normArt(c.article) === tgtArtNorm && normSz(c.size) === srcSzNorm
+      );
+      if (!hasInItems && !hasInCas) {
+        const nextCas = [...existingCas, { article: cleanTargetArticle, size: cleanSourceSize }];
+        if (db) {
+          await updateDoc(doc(db, 'customer_orders', existing.id), stripUndefined({ cuttingArticleSizes: nextCas, updatedAt: now }));
+        }
+        targetOrder = { ...existing, cuttingArticleSizes: nextCas, updatedAt: now };
+        setOrders(prev => prev.map(o => (o.id === existing.id ? targetOrder : o)));
+      } else {
+        targetOrder = existing;
+      }
+    }
+
+    const transferId = uniqueId('cst');
+    const creditEntryId = uniqueId('cut-stk');
+    const actor = currentUser?.fullName || currentUser?.name || 'Admin';
+    const transferNote = `Transferred from ${sourceOrder.orderNo} Article ${cleanSourceArticle}${params.notes?.trim() ? ` - ${params.notes.trim()}` : ''}`;
+
+    const creditedCuttingEntry: CuttingEntry = {
+      id: creditEntryId,
+      cutterId: 'cutting-stock-transfer',
+      cutterName: transferNote,
+      type: 'RECEIVE',
+      date: transferDate,
+      customerName: targetOrder.customerName,
+      article: cleanTargetArticle,
+      articleTitle: cleanTargetArticle,
+      size: cleanSourceSize,
+      sizeName: cleanSourceSize,
+      average: '',
+      remarks: transferNote,
+      pairs: qty,
+      quantity: qty,
+      totalQty: qty,
+      rate: 0,
+      boxRate: 0,
+      lotTotal: 0,
+      totalBalance: 0,
+      customerOrder: targetOrder.orderNo,
+      orderId: targetOrder.id,
+      orderNo: targetOrder.orderNo,
+      runningBalance: 0,
+      billNo: `STK-TRF-${sourceOrder.orderNo}`,
+      isExtraCutting: false,
+      extraCuttingQty: 0,
+      isExtraTransferCredit: true,
+      extraTransferId: transferId,
+      transferredFromOrderNo: sourceOrder.orderNo,
+      createdAt: now
+    };
+
+    const logMessage = `${qty} Pairs (${cleanSourceArticle} • Size ${cleanSourceSize}) Transferred from ${sourceOrder.orderNo} to ${targetOrder.orderNo} (${cleanTargetArticle})`;
+    const record: CuttingStockTransfer = {
+      id: transferId,
+      companyId: activeCompanyIdRef.current,
+      sourceOrderId: sourceOrder.id,
+      sourceOrderNo: sourceOrder.orderNo,
+      sourceCustomerName: sourceOrder.customerName,
+      sourceArticle: cleanSourceArticle,
+      sourceSize: cleanSourceSize,
+      targetOrderId: targetOrder.id,
+      targetOrderNo: targetOrder.orderNo,
+      targetCustomerName: targetOrder.customerName,
+      targetArticle: cleanTargetArticle,
+      targetSize: cleanSourceSize,
+      targetIsNewOrder,
+      qty,
+      date: transferDate,
+      notes: params.notes?.trim() || undefined,
+      creditedCuttingEntryId: creditEntryId,
+      logMessage,
+      createdBy: actor,
+      createdAt: now
+    };
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'cuttingEntries', creditEntryId), stripUndefined(creditedCuttingEntry));
+      batch.set(doc(db, 'cutting_stock_transfers', transferId), stripUndefined(record));
+      await batch.commit();
+    }
+
+    await Promise.all([
+      writeOrderAuditHistory(sourceOrder.id, {
+        action: 'cutting_stock_transfer_out',
+        message: logMessage,
+        performedBy: actor,
+        reason: params.notes?.trim()
+      }),
+      writeOrderAuditHistory(targetOrder.id, {
+        action: 'cutting_stock_transfer_in',
+        message: logMessage,
+        performedBy: actor,
+        reason: params.notes?.trim()
+      })
+    ]);
+
+    setCuttingEntries(prev => [creditedCuttingEntry, ...prev.filter(e => e.id !== creditEntryId)]);
+    setCuttingStockTransfers(prev => [record, ...prev.filter(t => t.id !== transferId)]);
+    showToast(`${qty} Pairs Transferred from ${sourceOrder.orderNo} to ${targetOrder.orderNo}`, 'success');
+    return record;
+  };
+
+  const createCustomPartyCategory: FactoryContextType['createCustomPartyCategory'] = async params => {
+    const cleanName = (params.name || '').trim();
+    if (!cleanName) throw new Error('Category Name is required.');
+    const builtinNames = ['customer', 'customers', 'supplier', 'suppliers', 'bank', 'banks', 'cutter', 'maker', 'cutter / maker', 'all'];
+    const dupBuiltIn = builtinNames.includes(cleanName.toLowerCase());
+    const dupCustom = (customPartyCategories || []).some(
+      c => c.name.trim().toLowerCase() === cleanName.toLowerCase() && (c.ledgerScope === params.ledgerScope || c.ledgerScope === 'both' || params.ledgerScope === 'both')
+    );
+    if (dupBuiltIn || dupCustom) {
+      throw new Error(`Category "${cleanName}" already exists.`);
+    }
+    const now = new Date().toISOString();
+    const cat: CustomPartyCategory = {
+      id: uniqueId('pcat'),
+      companyId: activeCompanyIdRef.current,
+      name: cleanName,
+      color: params.color || 'blue',
+      ledgerScope: params.ledgerScope || 'both',
+      createdAt: now,
+      createdBy: currentUser?.fullName || currentUser?.name || 'Admin',
+      updatedAt: now
+    };
+    if (db) {
+      await rawSetDoc(rawDoc(db, 'custom_party_categories', cat.id), stripUndefined(cat));
+    }
+    setCustomPartyCategories(prev => [...prev.filter(x => x.id !== cat.id), cat].sort((a, b) => a.name.localeCompare(b.name)));
+    showToast(`Category "${cleanName}" added.`, 'success');
+    return cat;
+  };
+
+  const renameCustomPartyCategory = async (id: string, name: string, color?: CustomCategoryColor): Promise<void> => {
+    if (currentUser && currentUser.role !== 'admin') {
+      throw new Error('Only Admin can rename categories.');
+    }
+    const target = (customPartyCategories || []).find(c => c.id === id);
+    if (!target) throw new Error('Category not found.');
+    const cleanName = (name || '').trim();
+    if (!cleanName) throw new Error('Category Name cannot be empty.');
+    const dup = (customPartyCategories || []).some(
+      c => c.id !== id && c.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (dup) throw new Error(`Category "${cleanName}" already exists.`);
+    const now = new Date().toISOString();
+    const updates = stripUndefined({
+      name: cleanName,
+      ...(color ? { color } : {}),
+      updatedAt: now
+    });
+    if (db) {
+      await rawSetDoc(rawDoc(db, 'custom_party_categories', id), updates, { merge: true });
+    }
+    setCustomPartyCategories(prev =>
+      prev.map(c => (c.id === id ? { ...c, ...updates } : c)).sort((a, b) => a.name.localeCompare(b.name))
+    );
+    showToast(`Category renamed to "${cleanName}".`, 'success');
+  };
+
+  const deleteCustomPartyCategory = async (id: string): Promise<void> => {
+    if (currentUser && currentUser.role !== 'admin') {
+      throw new Error('Only Admin can delete categories.');
+    }
+    const target = (customPartyCategories || []).find(c => c.id === id);
+    if (!target) throw new Error('Category not found.');
+    const usingCount = (parties || []).filter(p => p.customCategory === id).length;
+    if (usingCount > 0) {
+      throw new Error(`Cannot delete "${target.name}". Move or re-assign its ${usingCount} existing party/parties first.`);
+    }
+    if (db) {
+      await deleteDoc(doc(db, 'custom_party_categories', id));
+    }
+    setCustomPartyCategories(prev => prev.filter(c => c.id !== id));
+    showToast(`Category "${target.name}" deleted.`, 'info');
+  };
+
+  const mergeDuplicateParties = async (primaryId: string, duplicateIds: string[]): Promise<void> => {
+    if (currentUser && currentUser.role !== 'admin') {
+      throw new Error('Only Admin can merge duplicate parties.');
+    }
+    const primary = parties.find(p => p.id === primaryId);
+    if (!primary) throw new Error('Primary party not found.');
+    const dupSet = new Set(duplicateIds.filter(id => id && id !== primaryId));
+    if (dupSet.size === 0) return;
+
+    const dupParties = parties.filter(p => dupSet.has(p.id));
+    const dupNameNorms = new Set(dupParties.map(p => p.name.trim().toLowerCase()));
+    const addedOpening = dupParties.reduce((s, p) => s + (Number(p.openingBalance) || 0), 0);
+    const addedBalance = dupParties.reduce((s, p) => s + (Number(p.currentBalance) || 0), 0);
+    const now = new Date().toISOString();
+
+    if (db) {
+      const batch = writeBatch(db);
+      if (addedOpening !== 0 || addedBalance !== 0) {
+        batch.update(doc(db, 'parties', primary.id), {
+          openingBalance: (Number(primary.openingBalance) || 0) + addedOpening,
+          currentBalance: (Number(primary.currentBalance) || 0) + addedBalance,
+          updatedAt: now
+        });
+      }
+      exportBills.forEach(b => {
+        if (dupSet.has(b.partyId)) {
+          batch.update(doc(db!, 'export_bills', b.id), {
+            partyId: primary.id,
+            companyName: primary.name,
+            updatedAt: now
+          });
+        }
+      });
+      receiveBills.forEach(r => {
+        if (dupSet.has(r.partyId)) {
+          batch.update(doc(db!, 'receive_bills', r.id), {
+            partyId: primary.id,
+            partyName: primary.name,
+            updatedAt: now
+          });
+        }
+      });
+      partyTransactions.forEach(tx => {
+        if (dupSet.has(tx.partyId)) {
+          batch.update(doc(db!, 'party_transactions', tx.id), {
+            partyId: primary.id,
+            partyName: primary.name
+          });
+        }
+      });
+      orders.forEach(o => {
+        if (
+          dupSet.has(o.customerId || '') ||
+          dupNameNorms.has((o.customerName || '').trim().toLowerCase())
+        ) {
+          batch.update(doc(db!, 'customer_orders', o.id), {
+            customerId: primary.id,
+            customerName: primary.name,
+            updatedAt: now
+          });
+        }
+      });
+      dupSet.forEach(dId => {
+        batch.delete(doc(db!, 'parties', dId));
+      });
+      await batch.commit();
+    }
+
+    setExportBills(prev =>
+      prev.map(b => (dupSet.has(b.partyId) ? { ...b, partyId: primary.id, companyName: primary.name, updatedAt: now } : b))
+    );
+    setReceiveBills(prev =>
+      prev.map(r => (dupSet.has(r.partyId) ? { ...r, partyId: primary.id, partyName: primary.name, updatedAt: now } : r))
+    );
+    setPartyTransactions(prev =>
+      prev.map(tx => (dupSet.has(tx.partyId) ? { ...tx, partyId: primary.id, partyName: primary.name } : tx))
+    );
+    setOrders(prev =>
+      prev.map(o =>
+        dupSet.has(o.customerId || '') || dupNameNorms.has((o.customerName || '').trim().toLowerCase())
+          ? { ...o, customerId: primary.id, customerName: primary.name, updatedAt: now }
+          : o
+      )
+    );
+    setParties(prev =>
+      prev
+        .filter(p => !dupSet.has(p.id))
+        .map(p =>
+          p.id === primary.id
+            ? {
+                ...p,
+                openingBalance: (Number(p.openingBalance) || 0) + addedOpening,
+                currentBalance: (Number(p.currentBalance) || 0) + addedBalance,
+                updatedAt: now
+              }
+            : p
+        )
+    );
+
+    showToast(`Merged ${dupParties.length} duplicate party record(s) into "${primary.name}".`, 'success');
   };
 
   const deleteCustomerOrder = async (orderId: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
@@ -12750,6 +13323,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }): Promise<void> => {
     const order = data.orderId ? orders.find(item => item.id === data.orderId) : undefined;
     if (data.orderId && !order) throw new Error('The selected customer order no longer exists.');
+    if (order && (order.status === 'Closed' || order.status === 'Closed - Force Closed')) {
+      throw new Error(`Order ${order.orderNo} is closed. Re-Open the order first to deliver stock.`);
+    }
     if (!Number.isFinite(data.quantity) || data.quantity <= 0 || !data.date || !data.customerName.trim()) {
       throw new Error('Enter a valid delivery quantity, date, and customer.');
     }
@@ -13044,6 +13620,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }): Promise<{ gatePassNo: string; totalPairs: number; deliveryGroupId: string }> => {
     const order = orders.find(item => item.id === data.orderId);
     if (!order) throw new Error('The selected customer order no longer exists.');
+    if (order.status === 'Closed' || order.status === 'Closed - Force Closed') {
+      throw new Error(`Order ${order.orderNo} is closed. Re-Open the order first to create a Gate Pass.`);
+    }
     const validItems = (data.items || [])
       .map(i => ({
         article: String(i.article || '').trim(),
@@ -19931,6 +20510,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return resolveEffectiveExportLedgerKey(settings);
       case 'settingsAdminKey':
         return (settings.settingsAdminKey || '1234').trim();
+      case 'dashboardAdminKey':
+        return (settings.dashboardAdminKey || settings.settingsAdminKey || '1234').trim();
       case 'deletePin':
         return (settings.deletePin || '1234').trim();
       case 'localManagerKey':
@@ -19987,6 +20568,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (keyId === 'settingsAdminKey') {
       const expected = (settings.settingsAdminKey || '1234').trim();
+      if (candidate !== expected) {
+        return { ok: false, error: 'Old Key is incorrect.' };
+      }
+      return { ok: true };
+    }
+
+    if (keyId === 'dashboardAdminKey') {
+      const expected = (settings.dashboardAdminKey || settings.settingsAdminKey || '1234').trim();
       if (candidate !== expected) {
         return { ok: false, error: 'Old Key is incorrect.' };
       }
@@ -20114,6 +20703,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
     const currentSettingsAdminKey =
       keyId === 'settingsAdminKey' ? newTrimmed : (settings.settingsAdminKey || '1234').trim();
+    const currentDashboardAdminKey =
+      keyId === 'dashboardAdminKey' ? newTrimmed : (settings.dashboardAdminKey || settings.settingsAdminKey || '1234').trim();
     const currentDeletePin =
       keyId === 'deletePin' ? newTrimmed : (settings.deletePin || '1234').trim();
     const currentLocalManagerKey =
@@ -20129,6 +20720,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       deleteKey: currentDeleteKey,
       exportLedgerKey: currentExportLedgerKey,
       settingsAdminKey: currentSettingsAdminKey,
+      dashboardAdminKey: currentDashboardAdminKey,
       deletePin: currentDeletePin,
       ...(currentLocalManagerKey ? { localManagerKey: currentLocalManagerKey } : {}),
       keysHistory: nextHistory,
@@ -20186,6 +20778,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             exportLedgerKey: currentExportLedgerKey,
             ...(nextExportCustomized ? { exportLedgerKeyCustomized: true } : {}),
             settingsAdminKey: currentSettingsAdminKey,
+            dashboardAdminKey: currentDashboardAdminKey,
             deletePin: currentDeletePin,
             ...(currentLocalManagerKey ? { localManagerKey: currentLocalManagerKey } : {}),
             updatedAt: now
@@ -20222,6 +20815,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         exportLedgerKey: currentExportLedgerKey,
         ...(nextExportCustomized ? { exportLedgerKeyCustomized: true } : {}),
         settingsAdminKey: currentSettingsAdminKey,
+        dashboardAdminKey: currentDashboardAdminKey,
         deletePin: currentDeletePin,
         ...(currentLocalManagerKey ? { localManagerKey: currentLocalManagerKey } : {})
       }));
@@ -21562,14 +22156,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       passwordHash: challenge.payload.passwordHash,
       passwordSalt: challenge.payload.passwordSalt,
       status: 'needs_company_key',
-      permissions: {
-        canViewOrders: true,
-        canAddDelivery: true,
-        canViewBills: isAdmin,
-        canViewStaff: isAdmin,
-        canOpenSystemSettings: isAdmin,
-        canEmptyRecycleBin: isAdmin
-      },
+      permissions: isAdmin ? { ...ADMIN_ALL_PERMISSIONS } : { ...ALL_OFF_PERMISSIONS },
       createdAt: now,
       updatedAt: now
     };
@@ -21795,24 +22382,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       passwordSalt,
       status: initialStatus,
       ...(isOwnerAdmin ? { lastLoginAt: now } : {}),
-      permissions:
-        chosenRole === 'admin'
-          ? {
-              canViewOrders: true,
-              canAddDelivery: true,
-              canViewBills: true,
-              canViewStaff: true,
-              canOpenSystemSettings: true,
-              canEmptyRecycleBin: true
-            }
-          : {
-              canViewOrders: true,
-              canAddDelivery: true,
-              canViewBills: chosenRole === 'manager',
-              canViewStaff: chosenRole === 'manager',
-              canOpenSystemSettings: false,
-              canEmptyRecycleBin: false
-            },
+      permissions: chosenRole === 'admin' ? { ...ADMIN_ALL_PERMISSIONS } : { ...ALL_OFF_PERMISSIONS },
       createdAt: now,
       updatedAt: now
     };
@@ -22449,6 +23019,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const logoutUserAccount = (reason?: string) => {
+    try {
+      Object.keys(sessionStorage).forEach(k => {
+        if (k.startsWith('dashboard_admin_unlocked')) {
+          sessionStorage.removeItem(k);
+        }
+      });
+    } catch {
+      // ignore storage errors
+    }
     setCurrentUser(null);
     setAuthGateUser(null);
     persistSessionToStorage(null, false);
@@ -22465,14 +23044,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const target = rawErpUsers.find(u => u.id === userId && isSameCompany(u, cid));
     if (!target) return;
     const isTargetAdmin = target.role === 'admin';
-    const mergedPerms: ErpStaffPermissions = {
-      canViewOrders: permissions?.canViewOrders ?? target.permissions?.canViewOrders ?? true,
-      canAddDelivery: permissions?.canAddDelivery ?? target.permissions?.canAddDelivery ?? true,
-      canViewBills: isTargetAdmin ? true : (permissions?.canViewBills ?? target.permissions?.canViewBills ?? true),
-      canViewStaff: isTargetAdmin ? true : (permissions?.canViewStaff ?? target.permissions?.canViewStaff ?? true),
-      canOpenSystemSettings: isTargetAdmin,
-      canEmptyRecycleBin: isTargetAdmin
-    };
+    const mergedPerms: ErpStaffPermissions = isTargetAdmin
+      ? { ...ADMIN_ALL_PERMISSIONS }
+      : {
+          ...ALL_OFF_PERMISSIONS,
+          ...target.permissions,
+          ...permissions,
+          canOpenSystemSettings: false,
+          canManageUsers: false
+        };
     const now = new Date().toISOString();
     const updated: ErpUserAccount = {
       ...target,
@@ -22557,12 +23137,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const target = rawErpUsers.find(u => u.id === userId && isSameCompany(u, cid));
     if (!target) return;
     const isTargetAdmin = target.role === 'admin';
-    const merged: ErpStaffPermissions = {
-      ...target.permissions,
-      ...permissions,
-      canOpenSystemSettings: isTargetAdmin,
-      canEmptyRecycleBin: isTargetAdmin
-    };
+    const merged: ErpStaffPermissions = isTargetAdmin
+      ? { ...ADMIN_ALL_PERMISSIONS }
+      : {
+          ...ALL_OFF_PERMISSIONS,
+          ...target.permissions,
+          ...permissions,
+          canOpenSystemSettings: false,
+          canManageUsers: false
+        };
     const now = new Date().toISOString();
     const updated: ErpUserAccount = { ...target, permissions: merged, updatedAt: now };
     if (db) {
@@ -22678,6 +23261,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deletedCuttingIdsList,
         deletedDeliveryIdsList,
         extraCuttingTransfers,
+        cuttingStockTransfers,
+        customPartyCategories,
         extraCuttingSales,
         balanceTransfers,
         recycleBin,
@@ -22735,6 +23320,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         dismissBackupReminder,
         keysHistory,
         verifyExportLedgerKey,
+        verifyDashboardAdminKey,
         revealSecurityKeyForAdmin,
         verifySecurityKey,
         updateSecurityKey,
@@ -22824,13 +23410,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deleteOrderSizeRow,
         updateCustomerOrderNo,
         closeCustomerOrder,
+        forceCloseCustomerOrder,
         reopenCustomerOrder,
+        transferCuttingStockToOrder,
+        createCustomPartyCategory,
+        renameCustomPartyCategory,
+        deleteCustomPartyCategory,
+        mergeDuplicateParties,
         transferOrderParty,
         deleteCustomerOrder,
         createPurchaseOrder,
         updatePurchaseOrder,
         deletePurchaseOrder,
         convertPOToCustomerOrder,
+        orderCompanies,
         createCutting,
         receiveCutting,
         deleteCutting,

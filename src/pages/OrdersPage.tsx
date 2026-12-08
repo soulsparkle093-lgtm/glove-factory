@@ -27,14 +27,16 @@ import {
 } from 'lucide-react';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useFactory } from '../context/FactoryContext';
-import { formatDate, getOrderStatusBadge, safeStringCompare } from '../utils/factoryFormatters';
+import { formatDate, getOrderStatusBadge, isOrderClosedStatus, safeStringCompare } from '../utils/factoryFormatters';
 import { CustomerOrder, CompanyOrderStats, OrderCompany, CuttingEntry } from '../types/factory';
 import { OrderDetailPage } from './OrderDetailPage';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { ForceCloseOrderModal } from '../components/orders/ForceCloseOrderModal';
 import { useSubmitLock } from '../utils/formHelpers';
 import { getOrderDeliveryBreakdown, normalizeSizeKey } from '../utils/deliveryCalculations';
-import { doesBillBelongToOrder } from '../utils/orderBillCalculations';
+import { computeOrderBillSummary, doesBillBelongToOrder } from '../utils/orderBillCalculations';
 
 interface OrdersPageProps {
   initialCompanyName?: string;
@@ -115,6 +117,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     stitchingOrders,
     stockLedger,
     extraCuttingTransfers,
+    cuttingStockTransfers = [],
     balanceTransfers = [],
     exportBills = [],
     extraCuttingSales = [],
@@ -127,6 +130,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     deleteOrderCompany,
     deleteCustomerOrder,
     closeCustomerOrder,
+    forceCloseCustomerOrder,
     reopenCustomerOrder,
     selectedOrderId,
     setSelectedOrderId,
@@ -135,8 +139,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     activeModule,
     setActiveModule,
     showToast,
+    currentUser,
     canDeleteRecords
   } = useFactory();
+
+  const canReopenClosedOrder = !currentUser || currentUser.role === 'admin';
 
   // Dual View Mode: Default is 'all_orders' (Mixed All Orders); can toggle to 'by_companies'
   const [ordersViewMode, setOrdersViewMode] = useState<'all_orders' | 'by_companies'>('all_orders');
@@ -155,6 +162,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [isBulkOrderDeleteOpen, setIsBulkOrderDeleteOpen] = useState(false);
   const [pendingCloseOrder, setPendingCloseOrder] = useState<CustomerOrder | null>(null);
+  const [forceCloseSummary, setForceCloseSummary] = useState<{
+    order: CustomerOrder;
+    orderedPairs: number;
+    cuttingReceivedPairs: number;
+    deliveredPairs: number;
+    billedPairs: number;
+    cuttingStockPairs: number;
+    isCuttingDone: boolean;
+    isDeliveredDone: boolean;
+    isBillDone: boolean;
+  } | null>(null);
+  const [pendingReopenOrder, setPendingReopenOrder] = useState<CustomerOrder | null>(null);
   const { isLocked: isClosingOrder, runWithLock: runWithCloseLock } = useSubmitLock(2000);
   const [openOrderMenu, setOpenOrderMenu] = useState<{
     order: CustomerOrder;
@@ -321,8 +340,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const transferredOutTotal = (extraCuttingTransfers || [])
       .filter(t => t.sourceOrderId === order.id)
       .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+    const cuttingStockOutTotal = (cuttingStockTransfers || [])
+      .filter(t => t.sourceOrderId === order.id)
+      .reduce((s, t) => s + (Number(t.qty) || 0), 0);
     const rawCuttingReceived = totalReceive - returnedCutting;
-    const cuttingReceived = Math.max(0, rawCuttingReceived - transferredOutTotal);
+    const cuttingReceived = Math.max(0, rawCuttingReceived - transferredOutTotal - cuttingStockOutTotal);
     const cuttingGiven = rawGiven > 0 ? rawGiven : cuttingReceived;
     // Counted Cutting caps at Total Order Quantity; Balance >= 0; Extra Cutting = excess pairs
     const cuttingRemaining = Math.max(0, totalOriginal - cuttingReceived);
@@ -430,7 +452,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
     const isCuttingDone = totalOriginal > 0 && cuttingReceived >= totalOriginal && allSizesCuttingDone;
     const isDeliveredDone = totalOriginal > 0 && dispatched >= totalOriginal && allSizesDeliveredDone;
-    const isClosed = order.status === 'Closed';
+    const isClosed = isOrderClosedStatus(order.status);
     // Extra cutting alone NEVER makes row green; both Delivered >= Ordered AND Cutting Received >= Ordered required
     const rowStage: 'closed' | 'completed' | 'cutting_done' | 'normal' = isClosed
       ? 'closed'
@@ -501,7 +523,34 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const live = getOrderLiveMetrics(ord);
     const wf = getOrderWorkflowStatus(ord, live);
     if (!wf.canClose) {
-      showToast('Complete all 3 steps first: Cutting, Delivery, and Bill.', 'error');
+      const linkedBills = (exportBills || []).filter(
+        b => !b.isCancelled && doesBillBelongToOrder(b, ord)
+      );
+      const validOrderItems = (ord.items || []).filter(i => (Number(i.originalQty) || Number(i.totalPairs) || Number(i.qty) || 0) >= 0);
+      const sizeCatalog = extractOrderSizeRows(ord).map(r => ({
+        article: r.article,
+        size: r.size,
+        ordered: r.ordered,
+        delivered: 0
+      }));
+      const billSummary = computeOrderBillSummary({
+        orderExportBills: linkedBills,
+        sizeCatalog,
+        validOrderItems,
+        totalOriginalPairs: live.totalOriginal,
+        totalDeliveredPairs: live.dispatched
+      });
+      setForceCloseSummary({
+        order: ord,
+        orderedPairs: live.totalOriginal,
+        cuttingReceivedPairs: live.cuttingReceived,
+        deliveredPairs: live.dispatched,
+        billedPairs: billSummary.billedPairs,
+        cuttingStockPairs: Math.max(0, live.cuttingReceived - live.dispatched),
+        isCuttingDone: wf.isCuttingDone,
+        isDeliveredDone: wf.isDeliveredDone,
+        isBillDone: wf.isBillDone
+      });
       return;
     }
     setPendingCloseOrder(ord);
@@ -618,14 +667,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // Order Completion Helper: Closed / Completed / Delivered orders go to bottom; Active/Cutting-Done/Pending stay on top
   const isOrderDone = (ord: CustomerOrder, live?: ReturnType<typeof getOrderLiveMetrics>) => {
     const metrics = live || getOrderLiveMetrics(ord);
-    return ord.status === 'Closed' || metrics.rowStage === 'closed' || metrics.rowStage === 'completed';
+    return isOrderClosedStatus(ord.status) || metrics.rowStage === 'closed' || metrics.rowStage === 'completed';
   };
 
   // Mixed All Orders sorted: Active on TOP, Completed next, Closed strictly at VERY BOTTOM
   const sortedAllOrders = useMemo(() => {
     return [...orders].sort((a, b) => {
-      const aClosed = a.status === 'Closed' ? 1 : 0;
-      const bClosed = b.status === 'Closed' ? 1 : 0;
+      const aClosed = isOrderClosedStatus(a.status) ? 1 : 0;
+      const bClosed = isOrderClosedStatus(b.status) ? 1 : 0;
       if (aClosed !== bClosed) return aClosed - bClosed;
       const aDone = isOrderDone(a) ? 1 : 0;
       const bDone = isOrderDone(b) ? 1 : 0;
@@ -636,7 +685,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       if (createdCmp !== 0) return createdCmp;
       return safeStringCompare(b.orderNo, a.orderNo);
     });
-  }, [orders, liveCuttingByOrderId, liveDeliveriesByOrderId, stitchingHistory, stitchingOrders, stockLedger, extraCuttingTransfers]);
+  }, [orders, liveCuttingByOrderId, liveDeliveriesByOrderId, stitchingHistory, stitchingOrders, stockLedger, extraCuttingTransfers, cuttingStockTransfers]);
 
   const activeOrdersTotalCount = useMemo(
     () => sortedAllOrders.filter(o => !isOrderDone(o)).length,
@@ -644,7 +693,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   );
 
   const closedOrdersTotalCount = useMemo(
-    () => sortedAllOrders.filter(o => o.status === 'Closed').length,
+    () => sortedAllOrders.filter(o => isOrderClosedStatus(o.status)).length,
     [sortedAllOrders]
   );
 
@@ -908,6 +957,47 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </div>
         </div>
       )}
+
+      {forceCloseSummary && (
+        <ForceCloseOrderModal
+          isOpen={Boolean(forceCloseSummary)}
+          orderNo={forceCloseSummary.order.orderNo}
+          customerName={forceCloseSummary.order.customerName}
+          orderedPairs={forceCloseSummary.orderedPairs}
+          cuttingReceivedPairs={forceCloseSummary.cuttingReceivedPairs}
+          deliveredPairs={forceCloseSummary.deliveredPairs}
+          billedPairs={forceCloseSummary.billedPairs}
+          cuttingStockPairs={forceCloseSummary.cuttingStockPairs}
+          isCuttingDone={forceCloseSummary.isCuttingDone}
+          isDeliveredDone={forceCloseSummary.isDeliveredDone}
+          isBillDone={forceCloseSummary.isBillDone}
+          isBusy={isClosingOrder}
+          onClose={() => setForceCloseSummary(null)}
+          onConfirmForceClose={async (reason, closedRemainingPairs) => {
+            const targetId = forceCloseSummary.order.id;
+            await runWithCloseLock(async () => {
+              await forceCloseCustomerOrder(targetId, reason, closedRemainingPairs);
+              setForceCloseSummary(null);
+            });
+          }}
+        />
+      )}
+
+      <ActionConfirmModal
+        isOpen={Boolean(pendingReopenOrder)}
+        mode="confirm"
+        title={`Re-Open Order #${pendingReopenOrder?.orderNo || ''}?`}
+        message={`Are you sure you want to Re-Open Order #${pendingReopenOrder?.orderNo || ''} (${pendingReopenOrder?.customerName || ''})? This will move the order back to Active and allow Cutting, Delivery, Gate Pass, and Bill entries again.`}
+        confirmText="Yes, Re-Open Order"
+        cancelText="Cancel"
+        onClose={() => setPendingReopenOrder(null)}
+        onConfirm={async () => {
+          if (!pendingReopenOrder) return;
+          const targetId = pendingReopenOrder.id;
+          setPendingReopenOrder(null);
+          await reopenCustomerOrder(targetId);
+        }}
+      />
     </>
   );
 
@@ -987,8 +1077,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
     // Sort Active on top, Completed next, Closed strictly at VERY BOTTOM
     const companyOrdersSorted = [...companyOrdersRaw].sort((a, b) => {
-      const aClosed = a.status === 'Closed' ? 1 : 0;
-      const bClosed = b.status === 'Closed' ? 1 : 0;
+      const aClosed = isOrderClosedStatus(a.status) ? 1 : 0;
+      const bClosed = isOrderClosedStatus(b.status) ? 1 : 0;
       if (aClosed !== bClosed) return aClosed - bClosed;
       const aDone = isOrderDone(a) ? 1 : 0;
       const bDone = isOrderDone(b) ? 1 : 0;
@@ -1065,7 +1155,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 <span><strong className="text-slate-900">{compTotalOrders}</strong> Orders</span>
                 <span className="text-slate-300">&middot;</span>
                 <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                  Active: {companyOrdersRaw.filter(o => o.status !== 'Closed').length} - Closed: {companyOrdersRaw.filter(o => o.status === 'Closed').length}
+                  Active: {companyOrdersRaw.filter(o => !isOrderClosedStatus(o.status)).length} - Closed: {companyOrdersRaw.filter(o => isOrderClosedStatus(o.status)).length}
                 </span>
                 <span className="text-slate-300">&middot;</span>
                 <span><strong className="text-blue-700">{compTotalPairs.toLocaleString()}</strong> Total Pairs</span>
@@ -1385,14 +1475,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             <span>View</span>
                           </button>
                           {isOrdClosed ? (
-                            <button
-                              type="button"
-                              onClick={() => reopenCustomerOrder(ord.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Re-Open Order</span>
-                            </button>
+                            canReopenClosedOrder && (
+                              <button
+                                type="button"
+                                onClick={() => setPendingReopenOrder(ord)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Re-Open Order</span>
+                              </button>
+                            )
                           ) : (
                             <button
                               type="button"
@@ -2161,10 +2253,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
-                                  {isClosed && (
+                                  {isClosed && canReopenClosedOrder && (
                                     <button
                                       type="button"
-                                      onClick={() => reopenCustomerOrder(ord.id)}
+                                      onClick={() => setPendingReopenOrder(ord)}
                                       className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white cursor-pointer"
                                     >
                                       <RotateCcw className="w-3 h-3" />
@@ -2356,9 +2448,20 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                       </span>
                                     </div>
                                     {isClosed && (
-                                      <span className="mt-1 inline-block rounded bg-slate-800 border border-slate-700 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-300">
-                                        Closed
-                                      </span>
+                                      <div className="mt-1 space-y-0.5">
+                                        <span className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                                          ord.status === 'Closed - Force Closed'
+                                            ? 'bg-rose-900/80 border border-rose-500/60 text-rose-200'
+                                            : 'bg-slate-800 border border-slate-700 text-slate-300'
+                                        }`}>
+                                          {getOrderStatusBadge(ord.status).label}
+                                        </span>
+                                        {ord.status === 'Closed - Force Closed' && (ord.closedRemainingPairs ?? Math.max(0, live.totalOriginal - live.dispatched)) > 0 && (
+                                          <div className="text-[9px] font-mono font-bold text-rose-300 whitespace-normal leading-tight">
+                                            Closed Remaining: {(ord.closedRemainingPairs ?? Math.max(0, live.totalOriginal - live.dispatched)).toLocaleString()} Pairs - Not Delivered
+                                          </div>
+                                        )}
+                                      </div>
                                     )}
                                   </td>
 
@@ -2456,10 +2559,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                     onClick={e => e.stopPropagation()}
                                   >
                                     <div className="flex flex-col items-center gap-1">
-                                      {isClosed && (
+                                      {isClosed && canReopenClosedOrder && (
                                         <button
                                           type="button"
-                                          onClick={() => reopenCustomerOrder(ord.id)}
+                                          onClick={() => setPendingReopenOrder(ord)}
                                           className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
                                           title="Re-Open Order"
                                         >
@@ -2902,19 +3005,21 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             <span>Edit</span>
           </button>
 
-          {openOrderMenu.order.status === 'Closed' ? (
-            <button
-              type="button"
-              onClick={async () => {
-                const ord = openOrderMenu.order;
-                setOpenOrderMenu(null);
-                await reopenCustomerOrder(ord.id);
-              }}
-              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-bold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Re-Open Order</span>
-            </button>
+          {isOrderClosedStatus(openOrderMenu.order.status) ? (
+            canReopenClosedOrder && (
+              <button
+                type="button"
+                onClick={() => {
+                  const ord = openOrderMenu.order;
+                  setOpenOrderMenu(null);
+                  setPendingReopenOrder(ord);
+                }}
+                className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-bold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Re-Open Order</span>
+              </button>
+            )
           ) : (
             <button
               type="button"

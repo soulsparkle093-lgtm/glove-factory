@@ -1,6 +1,27 @@
 export type PartyType = 'customer' | 'supplier' | 'cutter_maker' | 'buyer';
 export type ExportPartyCategory = 'customer' | 'supplier' | 'bank';
 
+export type CustomCategoryColor =
+  | 'blue'
+  | 'green'
+  | 'purple'
+  | 'orange'
+  | 'teal'
+  | 'rose'
+  | 'amber'
+  | 'indigo';
+
+export interface CustomPartyCategory {
+  id: string;
+  companyId?: string;
+  name: string;
+  color: CustomCategoryColor;
+  ledgerScope: 'local' | 'export' | 'both';
+  createdAt: string;
+  createdBy?: string;
+  updatedAt?: string;
+}
+
 export interface Party {
   id: string;
   companyId?: string;
@@ -10,6 +31,7 @@ export interface Party {
   type: PartyType;
   ledgerScope?: 'local' | 'export';
   exportCategory?: ExportPartyCategory;
+  customCategory?: string;
   dueDate?: string;
   reminderDate?: string;
   reminderNote?: string;
@@ -94,6 +116,7 @@ export type OrderStatus =
   | 'Partial-Billed' 
   | 'Completed'
   | 'Closed'
+  | 'Closed - Force Closed'
   | 'Zero Order - Editable';
 
 export interface CustomerOrder {
@@ -118,6 +141,12 @@ export interface CustomerOrder {
   remaining?: number;
   totalAmount?: number;
   status: OrderStatus;
+  forceClosedAt?: string;
+  forceClosedBy?: string;
+  forceCloseReason?: string;
+  closedRemainingPairs?: number;
+  reopenedAt?: string;
+  reopenedBy?: string;
   items: OrderItem[];
   cuttingArticleSizes?: Array<{ article: string; size: string }>;
   notes?: string;
@@ -575,6 +604,29 @@ export interface ExtraCuttingTransfer {
   date: string;
   creditedCuttingEntryId?: string;
   logMessage: string;
+  createdAt: string;
+}
+
+export interface CuttingStockTransfer {
+  id: string;
+  companyId?: string;
+  sourceOrderId: string;
+  sourceOrderNo: string;
+  sourceCustomerName: string;
+  sourceArticle: string;
+  sourceSize: string;
+  targetOrderId: string;
+  targetOrderNo: string;
+  targetCustomerName: string;
+  targetArticle: string;
+  targetSize: string;
+  targetIsNewOrder?: boolean;
+  qty: number;
+  date: string;
+  notes?: string;
+  creditedCuttingEntryId?: string;
+  logMessage: string;
+  createdBy?: string;
   createdAt: string;
 }
 
@@ -1089,6 +1141,8 @@ export type FactoryModule =
   | 'sales' 
   | 'purchase' 
   | 'khata' 
+  | 'export_ledger'
+  | 'local_ledger'
   | 'staff' 
   | 'expense' 
   | 'cashbook' 
@@ -1115,12 +1169,27 @@ export interface ErpCompany {
 }
 
 export interface ErpStaffPermissions {
+  canViewDashboard?: boolean;
   canViewOrders: boolean;
+  canEditOrders?: boolean;
+  canDeleteOrders?: boolean;
+  canViewCutting?: boolean;
+  canEditCutting?: boolean;
+  canViewStitching?: boolean;
+  canEditStitching?: boolean;
+  canViewDelivery?: boolean;
   canAddDelivery: boolean;
+  canAddDeliveryReturn?: boolean;
   canViewBills: boolean;
+  canViewExportLedger?: boolean;
+  canEditExportLedger?: boolean;
+  canViewLocalLedger?: boolean;
+  canEditLocalLedger?: boolean;
+  canViewExpenses?: boolean;
   canViewStaff: boolean;
   canOpenSystemSettings: boolean; // Always false for non-admin
-  canEmptyRecycleBin: boolean; // Always false for non-admin
+  canManageUsers?: boolean; // Always false for non-admin
+  canEmptyRecycleBin: boolean;
 }
 
 export interface ErpUserAccount {
@@ -1186,6 +1255,7 @@ export type SecurityKeyId =
   | 'deleteKey'
   | 'exportLedgerKey'
   | 'settingsAdminKey'
+  | 'dashboardAdminKey'
   | 'deletePin'
   | 'localManagerKey';
 
@@ -1206,6 +1276,7 @@ export interface AdminSecuritySettings {
   deleteKey: string;
   exportLedgerKey: string;
   settingsAdminKey: string;
+  dashboardAdminKey?: string;
   deletePin: string;
   localManagerKey?: string;
   keysHistory: KeyChangeHistoryEntry[];

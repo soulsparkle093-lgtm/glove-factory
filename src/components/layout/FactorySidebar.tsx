@@ -1,17 +1,13 @@
 import React from 'react';
-import { 
-  LayoutDashboard, 
-  FileText, 
-  Scissors, 
-  Boxes, 
-  Receipt, 
-  ShoppingBag, 
-  BookOpen, 
-  Users, 
-  TrendingDown, 
-  Wallet, 
-  BarChart3, 
-  Settings, 
+import {
+  LayoutDashboard,
+  FileText,
+  Scissors,
+  ShoppingBag,
+  BookOpen,
+  Users,
+  TrendingDown,
+  Settings,
   X,
   ShieldCheck,
   PackageCheck,
@@ -20,6 +16,8 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
+import { canAccessModule } from '../../utils/permissions';
+import { isOrderClosedStatus } from '../../utils/factoryFormatters';
 
 interface FactorySidebarProps {
   isOpen: boolean;
@@ -38,7 +36,8 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     currentUser
   } = useFactory();
 
-  const activeOrdersCount = (orders || []).filter(o => o.status !== 'Completed').length;
+  const activeOrdersCount = (orders || []).filter(o => !isOrderClosedStatus(o.status)).length;
+  const canSeeOrdersFooter = canAccessModule(currentUser, 'orders', settings);
 
   const navItems: {
     id: FactoryModule;
@@ -51,7 +50,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     { id: 'dashboard', labelEn: 'Dashboard', description: 'Overview & Analytics', icon: LayoutDashboard },
     { id: 'orders', labelEn: 'Customer Orders', description: 'Customers, Orders & Production', icon: FileText, badge: activeOrdersCount > 0 ? activeOrdersCount : undefined, badgeColor: 'bg-blue-600' },
     { id: 'cuttings', labelEn: 'Cutting Management', description: 'Worker & Contractor Cutting', icon: Scissors },
-    { id: 'stitching', labelEn: 'Stitching Management', description: 'Stitching Orders & Stitcher Ledger', icon: Shirt, badge: undefined },
+    { id: 'stitching', labelEn: 'Stitching Management', description: 'Stitching Orders & Stitcher Ledger', icon: Shirt },
     { id: 'stock_management', labelEn: 'Stock Management', description: 'Cutting Stock & Deliveries', icon: PackageCheck },
     { id: 'purchase', labelEn: 'Leather Purchase', description: 'Raw Leather & Materials', icon: ShoppingBag },
     { id: 'khata', labelEn: 'Ledger Book', description: 'Accounts & Statements', icon: BookOpen },
@@ -61,20 +60,16 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     { id: 'settings', labelEn: 'System Settings', description: 'Factory Profile & Preferences', icon: Settings }
   ];
 
-  const isAdmin = currentUser?.role === 'admin';
-
-  const visibleNavItems = navItems.filter(item => {
-    if (item.id === 'stitching' && settings.moduleVisibility?.stitching === false) return false;
-    if (item.id === 'cuttings' && settings.moduleVisibility?.cutting === false) return false;
-    if (!isAdmin && item.id === 'settings') return false;
-    return true;
-  });
+  const visibleNavItems = navItems.filter(item => canAccessModule(currentUser, item.id, settings));
 
   const handleNav = (mod: FactoryModule) => {
     if (mod === 'orders') {
       setSelectedOrderId(null);
       setSelectedCompanyName(null);
       window.dispatchEvent(new Event('factory:reset-orders-view'));
+    }
+    if (mod === 'khata') {
+      window.dispatchEvent(new Event('factory:reset-khata-home'));
     }
     setActiveModule(mod);
     if (mod === 'stock_management') {
@@ -93,14 +88,14 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     <>
       {/* Mobile Backdrop */}
       {isOpen && (
-        <div 
-          onClick={onClose} 
+        <div
+          onClick={onClose}
           className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-40 lg:hidden transition-opacity"
         />
       )}
 
       {/* Sidebar container */}
-      <aside 
+      <aside
         className={`fixed top-0 bottom-0 left-0 z-50 w-72 bg-white border-r border-slate-200 flex flex-col transition-transform duration-300 ease-in-out lg:translate-x-0 ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -120,7 +115,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
               </p>
             </div>
           </div>
-          <button 
+          <button
             onClick={onClose}
             className="lg:hidden p-1.5 rounded-lg text-blue-200 hover:bg-white/10"
             aria-label="Close Sidebar"
@@ -143,6 +138,8 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
             const Icon = item.icon;
             const isActive =
               activeModule === item.id ||
+              (item.id === 'khata' &&
+                (activeModule === 'export_ledger' || activeModule === 'local_ledger')) ||
               (item.id === 'orders' &&
                 (activeModule === 'order_detail' ||
                   activeModule === 'po_orders' ||
@@ -152,7 +149,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
               <button
                 key={item.id}
                 onClick={() => handleNav(item.id)}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium text-xs sm:text-sm transition-all duration-150 ${
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium text-xs sm:text-sm transition-all duration-150 cursor-pointer ${
                   isActive
                     ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25 font-bold'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -171,8 +168,8 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
                 {item.badge !== undefined && (
                   <span
                     className={`text-[11px] px-2 py-0.5 rounded-full font-bold shrink-0 ${
-                      isActive 
-                        ? 'bg-white text-blue-700' 
+                      isActive
+                        ? 'bg-white text-blue-700'
                         : item.badgeColor ? `${item.badgeColor} text-white` : 'bg-slate-200 text-slate-800'
                     }`}
                   >
@@ -193,12 +190,14 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
               Real-time Active
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-2 text-center">
-            <div className="p-2 rounded-lg bg-blue-50 border border-blue-200">
-              <span className="text-[10px] text-blue-800 font-semibold block">Active Orders</span>
-              <span className="text-xs font-black text-blue-900">{activeOrdersCount} Orders</span>
+          {canSeeOrdersFooter && (
+            <div className="grid grid-cols-1 gap-2 text-center">
+              <div className="p-2 rounded-lg bg-blue-50 border border-blue-200">
+                <span className="text-[10px] text-blue-800 font-semibold block">Active Orders</span>
+                <span className="text-xs font-black text-blue-900">{activeOrdersCount} Orders</span>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </aside>
     </>

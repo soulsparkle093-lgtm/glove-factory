@@ -14,8 +14,13 @@ import { BillUnlockModal } from './components/common/BillUnlockModal';
 import { SplashScreen } from './components/common/SplashScreen';
 import { AuthFlow } from './components/auth/AuthFlow';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
+import {
+  canAccessModule,
+  getFirstAllowedModule,
+  resolveUserPermissions
+} from './utils/permissions';
 
-// Active Pages (4 unused modules removed from navigation & routing)
+// Active Pages
 import { DashboardPage } from './pages/DashboardPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { POOrdersPage } from './pages/POOrdersPage';
@@ -36,9 +41,10 @@ import { ReceiveCuttingModal } from './components/cuttings/ReceiveCuttingModal';
 import { CreateSaleInvoiceModal } from './components/sales/CreateSaleInvoiceModal';
 import { PrintInvoiceModal } from './components/sales/PrintInvoiceModal';
 
-const AccessDeniedView: React.FC<{ title?: string; message?: string; onBack: () => void }> = ({
+const AccessDeniedView: React.FC<{ title?: string; message?: string; backLabel?: string; onBack: () => void }> = ({
   title = 'Access Denied',
-  message = 'You do not have permission to open this section. Contact the Factory Admin.',
+  message = 'You do not have permission to access this module. Contact Admin.',
+  backLabel = 'Back to Allowed Section',
   onBack
 }) => (
   <div className="max-w-lg mx-auto mt-10 rounded-2xl border-2 border-rose-200 bg-white p-8 text-center shadow-sm space-y-3">
@@ -52,7 +58,7 @@ const AccessDeniedView: React.FC<{ title?: string; message?: string; onBack: () 
       onClick={onBack}
       className="mt-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
     >
-      Back to Dashboard
+      {backLabel}
     </button>
   </div>
 );
@@ -76,7 +82,8 @@ const FactoryAppContent: React.FC = () => {
     isRestoringCloudBackup,
     isBackupReminderOpen,
     dismissBackupReminder,
-    downloadFullExcelBackup
+    downloadFullExcelBackup,
+    showToast
   } = useFactory();
 
   const [splashDone, setSplashDone] = useState(false);
@@ -124,20 +131,40 @@ const FactoryAppContent: React.FC = () => {
       activeModule === 'cashbook' ||
       activeModule === 'reports'
     ) {
-      setActiveModule('dashboard');
+      setActiveModule(getFirstAllowedModule(currentUser, settings));
     }
-  }, [activeModule, setActiveModule]);
+  }, [activeModule, currentUser, settings, setActiveModule]);
+
+  // Redirect newly logged-in non-admin staff away from disallowed initial 'dashboard' to their first allowed module
+  useEffect(() => {
+    if (!currentUser || currentUser.role === 'admin') return;
+    if (activeModule === 'dashboard' && !canAccessModule(currentUser, 'dashboard', settings)) {
+      const firstAllowed = getFirstAllowedModule(currentUser, settings);
+      if (firstAllowed !== 'dashboard') {
+        setActiveModule(firstAllowed);
+      }
+    }
+  }, [currentUser, activeModule, settings, setActiveModule]);
 
   // Active print invoice
   const invoiceForPrint = invoices.find(i => i.id === selectedInvoiceId);
+  const perms = resolveUserPermissions(currentUser);
 
   const handleOpenNewOrder = (initialCustomer?: string) => {
+    if (!perms.canEditOrders) {
+      showToast('You do not have permission to create or edit orders.', 'error');
+      return;
+    }
     setOrderToEdit(null);
     setOrderModalInitialCustomer(typeof initialCustomer === 'string' ? initialCustomer : undefined);
     setIsOrderModalOpen(true);
   };
 
   const handleEditOrder = (order: any) => {
+    if (!perms.canEditOrders) {
+      showToast('You do not have permission to edit orders.', 'error');
+      return;
+    }
     setOrderToEdit(order);
     setIsOrderModalOpen(true);
   };
@@ -147,11 +174,19 @@ const FactoryAppContent: React.FC = () => {
   };
 
   const handleOpenReceiveCutting = (orderId?: string) => {
+    if (!perms.canEditCutting) {
+      showToast('You do not have permission to add or receive cutting entries.', 'error');
+      return;
+    }
     setReceiveCuttingOrderId(orderId || null);
     setIsReceiveCuttingModalOpen(true);
   };
 
   const handleOpenSaleInvoice = (orderId?: string) => {
+    if (!perms.canViewBills) {
+      showToast('You do not have permission to view or create bills.', 'error');
+      return;
+    }
     setInvoiceOrderId(orderId || null);
     setIsInvoiceModalOpen(true);
   };
@@ -170,12 +205,13 @@ const FactoryAppContent: React.FC = () => {
   }
 
   const isManager = currentUser.role !== 'admin';
-  const perms = currentUser.permissions;
   const isOrdersRoute =
     activeModule === 'orders' ||
     activeModule === 'order_companies' ||
     activeModule === 'company_detail' ||
     activeModule === 'order_detail';
+  const firstAllowedModule = getFirstAllowedModule(currentUser, settings);
+  const isCurrentModuleAllowed = canAccessModule(currentUser, activeModule, settings);
 
   const handleUnlockSettings = (e: React.FormEvent) => {
     e.preventDefault();
@@ -188,6 +224,8 @@ const FactoryAppContent: React.FC = () => {
       setSettingsKeyError('Incorrect Key. Access Denied.');
     }
   };
+
+  const addPartyTargetModule = 'khata' as const;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-hidden max-w-full">
@@ -217,130 +255,140 @@ const FactoryAppContent: React.FC = () => {
         />
 
         <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0">
-          {activeModule === 'dashboard' && (
-            <DashboardPage
-              onOpenNewOrder={handleOpenNewOrder}
-              onOpenNewCutting={() => handleOpenCutting()}
-              onOpenSaleModal={() => handleOpenSaleInvoice()}
-            />
-          )}
-
-          {isOrdersRoute && (
-            <OrdersPage
-              initialCompanyName={activeModule === 'company_detail' ? (selectedCompanyName || undefined) : undefined}
-              onOpenCreateOrder={handleOpenNewOrder}
-              onEditOrder={handleEditOrder}
-              onOpenCuttingForOrder={(orderId) => handleOpenReceiveCutting(orderId)}
-              onOpenInvoiceForOrder={(orderId) => handleOpenSaleInvoice(orderId)}
-            />
-          )}
-
-          {activeModule === 'po_orders' && <POOrdersPage />}
-
-          {activeModule === 'cuttings' && (
-            <CuttingsPage
-              onOpenCreateCutting={() => handleOpenCutting()}
-            />
-          )}
-
-          {activeModule === 'stitching' && <StitchingPage />}
-
-          {activeModule === 'stock_management' && <StockManagementPage />}
-
-          {activeModule === 'purchase' && <PurchasePage />}
-
-          {activeModule === 'khata' && <KhataPage />}
-
-          {activeModule === 'staff' && <StaffPage />}
-
-          {activeModule === 'expense' && <ExpensePage />}
-
-          {activeModule === 'recycle_bin' && <RecycleBinPage />}
-
-          {activeModule === 'users' && (
-            !canManageUsers ? (
-              <AccessDeniedView
-                title="Access Denied - Admin Only"
-                message="Only the Admin can approve, reject, block users, or manage Keys."
-                onBack={() => setActiveModule('dashboard')}
-              />
-            ) : (
-              <AdminUsersPage />
-            )
-          )}
-
-          {activeModule === 'settings' && (
-            isManager ? (
-              <AccessDeniedView
-                title="Access Denied - Admin Only"
-                message="Only the Factory Admin can open System Settings."
-                onBack={() => {
-                  if (typeof window !== 'undefined') {
-                    const lowerUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`.toLowerCase();
-                    if (lowerUrl.includes('settings')) {
-                      window.history.pushState({}, '', '/');
-                    }
+          {activeModule === 'settings' && isManager ? (
+            <AccessDeniedView
+              title="Access Denied - Admin Only"
+              message="Only the Factory Admin can open System Settings."
+              onBack={() => {
+                if (typeof window !== 'undefined') {
+                  const lowerUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`.toLowerCase();
+                  if (lowerUrl.includes('settings')) {
+                    window.history.pushState({}, '', '/');
                   }
-                  setActiveModule('dashboard');
-                }}
-              />
-            ) : !isSettingsUnlocked ? (
-              <div className="max-w-md mx-auto mt-10 rounded-2xl border-2 border-blue-200 bg-white p-6 shadow-md space-y-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center shrink-0">
-                    <Lock className="w-5 h-5" />
+                }
+                setActiveModule(firstAllowedModule);
+              }}
+            />
+          ) : activeModule === 'users' && !canManageUsers ? (
+            <AccessDeniedView
+              title="Access Denied - Admin Only"
+              message="Only the Admin can approve, reject, block users, or manage Keys."
+              onBack={() => setActiveModule(firstAllowedModule)}
+            />
+          ) : !isCurrentModuleAllowed ? (
+            <AccessDeniedView
+              title="Access Denied"
+              message="You do not have permission to access this module. Contact Admin."
+              onBack={() => setActiveModule(firstAllowedModule)}
+            />
+          ) : (
+            <>
+              {activeModule === 'dashboard' && (
+                <DashboardPage
+                  onOpenNewOrder={handleOpenNewOrder}
+                  onOpenNewCutting={() => handleOpenCutting()}
+                  onOpenSaleModal={() => handleOpenSaleInvoice()}
+                />
+              )}
+
+              {isOrdersRoute && (
+                <OrdersPage
+                  initialCompanyName={activeModule === 'company_detail' ? (selectedCompanyName || undefined) : undefined}
+                  onOpenCreateOrder={handleOpenNewOrder}
+                  onEditOrder={handleEditOrder}
+                  onOpenCuttingForOrder={(orderId) => handleOpenReceiveCutting(orderId)}
+                  onOpenInvoiceForOrder={(orderId) => handleOpenSaleInvoice(orderId)}
+                />
+              )}
+
+              {activeModule === 'po_orders' && <POOrdersPage />}
+
+              {activeModule === 'cuttings' && (
+                <CuttingsPage
+                  onOpenCreateCutting={() => handleOpenCutting()}
+                />
+              )}
+
+              {activeModule === 'stitching' && <StitchingPage />}
+
+              {activeModule === 'stock_management' && <StockManagementPage />}
+
+              {activeModule === 'purchase' && <PurchasePage />}
+
+              {activeModule === 'export_ledger' && <KhataPage initialMode="export" />}
+
+              {activeModule === 'local_ledger' && <KhataPage initialMode="local" />}
+
+              {activeModule === 'khata' && <KhataPage />}
+
+              {activeModule === 'staff' && <StaffPage />}
+
+              {activeModule === 'expense' && <ExpensePage />}
+
+              {activeModule === 'recycle_bin' && <RecycleBinPage />}
+
+              {activeModule === 'users' && <AdminUsersPage />}
+
+              {activeModule === 'settings' && (
+                !isSettingsUnlocked ? (
+                  <div className="max-w-md mx-auto mt-10 rounded-2xl border-2 border-blue-200 bg-white p-6 shadow-md space-y-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center shrink-0">
+                        <Lock className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-base font-black text-slate-900">Enter Admin Key To Open System Settings</h2>
+                        <p className="text-xs text-slate-500">Protected system controls require the Admin Security Key.</p>
+                      </div>
+                    </div>
+                    <form onSubmit={handleUnlockSettings} className="space-y-3">
+                      <div className="relative">
+                        <input
+                          type={showSettingsKey ? 'text' : 'password'}
+                          autoFocus
+                          required
+                          value={settingsKeyInput}
+                          onChange={e => {
+                            setSettingsKeyInput(e.target.value);
+                            if (settingsKeyError) setSettingsKeyError('');
+                          }}
+                          placeholder="Enter Admin Key"
+                          className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowSettingsKey(prev => !prev)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          title={showSettingsKey ? 'Hide Key' : 'Show Key'}
+                        >
+                          {showSettingsKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      {settingsKeyError && (
+                        <p className="text-xs font-bold text-rose-700">{settingsKeyError}</p>
+                      )}
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveModule('dashboard')}
+                          className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-black text-white cursor-pointer"
+                        >
+                          Unlock Settings
+                        </button>
+                      </div>
+                    </form>
                   </div>
-                  <div>
-                    <h2 className="text-base font-black text-slate-900">Enter Admin Key To Open System Settings</h2>
-                    <p className="text-xs text-slate-500">Protected system controls require the Admin Security Key.</p>
-                  </div>
-                </div>
-                <form onSubmit={handleUnlockSettings} className="space-y-3">
-                  <div className="relative">
-                    <input
-                      type={showSettingsKey ? 'text' : 'password'}
-                      autoFocus
-                      required
-                      value={settingsKeyInput}
-                      onChange={e => {
-                        setSettingsKeyInput(e.target.value);
-                        if (settingsKeyError) setSettingsKeyError('');
-                      }}
-                      placeholder="Enter Admin Key"
-                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSettingsKey(prev => !prev)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      title={showSettingsKey ? 'Hide Key' : 'Show Key'}
-                    >
-                      {showSettingsKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  {settingsKeyError && (
-                    <p className="text-xs font-bold text-rose-700">{settingsKeyError}</p>
-                  )}
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveModule('dashboard')}
-                      className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-black text-white cursor-pointer"
-                    >
-                      Unlock Settings
-                    </button>
-                  </div>
-                </form>
-              </div>
-            ) : (
-              <SettingsPage />
-            )
+                ) : (
+                  <SettingsPage />
+                )
+              )}
+            </>
           )}
         </main>
       </div>
@@ -361,7 +409,7 @@ const FactoryAppContent: React.FC = () => {
         onOpenAddParty={() => {
           setIsOrderModalOpen(false);
           setOrderToEdit(null);
-          setActiveModule('khata');
+          setActiveModule(addPartyTargetModule);
         }}
       />
 

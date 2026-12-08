@@ -38,6 +38,8 @@ export interface FactorySettings {
   exportLedgerKey?: string;
   exportLedgerKeyCustomized?: boolean;
   settingsAdminKey?: string;
+  dashboardAdminKey?: string;
+  dashboardLockEnabled?: boolean;
   localManagerKey?: string;
   adminAccessKey?: string;
   managerAccessKey?: string;
@@ -61,6 +63,8 @@ export const defaultFactorySettings: FactorySettings = {
   deleteKey: "junnaid34",
   exportLedgerKey: "12345",
   settingsAdminKey: "1234",
+  dashboardAdminKey: "1234",
+  dashboardLockEnabled: true,
   adminAccessKey: "HIGH-AIMS_8989",
   managerAccessKey: "MGR-AIMS_2026",
   moduleVisibility: {

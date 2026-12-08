@@ -37,20 +37,27 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate, getOrderStatusBadge, safeStringCompare, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getOrderStatusBadge, isOrderClosedStatus, safeStringCompare, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { db, collection, doc, onSnapshot, updateDoc } from '../firebase';
 import { CustomerOrder, ExportBill, OrderItem, SizeMatrix } from '../types/factory';
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
+import { ForceCloseOrderModal } from '../components/orders/ForceCloseOrderModal';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { SearchablePartyDropdown } from '../components/common/SearchablePartyDropdown';
+import { downloadGatePassPdfSlip } from '../utils/gatePassPdf';
+import { resolveUserPermissions } from '../utils/permissions';
 import { useDragToScroll, DragScrollDiv } from '../hooks/useDragToScroll';
 import {
   generateOrderPdfDocument,
   GeneratedOrderPdfResult,
   OrderPdfCuttingGroup,
+  OrderPdfCuttingTransferRow,
   OrderPdfOrderCreatedRow,
   OrderPdfSectionKey,
   OrderPdfSizeRow,
   OrderPdfSummaryRow
 } from '../utils/orderPdfExport';
+import { normalizePartyName } from '../utils/partySimilarity';
 
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
@@ -106,12 +113,34 @@ interface CuttingHistoryRow {
   mismatchNote?: string;
 }
 
+interface CuttingTransferHistoryItem {
+  id: string;
+  sourceType: 'cutting_stock' | 'extra_cutting';
+  rawTransferId: string;
+  date: string;
+  fromOrderId: string;
+  fromOrderNo: string;
+  fromCustomerName: string;
+  fromArticle: string;
+  fromSize: string;
+  qty: number;
+  toOrderId: string;
+  toOrderNo: string;
+  toCustomerName: string;
+  toArticle: string;
+  toSize: string;
+  note: string;
+  transferredBy: string;
+}
+
 interface CuttingArticleSizeGroup {
   key: string;
   article: string;
   size: string;
   orderedPairs: number;
   rows: CuttingHistoryRow[];
+  transferOutRows: CuttingTransferHistoryItem[];
+  transferInRows: CuttingTransferHistoryItem[];
 }
 
 export interface OrderDeliveryRow {
@@ -213,11 +242,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     deleteOrderSizeRow,
     updateCustomerOrderNo,
     closeCustomerOrder,
+    forceCloseCustomerOrder,
     reopenCustomerOrder,
     extraCuttingTransfers = [],
+    cuttingStockTransfers = [],
     extraCuttingSales = [],
     balanceTransfers = [],
     transferExtraCutting,
+    transferCuttingStockToOrder,
     deleteExtraCuttingTransfer,
     transferOrderBalance,
     deleteBalanceTransfer,
@@ -240,8 +272,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     showToast
   } = useFactory();
 
-  const canAddDelivery = !currentUser || currentUser.role === 'admin' || currentUser.permissions?.canAddDelivery !== false;
-  const canViewBills = !currentUser || currentUser.role === 'admin' || currentUser.permissions?.canViewBills !== false;
+  const resolvedPerms = resolveUserPermissions(currentUser);
+  const canAddDelivery = resolvedPerms.canAddDelivery;
+  const canViewBills = resolvedPerms.canViewBills;
+  const canReopenClosedOrder = !currentUser || currentUser.role === 'admin';
 
   // Tab options: 'all' (Full Journey), 'items' (Order Created), 'cutting' (Cutting History), 'delivery' (Delivery History)
   const [activeTab, setActiveTab] = useState<'all' | 'items' | 'cutting' | 'delivery'>('all');
@@ -312,7 +346,25 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [cuttingArticleSearch, setCuttingArticleSearch] = useState('');
   const [cuttingTypeFilter, setCuttingTypeFilter] = useState<'all' | 'receive_only' | 'transfer_only' | 'normal_extra' | 'mismatch'>('all');
   const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false);
+  const [isForceCloseModalOpen, setIsForceCloseModalOpen] = useState(false);
+  const [isReopenConfirmOpen, setIsReopenConfirmOpen] = useState(false);
   const [isClosingOrder, setIsClosingOrder] = useState(false);
+  const [cuttingStockTransferModal, setCuttingStockTransferModal] = useState<{
+    article: string;
+    size: string;
+    cuttingReceived: number;
+    delivered: number;
+    availableStock: number;
+    targetMode: 'existing' | 'new';
+    targetOrderId: string;
+    newCustomerName: string;
+    newOrderNo: string;
+    targetArticle: string;
+    qty: string;
+    date: string;
+    notes: string;
+  } | null>(null);
+  const [isTransferringCuttingStock, setIsTransferringCuttingStock] = useState(false);
   const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
   const [pendingNewOrderTransferConfirm, setPendingNewOrderTransferConfirm] = useState<{
     article: string;
@@ -641,6 +693,34 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const order = orders.find(o => o.id === orderId);
 
+  const getOrderLedgerScope = (targetOrder?: CustomerOrder | null): 'export' | 'local' => {
+    if (!targetOrder) return 'export';
+    const normCust = normalizePartyName(targetOrder.customerName || '');
+    const matchedParty =
+      parties.find(p => targetOrder.customerId && p.id === targetOrder.customerId) ||
+      parties.find(p => normalizePartyName(p.name) === normCust);
+    if (matchedParty?.ledgerScope === 'local') return 'local';
+    if (matchedParty?.ledgerScope === 'export') return 'export';
+    const hasLocalBill = exportBills.some(
+      b => !b.isCancelled && doesBillBelongToOrder(b, targetOrder) && b.ledgerScope === 'local'
+    );
+    if (hasLocalBill) return 'local';
+    return 'export';
+  };
+
+  const sourceOrderScope: 'export' | 'local' = getOrderLedgerScope(order);
+
+  const scopedActiveTargetOrders = useMemo(
+    () =>
+      orders.filter(
+        o =>
+          o.id !== orderId &&
+          !isOrderClosedStatus(o.status) &&
+          getOrderLedgerScope(o) === sourceOrderScope
+      ),
+    [orders, orderId, sourceOrderScope, parties, exportBills]
+  );
+
   // Sync manualRateInputs strictly from user-saved `manualUnitRate` (NEVER from legacy auto `rate` or defaults)
   useEffect(() => {
     if (!order) {
@@ -852,13 +932,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     const addGroup = (articleValue: string, sizeValue: string, orderedPairs = 0) => {
       const article = articleValue.trim() || 'Unspecified Article';
       const size = normalizeSize(sizeValue);
-      const key = `${normalizeArticle(article)}___${size.toLocaleLowerCase()}`;
+      const key = `${normalizeArticle(article)}___${normalizeArticleSize(size)}`;
       const existing = groups.get(key);
       if (existing) {
         existing.orderedPairs += orderedPairs;
         return existing;
       }
-      const group = { key, article, size, orderedPairs, rows: [] as CuttingHistoryRow[] };
+      const group: CuttingArticleSizeGroup = {
+        key,
+        article,
+        size,
+        orderedPairs,
+        rows: [],
+        transferOutRows: [],
+        transferInRows: []
+      };
       groups.set(key, group);
       return group;
     };
@@ -886,49 +974,142 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       addGroup(record.article, record.size).rows.push(record);
     });
 
-    // Inject outgoing Extra Cutting Transfers directly into the matching Section C cutting table
-    extraCuttingTransfers
-      .filter(t => t.sourceOrderId === orderId)
-      .forEach(tr => {
-        const trQty = Math.abs(Number((tr as any).qty ?? (tr as any).transferQty ?? 0));
-        if (trQty <= 0) return;
-        const targetLabel = tr.targetOrderNo ? `#${tr.targetOrderNo}` : '';
-        const custLabel = tr.targetCustomerName ? ` (${tr.targetCustomerName})` : '';
-        const noteText = `Transferred to Next Order - ${targetLabel}${custLabel}`.trim();
-        addGroup(tr.article, tr.size || '-').rows.push({
-          id: `xtr-out-${tr.id}`,
-          date: tr.date || tr.createdAt?.slice(0, 10) || '',
-          cutterName: 'TRANSFER OUT - EXTRA',
-          article: tr.article,
-          size: tr.size || '-',
-          qty: trQty,
-          rate: 0,
-          amount: 0,
-          type: 'TRANSFER_OUT',
-          status: 'TRANSFER OUT - EXTRA',
-          notes: noteText,
-          extraTransferId: tr.id,
-          transferredToOrderId: tr.targetOrderId,
-          transferredToOrderNo: tr.targetOrderNo,
-          transferredToCustomerName: tr.targetCustomerName
-        });
+    // Attach Transfer History per Article + Size cleanly in separate arrays (NEVER mixed into Original Cutting)
+    const seenTransferOutIds = new Set<string>();
+    const seenTransferInIds = new Set<string>();
+
+    (cuttingStockTransfers || []).forEach(tr => {
+      const qty = Math.abs(Number(tr.qty) || 0);
+      if (qty <= 0) return;
+      const dateStr = tr.date || tr.createdAt?.slice(0, 10) || '';
+      const item: CuttingTransferHistoryItem = {
+        id: `cst-${tr.id}`,
+        sourceType: 'cutting_stock',
+        rawTransferId: tr.id,
+        date: dateStr,
+        fromOrderId: tr.sourceOrderId,
+        fromOrderNo: tr.sourceOrderNo || '',
+        fromCustomerName: tr.sourceCustomerName || '',
+        fromArticle: tr.sourceArticle || '',
+        fromSize: tr.sourceSize || '-',
+        qty,
+        toOrderId: tr.targetOrderId,
+        toOrderNo: tr.targetOrderNo || '',
+        toCustomerName: tr.targetCustomerName || '',
+        toArticle: tr.targetArticle || tr.sourceArticle || '',
+        toSize: tr.targetSize || tr.sourceSize || '-',
+        note: tr.notes || tr.logMessage || '',
+        transferredBy: tr.createdBy || 'Admin'
+      };
+      if (tr.sourceOrderId === orderId) {
+        addGroup(tr.sourceArticle, tr.sourceSize || '-').transferOutRows.push(item);
+        seenTransferOutIds.add(tr.id);
+      }
+      if (tr.targetOrderId === orderId) {
+        addGroup(item.toArticle, item.toSize).transferInRows.push(item);
+        seenTransferInIds.add(tr.id);
+      }
+    });
+
+    (extraCuttingTransfers || []).forEach(tr => {
+      const qty = Math.abs(Number((tr as any).qty ?? (tr as any).transferQty ?? 0));
+      if (qty <= 0) return;
+      const dateStr = tr.date || tr.createdAt?.slice(0, 10) || '';
+      const item: CuttingTransferHistoryItem = {
+        id: `xtr-${tr.id}`,
+        sourceType: 'extra_cutting',
+        rawTransferId: tr.id,
+        date: dateStr,
+        fromOrderId: tr.sourceOrderId,
+        fromOrderNo: tr.sourceOrderNo || '',
+        fromCustomerName: tr.sourceCustomerName || '',
+        fromArticle: tr.article || '',
+        fromSize: tr.size || '-',
+        qty,
+        toOrderId: tr.targetOrderId,
+        toOrderNo: tr.targetOrderNo || '',
+        toCustomerName: tr.targetCustomerName || '',
+        toArticle: tr.article || '',
+        toSize: tr.size || '-',
+        note: tr.logMessage || 'Extra Cutting Transfer',
+        transferredBy: (tr as any).createdBy || 'Admin'
+      };
+      if (tr.sourceOrderId === orderId && !seenTransferOutIds.has(tr.id)) {
+        addGroup(tr.article, tr.size || '-').transferOutRows.push(item);
+      }
+      if (tr.targetOrderId === orderId && !seenTransferInIds.has(tr.id)) {
+        addGroup(tr.article, tr.size || '-').transferInRows.push(item);
+      }
+    });
+
+    // Fallback for any legacy credited entry without matching transfer record
+    orderCuttingRecords.forEach(r => {
+      if (!r.isExtraTransferCredit) return;
+      if (r.extraTransferId && seenTransferInIds.has(r.extraTransferId)) return;
+      const alreadyHas = Array.from(groups.values()).some(g =>
+        g.transferInRows.some(ti => ti.rawTransferId === r.extraTransferId || ti.id === `credit-${r.id}`)
+      );
+      if (alreadyHas) return;
+      addGroup(r.article, r.size || '-').transferInRows.push({
+        id: `credit-${r.id}`,
+        sourceType: 'extra_cutting',
+        rawTransferId: r.extraTransferId || r.id,
+        date: r.date,
+        fromOrderId: '',
+        fromOrderNo: r.transferredFromOrderNo || '-',
+        fromCustomerName: r.transferredFromCustomerName || '',
+        fromArticle: r.article,
+        fromSize: r.size || '-',
+        qty: r.qty,
+        toOrderId: orderId,
+        toOrderNo: order?.orderNo || '-',
+        toCustomerName: order?.customerName || '',
+        toArticle: r.article,
+        toSize: r.size || '-',
+        note: r.notes || 'Transferred from previous order',
+        transferredBy: 'Admin'
       });
+    });
 
     return [...groups.values()]
       .map(g => ({
         ...g,
-        rows: [...g.rows].sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id))
+        rows: [...g.rows].sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id)),
+        transferOutRows: [...g.transferOutRows].sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id)),
+        transferInRows: [...g.transferInRows].sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id))
       }))
       .filter(group => {
-        // Exclude any orphan group with 0 ordered pairs and 0 records
-        if (group.orderedPairs <= 0 && group.rows.length === 0) return false;
+        if (
+          group.orderedPairs <= 0 &&
+          group.rows.length === 0 &&
+          group.transferOutRows.length === 0 &&
+          group.transferInRows.length === 0
+        ) {
+          return false;
+        }
         const isGhostMatrix = (group.article.includes('Size Matrix') || group.article.includes('/ Matrix')) && group.orderedPairs <= 0;
         return !isGhostMatrix;
       })
       .sort((a, b) =>
         a.article.localeCompare(b.article) || a.size.localeCompare(b.size)
       );
-  }, [validOrderItems, order?.cuttingArticleSizes, orderCuttingRecords, extraCuttingTransfers, orderId]);
+  }, [validOrderItems, order?.cuttingArticleSizes, order?.orderNo, order?.customerName, orderCuttingRecords, extraCuttingTransfers, cuttingStockTransfers, orderId]);
+
+  const orderTransferOutList = useMemo(
+    () =>
+      cuttingArticleGroups
+        .flatMap(g => g.transferOutRows)
+        .sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.id, a.id)),
+    [cuttingArticleGroups]
+  );
+
+  const orderTransferInList = useMemo(
+    () =>
+      cuttingArticleGroups
+        .flatMap(g => g.transferInRows)
+        .sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.id, a.id)),
+    [cuttingArticleGroups]
+  );
 
   // Single Source of Truth Delivery Engine (Zero Size-10 guessing, supports Return Inward)
   const orderDeliveryBreakdown = useMemo(() => {
@@ -958,6 +1139,36 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const getArticleDelivered = (article: string) =>
     orderDeliveryBreakdown.deliveredByArticle.get(normalizeTextKey(article)) || 0;
+
+  const cuttingByArtSize = useMemo(() => {
+    const map = new Map<string, number>();
+    liveOrderCuttingEntries.forEach(entry => {
+      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder) return;
+      if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
+      const art = (entry.articleTitle || entry.article || '').trim();
+      if (!art || art.includes(',')) return;
+      const qtyVal = Math.abs(Number(entry.pairs ?? (entry as any).totalQty ?? entry.quantity ?? 0));
+      if (qtyVal <= 0) return;
+      const key = `${normalizeTextKey(art)}___${normalizeSizeKey(entry.sizeName || entry.size || '-')}`;
+      map.set(key, (map.get(key) || 0) + (entry.type === 'RETURN' ? -qtyVal : qtyVal));
+    });
+    extraCuttingTransfers
+      .filter(t => t.sourceOrderId === orderId)
+      .forEach(t => {
+        const key = `${normalizeTextKey(t.article)}___${normalizeSizeKey(t.size)}`;
+        map.set(key, (map.get(key) || 0) - (Number((t as any).qty ?? (t as any).transferQty) || 0));
+      });
+    cuttingStockTransfers
+      .filter(t => t.sourceOrderId === orderId)
+      .forEach(t => {
+        const key = `${normalizeTextKey(t.sourceArticle)}___${normalizeSizeKey(t.sourceSize)}`;
+        map.set(key, (map.get(key) || 0) - (Number(t.qty) || 0));
+      });
+    return map;
+  }, [liveOrderCuttingEntries, extraCuttingTransfers, cuttingStockTransfers, orderId]);
+
+  const getSizeCuttingReceived = (article: string, size: string) =>
+    Math.max(0, cuttingByArtSize.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`) || 0);
 
   const orderDeliveryRecords = useMemo(() => {
     const normalize = (s: string) => (s || '').trim().toLowerCase();
@@ -1167,8 +1378,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     return result;
   }, [validOrderItems, order?.cuttingArticleSizes, orderDeliveryBreakdown]);
 
-  // Group Bulk Passes & Return Inward entries cleanly in Delivery History
-  const deliveryPassGroups = useMemo(() => {
+  // Group Delivery History strictly by Gate Pass Number (never scattered per article), attaching Return Inward entries to matching Gate Passes when linked
+  const allDeliveryPassGroups = useMemo(() => {
     type PassGroup = {
       key: string;
       isBulk: boolean;
@@ -1181,25 +1392,39 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       totalAmount: number;
       balanceRemaining: number;
       items: OrderDeliveryRow[];
+      returnItems: OrderDeliveryRow[];
       primaryRow: OrderDeliveryRow;
     };
 
     const groups: PassGroup[] = [];
-    const bulkByGroupId = new Map<string, PassGroup>();
+    const outwardByKey = new Map<string, PassGroup>();
+    const outwardGpLookup = new Map<string, PassGroup>();
+    const returnByKey = new Map<string, PassGroup>();
 
-    filteredDeliveryRecords.forEach(row => {
-      if (row.deliveryGroupId) {
-        const existing = bulkByGroupId.get(row.deliveryGroupId);
+    const normalizeGpToken = (gp?: string) => (gp || '').trim().toLowerCase();
+
+    // 1. Group all Outward Deliveries by Gate Pass Number (fallback to deliveryGroupId or row id)
+    orderDeliveryRecords
+      .filter(r => r.entryType === 'delivery')
+      .forEach(row => {
+        const gpNorm = normalizeGpToken(row.gatePassNo);
+        const key =
+          gpNorm && gpNorm !== '-'
+            ? `gp:${gpNorm}`
+            : row.deliveryGroupId
+              ? `grp:${row.deliveryGroupId}`
+              : `id:${row.id}`;
+        const existing = outwardByKey.get(key);
         if (existing) {
           existing.items.push(row);
           existing.totalQty += row.qty;
           existing.totalAmount += row.amount;
-          // Preserve chronological latest item's running balance (items come in reverse chrono, so first item is latest)
+          existing.isBulk = existing.items.length > 1 || Boolean(row.deliveryGroupId);
         } else {
           const created: PassGroup = {
-            key: row.deliveryGroupId,
-            isBulk: true,
-            entryType: row.entryType,
+            key,
+            isBulk: Boolean(row.deliveryGroupId),
+            entryType: 'delivery',
             gatePassNo: row.gatePassNo,
             billNo: row.billNo,
             date: row.date,
@@ -1208,31 +1433,113 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             totalAmount: row.amount,
             balanceRemaining: row.balanceRemaining,
             items: [row],
+            returnItems: [],
             primaryRow: row
           };
-          bulkByGroupId.set(row.deliveryGroupId, created);
+          outwardByKey.set(key, created);
+          if (gpNorm && gpNorm !== '-') {
+            outwardGpLookup.set(gpNorm, created);
+          }
           groups.push(created);
         }
-      } else {
-        groups.push({
-          key: row.id,
-          isBulk: false,
-          entryType: row.entryType,
-          gatePassNo: row.gatePassNo,
-          billNo: row.billNo,
-          date: row.date,
-          deliveredTo: row.deliveredTo,
-          totalQty: row.qty,
-          totalAmount: row.amount,
-          balanceRemaining: row.balanceRemaining,
-          items: [row],
-          primaryRow: row
-        });
-      }
-    });
+      });
 
+    // 2. Attach Return Inward rows to matching Outward Gate Pass group (if referenced), or group standalone
+    orderDeliveryRecords
+      .filter(r => r.entryType === 'return_inward')
+      .forEach(row => {
+        const gpNorm = normalizeGpToken(row.gatePassNo);
+        const noteText = `${row.returnNote || ''} ${row.notes || ''} ${row.returnReason || ''}`.toLowerCase();
+        let matchedOutward: PassGroup | undefined =
+          (gpNorm && gpNorm !== '-' ? outwardGpLookup.get(gpNorm) : undefined);
+
+        if (!matchedOutward && noteText.trim()) {
+          for (const [token, grp] of outwardGpLookup.entries()) {
+            const stripped = token.replace(/^gp-?/i, '').trim();
+            if (
+              noteText.includes(`gate pass ${token}`) ||
+              noteText.includes(`gp ${token}`) ||
+              noteText.includes(token) ||
+              (stripped.length >= 2 && (noteText.includes(`gate pass ${stripped}`) || noteText.includes(`gp-${stripped}`) || noteText.includes(`gp ${stripped}`)))
+            ) {
+              matchedOutward = grp;
+              break;
+            }
+          }
+        }
+
+        if (matchedOutward && deliveryEntryFilter !== 'return_inward') {
+          matchedOutward.returnItems.push(row);
+          return;
+        }
+
+        const rKey =
+          gpNorm && gpNorm !== '-'
+            ? `ret-gp:${gpNorm}`
+            : row.deliveryGroupId
+              ? `ret-grp:${row.deliveryGroupId}`
+              : `ret-id:${row.id}`;
+        const existingRet = returnByKey.get(rKey);
+        if (existingRet) {
+          existingRet.items.push(row);
+          existingRet.totalQty += row.qty;
+          existingRet.totalAmount += row.amount;
+          existingRet.isBulk = existingRet.items.length > 1 || Boolean(row.deliveryGroupId);
+        } else {
+          const createdRet: PassGroup = {
+            key: rKey,
+            isBulk: Boolean(row.deliveryGroupId),
+            entryType: 'return_inward',
+            gatePassNo: row.returnNo || row.gatePassNo,
+            billNo: row.billNo,
+            date: row.date,
+            deliveredTo: row.deliveredTo,
+            totalQty: row.qty,
+            totalAmount: row.amount,
+            balanceRemaining: row.balanceRemaining,
+            items: [row],
+            returnItems: [],
+            primaryRow: row
+          };
+          returnByKey.set(rKey, createdRet);
+          groups.push(createdRet);
+        }
+      });
+
+    // Keep newest Gate Passes first
+    groups.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.primaryRow.id, a.primaryRow.id));
     return groups;
-  }, [filteredDeliveryRecords]);
+  }, [orderDeliveryRecords, deliveryEntryFilter]);
+
+  const deliveryPassGroups = useMemo(() => {
+    const q = deliverySearch.trim().toLowerCase();
+    return allDeliveryPassGroups.filter(grp => {
+      if (deliveryEntryFilter === 'delivery' && grp.entryType !== 'delivery') return false;
+      if (deliveryEntryFilter === 'return_inward') {
+        if (grp.entryType !== 'return_inward' && grp.returnItems.length === 0) return false;
+      }
+      if (!q) return true;
+      const allRows = [...grp.items, ...grp.returnItems];
+      const formattedDate = (formatDate(grp.date) || '').toLowerCase();
+      return (
+        grp.gatePassNo.toLowerCase().includes(q) ||
+        grp.billNo.toLowerCase().includes(q) ||
+        grp.date.toLowerCase().includes(q) ||
+        formattedDate.includes(q) ||
+        grp.deliveredTo.toLowerCase().includes(q) ||
+        allRows.some(
+          r =>
+            r.article.toLowerCase().includes(q) ||
+            r.size.toLowerCase().includes(q) ||
+            r.vehicleNo.toLowerCase().includes(q) ||
+            r.driverName.toLowerCase().includes(q) ||
+            r.biltyNo.toLowerCase().includes(q) ||
+            (r.returnNo || '').toLowerCase().includes(q) ||
+            (r.returnReason || '').toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [allDeliveryPassGroups, deliveryEntryFilter, deliverySearch]);
 
   // Stock vs Order Sync Verification (Flags 0-0 deleted/re-added or un-synced articles)
   const orderStockSyncInfo = useMemo(() => {
@@ -1567,14 +1874,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const transferredOutPairs = extraCuttingTransfers
     .filter(t => t.sourceOrderId === order.id)
     .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+  const cuttingStockTransferredOutPairs = cuttingStockTransfers
+    .filter(t => t.sourceOrderId === order.id)
+    .reduce((s, t) => s + (Number(t.qty) || 0), 0);
 
-  const cuttingReceivedPairs = Math.max(0, rawCuttingReceivedPairs - transferredOutPairs);
+  const cuttingReceivedPairs = Math.max(0, rawCuttingReceivedPairs - transferredOutPairs - cuttingStockTransferredOutPairs);
 
   // Formula 2: Extra Cutting = max(0, Cutting Received - Ordered Qty)
   const cuttingBalancePairs = Math.max(0, totalOriginalPairs - cuttingReceivedPairs);
   const extraCuttingPairs = Math.max(0, cuttingReceivedPairs - totalOriginalPairs);
   const isFulfilledByCutting = totalOriginalPairs > 0 && cuttingReceivedPairs >= totalOriginalPairs && cuttingBalancePairs === 0;
-  const isOrderClosed = order.status === 'Closed';
+  const isOrderClosed = isOrderClosedStatus(order.status);
   const isOrderCompleted = !isOrderClosed && (order.status === 'Completed' || isFulfilledByCutting);
 
   // STOCK RECEIVED: strictly from Stitching receipts or non-cutting Stock IN entries (never copies cutting!)
@@ -1694,10 +2004,44 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     const isBillDone = orderExportBills.some(b => !b.isCancelled);
 
     if (!isCuttingDone || !isDeliveredDone || !isBillDone) {
-      showToast('Complete all 3 steps first: Cutting, Delivery, and Bill.', 'error');
+      setIsForceCloseModalOpen(true);
       return;
     }
     setIsCloseConfirmOpen(true);
+  };
+
+  const handleDownloadGatePassPdf = (gpRow: OrderDeliveryRow) => {
+    if (!order) return;
+    const pdfItems =
+      Array.isArray(gpRow.bulkItems) && gpRow.bulkItems.length > 0
+        ? gpRow.bulkItems.map(bi => ({
+            article: bi.article,
+            size: bi.size,
+            quantity: bi.qty
+          }))
+        : [
+            {
+              article: gpRow.article,
+              size: gpRow.size,
+              quantity: gpRow.qty
+            }
+          ];
+    downloadGatePassPdfSlip({
+      passNo: gpRow.gatePassNo || gpRow.billNo || 'GP-1',
+      passDate: gpRow.date,
+      partyName: gpRow.deliveredTo || order.customerName,
+      billNo: gpRow.billNo,
+      vehicleNo: gpRow.vehicleNo,
+      driverName: gpRow.driverName,
+      biltyNo: gpRow.biltyNo,
+      notes: gpRow.notes || gpRow.returnNote,
+      isReturn: gpRow.entryType === 'return_inward',
+      items: pdfItems,
+      order,
+      factoryName: settings.factoryName || 'HIGH AIMS ENTERPRISES',
+      factoryAddress: settings.address,
+      factoryPhone: settings.phone
+    });
   };
 
   const handleOpenTransferExtraModal = () => {
@@ -1707,7 +2051,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return;
     }
     const todayStr = getTodayKarachiDate();
-    const otherOrders = orders.filter(o => o.id !== order.id && o.status !== 'Closed');
+    const otherOrders = scopedActiveTargetOrders;
 
     setUnifiedTransferChoice(null);
 
@@ -1721,7 +2065,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       setTransferExtraSize('');
       setTransferExtraQty('');
     }
-    setTransferTargetMode('new');
+    setTransferTargetMode(otherOrders.length > 0 ? 'existing' : 'new');
     setTransferTargetOrderId(otherOrders[0]?.id || '');
     setTransferNewCustomerName('');
     setTransferNewOrderNo('');
@@ -1745,7 +2089,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       setUniBalanceQty('');
       setUniBalanceTargetSize('');
     }
-    setUniBalanceTargetMode('existing');
+    setUniBalanceTargetMode(otherOrders.length > 0 ? 'existing' : 'new');
     setUniBalanceTargetOrderId(otherOrders[0]?.id || '');
     setUniBalanceNewCustomerName(order.customerName || '');
     setUniBalanceNewOrderNo('');
@@ -1758,7 +2102,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const handleOpenDirectExtraTransfer = (article: string, size: string, availableQty: number) => {
     const todayStr = getTodayKarachiDate();
-    const otherOrders = orders.filter(o => o.id !== order.id && o.status !== 'Closed');
+    const otherOrders = scopedActiveTargetOrders;
     setUnifiedTransferChoice('extra');
     setTransferExtraArticle(article);
     setTransferExtraSize(size);
@@ -2264,6 +2608,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   };
 
   const handleOpenBulkDeliver = () => {
+    if (isOrderClosedStatus(order?.status)) {
+      showToast('This order is closed. Re-Open order to create deliveries or gate passes.', 'error');
+      return;
+    }
     if (orderArticleCatalog.length === 0) {
       showToast('No articles found in this order to deliver.', 'error');
       return;
@@ -2615,6 +2963,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   // Unified Gate Pass Modal Handler (Supports Single Size pre-fill OR Multiple Articles + Multiple Sizes)
   const handleOpenQuickDeliver = (targetArticle?: any, targetSize?: any, defaultQty?: any) => {
+    if (isOrderClosedStatus(order?.status)) {
+      showToast('This order is closed. Re-Open order to create deliveries or gate passes.', 'error');
+      return;
+    }
     if (!canAddDelivery) {
       showToast('Permission Denied: You do not have permission to add deliveries.', 'error');
       return;
@@ -2701,6 +3053,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   };
 
   const handleOpenReturnModal = (editItems?: OrderDeliveryRow[]) => {
+    if (isOrderClosedStatus(order?.status)) {
+      showToast('This order is closed. Re-Open order to record returns.', 'error');
+      return;
+    }
     if (!canAddDelivery) {
       showToast('Permission Denied: You do not have permission to record or edit returns.', 'error');
       return;
@@ -3366,14 +3722,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         if (r.type === 'RETURN') return sum - r.qty;
         return sum;
       }, 0);
-      const grpTransferredOut = extraCuttingTransfers
-        .filter(
-          t =>
-            t.sourceOrderId === order.id &&
-            t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
-            normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
-        )
-        .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+      const grpTransferredOut =
+        extraCuttingTransfers
+          .filter(
+            t =>
+              t.sourceOrderId === order.id &&
+              t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
+              normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
+          )
+          .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0) +
+        cuttingStockTransfers
+          .filter(
+            t =>
+              t.sourceOrderId === order.id &&
+              t.sourceArticle.trim().toLowerCase() === g.article.trim().toLowerCase() &&
+              normalizeArticleSize(t.sourceSize) === normalizeArticleSize(g.size)
+          )
+          .reduce((s, t) => s + (Number(t.qty) || 0), 0);
       row.cuttingReceived += Math.max(0, recv - grpTransferredOut);
     });
 
@@ -3403,14 +3768,23 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         if (row.type === 'RETURN') return sum - row.qty;
         return sum;
       }, 0);
-      const grpTransferredOut = extraCuttingTransfers
-        .filter(
-          t =>
-            t.sourceOrderId === order.id &&
-            t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
-            normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
-        )
-        .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+      const grpTransferredOut =
+        extraCuttingTransfers
+          .filter(
+            t =>
+              t.sourceOrderId === order.id &&
+              t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
+              normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
+          )
+          .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0) +
+        cuttingStockTransfers
+          .filter(
+            t =>
+              t.sourceOrderId === order.id &&
+              t.sourceArticle.trim().toLowerCase() === g.article.trim().toLowerCase() &&
+              normalizeArticleSize(t.sourceSize) === normalizeArticleSize(g.size)
+          )
+          .reduce((s, t) => s + (Number(t.qty) || 0), 0);
       const receivedPairs = Math.max(0, rawReceived - grpTransferredOut);
       const grpDelivered = orderDeliveryRecords
         .filter(
@@ -3445,8 +3819,34 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     });
 
     const pdfCuttingBatches = cuttingArticleGroups
-      .flatMap(g => g.rows)
+      .flatMap(g => g.rows.filter(r => r.type !== 'TRANSFER_OUT' && !r.isExtraTransferCredit))
       .sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id));
+
+    const pdfCuttingTransferOutRows: OrderPdfCuttingTransferRow[] = orderTransferOutList.map(tr => ({
+      date: tr.date,
+      fromOrder: `#${tr.fromOrderNo || order.orderNo}`,
+      fromArticle: tr.fromArticle,
+      fromSize: tr.fromSize,
+      qty: tr.qty,
+      toOrder: tr.toOrderNo ? `#${tr.toOrderNo}${tr.toCustomerName ? ` (${tr.toCustomerName})` : ''}` : tr.toCustomerName || '-',
+      toArticle: tr.toArticle,
+      toSize: tr.toSize,
+      note: tr.note || '-',
+      transferredBy: tr.transferredBy || 'Admin'
+    }));
+
+    const pdfCuttingTransferInRows: OrderPdfCuttingTransferRow[] = orderTransferInList.map(tr => ({
+      date: tr.date,
+      fromOrder: tr.fromOrderNo ? `#${tr.fromOrderNo}${tr.fromCustomerName ? ` (${tr.fromCustomerName})` : ''}` : tr.fromCustomerName || '-',
+      fromArticle: tr.fromArticle,
+      fromSize: tr.fromSize,
+      qty: tr.qty,
+      toOrder: `#${tr.toOrderNo || order.orderNo}`,
+      toArticle: tr.toArticle,
+      toSize: tr.toSize,
+      note: tr.note || '-',
+      transferredBy: tr.transferredBy || 'Admin'
+    }));
 
     // 4. Stitching records for this order
     const orderStitchOrders = (stitchingOrders || []).filter(
@@ -3523,6 +3923,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       summaryRows,
       cuttingGroups: pdfCuttingGroups,
       cuttingBatches: pdfCuttingBatches,
+      cuttingTransferOutRows: pdfCuttingTransferOutRows,
+      cuttingTransferInRows: pdfCuttingTransferInRows,
       stitchingOrders: orderStitchOrders,
       stitchingHistory: orderStitchHistory,
       deliveryRows: pdfDeliveryRows,
@@ -3667,14 +4069,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     </button>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                        isOrderClosed
-                          ? 'bg-slate-200 text-slate-800 border-slate-300'
-                          : isOrderCompleted
-                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                            : 'bg-amber-100 text-amber-800 border-amber-300'
+                        order.status === 'Closed - Force Closed'
+                          ? 'bg-rose-100 text-rose-800 border-rose-300'
+                          : isOrderClosed
+                            ? 'bg-slate-200 text-slate-800 border-slate-300'
+                            : isOrderCompleted
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : 'bg-amber-100 text-amber-800 border-amber-300'
                       }`}
                     >
-                      {isOrderClosed ? 'Closed' : isOrderCompleted ? 'Completed' : 'In Progress'}
+                      {isOrderClosed ? getOrderStatusBadge(order.status).label : isOrderCompleted ? 'Completed' : 'In Progress'}
                     </span>
                     {order.poNo && (
                       <button
@@ -3767,22 +4171,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </button>
                 )}
                 {isOrderClosed ? (
-                  <button
-                    type="button"
-                    disabled={isClosingOrder}
-                    onClick={async () => {
-                      setIsClosingOrder(true);
-                      try {
-                        await reopenCustomerOrder(order.id);
-                      } finally {
-                        setIsClosingOrder(false);
-                      }
-                    }}
-                    className="px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Re-Open Order</span>
-                  </button>
+                  canReopenClosedOrder && (
+                    <button
+                      type="button"
+                      disabled={isClosingOrder}
+                      onClick={() => setIsReopenConfirmOpen(true)}
+                      className="px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Re-Open Order</span>
+                    </button>
+                  )
                 ) : (
                   <button
                     type="button"
@@ -3795,8 +4194,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={isOrderClosed}
                   onClick={handleOpenBulkDeliver}
-                  className="col-span-2 sm:col-span-1 px-3.5 py-2 rounded-xl text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="col-span-2 sm:col-span-1 px-3.5 py-2 rounded-xl text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  title={isOrderClosed ? 'Order is Closed' : 'Deliver - Bulk / Multiple Articles'}
                 >
                   <Truck className="w-4 h-4 shrink-0" />
                   <span className="truncate">Deliver - Bulk / Multiple Articles</span>
@@ -3856,6 +4257,45 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           </div>
         </div>
       </div>
+
+      {/* CLOSED / FORCE CLOSED BANNER */}
+      {isOrderClosed && (
+        <div className={`rounded-2xl border-2 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs ${
+          order.status === 'Closed - Force Closed'
+            ? 'border-rose-300 bg-rose-50 text-rose-900'
+            : 'border-slate-300 bg-slate-100 text-slate-800'
+        }`}>
+          <div className="space-y-0.5">
+            <div className="font-black flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                {order.status === 'Closed - Force Closed'
+                  ? 'Order Force Closed — Delivery, Gate Pass & New Bills Disabled'
+                  : 'Order Closed — Delivery, Gate Pass & New Bills Disabled'}
+              </span>
+            </div>
+            {order.status === 'Closed - Force Closed' && (
+              <div className="text-[11px] font-semibold space-x-2">
+                <span>Reason: <strong>{order.forceCloseReason || 'Closed Early'}</strong></span>
+                <span>&bull;</span>
+                <span className="font-mono font-black text-rose-700">
+                  Closed Remaining: {(order.closedRemainingPairs ?? Math.max(0, pendingPairs)).toLocaleString()} Pairs - Not Delivered
+                </span>
+                {order.forceClosedBy && <span>&bull; By: {order.forceClosedBy}</span>}
+              </div>
+            )}
+          </div>
+          {canReopenClosedOrder && (
+            <button
+              type="button"
+              onClick={() => setIsReopenConfirmOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer"
+            >
+              Re-Open Order
+            </button>
+          )}
+        </div>
+      )}
 
       {/* LIVE ORDER SYNC WARNING BANNER */}
       {!orderSyncCheck.isSynced && (
@@ -4395,6 +4835,63 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           );
         })()}
 
+        {/* Cutting Stock Transfer History (Source & Target) */}
+        {(() => {
+          const outCuttingTransfers = cuttingStockTransfers.filter(t => t.sourceOrderId === order.id);
+          const inCuttingTransfers = cuttingStockTransfers.filter(t => t.targetOrderId === order.id);
+          if (outCuttingTransfers.length === 0 && inCuttingTransfers.length === 0) return null;
+          return (
+            <div className="mx-4 sm:mx-5 mt-4 space-y-2.5">
+              {outCuttingTransfers.length > 0 && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-3 space-y-1.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Cutting Stock Transferred Out ({outCuttingTransfers.length})</span>
+                  </div>
+                  {outCuttingTransfers.map(tr => (
+                    <div key={tr.id} className="rounded-lg bg-white border border-emerald-100 px-2.5 py-1.5 text-xs font-semibold text-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCompanyName(tr.targetCustomerName);
+                          setSelectedOrderId(tr.targetOrderId);
+                        }}
+                        className="text-left hover:text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        <span className="font-mono font-black text-emerald-700">{tr.qty.toLocaleString()} Pairs</span> ({tr.sourceArticle} Size {tr.sourceSize}) &rarr; Order #{tr.targetOrderNo} ({tr.targetCustomerName}, {tr.targetArticle}) &bull; {formatDate(tr.date)}
+                      </button>
+                      {tr.notes && <span className="text-[11px] text-slate-500">{tr.notes}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {inCuttingTransfers.length > 0 && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/75 px-3.5 py-3 space-y-1.5">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700" />
+                    <span>Cutting Stock Transferred In ({inCuttingTransfers.length})</span>
+                  </div>
+                  {inCuttingTransfers.map(tr => (
+                    <div key={tr.id} className="rounded-lg bg-white border border-indigo-100 px-2.5 py-1.5 text-xs font-semibold text-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCompanyName(tr.sourceCustomerName);
+                          setSelectedOrderId(tr.sourceOrderId);
+                        }}
+                        className="text-left hover:text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        Received <span className="font-mono font-black text-indigo-700">{tr.qty.toLocaleString()} Pairs</span> ({tr.targetArticle} Size {tr.targetSize}) &larr; Order #{tr.sourceOrderNo} ({tr.sourceCustomerName}) &bull; {formatDate(tr.date)}
+                      </button>
+                      {tr.notes && <span className="text-[11px] text-slate-500">{tr.notes}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Glove Items Grouped by Article (Multi-Open Shortcut Headers: Single-click opens, Double-click closes ONLY that article) */}
         <div className="p-4 sm:p-5 space-y-3">
           {validOrderItems.map((item, idx) => {
@@ -4578,6 +5075,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       ? 'Remaining: 0 - Complete'
                                       : `Extra Delivered: ${Math.abs(remainingForSize).toLocaleString()} Pairs`}
                                 </div>
+                                {(() => {
+                                  const cutRec = getSizeCuttingReceived(itemArticle, sr.size);
+                                  const cutStock = Math.max(0, cutRec - deliveredForSize);
+                                  return (
+                                    <div className="mt-1.5 pt-1 border-t border-slate-200">
+                                      <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">Cutting Stock</span>
+                                      <div className={`font-black ${cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                        {cutStock > 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                               <div className="text-right">
                                 <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">BILL</span>
@@ -4673,6 +5182,34 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   <span>Transfer</span>
                                 </button>
                               )}
+                              {(() => {
+                                const cutRec = getSizeCuttingReceived(itemArticle, sr.size);
+                                const cutStock = Math.max(0, cutRec - deliveredForSize);
+                                return cutStock > 0 && !isOrderClosed ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCuttingStockTransferModal({
+                                      article: itemArticle,
+                                      size: sr.size,
+                                      cuttingReceived: cutRec,
+                                      delivered: deliveredForSize,
+                                      availableStock: cutStock,
+                                      targetMode: scopedActiveTargetOrders.length > 0 ? 'existing' : 'new',
+                                      targetOrderId: scopedActiveTargetOrders[0]?.id || '',
+                                      newCustomerName: order.customerName,
+                                      newOrderNo: '',
+                                      targetArticle: itemArticle,
+                                      qty: String(cutStock),
+                                      date: getTodayKarachiDate(),
+                                      notes: ''
+                                    })}
+                                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-700 text-white cursor-pointer"
+                                  >
+                                    <ArrowRightLeft className="w-3 h-3" />
+                                    <span>Transfer Stock ({cutStock})</span>
+                                  </button>
+                                ) : null;
+                              })()}
                               {extraStockRow && extraStockRow.available > 0 && (
                                 <button
                                   type="button"
@@ -4759,6 +5296,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Size Name</th>
                             <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Ordered Quantity</th>
                             <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Delivered</th>
+                            <th className="py-2.5 px-4 text-right font-bold text-emerald-900 bg-[#F2F2F2]">
+                              Cutting Stock <span className="block text-[9px] font-semibold normal-case text-slate-600">(Cut - Del)</span>
+                            </th>
                             <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">
                               BILL <span className="block text-[9px] font-semibold normal-case text-slate-600">(Billed | Remaining)</span>
                             </th>
@@ -4820,6 +5360,47 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         ? 'Remaining: 0 - Complete'
                                         : `Extra Delivered: ${Math.abs(remainingForSize).toLocaleString()} Pairs`}
                                   </div>
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono">
+                                  {(() => {
+                                    const cutRec = getSizeCuttingReceived(itemArticle, sr.size);
+                                    const cutStock = Math.max(0, cutRec - deliveredForSize);
+                                    return (
+                                      <div className="space-y-1">
+                                        <div className={`font-black ${cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                          {cutStock > 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
+                                        </div>
+                                        {cutStock > 0 && !isOrderClosed && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setCuttingStockTransferModal({
+                                                article: itemArticle,
+                                                size: sr.size,
+                                                cuttingReceived: cutRec,
+                                                delivered: deliveredForSize,
+                                                availableStock: cutStock,
+                                                targetMode: scopedActiveTargetOrders.length > 0 ? 'existing' : 'new',
+                                                targetOrderId: scopedActiveTargetOrders[0]?.id || '',
+                                                newCustomerName: order.customerName,
+                                                newOrderNo: '',
+                                                targetArticle: itemArticle,
+                                                qty: String(cutStock),
+                                                date: getTodayKarachiDate(),
+                                                notes: ''
+                                              });
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                            title={`Transfer ${cutStock} pairs cutting stock`}
+                                          >
+                                            <ArrowRightLeft className="w-2.5 h-2.5" />
+                                            <span>Transfer Stock</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono">
                                   <div className="text-right space-y-1">
@@ -5024,6 +5605,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         : `Extra Delivered: ${Math.abs(articleTotalRemaining).toLocaleString()} Pairs`}
                                   </div>
                                 </td>
+                                <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700 border-t border-b border-[#D0D0D0]">
+                                  {(() => {
+                                    const artCutStock = sizeRows.reduce(
+                                      (s, sr) => s + Math.max(0, getSizeCuttingReceived(itemArticle, sr.size) - getSizeDelivered(itemArticle, sr.size)),
+                                      0
+                                    );
+                                    return artCutStock > 0 ? `${artCutStock.toLocaleString()} Pairs` : '0';
+                                  })()}
+                                </td>
                                 <td className="py-2.5 px-4 text-right font-mono font-bold border-t border-b border-[#D0D0D0]">
                                   {(() => {
                                     const artBillRefsMap = new Map<string, string>();
@@ -5174,6 +5764,24 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         }}
         onTransferExtraRow={(row) => {
           handleOpenDirectExtraTransfer(row.article, row.size, row.availableExtra);
+        }}
+        isOrderClosed={isOrderClosed}
+        onTransferCuttingStockRow={(row) => {
+          setCuttingStockTransferModal({
+            article: row.article,
+            size: row.size,
+            cuttingReceived: row.cuttingReceived,
+            delivered: row.delivered,
+            availableStock: row.availableStock,
+            targetMode: scopedActiveTargetOrders.length > 0 ? 'existing' : 'new',
+            targetOrderId: scopedActiveTargetOrders[0]?.id || '',
+            newCustomerName: order.customerName,
+            newOrderNo: '',
+            targetArticle: row.article,
+            qty: String(row.availableStock),
+            date: getTodayKarachiDate(),
+            notes: ''
+          });
         }}
         onExportSummaryPdf={() => handleGenerateOrderPdf(['summary'])}
       />
@@ -5356,7 +5964,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       cuttingTypeFilter === 'receive_only' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-emerald-50'
                     }`}
                   >
-                    Show Receive Only
+                    Show Original Cutting Only
                   </button>
                   <button
                     type="button"
@@ -5441,24 +6049,41 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                 const visibleGroups = cuttingArticleGroups
                   .map(group => {
-                    const filteredRows = group.rows.filter(row => {
-                      if (cuttingTypeFilter === 'receive_only') {
-                        return row.type === 'RECEIVE';
-                      }
-                      if (cuttingTypeFilter === 'transfer_only') {
-                        return row.type === 'TRANSFER_OUT' || Boolean(row.isExtraTransferCredit);
-                      }
-                      if (cuttingTypeFilter === 'normal_extra') {
-                        return Boolean(row.isExtraCutting) && !row.isMismatch;
-                      }
-                      if (cuttingTypeFilter === 'mismatch') {
-                        return Boolean(row.isMismatch);
-                      }
+                    const originalRows = group.rows.filter(
+                      row => row.type !== 'TRANSFER_OUT' && !row.isExtraTransferCredit
+                    );
+                    const filteredOriginalRows = originalRows.filter(row => {
+                      if (cuttingTypeFilter === 'transfer_only') return false;
+                      if (cuttingTypeFilter === 'receive_only') return row.type === 'RECEIVE';
+                      if (cuttingTypeFilter === 'normal_extra') return Boolean(row.isExtraCutting) && !row.isMismatch;
+                      if (cuttingTypeFilter === 'mismatch') return Boolean(row.isMismatch);
                       return true;
                     });
-                    return { ...group, filteredRows };
+                    const showTransferTables =
+                      cuttingTypeFilter === 'all' || cuttingTypeFilter === 'transfer_only';
+                    const hasTransfers =
+                      group.transferOutRows.length > 0 || group.transferInRows.length > 0;
+                    return {
+                      ...group,
+                      filteredRows: filteredOriginalRows,
+                      showTransferTables,
+                      hasTransfers
+                    };
                   })
                   .filter(group => {
+                    const matchesTransferSearch =
+                      !q ||
+                      [...group.transferOutRows, ...group.transferInRows].some(
+                        tr =>
+                          tr.fromOrderNo.toLowerCase().includes(q) ||
+                          tr.fromCustomerName.toLowerCase().includes(q) ||
+                          tr.toOrderNo.toLowerCase().includes(q) ||
+                          tr.toCustomerName.toLowerCase().includes(q) ||
+                          tr.fromArticle.toLowerCase().includes(q) ||
+                          tr.toArticle.toLowerCase().includes(q) ||
+                          tr.note.toLowerCase().includes(q) ||
+                          tr.transferredBy.toLowerCase().includes(q)
+                      );
                     const matchesSearch =
                       !q ||
                       group.article.toLowerCase().includes(q) ||
@@ -5469,9 +6094,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           (r.notes || '').toLowerCase().includes(q) ||
                           (r.transferredToOrderNo || '').toLowerCase().includes(q) ||
                           (r.transferredFromOrderNo || '').toLowerCase().includes(q)
-                      );
+                      ) ||
+                      (group.showTransferTables && matchesTransferSearch);
                     if (!matchesSearch) return false;
-                    if (cuttingTypeFilter !== 'all' && group.filteredRows.length === 0) return false;
+                    if (cuttingTypeFilter === 'transfer_only') return group.hasTransfers;
+                    if (cuttingTypeFilter === 'receive_only' || cuttingTypeFilter === 'normal_extra' || cuttingTypeFilter === 'mismatch') {
+                      return group.filteredRows.length > 0;
+                    }
                     return true;
                   });
 
@@ -5479,7 +6108,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   return (
                     <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500">
                       <Scissors className="mx-auto mb-2 h-8 w-8 opacity-40 text-amber-600" />
-                      <p className="text-sm font-semibold">No cutting or transfer records found for this filter.</p>
+                      <p className="text-sm font-semibold">
+                        {cuttingTypeFilter === 'transfer_only'
+                          ? 'No Transfer History - No Cutting Transferred Yet'
+                          : 'No cutting or transfer records found for this filter.'}
+                      </p>
                     </div>
                   );
                 }
@@ -5492,20 +6125,22 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                 return (
                   <div className="space-y-3">
-                    <BulkDeleteBar
-                      selectedCount={activeSelectedCuttingIds.length}
-                      totalCount={allSelectableCuttingIds.length}
-                      itemLabel="cutting entries"
-                      onToggleSelectAll={() =>
-                        setSelectedCuttingRowIds(
-                          activeSelectedCuttingIds.length === allSelectableCuttingIds.length && allSelectableCuttingIds.length > 0
-                            ? []
-                            : allSelectableCuttingIds
-                        )
-                      }
-                      onClearSelection={() => setSelectedCuttingRowIds([])}
-                      onDeleteSelected={() => setIsBulkCuttingDeleteOpen(true)}
-                    />
+                    {cuttingTypeFilter !== 'transfer_only' && (
+                      <BulkDeleteBar
+                        selectedCount={activeSelectedCuttingIds.length}
+                        totalCount={allSelectableCuttingIds.length}
+                        itemLabel="cutting entries"
+                        onToggleSelectAll={() =>
+                          setSelectedCuttingRowIds(
+                            activeSelectedCuttingIds.length === allSelectableCuttingIds.length && allSelectableCuttingIds.length > 0
+                              ? []
+                              : allSelectableCuttingIds
+                          )
+                        }
+                        onClearSelection={() => setSelectedCuttingRowIds([])}
+                        onDeleteSelected={() => setIsBulkCuttingDeleteOpen(true)}
+                      />
+                    )}
                     {visibleGroups.map(group => {
                       const rawGroupReceived = group.rows.reduce((sum, row) => {
                         if (row.type === 'TRANSFER_OUT') return sum;
@@ -5513,7 +6148,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         if (row.type === 'RETURN') return sum - row.qty;
                         return sum;
                       }, 0);
-                      const groupTransferredOut = extraCuttingTransfers
+                      const groupExtraTransferredOut = extraCuttingTransfers
                         .filter(
                           t =>
                             t.sourceOrderId === order.id &&
@@ -5521,6 +6156,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             normalizeArticleSize(t.size) === normalizeArticleSize(group.size)
                         )
                         .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
+                      const groupStockTransferredOut = cuttingStockTransfers
+                        .filter(
+                          t =>
+                            t.sourceOrderId === order.id &&
+                            t.sourceArticle.trim().toLowerCase() === group.article.trim().toLowerCase() &&
+                            normalizeArticleSize(t.sourceSize) === normalizeArticleSize(group.size)
+                        )
+                        .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+                      const groupTransferredOut = groupExtraTransferredOut + groupStockTransferredOut;
                       const groupSoldOut = extraCuttingSales
                         .filter(
                           s =>
@@ -5535,30 +6179,36 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             d.article.trim().toLowerCase() === group.article.trim().toLowerCase() &&
                             normalizeArticleSize(d.size) === normalizeArticleSize(group.size)
                         )
-                        .reduce((s, d) => s + d.qty, 0);
+                        .reduce((s, d) => s + d.signedQty, 0);
                       const groupExtraDelivered = Math.max(0, groupDelivered - group.orderedPairs);
                       const receivedPairs = Math.max(0, rawGroupReceived - groupTransferredOut);
                       const cuttingBalance = Math.max(0, group.orderedPairs - receivedPairs);
                       const extraCutting = Math.max(0, Math.max(0, rawGroupReceived - group.orderedPairs) - groupExtraDelivered - groupTransferredOut - groupSoldOut);
+                      const totalTransferredOutInGroup = group.transferOutRows.reduce((s, r) => s + r.qty, 0);
+                      const totalTransferredInInGroup = group.transferInRows.reduce((s, r) => s + r.qty, 0);
                       const hasMismatch = group.filteredRows.some(r => r.isMismatch);
                       const isOverCut = extraCutting > 0 || hasMismatch;
                       const progress = group.orderedPairs > 0
                         ? Math.min(100, Math.round((Math.max(0, receivedPairs) / group.orderedPairs) * 100))
                         : 0;
-                      const expanded = Boolean(expandedCuttingGroups[group.key]);
+                      const expanded =
+                        cuttingTypeFilter === 'transfer_only'
+                          ? expandedCuttingGroups[group.key] !== false
+                          : Boolean(expandedCuttingGroups[group.key]);
 
                       return (
                         <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${hasMismatch ? 'border-orange-300' : isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
                           <button
                             type="button"
-                            onClick={() => setExpandedCuttingGroups(prev => (prev[group.key] ? prev : { ...prev, [group.key]: true }))}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedCuttingGroups(prev => ({ ...prev, [group.key]: false }));
-                            }}
-                            title={expanded ? 'Double-click row to close' : 'Click to expand cutting details'}
+                            onClick={() =>
+                              setExpandedCuttingGroups(prev => ({
+                                ...prev,
+                                [group.key]: !expanded
+                              }))
+                            }
+                            title={expanded ? 'Click to collapse cutting & transfer details' : 'Click to expand cutting & transfer details'}
                             aria-expanded={expanded}
-                            className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(190px,1.4fr)_minmax(90px,.45fr)_repeat(2,minmax(125px,.75fr))_auto] sm:items-center ${expanded ? 'bg-amber-50/60' : ''}`}
+                            className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(190px,1.4fr)_minmax(90px,.45fr)_repeat(2,minmax(125px,.75fr))_auto] sm:items-center cursor-pointer ${expanded ? 'bg-amber-50/60' : ''}`}
                           >
                             <span className="flex min-w-0 items-center gap-2">
                               {expanded ? <ChevronDown className="h-4 w-4 shrink-0 text-amber-700" /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />}
@@ -5568,6 +6218,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   {hasMismatch && (
                                     <span className="px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-black text-orange-800">
                                       MISMATCH
+                                    </span>
+                                  )}
+                                  {totalTransferredOutInGroup > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-black text-orange-800">
+                                      Transferred Out: {totalTransferredOutInGroup.toLocaleString()}
+                                    </span>
+                                  )}
+                                  {totalTransferredInInGroup > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-[10px] font-black text-emerald-800">
+                                      Transferred In: {totalTransferredInInGroup.toLocaleString()}
                                     </span>
                                   )}
                                 </span>
@@ -5610,328 +6270,425 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </button>
 
                           {expanded && (
-                            <div className="border-t border-slate-200 bg-white p-3 sm:p-4">
-                              {/* Mobile Batch Cards */}
-                              <div className="erp-mobile-only divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
-                                {group.filteredRows.map((row, rIdx) => {
-                                  const isTransferOut = row.type === 'TRANSFER_OUT';
-                                  const isTransferIn = Boolean(row.isExtraTransferCredit);
-                                  const isMismatchRow = Boolean(row.isMismatch);
-                                  const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE' && !isTransferIn;
-                                  const prevOrderNote = `Received from Previous Order - ${row.transferredFromOrderNo ? `#${row.transferredFromOrderNo}` : ''}${row.transferredFromCustomerName ? ` (${row.transferredFromCustomerName})` : ''}`.trim();
-                                  return (
-                                    <div key={`${row.id}-mob`} className="p-3 bg-white space-y-1">
-                                      <div className="flex items-start justify-between gap-2">
-                                        <div className="flex items-start gap-2 min-w-0">
-                                          {!isTransferOut && (
-                                            <input
-                                              type="checkbox"
-                                              checked={selectedCuttingRowIds.includes(row.id)}
-                                              onChange={e => {
-                                                e.stopPropagation();
-                                                setSelectedCuttingRowIds(prev =>
-                                                  prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
-                                                );
-                                              }}
-                                              onClick={e => e.stopPropagation()}
-                                              className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
-                                              aria-label={`Select cutting entry ${row.article} ${row.size}`}
-                                            />
-                                          )}
-                                          <span className={`text-[14px] font-bold erp-wrap-text ${isTransferOut ? 'text-rose-700' : isTransferIn ? 'text-emerald-700' : 'text-slate-900'}`}>
-                                            {rIdx + 1}. {isTransferOut ? 'TRANSFER OUT - EXTRA' : isTransferIn ? 'TRANSFER IN - EXTRA' : (row.deletedCutterDisplay || row.cutterName)}
-                                          </span>
-                                        </div>
-                                        <span className={`text-[15px] font-mono font-bold shrink-0 ${
-                                          isTransferOut
-                                            ? 'text-rose-600'
-                                            : isTransferIn
-                                              ? 'text-emerald-700'
-                                              : isMismatchRow
-                                                ? 'text-orange-700'
-                                                : isExtra
-                                                  ? 'text-rose-700'
-                                                  : 'text-black'
-                                        }`}>
-                                          {isTransferOut
-                                            ? `-${row.qty.toLocaleString()} Pairs`
-                                            : isTransferIn
-                                              ? `+${row.qty.toLocaleString()} Pairs`
-                                              : `${row.qty.toLocaleString()} Pairs`}
-                                        </span>
-                                      </div>
-                                      <div className="text-[11px] font-mono text-slate-500">
-                                        {formatDate(row.date)} &bull; {row.article} &bull; Size {row.size}
-                                      </div>
-                                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                                        {isTransferOut ? (
-                                          <div className="text-[11px] font-semibold text-rose-700 erp-wrap-text">
-                                            {row.notes}
-                                          </div>
-                                        ) : isTransferIn ? (
-                                          <div className="text-[11px] font-semibold text-emerald-700 erp-wrap-text">
-                                            {prevOrderNote}
-                                          </div>
-                                        ) : isMismatchRow ? (
-                                          <div className="text-[11px] font-bold text-orange-700">
-                                            Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
-                                          </div>
-                                        ) : (
-                                          <div className="text-[11px] font-semibold text-slate-600">
-                                            {isExtra ? 'Normal Extra Cutting' : row.status}
-                                          </div>
-                                        )}
-                                        {canDeleteRecords && (isTransferOut ? (
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (row.extraTransferId) {
-                                                deleteExtraCuttingTransfer?.(row.extraTransferId);
-                                              }
-                                            }}
-                                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
-                                            title="Undo Extra Cutting Transfer"
-                                          >
-                                            <Trash2 className="w-3 h-3" />
-                                            <span>Undo</span>
-                                          </button>
-                                        ) : (
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setPendingDeleteCuttingRow(row);
-                                            }}
-                                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
-                                            title="Delete Cutting Entry Everywhere"
-                                          >
-                                            <Trash2 className="w-3 h-3" />
-                                            <span>Delete</span>
-                                          </button>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                                <div className="p-3 bg-white border-t border-b border-[#D0D0D0] flex items-center justify-between text-[14px] font-bold text-black">
-                                  <span>TOTAL CUTTING RECEIVED</span>
-                                  <span className="font-mono">{receivedPairs.toLocaleString()} Pairs</span>
-                                </div>
-                              </div>
+                            <div className="border-t border-slate-200 bg-white p-3 sm:p-4 space-y-4">
+                              {/* PART 1: ORIGINAL CUTTING (TOP PART — STRICTLY CLEAN, NO TRANSFER ROWS MIXED IN) */}
+                              {cuttingTypeFilter !== 'transfer_only' && (
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between px-1">
+                                    <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                                      Original Cutting — Cutting Received Batches ({group.filteredRows.length})
+                                    </span>
+                                    <span className="text-[11px] font-mono font-bold text-slate-600">
+                                      Net Cutting: {receivedPairs.toLocaleString()} Pairs
+                                    </span>
+                                  </div>
 
-                              {/* Desktop Table */}
-                              <div className="erp-desktop-only overflow-x-auto rounded-lg border border-slate-200 bg-white" ref={cuttingTableScrollRef}>
-                                {(() => {
-                                  const groupDeletableIds = group.filteredRows
-                                    .filter(r => r.type !== 'TRANSFER_OUT')
-                                    .map(r => r.id);
-                                  const groupAllSelected =
-                                    groupDeletableIds.length > 0 &&
-                                    groupDeletableIds.every(id => selectedCuttingRowIds.includes(id));
-                                  return (
-                                <table className="w-full min-w-[700px] border-collapse text-left text-xs bg-white">
-                                  <thead>
-                                    <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0]">
-                                      <th className="border border-slate-200 px-2.5 py-2 text-center bg-[#F2F2F2] w-9">
-                                        <input
-                                          type="checkbox"
-                                          checked={groupAllSelected}
-                                          disabled={groupDeletableIds.length === 0}
-                                          onChange={() => {
-                                            if (groupAllSelected) {
-                                              setSelectedCuttingRowIds(prev => prev.filter(id => !groupDeletableIds.includes(id)));
-                                            } else {
-                                              setSelectedCuttingRowIds(prev => Array.from(new Set([...prev, ...groupDeletableIds])));
-                                            }
-                                          }}
-                                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                          aria-label={`Select all cutting entries in ${group.article} ${group.size}`}
-                                        />
-                                      </th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Sr #</th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Date</th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter / Type</th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Article</th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Size</th>
-                                      <th className="border border-slate-200 px-3 py-2 text-right bg-[#F2F2F2] text-black">Pairs</th>
-                                      <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Note / Tag</th>
-                                      <th className="border border-slate-200 px-3 py-2 text-center bg-[#F2F2F2] text-black">Action</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="bg-white">
-                                    {group.filteredRows.map((row, rIdx) => {
-                                      const isTransferOut = row.type === 'TRANSFER_OUT';
-                                      const isTransferIn = Boolean(row.isExtraTransferCredit);
-                                      const isMismatchRow = Boolean(row.isMismatch);
-                                      const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE' && !isTransferIn;
-                                      const prevOrderNote = `Received from Previous Order - ${row.transferredFromOrderNo ? `#${row.transferredFromOrderNo}` : ''}${row.transferredFromCustomerName ? ` (${row.transferredFromCustomerName})` : ''}`.trim();
-                                      return (
-                                      <tr
-                                        key={row.id}
-                                        className="bg-white hover:bg-[#F8F9FA] text-black"
-                                      >
-                                        <td className="border border-slate-200 px-2.5 py-2 text-center">
-                                          {!isTransferOut && (
-                                            <input
-                                              type="checkbox"
-                                              checked={selectedCuttingRowIds.includes(row.id)}
-                                              onChange={() =>
-                                                setSelectedCuttingRowIds(prev =>
-                                                  prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
-                                                )
-                                              }
-                                              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                              aria-label={`Select cutting entry ${row.article} ${row.size}`}
-                                            />
-                                          )}
-                                        </td>
-                                        <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600">{rIdx + 1}</td>
-                                        <td className="border border-slate-200 px-3 py-2 font-mono text-black">{formatDate(row.date)}</td>
-                                        <td className={`border border-slate-200 px-3 py-2 font-bold ${
-                                          isTransferOut
-                                            ? 'text-rose-700'
-                                            : isTransferIn
-                                              ? 'text-emerald-700'
-                                              : row.deletedCutterDisplay
-                                                ? 'text-amber-700 font-black'
-                                                : 'text-black'
-                                        }`}>
-                                          {isTransferOut
-                                            ? 'TRANSFER OUT - EXTRA'
-                                            : isTransferIn
-                                              ? 'TRANSFER IN - EXTRA'
-                                              : (row.deletedCutterDisplay || row.cutterName)}
-                                        </td>
-                                        <td className="border border-slate-200 px-3 py-2">
-                                          <div className="font-bold text-black">{row.article}</div>
-                                          {isMismatchRow && (
-                                            <div className="text-[11px] font-bold text-orange-700 mt-0.5">
-                                              {row.mismatchNote ||
-                                                `${row.article} - ${row.qty.toLocaleString()} Pairs - This article was not part of this Order - Order required ${row.orderArticlesAtTime?.join(', ') || '-'} - Confirmed and added by user`}
-                                            </div>
-                                          )}
-                                        </td>
-                                        <td className="border border-slate-200 px-3 py-2 text-black">{row.size}</td>
-                                        <td className={`border border-slate-200 px-3 py-2 text-right font-mono font-bold ${
-                                          isTransferOut
-                                            ? 'text-rose-600'
-                                            : isTransferIn
-                                              ? 'text-emerald-700'
-                                              : isMismatchRow
-                                                ? 'text-orange-700'
-                                                : isExtra
-                                                  ? 'text-rose-700'
-                                                  : 'text-black'
-                                        }`}>
-                                          {isTransferOut
-                                            ? `-${row.qty.toLocaleString()} Pairs`
-                                            : isTransferIn
-                                              ? `+${row.qty.toLocaleString()} Pairs`
-                                              : row.qty.toLocaleString()}
-                                        </td>
-                                        <td className="border border-slate-200 px-3 py-2">
-                                          {isTransferOut ? (
-                                            <div className="space-y-0.5">
-                                              <span className="inline-block px-2 py-0.5 rounded border border-rose-300 bg-rose-50 text-[10px] font-bold text-rose-700">
-                                                TRANSFER OUT - EXTRA
-                                              </span>
-                                              <div className="text-[11px] font-semibold text-slate-700">
-                                                {row.transferredToOrderId ? (
+                                  {group.filteredRows.length === 0 ? (
+                                    <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-center text-xs text-slate-500">
+                                      No direct cutting received batches for {group.article} (Size {group.size}).
+                                    </div>
+                                  ) : (
+                                    <>
+                                      {/* Mobile Batch Cards */}
+                                      <div className="erp-mobile-only divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
+                                        {group.filteredRows.map((row, rIdx) => {
+                                          const isMismatchRow = Boolean(row.isMismatch);
+                                          const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE';
+                                          return (
+                                            <div key={`${row.id}-mob`} className="p-3 bg-white space-y-1">
+                                              <div className="flex items-start justify-between gap-2">
+                                                <div className="flex items-start gap-2 min-w-0">
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={selectedCuttingRowIds.includes(row.id)}
+                                                    onChange={e => {
+                                                      e.stopPropagation();
+                                                      setSelectedCuttingRowIds(prev =>
+                                                        prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                                      );
+                                                    }}
+                                                    onClick={e => e.stopPropagation()}
+                                                    className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                                    aria-label={`Select cutting entry ${row.article} ${row.size}`}
+                                                  />
+                                                  <span className="text-[14px] font-bold erp-wrap-text text-slate-900">
+                                                    {rIdx + 1}. {row.deletedCutterDisplay || row.cutterName}
+                                                  </span>
+                                                </div>
+                                                <span className={`text-[15px] font-mono font-bold shrink-0 ${
+                                                  isMismatchRow
+                                                    ? 'text-orange-700'
+                                                    : isExtra
+                                                      ? 'text-rose-700'
+                                                      : 'text-black'
+                                                }`}>
+                                                  {`${row.qty.toLocaleString()} Pairs`}
+                                                </span>
+                                              </div>
+                                              <div className="text-[11px] font-mono text-slate-500">
+                                                {formatDate(row.date)} &bull; {row.article} &bull; Size {row.size}
+                                              </div>
+                                              <div className="flex items-center justify-between gap-2 pt-0.5">
+                                                {isMismatchRow ? (
+                                                  <div className="text-[11px] font-bold text-orange-700">
+                                                    Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
+                                                  </div>
+                                                ) : (
+                                                  <div className="text-[11px] font-semibold text-slate-600">
+                                                    {isExtra ? 'Normal Extra Cutting' : row.status}
+                                                  </div>
+                                                )}
+                                                {canDeleteRecords && (
                                                   <button
                                                     type="button"
-                                                    onClick={() => {
-                                                      if (row.transferredToCustomerName) setSelectedCompanyName(row.transferredToCustomerName);
-                                                      setSelectedOrderId(row.transferredToOrderId!);
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      setPendingDeleteCuttingRow(row);
                                                     }}
-                                                    className="hover:underline text-left cursor-pointer text-rose-700 font-semibold"
+                                                    className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                                                    title="Delete Cutting Entry Everywhere"
                                                   >
-                                                    {row.notes}
+                                                    <Trash2 className="w-3 h-3" />
+                                                    <span>Delete</span>
                                                   </button>
-                                                ) : (
-                                                  row.notes
                                                 )}
                                               </div>
                                             </div>
-                                          ) : isTransferIn ? (
-                                            <div className="space-y-0.5">
-                                              <span className="inline-block px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-[10px] font-bold text-emerald-700">
-                                                TRANSFER IN - EXTRA
-                                              </span>
-                                              <div className="text-[11px] font-semibold text-emerald-800">
-                                                {prevOrderNote}
-                                              </div>
-                                            </div>
-                                          ) : isMismatchRow ? (
-                                            <span className="inline-block px-2 py-0.5 rounded border border-orange-300 bg-white text-[10px] font-bold text-orange-700">
-                                              Extra Cutting + MISMATCH - Wrong Article Cutting Added
-                                            </span>
-                                          ) : (
-                                            <span className={`px-2 py-0.5 rounded border text-[10px] font-bold bg-white ${
-                                              isExtra
-                                                ? 'border-rose-300 text-rose-700'
-                                                : row.type === 'RETURN'
-                                                  ? 'border-rose-200 text-rose-700'
-                                                  : 'border-emerald-200 text-emerald-700'
-                                            }`}>
-                                              {isExtra ? 'Normal Extra Cutting' : row.status}
-                                            </span>
-                                          )}
-                                        </td>
-                                        <td className="border border-slate-200 px-3 py-2 text-center">
-                                          {canDeleteRecords ? (isTransferOut ? (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (row.extraTransferId) {
-                                                  deleteExtraCuttingTransfer?.(row.extraTransferId);
-                                                }
-                                              }}
-                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                                              title="Undo Extra Cutting Transfer"
-                                            >
-                                              <Trash2 className="w-3 h-3" />
-                                              <span>Undo</span>
-                                            </button>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setPendingDeleteCuttingRow(row);
-                                              }}
-                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                                              title="Delete Cutting Entry Everywhere"
-                                            >
-                                              <Trash2 className="w-3 h-3" />
-                                              <span>Delete</span>
-                                            </button>
-                                          )) : (
-                                            <span className="text-[10px] font-bold text-slate-400">Locked</span>
-                                          )}
-                                        </td>
-                                      </tr>
-                                      );
-                                    })}
-                                    <tr className="bg-white font-bold text-[14px] text-black border-t border-b border-[#D0D0D0]">
-                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-black" colSpan={6}>TOTAL CUTTING RECEIVED</td>
-                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-right font-mono text-black">
-                                        <span>{receivedPairs.toLocaleString()} Pairs</span>
-                                        {extraCutting > 0 && (
-                                          <span className="block text-[10px] font-bold text-rose-700">
-                                            Extra Cutting: {extraCutting.toLocaleString()} Pairs
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5" />
-                                      <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5" />
-                                    </tr>
-                                  </tbody>
-                                </table>
-                                  );
-                                })()}
-                              </div>
+                                          );
+                                        })}
+                                        <div className="p-3 bg-white border-t border-b border-[#D0D0D0] flex items-center justify-between text-[14px] font-bold text-black">
+                                          <span>TOTAL CUTTING RECEIVED</span>
+                                          <span className="font-mono">{receivedPairs.toLocaleString()} Pairs</span>
+                                        </div>
+                                      </div>
+
+                                      {/* Desktop Table */}
+                                      <div className="erp-desktop-only overflow-x-auto rounded-lg border border-slate-200 bg-white" ref={cuttingTableScrollRef}>
+                                        {(() => {
+                                          const groupDeletableIds = group.filteredRows.map(r => r.id);
+                                          const groupAllSelected =
+                                            groupDeletableIds.length > 0 &&
+                                            groupDeletableIds.every(id => selectedCuttingRowIds.includes(id));
+                                          return (
+                                            <table className="w-full min-w-[700px] border-collapse text-left text-xs bg-white">
+                                              <thead>
+                                                <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0]">
+                                                  <th className="border border-slate-200 px-2.5 py-2 text-center bg-[#F2F2F2] w-9">
+                                                    <input
+                                                      type="checkbox"
+                                                      checked={groupAllSelected}
+                                                      disabled={groupDeletableIds.length === 0}
+                                                      onChange={() => {
+                                                        if (groupAllSelected) {
+                                                          setSelectedCuttingRowIds(prev => prev.filter(id => !groupDeletableIds.includes(id)));
+                                                        } else {
+                                                          setSelectedCuttingRowIds(prev => Array.from(new Set([...prev, ...groupDeletableIds])));
+                                                        }
+                                                      }}
+                                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                                      aria-label={`Select all cutting entries in ${group.article} ${group.size}`}
+                                                    />
+                                                  </th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Sr #</th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Date</th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter / Type</th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Article</th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Size</th>
+                                                  <th className="border border-slate-200 px-3 py-2 text-right bg-[#F2F2F2] text-black">Pairs</th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Note / Tag</th>
+                                                  <th className="border border-slate-200 px-3 py-2 text-center bg-[#F2F2F2] text-black">Action</th>
+                                                </tr>
+                                              </thead>
+                                              <tbody className="bg-white">
+                                                {group.filteredRows.map((row, rIdx) => {
+                                                  const isMismatchRow = Boolean(row.isMismatch);
+                                                  const isExtra = Boolean(row.isExtraCutting) && row.type === 'RECEIVE';
+                                                  return (
+                                                    <tr
+                                                      key={row.id}
+                                                      className="bg-white hover:bg-[#F8F9FA] text-black"
+                                                    >
+                                                      <td className="border border-slate-200 px-2.5 py-2 text-center">
+                                                        <input
+                                                          type="checkbox"
+                                                          checked={selectedCuttingRowIds.includes(row.id)}
+                                                          onChange={() =>
+                                                            setSelectedCuttingRowIds(prev =>
+                                                              prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                                            )
+                                                          }
+                                                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                                          aria-label={`Select cutting entry ${row.article} ${row.size}`}
+                                                        />
+                                                      </td>
+                                                      <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600">{rIdx + 1}</td>
+                                                      <td className="border border-slate-200 px-3 py-2 font-mono text-black">{formatDate(row.date)}</td>
+                                                      <td className={`border border-slate-200 px-3 py-2 font-bold ${
+                                                        row.deletedCutterDisplay ? 'text-amber-700 font-black' : 'text-black'
+                                                      }`}>
+                                                        {row.deletedCutterDisplay || row.cutterName}
+                                                      </td>
+                                                      <td className="border border-slate-200 px-3 py-2">
+                                                        <div className="font-bold text-black">{row.article}</div>
+                                                        {isMismatchRow && (
+                                                          <div className="text-[11px] font-bold text-orange-700 mt-0.5">
+                                                            {row.mismatchNote ||
+                                                              `${row.article} - ${row.qty.toLocaleString()} Pairs - This article was not part of this Order - Order required ${row.orderArticlesAtTime?.join(', ') || '-'} - Confirmed and added by user`}
+                                                          </div>
+                                                        )}
+                                                      </td>
+                                                      <td className="border border-slate-200 px-3 py-2 text-black">{row.size}</td>
+                                                      <td className={`border border-slate-200 px-3 py-2 text-right font-mono font-bold ${
+                                                        isMismatchRow
+                                                          ? 'text-orange-700'
+                                                          : isExtra
+                                                            ? 'text-rose-700'
+                                                            : 'text-black'
+                                                      }`}>
+                                                        {row.qty.toLocaleString()}
+                                                      </td>
+                                                      <td className="border border-slate-200 px-3 py-2">
+                                                        {isMismatchRow ? (
+                                                          <span className="inline-block px-2 py-0.5 rounded border border-orange-300 bg-white text-[10px] font-bold text-orange-700">
+                                                            Extra Cutting + MISMATCH - Wrong Article Cutting Added
+                                                          </span>
+                                                        ) : (
+                                                          <span className={`px-2 py-0.5 rounded border text-[10px] font-bold bg-white ${
+                                                            isExtra
+                                                              ? 'border-rose-300 text-rose-700'
+                                                              : row.type === 'RETURN'
+                                                                ? 'border-rose-200 text-rose-700'
+                                                                : 'border-emerald-200 text-emerald-700'
+                                                          }`}>
+                                                            {isExtra ? 'Normal Extra Cutting' : row.status}
+                                                          </span>
+                                                        )}
+                                                      </td>
+                                                      <td className="border border-slate-200 px-3 py-2 text-center">
+                                                        {canDeleteRecords ? (
+                                                          <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                              e.stopPropagation();
+                                                              setPendingDeleteCuttingRow(row);
+                                                            }}
+                                                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                                            title="Delete Cutting Entry Everywhere"
+                                                          >
+                                                            <Trash2 className="w-3 h-3" />
+                                                            <span>Delete</span>
+                                                          </button>
+                                                        ) : (
+                                                          <span className="text-[10px] font-bold text-slate-400">Locked</span>
+                                                        )}
+                                                      </td>
+                                                    </tr>
+                                                  );
+                                                })}
+                                                <tr className="bg-white font-bold text-[14px] text-black border-t border-b border-[#D0D0D0]">
+                                                  <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-black" colSpan={6}>TOTAL CUTTING RECEIVED</td>
+                                                  <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-right font-mono text-black">
+                                                    <span>{receivedPairs.toLocaleString()} Pairs</span>
+                                                    {extraCutting > 0 && (
+                                                      <span className="block text-[10px] font-bold text-rose-700">
+                                                        Extra Cutting: {extraCutting.toLocaleString()} Pairs
+                                                      </span>
+                                                    )}
+                                                  </td>
+                                                  <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5" />
+                                                  <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5" />
+                                                </tr>
+                                              </tbody>
+                                            </table>
+                                          );
+                                        })()}
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* PART 2: TRANSFER HISTORY INSIDE THIS ARTICLE+SIZE (BOTTOM PART — SEPARATE SUB-TABLES) */}
+                              {group.showTransferTables && (
+                                <div className="space-y-3">
+                                  {/* TRANSFER OUT SUB-TABLE (LIGHT ORANGE) */}
+                                  <div className="rounded-xl border border-orange-200 bg-orange-50/60 overflow-hidden">
+                                    <div className="px-3.5 py-2 bg-orange-100/80 border-b border-orange-200 flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[11px] font-black uppercase tracking-wider text-orange-950 flex items-center gap-1.5">
+                                        <ArrowRightLeft className="w-3.5 h-3.5 text-orange-700" />
+                                        <span>TRANSFER HISTORY - CUTTING TRANSFERRED TO OTHER ORDERS</span>
+                                      </span>
+                                      <span className="text-[11px] font-mono font-black text-orange-900">
+                                        Total Transferred Out: {totalTransferredOutInGroup.toLocaleString()} Pairs
+                                      </span>
+                                    </div>
+                                    {group.transferOutRows.length === 0 ? (
+                                      <div className="px-3.5 py-3 text-xs font-semibold text-orange-800/80 text-center bg-orange-50/40">
+                                        No Transfer History - No Cutting Transferred Yet
+                                      </div>
+                                    ) : (
+                                      <div className="overflow-x-auto">
+                                        <table className="w-full min-w-[820px] border-collapse text-left text-[11px] bg-orange-50/30">
+                                          <thead>
+                                            <tr className="bg-orange-100/70 text-orange-950 font-bold border-b border-orange-200 uppercase text-[10px]">
+                                              <th className="px-3 py-2 border-r border-orange-200/70">Date</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70">From Order</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70">From Article</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70">From Size</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70 text-right">Transfer Qty</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70">To Order / To PO</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70">To Article</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70">To Size</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70">Note</th>
+                                              <th className="px-3 py-2">Transferred By</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-orange-200/60">
+                                            {group.transferOutRows.map(tr => (
+                                              <tr key={tr.id} className="hover:bg-orange-100/40 text-slate-900">
+                                                <td className="px-3 py-2 font-mono whitespace-nowrap">{formatDate(tr.date)}</td>
+                                                <td className="px-3 py-2 font-mono font-bold text-slate-800">
+                                                  #{tr.fromOrderNo || order.orderNo}
+                                                </td>
+                                                <td className="px-3 py-2 font-semibold">{tr.fromArticle}</td>
+                                                <td className="px-3 py-2 font-mono">{tr.fromSize}</td>
+                                                <td className="px-3 py-2 text-right font-mono font-black text-orange-800">
+                                                  {tr.qty.toLocaleString()} Pairs
+                                                </td>
+                                                <td className="px-3 py-2 font-bold">
+                                                  {tr.toOrderId ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        if (tr.toCustomerName) setSelectedCompanyName(tr.toCustomerName);
+                                                        setSelectedOrderId(tr.toOrderId!);
+                                                      }}
+                                                      className="text-left text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
+                                                    >
+                                                      {tr.toOrderNo ? `#${tr.toOrderNo}` : 'Target Order'}
+                                                      {tr.toCustomerName ? ` (${tr.toCustomerName})` : ''}
+                                                    </button>
+                                                  ) : (
+                                                    <span>
+                                                      {tr.toOrderNo ? `#${tr.toOrderNo}` : '-'}
+                                                      {tr.toCustomerName ? ` (${tr.toCustomerName})` : ''}
+                                                    </span>
+                                                  )}
+                                                </td>
+                                                <td className="px-3 py-2 font-semibold">{tr.toArticle}</td>
+                                                <td className="px-3 py-2 font-mono">{tr.toSize}</td>
+                                                <td className="px-3 py-2 text-slate-700">{tr.note || '-'}</td>
+                                                <td className="px-3 py-2">
+                                                  <div className="flex items-center justify-between gap-2">
+                                                    <span className="font-semibold text-slate-700">{tr.transferredBy || 'Admin'}</span>
+                                                    {canDeleteRecords && tr.sourceType === 'extra_cutting' && tr.rawTransferId && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => deleteExtraCuttingTransfer?.(tr.rawTransferId!)}
+                                                        className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                                        title="Undo Extra Cutting Transfer"
+                                                      >
+                                                        <Trash2 className="w-2.5 h-2.5" />
+                                                        <span>Undo</span>
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                          <tfoot>
+                                            <tr className="bg-orange-100/90 border-t border-orange-300 font-black text-orange-950">
+                                              <td colSpan={4} className="px-3 py-2">Total Transferred Out:</td>
+                                              <td className="px-3 py-2 text-right font-mono">{totalTransferredOutInGroup.toLocaleString()} Pairs</td>
+                                              <td colSpan={5} className="px-3 py-2" />
+                                            </tr>
+                                          </tfoot>
+                                        </table>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* TRANSFER IN SUB-TABLE (LIGHT GREEN) */}
+                                  {group.transferInRows.length > 0 && (
+                                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 overflow-hidden">
+                                      <div className="px-3.5 py-2 bg-emerald-100/80 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-[11px] font-black uppercase tracking-wider text-emerald-950 flex items-center gap-1.5">
+                                          <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-700" />
+                                          <span>TRANSFER HISTORY - CUTTING RECEIVED FROM OTHER ORDERS</span>
+                                        </span>
+                                        <span className="text-[11px] font-mono font-black text-emerald-900">
+                                          Total Transferred In: {totalTransferredInInGroup.toLocaleString()} Pairs
+                                        </span>
+                                      </div>
+                                      <div className="overflow-x-auto">
+                                        <table className="w-full min-w-[820px] border-collapse text-left text-[11px] bg-emerald-50/30">
+                                          <thead>
+                                            <tr className="bg-emerald-100/70 text-emerald-950 font-bold border-b border-emerald-200 uppercase text-[10px]">
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">Date</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">From Order</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">From Article</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">From Size</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70 text-right">Transfer Qty</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">To Order / To PO</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">To Article</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">To Size</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70">Note</th>
+                                              <th className="px-3 py-2">Transferred By</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-emerald-200/60">
+                                            {group.transferInRows.map(tr => (
+                                              <tr key={tr.id} className="hover:bg-emerald-100/40 text-slate-900">
+                                                <td className="px-3 py-2 font-mono whitespace-nowrap">{formatDate(tr.date)}</td>
+                                                <td className="px-3 py-2 font-bold">
+                                                  {tr.fromOrderId ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        if (tr.fromCustomerName) setSelectedCompanyName(tr.fromCustomerName);
+                                                        setSelectedOrderId(tr.fromOrderId!);
+                                                      }}
+                                                      className="text-left text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
+                                                    >
+                                                      {tr.fromOrderNo ? `#${tr.fromOrderNo}` : 'Source Order'}
+                                                      {tr.fromCustomerName ? ` (${tr.fromCustomerName})` : ''}
+                                                    </button>
+                                                  ) : (
+                                                    <span>
+                                                      {tr.fromOrderNo ? `#${tr.fromOrderNo}` : '-'}
+                                                      {tr.fromCustomerName ? ` (${tr.fromCustomerName})` : ''}
+                                                    </span>
+                                                  )}
+                                                </td>
+                                                <td className="px-3 py-2 font-semibold">{tr.fromArticle}</td>
+                                                <td className="px-3 py-2 font-mono">{tr.fromSize}</td>
+                                                <td className="px-3 py-2 text-right font-mono font-black text-emerald-800">
+                                                  +{tr.qty.toLocaleString()} Pairs
+                                                </td>
+                                                <td className="px-3 py-2 font-mono font-bold text-slate-800">
+                                                  #{tr.toOrderNo || order.orderNo}
+                                                </td>
+                                                <td className="px-3 py-2 font-semibold">{tr.toArticle}</td>
+                                                <td className="px-3 py-2 font-mono">{tr.toSize}</td>
+                                                <td className="px-3 py-2 text-slate-700">{tr.note || '-'}</td>
+                                                <td className="px-3 py-2 font-semibold text-slate-700">{tr.transferredBy || 'Admin'}</td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                          <tfoot>
+                                            <tr className="bg-emerald-100/90 border-t border-emerald-300 font-black text-emerald-950">
+                                              <td colSpan={4} className="px-3 py-2">Total Transferred In:</td>
+                                              <td className="px-3 py-2 text-right font-mono">+{totalTransferredInInGroup.toLocaleString()} Pairs</td>
+                                              <td colSpan={5} className="px-3 py-2" />
+                                            </tr>
+                                          </tfoot>
+                                        </table>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
@@ -5973,7 +6730,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       className="rounded-xl border border-slate-300 py-1.5 pl-8 pr-3 text-xs bg-white w-full sm:w-56 shadow-xs"
                     />
                   </div>
-                  {canAddDelivery && (
+                  {canAddDelivery && !isOrderClosed && (
                     <>
                       <button
                         type="button"
@@ -6012,9 +6769,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </div>
               </div>
 
-              {/* Filter Tabs: [All] [Delivered] [Return Inward] */}
+              {/* Filter Tabs: [All Gate Passes] [Delivered Only] [Return Inward Only] */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="inline-flex items-center gap-1 rounded-lg bg-white border border-slate-200 p-0.5 text-[11px] font-bold">
+                <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-white border border-slate-200 p-0.5 text-[11px] font-bold">
                   <button
                     type="button"
                     onClick={() => setDeliveryEntryFilter('all')}
@@ -6022,7 +6779,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       deliveryEntryFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    All ({orderDeliveryRecords.length})
+                    All Gate Passes ({allDeliveryPassGroups.length})
                   </button>
                   <button
                     type="button"
@@ -6031,7 +6788,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       deliveryEntryFilter === 'delivery' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    Delivered ({orderDeliveryRecords.filter(r => r.entryType === 'delivery').length})
+                    Delivered Only ({allDeliveryPassGroups.filter(g => g.entryType === 'delivery').length})
                   </button>
                   <button
                     type="button"
@@ -6040,7 +6797,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       deliveryEntryFilter === 'return_inward' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    Return Inward ({orderDeliveryRecords.filter(r => r.entryType === 'return_inward').length})
+                    Return Inward Only ({allDeliveryPassGroups.filter(g => g.entryType === 'return_inward' || g.returnItems.length > 0).length})
                   </button>
                 </div>
                 {totalReturnInwardPairs > 0 && (
@@ -6065,7 +6822,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <BulkDeleteBar
                     selectedCount={activeSelectedKeys.length}
                     totalCount={allKeys.length}
-                    itemLabel="delivery passes"
+                    itemLabel="gate passes"
                     onToggleSelectAll={() =>
                       setSelectedDeliveryPassKeys(
                         activeSelectedKeys.length === allKeys.length && allKeys.length > 0 ? [] : allKeys
@@ -6078,525 +6835,377 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               );
             })()}
 
-            {/* Delivery History: Mobile Cards (<= 768px) */}
-            <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
+            {/* Unified Gate-Pass-Grouped Delivery History (Every Gate Pass = 1 Collapsible Group Card/Row, Mobile & Desktop) */}
+            <div className="p-3 sm:p-4 space-y-2.5 bg-slate-50/40" ref={deliveryTableScrollRef}>
               {deliveryPassGroups.length === 0 ? (
-                <div className="p-8 text-center text-slate-400">
+                <div className="p-8 text-center text-slate-400 bg-white rounded-xl border border-slate-200">
                   <Truck className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-600" />
                   <p className="text-sm font-semibold text-slate-600">
-                    {deliverySearch ? `No entries matching "${deliverySearch}"` : 'No deliveries or returns recorded yet for this order.'}
+                    {deliverySearch ? `No Gate Passes matching "${deliverySearch}"` : 'No deliveries or returns recorded yet for this order.'}
                   </p>
+                  {canAddDelivery && !isOrderClosed && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenQuickDeliver()}
+                      className="mt-3 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
+                    >
+                      + Record First Delivery
+                    </button>
+                  )}
                 </div>
               ) : (
-                deliveryPassGroups.map((grp, idx) => {
-                  const uniqueArticles = Array.from(new Set(grp.items.map(i => i.article)));
-                  const row = grp.primaryRow;
+                deliveryPassGroups.map(grp => {
                   const isReturn = grp.entryType === 'return_inward';
-                  const passForModal: OrderDeliveryRow = grp.isBulk
-                    ? {
-                        ...grp.primaryRow,
-                        article: uniqueArticles.join(', '),
-                        size: `${grp.items.length} size(s)`,
-                        qty: grp.totalQty,
-                        amount: grp.totalAmount,
-                        bulkItems: grp.items.map(i => ({ id: i.id, article: i.article, size: i.size, qty: i.qty }))
-                      }
-                    : row;
+                  const uniqueArticles = Array.from(new Set(grp.items.map(i => i.article)));
+                  const isExpanded = Boolean(expandedPassIds[grp.key]);
+                  const returnTotalInGroup = grp.returnItems.reduce((s, r) => s + r.qty, 0);
+                  const passForModal: OrderDeliveryRow = {
+                    ...grp.primaryRow,
+                    article: uniqueArticles.join(', '),
+                    size: grp.items.length === 1 ? grp.primaryRow.size : `${grp.items.length} size(s)`,
+                    qty: grp.totalQty,
+                    amount: grp.totalAmount,
+                    bulkItems: grp.items.map(i => ({
+                      id: i.id,
+                      article: i.article,
+                      size: i.size,
+                      qty: i.qty
+                    }))
+                  };
+
                   return (
                     <div
-                      key={`${grp.key || idx}-mob`}
-                      className={`p-3.5 space-y-2 ${isReturn ? 'bg-orange-50/75 border-l-4 border-l-orange-500' : 'bg-white'}`}
+                      key={grp.key}
+                      className={`rounded-xl border overflow-hidden shadow-2xs transition ${
+                        isReturn
+                          ? 'border-orange-300 bg-orange-50/50'
+                          : 'border-slate-200 bg-white'
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={selectedDeliveryPassKeys.includes(grp.key)}
-                            onChange={e => {
-                              e.stopPropagation();
-                              setSelectedDeliveryPassKeys(prev =>
-                                prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
-                              );
-                            }}
-                            onClick={e => e.stopPropagation()}
-                            className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
-                            aria-label={`Select pass ${grp.gatePassNo}`}
-                          />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {isReturn && (
-                              <span className="px-1.5 py-0.5 rounded bg-orange-600 text-white text-[9px] font-black uppercase">
-                                RETURN INWARD
-                              </span>
+                      {/* COLLAPSED GATE PASS GROUP HEADER */}
+                      <div
+                        onClick={() =>
+                          setExpandedPassIds(prev => ({ ...prev, [grp.key]: !prev[grp.key] }))
+                        }
+                        className={`p-3 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 cursor-pointer transition ${
+                          isReturn
+                            ? 'bg-orange-50/80 hover:bg-orange-100/60'
+                            : isExpanded
+                              ? 'bg-emerald-50/70 hover:bg-emerald-50'
+                              : 'bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                          <div onClick={e => e.stopPropagation()} className="pt-0.5 sm:pt-0 shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={selectedDeliveryPassKeys.includes(grp.key)}
+                              onChange={() =>
+                                setSelectedDeliveryPassKeys(prev =>
+                                  prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
+                                )
+                              }
+                              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                              aria-label={`Select pass ${grp.gatePassNo}`}
+                            />
+                          </div>
+                          <span className="shrink-0 text-slate-600 pt-0.5 sm:pt-0">
+                            {isExpanded ? (
+                              <ChevronDown className={`w-4 h-4 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`} />
+                            ) : (
+                              <ChevronRight className={`w-4 h-4 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`} />
                             )}
-                            <span className="text-[14px] font-bold text-slate-900 erp-wrap-text">
-                              {grp.isBulk ? uniqueArticles.join(', ') : row.article}
-                            </span>
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                            {formatDate(grp.date)} &bull; {grp.gatePassNo} &bull; {isReturn ? (row.returnReason || 'Returned') : grp.billNo}
-                          </div>
-                          {isReturn && row.returnNote && (
-                            <div className="text-[11px] text-orange-800 mt-0.5">
-                              Note: {row.returnNote}
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span
+                                className={`inline-flex items-center gap-1 font-mono font-black px-2 py-0.5 rounded-md border ${
+                                  isReturn
+                                    ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                    : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                }`}
+                              >
+                                <FileText className="w-3 h-3" />
+                                <span>{isReturn ? `Return Slip ${grp.gatePassNo}` : `Gate Pass ${grp.gatePassNo}`}</span>
+                              </span>
+                              <span className="font-mono font-bold text-slate-700">{formatDate(grp.date)}</span>
+                              <span className="text-slate-300 hidden sm:inline">|</span>
+                              <span className="font-bold text-slate-900 truncate">
+                                {grp.deliveredTo || order.customerName} &minus; #{order.orderNo}
+                              </span>
+                              <span className="text-slate-300 hidden sm:inline">|</span>
+                              <span className={`font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                Total: {isReturn ? `- ${grp.totalQty.toLocaleString()}` : grp.totalQty.toLocaleString()} Pairs
+                              </span>
+                              <span className="text-slate-300 hidden sm:inline">|</span>
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[11px]">
+                                Articles: {uniqueArticles.length} ({grp.items.length} Line{grp.items.length > 1 ? 's' : ''})
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                  isReturn ? 'bg-orange-600 text-white' : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {isReturn ? 'RETURN INWARD' : grp.primaryRow.status}
+                              </span>
+                              {grp.returnItems.length > 0 && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-800 border border-orange-300">
+                                  + Return Inward ({returnTotalInGroup.toLocaleString()} Pairs)
+                                </span>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        <div className="text-right shrink-0">
-                          <div className={`text-[15px] font-mono font-bold ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                            {isReturn ? `- ${grp.totalQty.toLocaleString()} Pairs Returned` : `${grp.totalQty.toLocaleString()} Pairs`}
+                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
+                              <span className="truncate max-w-md font-medium text-slate-700">
+                                {uniqueArticles.join(', ')}
+                              </span>
+                              {!isReturn && grp.billNo && grp.billNo !== '-' && (
+                                <span className="font-mono font-bold text-blue-700">&bull; Bill No: {grp.billNo}</span>
+                              )}
+                              {grp.primaryRow.vehicleNo && (
+                                <span className="font-mono">&bull; Vehicle: {grp.primaryRow.vehicleNo}</span>
+                              )}
+                              <span className={`font-mono font-bold ${grp.balanceRemaining < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
+                                &bull; Bal Remaining: {grp.balanceRemaining < 0 ? `Extra ${Math.abs(grp.balanceRemaining).toLocaleString()}` : `${grp.balanceRemaining.toLocaleString()} Pairs`}
+                              </span>
+                            </div>
                           </div>
-                          <div className="text-[11px] font-mono text-slate-600">
-                            Bal: {grp.balanceRemaining.toLocaleString()}
-                          </div>
                         </div>
-                      </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => (isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items))}
-                          className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold border border-slate-200 bg-white text-slate-700 cursor-pointer"
+
+                        <div
+                          className="flex flex-wrap items-center gap-1.5 shrink-0"
+                          onClick={e => e.stopPropagation()}
                         >
-                          <Pencil className="w-3.5 h-3.5 text-blue-600" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedGatePass(passForModal)}
-                          className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                            isReturn
-                              ? 'border-orange-300 bg-orange-100 text-orange-900'
-                              : 'border-blue-200 bg-white text-blue-700'
-                          }`}
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>{isReturn ? 'Print Return Slip' : 'Print GP'}</span>
-                        </button>
-                        {canDeleteRecords && (
                           <button
                             type="button"
                             onClick={() =>
-                              setPendingDeletePass({
-                                isBulk: grp.isBulk,
-                                entryType: grp.entryType,
-                                deliveryIds: grp.isBulk ? grp.items.map(i => i.id) : [row.id],
-                                gatePassNo: grp.gatePassNo,
-                                billNo: grp.billNo,
-                                customerName: grp.deliveredTo || order.customerName,
-                                date: grp.date,
-                                totalQty: grp.totalQty,
-                                summaryLabel: grp.isBulk
-                                  ? `${uniqueArticles.join(', ')} (${grp.items.length} size entries)`
-                                  : `${row.article} (Size ${row.size})`
-                              })
+                              setExpandedPassIds(prev => ({ ...prev, [grp.key]: !prev[grp.key] }))
                             }
-                            className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                            <span>{isExpanded ? 'Collapse' : 'View'}</span>
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedGatePass(passForModal)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold border cursor-pointer ${
+                              isReturn
+                                ? 'text-orange-900 bg-orange-100 hover:bg-orange-200 border-orange-300'
+                                : 'text-blue-700 bg-white hover:bg-blue-50 border-blue-200'
+                            }`}
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>{isReturn ? 'Print Return Slip' : 'Print GP'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadGatePassPdf(passForModal)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 cursor-pointer"
+                            title="Download Single Gate Pass PDF Slip"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>PDF Slip</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => (isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items))}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold text-slate-700 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 bg-white cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Edit</span>
+                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingDeletePass({
+                                  isBulk: grp.items.length > 1 || Boolean(grp.primaryRow.deliveryGroupId),
+                                  entryType: grp.entryType,
+                                  deliveryIds: grp.items.map(i => i.id),
+                                  gatePassNo: grp.gatePassNo,
+                                  billNo: grp.billNo,
+                                  customerName: grp.deliveredTo || order.customerName,
+                                  date: grp.date,
+                                  totalQty: grp.totalQty,
+                                  summaryLabel: `${uniqueArticles.join(', ')} (${grp.items.length} line entry/entries)`
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                              title="Delete Gate Pass (Private Key Required)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
+
+                      {/* EXPANDED GATE PASS DETAIL */}
+                      {isExpanded && (
+                        <div className="border-t border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                            <div>
+                              <h4 className={`text-xs sm:text-sm font-black uppercase tracking-wide ${isReturn ? 'text-orange-900' : 'text-slate-900'}`}>
+                                {isReturn ? `Return Slip ${grp.gatePassNo} - Detail` : `Gate Pass ${grp.gatePassNo} - Detail`}
+                              </h4>
+                              <div className="text-[11px] font-mono text-slate-600 mt-0.5 flex flex-wrap items-center gap-2">
+                                <span>Date: <strong>{formatDate(grp.date)}</strong></span>
+                                <span>|</span>
+                                <span>Vehicle: <strong>{grp.primaryRow.vehicleNo || '-'}</strong></span>
+                                <span>|</span>
+                                <span>Driver: <strong>{grp.primaryRow.driverName || '-'}</strong></span>
+                                <span>|</span>
+                                <span>Bill No: <strong>{isReturn ? '-' : grp.billNo || '-'}</strong></span>
+                                <span>|</span>
+                                <span>Status: <strong>{isReturn ? 'RETURN INWARD' : grp.primaryRow.status}</strong></span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedPassIds(prev => ({ ...prev, [grp.key]: false }))
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                            >
+                              <span>^ Collapse</span>
+                            </button>
+                          </div>
+
+                          <div className="overflow-x-auto rounded-lg border border-slate-200">
+                            <table className="w-full text-left text-xs border-collapse">
+                              <thead>
+                                <tr className="bg-slate-100 text-[10px] uppercase font-bold text-slate-700 border-b border-slate-200">
+                                  <th className="py-2 px-3 w-12">#</th>
+                                  <th className="py-2 px-3">Article Description</th>
+                                  <th className="py-2 px-3">Size</th>
+                                  <th className="py-2 px-3 text-right">Quantity (Pairs)</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 bg-white">
+                                {grp.items.map((sub, subIdx) => (
+                                  <tr key={sub.id} className="hover:bg-slate-50">
+                                    <td className="py-2 px-3 font-mono text-slate-500">{subIdx + 1}</td>
+                                    <td className="py-2 px-3 font-bold text-slate-900">{sub.article}</td>
+                                    <td className="py-2 px-3 font-mono font-bold text-slate-700">{sub.size}</td>
+                                    <td className={`py-2 px-3 text-right font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                      {isReturn ? `-${sub.qty.toLocaleString()}` : sub.qty.toLocaleString()} Pairs
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot>
+                                <tr className={`border-t-2 font-black ${isReturn ? 'bg-orange-50 border-orange-300 text-orange-950' : 'bg-slate-50 border-slate-300 text-slate-900'}`}>
+                                  <td colSpan={3} className="py-2.5 px-3 uppercase text-[11px]">
+                                    {isReturn ? 'TOTAL QUANTITY RETURNED' : 'TOTAL QUANTITY DISPATCHED'}
+                                  </td>
+                                  <td className={`py-2.5 px-3 text-right font-mono text-sm ${isReturn ? 'text-orange-800' : 'text-emerald-800'}`}>
+                                    {grp.totalQty.toLocaleString()} Pairs
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50/70 border border-blue-200 px-3 py-2 text-xs font-bold text-blue-900">
+                            <span>Balance Remaining After This Gate Pass:</span>
+                            <span className="font-mono font-black">
+                              {grp.balanceRemaining < 0
+                                ? `Extra Delivered: ${Math.abs(grp.balanceRemaining).toLocaleString()} Pairs`
+                                : `${grp.balanceRemaining.toLocaleString()} Pairs`}
+                            </span>
+                          </div>
+
+                          {/* ATTACHED RETURN INWARD SUB-SECTION (WHEN LINKED TO THIS GATE PASS) */}
+                          {grp.returnItems.length > 0 && (
+                            <div className="rounded-xl border border-orange-300 bg-orange-50/60 overflow-hidden">
+                              <div className="px-3.5 py-2 bg-orange-100 border-b border-orange-200 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-black text-orange-950">
+                                  Return Inward for Gate Pass {grp.gatePassNo}:
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReturnModal(grp.returnItems)}
+                                    className="px-2 py-0.5 rounded bg-white border border-orange-300 text-[11px] font-bold text-orange-900 hover:bg-orange-100 cursor-pointer"
+                                  >
+                                    Edit Return
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedGatePass({
+                                        ...grp.returnItems[0],
+                                        article: Array.from(new Set(grp.returnItems.map(r => r.article))).join(', '),
+                                        size: grp.returnItems.length === 1 ? grp.returnItems[0].size : `${grp.returnItems.length} size(s)`,
+                                        qty: returnTotalInGroup,
+                                        bulkItems: grp.returnItems.map(r => ({
+                                          id: r.id,
+                                          article: r.article,
+                                          size: r.size,
+                                          qty: r.qty
+                                        }))
+                                      })
+                                    }
+                                    className="px-2 py-0.5 rounded bg-orange-600 text-[11px] font-bold text-white hover:bg-orange-700 cursor-pointer"
+                                  >
+                                    Print Return Slip
+                                  </button>
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPendingDeletePass({
+                                          isBulk: grp.returnItems.length > 1,
+                                          entryType: 'return_inward',
+                                          deliveryIds: grp.returnItems.map(r => r.id),
+                                          gatePassNo: grp.returnItems[0].returnNo || grp.returnItems[0].gatePassNo,
+                                          billNo: '-',
+                                          customerName: grp.deliveredTo || order.customerName,
+                                          date: grp.returnItems[0].date,
+                                          totalQty: returnTotalInGroup,
+                                          summaryLabel: `Return Inward (${grp.returnItems.length} line(s))`
+                                        })
+                                      }
+                                      className="px-2 py-0.5 rounded bg-rose-600 text-[11px] font-bold text-white hover:bg-rose-700 cursor-pointer"
+                                    >
+                                      Delete Return
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-[11px]">
+                                  <thead className="bg-orange-50 text-orange-900 font-bold border-b border-orange-200">
+                                    <tr>
+                                      <th className="py-1.5 px-3">Date</th>
+                                      <th className="py-1.5 px-3">Return No</th>
+                                      <th className="py-1.5 px-3">Article</th>
+                                      <th className="py-1.5 px-3">Size</th>
+                                      <th className="py-1.5 px-3 text-right">Returned Qty</th>
+                                      <th className="py-1.5 px-3">Reason / Note</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-orange-200/60 bg-white">
+                                    {grp.returnItems.map(ret => (
+                                      <tr key={ret.id}>
+                                        <td className="py-1.5 px-3 font-mono">{formatDate(ret.date)}</td>
+                                        <td className="py-1.5 px-3 font-mono font-bold text-orange-800">{ret.returnNo || ret.gatePassNo}</td>
+                                        <td className="py-1.5 px-3 font-bold">{ret.article}</td>
+                                        <td className="py-1.5 px-3 font-mono">{ret.size}</td>
+                                        <td className="py-1.5 px-3 text-right font-mono font-black text-orange-700">-{ret.qty.toLocaleString()} Pairs</td>
+                                        <td className="py-1.5 px-3 text-slate-700">{ret.returnReason || '-'}{ret.returnNote ? ` — ${ret.returnNote}` : ''}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })
-              )}
-            </div>
-
-            {/* Delivery History Table (>= 769px) */}
-            <div className="erp-desktop-only overflow-x-auto" ref={deliveryTableScrollRef}>
-              {deliveryPassGroups.length === 0 ? (
-                <div className="p-8 text-center text-slate-400">
-                  <Truck className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-600" />
-                  <p className="text-sm font-semibold text-slate-600">
-                    {deliverySearch ? `No entries matching "${deliverySearch}"` : 'No deliveries or returns recorded yet for this order.'}
-                  </p>
-                  <button
-                    onClick={() => handleOpenQuickDeliver()}
-                    className="mt-3 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
-                  >
-                    + Record First Delivery
-                  </button>
-                </div>
-              ) : (
-                <table className="w-full min-w-[1140px] text-left text-xs border-collapse bg-white">
-                  <thead>
-                    <tr className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
-                      <th className="py-3 px-2.5 text-center w-9">
-                        <input
-                          type="checkbox"
-                          checked={
-                            deliveryPassGroups.length > 0 &&
-                            deliveryPassGroups.every(g => selectedDeliveryPassKeys.includes(g.key))
-                          }
-                          onChange={() => {
-                            const allKeys = deliveryPassGroups.map(g => g.key);
-                            const allSelected =
-                              allKeys.length > 0 && allKeys.every(k => selectedDeliveryPassKeys.includes(k));
-                            setSelectedDeliveryPassKeys(allSelected ? [] : allKeys);
-                          }}
-                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                          aria-label="Select all delivery passes"
-                        />
-                      </th>
-                      <th className="py-3 px-3">Date</th>
-                      <th className="py-3 px-3">Delivery / Bill No.</th>
-                      <th className="py-3 px-3">GP / Return No.</th>
-                      <th className="py-3 px-3">Article</th>
-                      <th className="py-3 px-3">Size</th>
-                      <th className="py-3 px-3 text-right font-black text-emerald-700">Qty (Pairs)</th>
-                      <th className="py-3 px-3">Party</th>
-                      <th className="py-3 px-3">Vehicle / Driver / Reason</th>
-                      <th className="py-3 px-3">Status</th>
-                      <th className="py-3 px-3 text-right font-black text-blue-700">Balance Remaining</th>
-                      <th className="py-3 px-3 text-center">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-medium">
-                    {deliveryPassGroups.map((grp, idx) => {
-                      const isReturn = grp.entryType === 'return_inward';
-                      const uniqueArticles = Array.from(new Set(grp.items.map(i => i.article)));
-                      if (!grp.isBulk) {
-                        const row = grp.primaryRow;
-                        return (
-                          <tr
-                            key={row.id || idx}
-                            className={`transition ${
-                              isReturn
-                                ? 'bg-orange-50/75 hover:bg-orange-100/70 border-l-4 border-l-orange-500'
-                                : 'hover:bg-slate-50/80'
-                            }`}
-                          >
-                            <td className="py-3 px-2.5 text-center" onClick={e => e.stopPropagation()}>
-                              <input
-                                type="checkbox"
-                                checked={selectedDeliveryPassKeys.includes(grp.key)}
-                                onChange={() =>
-                                  setSelectedDeliveryPassKeys(prev =>
-                                    prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
-                                  )
-                                }
-                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                aria-label={`Select pass ${row.gatePassNo}`}
-                              />
-                            </td>
-                            <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
-                              {formatDate(row.date)}
-                            </td>
-                            <td className="py-3 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {isReturn ? '-' : row.billNo}
-                            </td>
-                            <td className="py-3 px-3 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedGatePass(row)}
-                                className={`inline-flex items-center gap-1 font-mono font-black text-xs px-2.5 py-1 rounded-md border transition cursor-pointer ${
-                                  isReturn
-                                    ? 'bg-orange-100 text-orange-900 border-orange-400 hover:bg-orange-200'
-                                    : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100 hover:border-emerald-400'
-                                }`}
-                                title={isReturn ? 'Click to view & print Return Slip' : 'Click to view & print Gate Pass slip'}
-                              >
-                                <FileText className={`w-3 h-3 ${isReturn ? 'text-orange-700' : 'text-emerald-600'}`} />
-                                <span>{row.gatePassNo}</span>
-                              </button>
-                            </td>
-                            <td className="py-3 px-3 font-bold text-slate-900">
-                              {row.article}
-                            </td>
-                            <td className="py-3 px-3 font-mono text-slate-700">
-                              {row.size}
-                            </td>
-                            <td className={`py-3 px-3 text-right font-mono font-black text-sm ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                              {isReturn ? `- ${row.qty.toLocaleString()} Returned` : row.qty.toLocaleString()}
-                            </td>
-                            <td className="py-3 px-3 font-bold text-slate-800">
-                              {row.deliveredTo || order.customerName}
-                            </td>
-                            <td className="py-3 px-3 text-[11px] text-slate-600">
-                              {isReturn ? (
-                                <>
-                                  <span className="font-bold text-orange-800 block">{row.returnReason || 'Returned Goods'}</span>
-                                  {row.returnNote && <span className="text-slate-600 block">{row.returnNote}</span>}
-                                </>
-                              ) : (
-                                <>
-                                  <span className="font-bold text-slate-800 block">{row.vehicleNo}</span>
-                                  <span className="text-slate-500 block">{row.driverName} &bull; {row.biltyNo}</span>
-                                </>
-                              )}
-                            </td>
-                            <td className="py-3 px-3">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                  isReturn ? 'bg-orange-600 text-white' : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {isReturn ? 'RETURN INWARD' : row.status}
-                              </span>
-                            </td>
-                            <td className={`py-3 px-3 text-right font-mono font-black text-sm ${row.balanceRemaining < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
-                              {row.balanceRemaining < 0
-                                ? `Extra: ${Math.abs(row.balanceRemaining).toLocaleString()} (-${Math.abs(row.balanceRemaining).toLocaleString()})`
-                                : `${row.balanceRemaining.toLocaleString()} `}{' '}
-                              {row.balanceRemaining >= 0 && <span className="text-[10px] font-normal text-slate-400">pairs</span>}
-                            </td>
-                            <td className="py-3 px-3 text-center whitespace-nowrap">
-                              <div className="flex items-center justify-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenEditDelivery(row)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold text-slate-700 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 bg-white cursor-pointer"
-                                  title={isReturn ? 'Edit Return Inward' : 'Edit Gate Pass'}
-                                >
-                                  <Pencil className="w-3.5 h-3.5 text-blue-600" />
-                                  <span>Edit</span>
-                                </button>
-                                {canDeleteRecords && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPendingDeletePass({
-                                        isBulk: false,
-                                        entryType: row.entryType,
-                                        deliveryIds: [row.id],
-                                        gatePassNo: row.gatePassNo,
-                                        billNo: row.billNo,
-                                        customerName: row.deliveredTo || order.customerName,
-                                        date: row.date,
-                                        totalQty: row.qty,
-                                        summaryLabel: `${row.article} (Size ${row.size})`
-                                      });
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 border border-rose-600 shadow-2xs cursor-pointer"
-                                    title="Delete Entry (Private Key Required)"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>Delete</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedGatePass(row)}
-                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold border cursor-pointer ${
-                                    isReturn
-                                      ? 'text-orange-800 bg-orange-100 hover:bg-orange-200 border-orange-300'
-                                      : 'text-blue-700 bg-white hover:bg-blue-50 border-blue-200'
-                                  }`}
-                                  title={isReturn ? 'Print Return Slip' : 'Print Gate Pass Slip'}
-                                >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  <span>{isReturn ? 'Print Return Slip' : 'Print GP'}</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      }
-
-                      const isExpanded = Boolean(expandedPassIds[grp.key]);
-                      const bulkRowForPass: OrderDeliveryRow = {
-                        ...grp.primaryRow,
-                        article: uniqueArticles.join(', '),
-                        size: `${grp.items.length} size(s)`,
-                        qty: grp.totalQty,
-                        amount: grp.totalAmount,
-                        bulkItems: grp.items.map(i => ({
-                          id: i.id,
-                          article: i.article,
-                          size: i.size,
-                          qty: i.qty
-                        }))
-                      };
-
-                      return (
-                        <React.Fragment key={grp.key}>
-                          <tr
-                            onClick={() =>
-                              setExpandedPassIds(prev => ({ ...prev, [grp.key]: !prev[grp.key] }))
-                            }
-                            className={`transition cursor-pointer ${
-                              isReturn
-                                ? 'bg-orange-50/75 hover:bg-orange-100/70 border-l-4 border-l-orange-500'
-                                : 'bg-emerald-50/40 hover:bg-emerald-50/80'
-                            }`}
-                          >
-                            <td className="py-3 px-2.5 text-center" onClick={e => e.stopPropagation()}>
-                              <input
-                                type="checkbox"
-                                checked={selectedDeliveryPassKeys.includes(grp.key)}
-                                onChange={() =>
-                                  setSelectedDeliveryPassKeys(prev =>
-                                    prev.includes(grp.key) ? prev.filter(k => k !== grp.key) : [...prev, grp.key]
-                                  )
-                                }
-                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                aria-label={`Select bulk pass ${grp.gatePassNo}`}
-                              />
-                            </td>
-                            <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                {isExpanded ? (
-                                  <ChevronDown className={`w-3.5 h-3.5 shrink-0 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`} />
-                                ) : (
-                                  <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`} />
-                                )}
-                                <span>{formatDate(grp.date)}</span>
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {isReturn ? '-' : grp.billNo}
-                            </td>
-                            <td className="py-3 px-3 whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                onClick={() => setSelectedGatePass(bulkRowForPass)}
-                                className={`inline-flex items-center gap-1 font-mono font-black text-xs px-2.5 py-1 rounded-md border transition cursor-pointer ${
-                                  isReturn
-                                    ? 'bg-orange-100 text-orange-900 border-orange-400 hover:bg-orange-200'
-                                    : 'bg-emerald-100 text-emerald-900 border-emerald-400 hover:bg-emerald-200'
-                                }`}
-                                title={isReturn ? 'Click to view & print Return Slip' : 'Click to view & print combined Gate Pass slip'}
-                              >
-                                <FileText className={`w-3 h-3 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`} />
-                                <span>{grp.gatePassNo}</span>
-                              </button>
-                            </td>
-                            <td className="py-3 px-3 font-bold text-slate-900">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span>{uniqueArticles.join(', ')}</span>
-                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isReturn ? 'bg-orange-100 text-orange-900' : 'bg-blue-100 text-blue-800'}`}>
-                                  {isReturn ? 'Return Slip' : 'Bulk Pass'} ({uniqueArticles.length} Art / {grp.items.length} Size)
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 font-mono text-blue-700 font-bold">
-                              {isExpanded ? 'Hide Sizes' : 'Expand Sizes'}
-                            </td>
-                            <td className={`py-3 px-3 text-right font-mono font-black text-sm ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                              {isReturn ? `- ${grp.totalQty.toLocaleString()} Returned` : grp.totalQty.toLocaleString()}
-                            </td>
-                            <td className="py-3 px-3 font-bold text-slate-800">
-                              {grp.deliveredTo || order.customerName}
-                            </td>
-                            <td className="py-3 px-3 text-[11px] text-slate-500">
-                              {isReturn ? (grp.primaryRow.returnReason || 'Goods Returned') : 'Click row to view articles & sizes'}
-                            </td>
-                            <td className="py-3 px-3">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                  isReturn ? 'bg-orange-600 text-white' : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {isReturn ? 'RETURN INWARD' : 'Delivered'}
-                              </span>
-                            </td>
-                            <td className={`py-3 px-3 text-right font-mono font-black text-sm ${grp.balanceRemaining < 0 ? 'text-amber-700' : 'text-blue-700'}`}>
-                              {grp.balanceRemaining < 0
-                                ? `Extra: ${Math.abs(grp.balanceRemaining).toLocaleString()} (-${Math.abs(grp.balanceRemaining).toLocaleString()})`
-                                : `${grp.balanceRemaining.toLocaleString()} `}
-                              {grp.balanceRemaining >= 0 && <span className="text-[10px] font-normal text-slate-400">pairs</span>}
-                            </td>
-                            <td className="py-3 px-3 text-center whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                              <div className="flex items-center justify-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => (isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items))}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold text-slate-700 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 bg-white cursor-pointer"
-                                  title={isReturn ? 'Edit Return Inward' : 'Edit Gate Pass'}
-                                >
-                                  <Pencil className="w-3.5 h-3.5 text-blue-600" />
-                                  <span>Edit</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedPassIds(prev => ({ ...prev, [grp.key]: !prev[grp.key] }))
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold text-emerald-800 hover:bg-emerald-100 border border-emerald-300 bg-white cursor-pointer"
-                                  title="Show/Hide Articles & Sizes"
-                                >
-                                  {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                                  <span>{isExpanded ? 'Hide' : 'Details'}</span>
-                                </button>
-                                {canDeleteRecords && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPendingDeletePass({
-                                        isBulk: true,
-                                        entryType: grp.entryType,
-                                        deliveryIds: grp.items.map(i => i.id),
-                                        gatePassNo: grp.gatePassNo,
-                                        billNo: grp.billNo,
-                                        customerName: grp.deliveredTo || order.customerName,
-                                        date: grp.date,
-                                        totalQty: grp.totalQty,
-                                        summaryLabel: `${uniqueArticles.join(', ')} (${grp.items.length} size entries)`
-                                      });
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 border border-rose-600 shadow-2xs cursor-pointer"
-                                    title="Delete Entry (Private Key Required)"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>Delete</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedGatePass(bulkRowForPass)}
-                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold border cursor-pointer ${
-                                    isReturn
-                                      ? 'text-orange-800 bg-orange-100 hover:bg-orange-200 border-orange-300'
-                                      : 'text-blue-700 bg-white hover:bg-blue-50 border-blue-200'
-                                  }`}
-                                  title={isReturn ? 'Print Return Slip' : 'Print Combined Gate Pass Slip'}
-                                >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  <span>{isReturn ? 'Print Return Slip' : 'Print GP'}</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                          {isExpanded && (
-                            <tr className="bg-slate-50/90">
-                              <td colSpan={12} className="p-3 sm:p-4 border-b border-emerald-200">
-                                <div className={`rounded-xl border bg-white overflow-hidden max-w-3xl ${isReturn ? 'border-orange-200' : 'border-emerald-200'}`}>
-                                  <div className={`px-3.5 py-2 border-b flex items-center justify-between text-xs font-black ${isReturn ? 'bg-orange-50 border-orange-200 text-orange-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'}`}>
-                                    <span>{isReturn ? `Return Slip ${grp.gatePassNo}` : `Gate Pass ${grp.gatePassNo}`} — Articles &amp; Sizes Breakdown</span>
-                                    <span className="font-mono">{grp.totalQty.toLocaleString()} Pairs Total</span>
-                                  </div>
-                                  <table className="w-full text-left text-xs">
-                                    <thead className="bg-slate-100 text-[10px] uppercase font-bold text-slate-600 border-b border-slate-200">
-                                      <tr>
-                                        <th className="py-2 px-3">#</th>
-                                        <th className="py-2 px-3">Article</th>
-                                        <th className="py-2 px-3">Size</th>
-                                        <th className="py-2 px-3 text-right">{isReturn ? 'Returned Qty (Pairs)' : 'Delivered Qty (Pairs)'}</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                      {grp.items.map((sub, subIdx) => (
-                                        <tr key={sub.id} className="hover:bg-slate-50">
-                                          <td className="py-2 px-3 font-mono text-slate-400">{subIdx + 1}</td>
-                                          <td className="py-2 px-3 font-bold text-slate-900">{sub.article}</td>
-                                          <td className="py-2 px-3 font-mono font-bold text-slate-700">Size {sub.size}</td>
-                                          <td className={`py-2 px-3 text-right font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                                            {isReturn ? `-${sub.qty.toLocaleString()}` : sub.qty.toLocaleString()} Pairs
-                                          </td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
               )}
             </div>
           </div>
@@ -7622,6 +8231,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => handleDownloadGatePassPdf(selectedGatePass)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-bold text-white cursor-pointer transition active:scale-95"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>PDF Slip</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white cursor-pointer transition active:scale-95"
                 >
@@ -7811,6 +8428,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
                 >
                   Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadGatePassPdf(selectedGatePass)}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>PDF Slip</span>
                 </button>
                 <button
                   type="button"
@@ -8435,7 +9060,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           const targets = deliveryPassGroups.filter(g => selectedDeliveryPassKeys.includes(g.key));
           let count = 0;
           for (const grp of targets) {
-            const ids = grp.isBulk ? grp.items.map(i => i.id) : [grp.primaryRow.id];
+            const ids = grp.items.map(i => i.id);
             if (grp.entryType === 'return_inward' && deleteReturnInward) {
               await deleteReturnInward(ids, { reason });
             } else if (grp.isBulk || ids.length > 1) {
@@ -8446,6 +9071,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 { orderId: order.id, quantity: grp.totalQty },
                 { reason }
               );
+            }
+            if (grp.returnItems && grp.returnItems.length > 0 && deleteReturnInward) {
+              await deleteReturnInward(grp.returnItems.map(r => r.id), { reason });
             }
             count++;
           }
@@ -9447,9 +10075,22 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                     {/* Step 4: Select Target */}
                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
-                      <label className="block font-black text-slate-800">
-                        Step 4: Select Target Order *
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="block font-black text-slate-800">
+                          Step 4: Select Target Order *
+                        </label>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                            sourceOrderScope === 'export'
+                              ? 'bg-blue-50 text-blue-800 border-blue-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {sourceOrderScope === 'export'
+                            ? 'Showing Export Parties Only - Source Order is Export'
+                            : 'Showing Local Parties Only - Source Order is Local'}
+                        </span>
+                      </div>
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
@@ -9481,20 +10122,25 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             New Order will start with Ordered Qty = 0 (Cutting Only). Target Order Ordered Qty will not auto-add.
                           </div>
                           <div className="sm:col-span-2">
-                            <label className="block font-bold text-slate-700 mb-1">
-                              Field 1: New Customer Name <span className="text-rose-600">*</span>
-                            </label>
-                            <input
-                              type="text"
+                            <SearchablePartyDropdown
+                              label="Field 1: New Customer Name *"
                               value={transferNewCustomerName}
-                              onChange={e => {
-                                setTransferNewCustomerName(e.target.value);
-                                if (e.target.value.trim()) setTransferCustomerError('');
+                              onChangeName={val => {
+                                setTransferNewCustomerName(val);
+                                if (val.trim()) setTransferCustomerError('');
                               }}
-                              placeholder="Enter New Customer Name"
-                              className={`w-full rounded-xl border px-3 py-2 text-xs bg-white ${
-                                transferCustomerError ? 'border-rose-500 bg-rose-50/40' : 'border-slate-300'
-                              }`}
+                              onSelectParty={res => {
+                                setTransferNewCustomerName(res.name);
+                                if (res.name.trim()) setTransferCustomerError('');
+                              }}
+                              ledgerFilter={sourceOrderScope}
+                              defaultCreateScope={sourceOrderScope}
+                              lockCreateScope={true}
+                              placeholder={
+                                sourceOrderScope === 'export'
+                                  ? 'Select Export Customer...'
+                                  : 'Select Local Customer...'
+                              }
                             />
                             {transferCustomerError && (
                               <p className="mt-1 text-xs font-black text-rose-600">{transferCustomerError}</p>
@@ -9551,22 +10197,24 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       ) : (
                         <div className="space-y-2.5 pt-1">
                           <div>
-                            <label className="block font-bold text-slate-700 mb-1">Select Existing Order *</label>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              Select Existing {sourceOrderScope === 'export' ? 'Export' : 'Local'} Order *
+                            </label>
                             <select
                               value={transferTargetOrderId}
                               onChange={e => setTransferTargetOrderId(e.target.value)}
                               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white"
                             >
-                              {orders.filter(o => o.id !== order.id).length === 0 ? (
-                                <option value="">No other orders available</option>
+                              {scopedActiveTargetOrders.length === 0 ? (
+                                <option value="">
+                                  No other active {sourceOrderScope === 'export' ? 'Export' : 'Local'} orders available
+                                </option>
                               ) : (
-                                orders
-                                  .filter(o => o.id !== order.id)
-                                  .map(o => (
-                                    <option key={o.id} value={o.id}>
-                                      {o.orderNo} — {o.customerName}
-                                    </option>
-                                  ))
+                                scopedActiveTargetOrders.map(o => (
+                                  <option key={o.id} value={o.id}>
+                                    {o.orderNo} — {o.customerName}
+                                  </option>
+                                ))
                               )}
                             </select>
                           </div>
@@ -9717,7 +10365,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     </div>
 
                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
-                      <label className="block font-black text-slate-800">To Order *</label>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="block font-black text-slate-800">To Order *</label>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                            sourceOrderScope === 'export'
+                              ? 'bg-blue-50 text-blue-800 border-blue-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {sourceOrderScope === 'export'
+                            ? 'Showing Export Parties Only - Source Order is Export'
+                            : 'Showing Local Parties Only - Source Order is Local'}
+                        </span>
+                      </div>
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
@@ -9745,38 +10406,39 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                       {uniBalanceTargetMode === 'existing' ? (
                         <div>
-                          <label className="block font-bold text-slate-700 mb-1">Select Existing Order *</label>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            Select Existing {sourceOrderScope === 'export' ? 'Export' : 'Local'} Order *
+                          </label>
                           <select
                             value={uniBalanceTargetOrderId}
                             onChange={e => setUniBalanceTargetOrderId(e.target.value)}
                             className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white"
                           >
                             <option value="">-- Select Order --</option>
-                            {orders
-                              .filter(o => o.id !== order.id && o.status !== 'Closed')
-                              .map(o => (
-                                <option key={o.id} value={o.id}>
-                                  #{o.orderNo} — {o.customerName}
-                                </option>
-                              ))}
+                            {scopedActiveTargetOrders.map(o => (
+                              <option key={o.id} value={o.id}>
+                                #{o.orderNo} — {o.customerName}
+                              </option>
+                            ))}
                           </select>
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
-                            <label className="block font-bold text-slate-700 mb-1">New Customer Name *</label>
-                            <input
-                              type="text"
-                              list="uni-balance-customers"
+                            <SearchablePartyDropdown
+                              label="New Customer Name *"
                               value={uniBalanceNewCustomerName}
-                              onChange={e => setUniBalanceNewCustomerName(e.target.value)}
-                              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold bg-white"
+                              onChangeName={val => setUniBalanceNewCustomerName(val)}
+                              onSelectParty={res => setUniBalanceNewCustomerName(res.name)}
+                              ledgerFilter={sourceOrderScope}
+                              defaultCreateScope={sourceOrderScope}
+                              lockCreateScope={true}
+                              placeholder={
+                                sourceOrderScope === 'export'
+                                  ? 'Select Export Customer...'
+                                  : 'Select Local Customer...'
+                              }
                             />
-                            <datalist id="uni-balance-customers">
-                              {Array.from(new Set([...parties.map(p => p.name), ...orders.map(o => o.customerName)].filter(Boolean))).map(c => (
-                                <option key={c} value={c} />
-                              ))}
-                            </datalist>
                           </div>
                           <div>
                             <label className="block font-bold text-slate-700 mb-1">New Order No (Optional)</label>
@@ -9968,6 +10630,282 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 {isClosingOrder ? 'Closing...' : 'Yes, Close Order'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* FORCE CLOSE ORDER MODAL */}
+      <ForceCloseOrderModal
+        isOpen={isForceCloseModalOpen}
+        orderNo={order.orderNo}
+        customerName={order.customerName}
+        orderedPairs={totalOriginalPairs}
+        cuttingReceivedPairs={cuttingReceivedPairs}
+        deliveredPairs={dispatchedPairs}
+        billedPairs={orderBillSummary.billedPairs}
+        cuttingStockPairs={Math.max(0, cuttingReceivedPairs - dispatchedPairs)}
+        isCuttingDone={isFulfilledByCutting}
+        isDeliveredDone={totalOriginalPairs > 0 && dispatchedPairs >= totalOriginalPairs}
+        isBillDone={orderExportBills.some(b => !b.isCancelled)}
+        isBusy={isClosingOrder}
+        onClose={() => setIsForceCloseModalOpen(false)}
+        onConfirmForceClose={async (reason, closedRemainingPairs) => {
+          setIsClosingOrder(true);
+          try {
+            await forceCloseCustomerOrder(order.id, reason, closedRemainingPairs);
+            setIsForceCloseModalOpen(false);
+          } finally {
+            setIsClosingOrder(false);
+          }
+        }}
+      />
+
+      {/* ADMIN RE-OPEN ORDER CONFIRMATION MODAL */}
+      <ActionConfirmModal
+        isOpen={isReopenConfirmOpen}
+        mode="confirm"
+        title={`Re-Open Order #${order.orderNo}?`}
+        message={`Are you sure you want to Re-Open Order #${order.orderNo} (${order.customerName})? This will allow Delivery, Gate Pass, and Bill creation again.`}
+        confirmText="Yes, Re-Open Order"
+        cancelText="Cancel"
+        onClose={() => setIsReopenConfirmOpen(false)}
+        onConfirm={async () => {
+          setIsClosingOrder(true);
+          try {
+            await reopenCustomerOrder(order.id);
+            setIsReopenConfirmOpen(false);
+          } finally {
+            setIsClosingOrder(false);
+          }
+        }}
+      />
+
+      {/* CUTTING STOCK TRANSFER MODAL */}
+      {cuttingStockTransferModal && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isTransferringCuttingStock) setCuttingStockTransferModal(null);
+          }}
+          className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 bg-emerald-800 text-white flex items-center justify-between">
+              <h3 className="font-black text-sm flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4" />
+                <span>Transfer Cutting Stock &minus; {cuttingStockTransferModal.article} {cuttingStockTransferModal.size}</span>
+              </h3>
+              <button
+                type="button"
+                disabled={isTransferringCuttingStock}
+                onClick={() => setCuttingStockTransferModal(null)}
+                className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!cuttingStockTransferModal || isTransferringCuttingStock || isSaveLocked) return;
+                const qtyNum = Math.round(Number(cuttingStockTransferModal.qty) || 0);
+                if (qtyNum <= 0 || qtyNum > cuttingStockTransferModal.availableStock) {
+                  showToast(
+                    `Transfer Qty must be between 1 and ${cuttingStockTransferModal.availableStock.toLocaleString()} Pairs.`,
+                    'error'
+                  );
+                  return;
+                }
+                if (cuttingStockTransferModal.targetMode === 'existing' && !cuttingStockTransferModal.targetOrderId) {
+                  showToast('Please select a Target Active Order.', 'error');
+                  return;
+                }
+                if (cuttingStockTransferModal.targetMode === 'new' && !cuttingStockTransferModal.newCustomerName.trim()) {
+                  showToast('Please select or enter Customer Name for New PO / Order.', 'error');
+                  return;
+                }
+                await runSaveWithLock(async () => {
+                  setIsTransferringCuttingStock(true);
+                  try {
+                    await transferCuttingStockToOrder({
+                      sourceOrderId: order.id,
+                      sourceArticle: cuttingStockTransferModal.article,
+                      sourceSize: cuttingStockTransferModal.size,
+                      qty: qtyNum,
+                      date: cuttingStockTransferModal.date,
+                      targetMode: cuttingStockTransferModal.targetMode,
+                      targetOrderId: cuttingStockTransferModal.targetOrderId || undefined,
+                      newCustomerName: cuttingStockTransferModal.newCustomerName.trim() || undefined,
+                      newOrderNo: cuttingStockTransferModal.newOrderNo.trim() || undefined,
+                      targetArticle: cuttingStockTransferModal.targetArticle.trim() || cuttingStockTransferModal.article,
+                      notes: cuttingStockTransferModal.notes.trim() || undefined
+                    });
+                    setCuttingStockTransferModal(null);
+                  } catch (err: any) {
+                    showToast(err?.message || 'Could not transfer cutting stock.', 'error');
+                  } finally {
+                    setIsTransferringCuttingStock(false);
+                  }
+                });
+              }}
+              className="p-5 space-y-3.5 text-xs"
+            >
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 font-mono text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  Available Cutting Stock: <strong>{cuttingStockTransferModal.availableStock.toLocaleString()} Pairs</strong>{' '}
+                  (Cutting {cuttingStockTransferModal.cuttingReceived.toLocaleString()} &minus; Delivered {cuttingStockTransferModal.delivered.toLocaleString()})
+                </div>
+                <span
+                  className={`font-sans px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                    sourceOrderScope === 'export'
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {sourceOrderScope === 'export'
+                    ? 'Showing Export Parties Only - Source Order is Export'
+                    : 'Showing Local Parties Only - Source Order is Local'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCuttingStockTransferModal(prev => prev ? { ...prev, targetMode: 'existing' } : null)}
+                  className={`py-2 px-3 rounded-xl font-bold border cursor-pointer ${
+                    cuttingStockTransferModal.targetMode === 'existing'
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Existing Active Order
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCuttingStockTransferModal(prev => prev ? { ...prev, targetMode: 'new' } : null)}
+                  className={`py-2 px-3 rounded-xl font-bold border cursor-pointer ${
+                    cuttingStockTransferModal.targetMode === 'new'
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Create New PO / New Order
+                </button>
+              </div>
+
+              {cuttingStockTransferModal.targetMode === 'existing' ? (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Transfer To Active {sourceOrderScope === 'export' ? 'Export' : 'Local'} Order
+                  </label>
+                  <select
+                    required
+                    value={cuttingStockTransferModal.targetOrderId}
+                    onChange={e => setCuttingStockTransferModal(prev => prev ? { ...prev, targetOrderId: e.target.value } : null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+                  >
+                    <option value="">-- Select Active Order --</option>
+                    {scopedActiveTargetOrders.map(o => (
+                      <option key={o.id} value={o.id}>
+                        #{o.orderNo} — {o.customerName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <SearchablePartyDropdown
+                    label="Customer / Party Name *"
+                    value={cuttingStockTransferModal.newCustomerName}
+                    onChangeName={val => setCuttingStockTransferModal(prev => prev ? { ...prev, newCustomerName: val } : null)}
+                    onSelectParty={res => setCuttingStockTransferModal(prev => prev ? { ...prev, newCustomerName: res.name } : null)}
+                    ledgerFilter={sourceOrderScope}
+                    defaultCreateScope={sourceOrderScope}
+                    lockCreateScope={true}
+                    placeholder={
+                      sourceOrderScope === 'export'
+                        ? 'Search Export Party Only...'
+                        : 'Search Local Party Only...'
+                    }
+                    required
+                  />
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">New Order / PO No (Optional)</label>
+                    <input
+                      type="text"
+                      value={cuttingStockTransferModal.newOrderNo}
+                      onChange={e => setCuttingStockTransferModal(prev => prev ? { ...prev, newOrderNo: e.target.value } : null)}
+                      placeholder="Auto-generate next order number"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Target Article (Editable)</label>
+                <input
+                  type="text"
+                  required
+                  value={cuttingStockTransferModal.targetArticle}
+                  onChange={e => setCuttingStockTransferModal(prev => prev ? { ...prev, targetArticle: e.target.value } : null)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Transfer Qty *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={cuttingStockTransferModal.availableStock}
+                    required
+                    value={cuttingStockTransferModal.qty}
+                    onChange={e => setCuttingStockTransferModal(prev => prev ? { ...prev, qty: e.target.value } : null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={cuttingStockTransferModal.date}
+                    onChange={e => setCuttingStockTransferModal(prev => prev ? { ...prev, date: e.target.value } : null)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Note</label>
+                <input
+                  type="text"
+                  value={cuttingStockTransferModal.notes}
+                  onChange={e => setCuttingStockTransferModal(prev => prev ? { ...prev, notes: e.target.value } : null)}
+                  placeholder="Optional transfer note"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isTransferringCuttingStock}
+                  onClick={() => setCuttingStockTransferModal(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isTransferringCuttingStock || isSaveLocked}
+                  className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer disabled:opacity-50"
+                >
+                  {isTransferringCuttingStock || isSaveLocked ? 'Transferring...' : 'Confirm Transfer'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -10588,9 +11526,22 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               }}
               className="p-5 space-y-3.5 text-xs"
             >
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 font-mono text-emerald-900">
-                Available Balance: <strong>{balanceTransferModal.availableBalance.toLocaleString()} Pairs</strong>{' '}
-                (Ordered {balanceTransferModal.ordered.toLocaleString()} &minus; Delivered {balanceTransferModal.delivered.toLocaleString()})
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 font-mono text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  Available Balance: <strong>{balanceTransferModal.availableBalance.toLocaleString()} Pairs</strong>{' '}
+                  (Ordered {balanceTransferModal.ordered.toLocaleString()} &minus; Delivered {balanceTransferModal.delivered.toLocaleString()})
+                </div>
+                <span
+                  className={`font-sans px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                    sourceOrderScope === 'export'
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {sourceOrderScope === 'export'
+                    ? 'Showing Export Parties Only - Source Order is Export'
+                    : 'Showing Local Parties Only - Source Order is Local'}
+                </span>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -10620,7 +11571,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
               {balanceTransferModal.targetMode === 'existing' ? (
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Select Target Order</label>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Select Target {sourceOrderScope === 'export' ? 'Export' : 'Local'} Order
+                  </label>
                   <select
                     required
                     value={balanceTransferModal.targetOrderId}
@@ -10628,32 +11581,31 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
                   >
                     <option value="">-- Select Order --</option>
-                    {orders
-                      .filter(o => o.id !== order.id && o.status !== 'Closed')
-                      .map(o => (
-                        <option key={o.id} value={o.id}>
-                          #{o.orderNo} — {o.customerName}
-                        </option>
-                      ))}
+                    {scopedActiveTargetOrders.map(o => (
+                      <option key={o.id} value={o.id}>
+                        #{o.orderNo} — {o.customerName}
+                      </option>
+                    ))}
                   </select>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Customer Name</label>
-                    <input
-                      type="text"
-                      required
-                      list="balance-transfer-customers"
+                    <SearchablePartyDropdown
+                      label="Customer Name *"
                       value={balanceTransferModal.newCustomerName}
-                      onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, newCustomerName: e.target.value } : null)}
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+                      onChangeName={val => setBalanceTransferModal(prev => prev ? { ...prev, newCustomerName: val } : null)}
+                      onSelectParty={res => setBalanceTransferModal(prev => prev ? { ...prev, newCustomerName: res.name } : null)}
+                      ledgerFilter={sourceOrderScope}
+                      defaultCreateScope={sourceOrderScope}
+                      lockCreateScope={true}
+                      placeholder={
+                        sourceOrderScope === 'export'
+                          ? 'Select Export Customer...'
+                          : 'Select Local Customer...'
+                      }
+                      required
                     />
-                    <datalist id="balance-transfer-customers">
-                      {Array.from(new Set([...parties.map(p => p.name), ...orders.map(o => o.customerName)].filter(Boolean))).map(c => (
-                        <option key={c} value={c} />
-                      ))}
-                    </datalist>
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">New Order No (Optional)</label>

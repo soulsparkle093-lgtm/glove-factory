@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { POStatus, PurchaseOrder, PurchaseOrderSizeRow } from '../types/factory';
-import { formatCurrency, formatDate, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, isOrderClosedStatus, toPlainDateYMD } from '../utils/factoryFormatters';
 import { useSubmitLock } from '../utils/formHelpers';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 
@@ -232,7 +232,7 @@ export const POOrdersPage: React.FC = () => {
       if (po.convertedOrderId) {
         const linkedOrd = orders.find(o => o.id === po.convertedOrderId);
         if (linkedOrd) {
-          if (linkedOrd.status === 'Completed' || linkedOrd.status === 'Closed') {
+          if (linkedOrd.status === 'Completed' || isOrderClosedStatus(linkedOrd.status)) {
             map.set(po.id, 'Completed');
             return;
           }

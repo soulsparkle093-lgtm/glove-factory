@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { resolveUserPermissions } from '../../utils/permissions';
 
 interface FactoryHeaderProps {
   onOpenMobileMenu: () => void;
@@ -73,7 +74,9 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   }, [erpNotifications, currentUser]);
 
   const unreadCount = visibleNotifs.filter(n => !n.isRead).length;
-  const canViewOrders = !currentUser || currentUser.role === 'admin' || currentUser.permissions?.canViewOrders !== false;
+  const perms = resolveUserPermissions(currentUser);
+  const canEditOrders = perms.canEditOrders;
+  const canEditStitching = perms.canEditStitching;
 
   const getModuleTitle = () => {
     switch (activeModule) {
@@ -95,6 +98,10 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
         return { en: 'Stock Management', sub: 'Cutting Stock, Deliveries & Returns' };
       case 'purchase':
         return { en: 'Leather & Material Purchases', sub: 'Raw Hides & Supplies' };
+      case 'export_ledger':
+        return { en: 'Export Ledger', sub: 'Export Buyers, Bills & Khata' };
+      case 'local_ledger':
+        return { en: 'Local Ledger', sub: 'Local Parties, Suppliers & Bills' };
       case 'khata':
         return { en: 'Ledger Book', sub: 'Receivables & Payables' };
       case 'staff':
@@ -170,7 +177,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
           {/* Right: Actions + Bell + User Profile */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <PWAInstallButton compact />
-            {activeModule === 'stitching' && (
+            {activeModule === 'stitching' && canEditStitching && (
               <button
                 onClick={onOpenNewStitching}
                 className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition active:scale-95 cursor-pointer"
@@ -181,7 +188,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
               </button>
             )}
 
-            {canViewOrders && (
+            {canEditOrders && (
               <button
                 onClick={onOpenNewOrder}
                 className="inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 whitespace-nowrap cursor-pointer"
