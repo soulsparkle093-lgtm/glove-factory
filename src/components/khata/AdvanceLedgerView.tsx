@@ -13,7 +13,10 @@ import {
   FileText,
   Globe2,
   History,
+  Layers,
   Loader2,
+  MoreVertical,
+  Pencil,
   Phone,
   Plus,
   Printer,
@@ -21,6 +24,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   WifiOff,
   X
 } from 'lucide-react';
@@ -43,6 +47,15 @@ import {
   getAdvanceStatsForParty,
   normalizeAdvanceCategoryKey
 } from '../../utils/advanceLedger';
+import {
+  getBalanceColor,
+  YOU_GAVE_BTN_CLASS,
+  YOU_GAVE_TEXT_CLASS,
+  YOU_GOT_BTN_CLASS,
+  YOU_GOT_TEXT_CLASS
+} from '../../utils/ledgerBalanceColor';
+import { CombineDataModal } from './CombineDataModal';
+import { DeleteCategoryConfirmModal } from './DeleteCategoryConfirmModal';
 import { exportStyledExcelTable } from '../../utils/styledExcelExport';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
@@ -80,6 +93,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     addAdvanceEntry,
     syncAdvanceLedgerFromServer,
     createCustomPartyCategory,
+    renameLedgerCategory,
+    deleteLedgerCategory,
     showToast
   } = useFactory();
 
@@ -100,6 +115,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [activeCategory, setActiveCategory] = useState<string>('all');
+  const [combinedCategoryKeys, setCombinedCategoryKeys] = useState<string[] | null>(null);
+  const [isCombineModalOpen, setIsCombineModalOpen] = useState(false);
+  const [openCategoryMenuKey, setOpenCategoryMenuKey] = useState<string | null>(null);
+  const [categoryToDelete, setCategoryToDelete] = useState<{
+    key: string;
+    name: string;
+    count: number;
+  } | null>(null);
+  const [isDeletingCategory, setIsDeletingCategory] = useState(false);
+  const longPressTimerRef = React.useRef<number | null>(null);
+  const longPressTriggeredRef = React.useRef(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
   const [khataSearch, setKhataSearch] = useState('');
@@ -115,8 +141,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [partyNoteInput, setPartyNoteInput] = useState('');
   const [isSavingParty, setIsSavingParty] = useState(false);
 
-  // Add Category Modal
+  // Add / Edit Category Modal
   const [isAddCatOpen, setIsAddCatOpen] = useState(false);
+  const [editingCatTarget, setEditingCatTarget] = useState<{
+    key: string;
+    name: string;
+    color: CustomCategoryColor;
+  } | null>(null);
   const [newCatName, setNewCatName] = useState('');
   const [newCatColor, setNewCatColor] = useState<CustomCategoryColor>('orange');
   const [isSavingCat, setIsSavingCat] = useState(false);
@@ -157,19 +188,25 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   // Audit Log Viewer Modal
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
 
-  // Category Options (Built-in + Custom advance categories)
+  // Category Options (Built-in + Custom advance categories, hiding deleted ones in Advance scope only)
   const advanceCustomCategories = useMemo(
     () => (customPartyCategories || []).filter(c => c.ledgerScope === 'advance'),
     [customPartyCategories]
   );
 
   const categoryTabs = useMemo(() => {
-    const base = DEFAULT_ADVANCE_CATEGORIES.map(c => ({
-      key: c.key,
-      name: c.name,
-      colorDotClass: c.colorDotClass,
-      isCustom: false
-    }));
+    const base = DEFAULT_ADVANCE_CATEGORIES.map(c => {
+      const meta = settings.ledgerCategoryMeta?.[`advance_${c.key}`];
+      if (meta?.deleted) return null;
+      const metaColorDot = meta?.color ? COLOR_DOT_MAP[meta.color as CustomCategoryColor] : undefined;
+      return {
+        key: c.key,
+        name: meta?.name?.trim() || c.name,
+        colorDotClass: metaColorDot || c.colorDotClass,
+        isCustom: false
+      };
+    }).filter((x): x is { key: string; name: string; colorDotClass: string; isCustom: boolean } => Boolean(x));
+
     const custom = advanceCustomCategories.map(c => ({
       key: c.id,
       name: c.name,
@@ -177,7 +214,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       isCustom: true
     }));
     return [...base, ...custom];
-  }, [advanceCustomCategories]);
+  }, [advanceCustomCategories, settings.ledgerCategoryMeta]);
+
+  useEffect(() => {
+    if (activeCategory !== 'all' && !categoryTabs.some(c => c.key === activeCategory)) {
+      setActiveCategory('all');
+    }
+  }, [activeCategory, categoryTabs]);
 
   // Stats per party computed purely from advance_entries (Single Source of Truth)
   const partyRows = useMemo(() => {
@@ -188,7 +231,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         c => c.id === party.category || c.name.trim().toLowerCase() === (party.category || '').trim().toLowerCase()
       );
       const filterKey = customMatch ? customMatch.id : normCat;
-      const categoryLabel = getAdvanceCategoryLabel(party.category, advanceCustomCategories);
+      const categoryLabel = getAdvanceCategoryLabel(
+        party.category,
+        advanceCustomCategories,
+        settings.ledgerCategoryMeta
+      );
       return {
         party,
         filterKey,
@@ -196,7 +243,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         ...stats
       };
     });
-  }, [advanceParties, advanceEntries, advanceCustomCategories]);
+  }, [advanceParties, advanceEntries, advanceCustomCategories, settings.ledgerCategoryMeta]);
 
   const categoryCounts = useMemo(() => {
     const map: Record<string, number> = { all: partyRows.length };
@@ -206,29 +253,52 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     return map;
   }, [partyRows, categoryTabs]);
 
+  const isCombineActive = Boolean(combinedCategoryKeys && combinedCategoryKeys.length >= 2);
+  const combinedKeySet = useMemo(
+    () => new Set(combinedCategoryKeys || []),
+    [combinedCategoryKeys]
+  );
+
+  const combinedCategoryNames = useMemo(() => {
+    if (!isCombineActive || !combinedCategoryKeys) return [];
+    return combinedCategoryKeys
+      .map(k => categoryTabs.find(t => t.key === k)?.name || k)
+      .filter(Boolean);
+  }, [isCombineActive, combinedCategoryKeys, categoryTabs]);
+
   const filteredPartyRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return partyRows
-      .filter(r => {
-        if (activeCategory !== 'all' && r.filterKey !== activeCategory) return false;
-        if (!q) return true;
-        if (r.party.name.toLowerCase().includes(q)) return true;
-        if ((r.party.phone || '').toLowerCase().includes(q)) return true;
-        if (r.categoryLabel.toLowerCase().includes(q)) return true;
-        return advanceEntries.some(
-          e =>
-            e.partyId === r.party.id &&
-            ((e.refNo || '').toLowerCase().includes(q) ||
-              (e.billNo || '').toLowerCase().includes(q) ||
-              (e.linkedBillNo || '').toLowerCase().includes(q) ||
-              (e.detail || '').toLowerCase().includes(q))
-        );
-      })
-      .sort((a, b) => {
-        if (b.balance !== a.balance) return b.balance - a.balance;
-        return (b.lastActivityTs || '').localeCompare(a.lastActivityTs || '');
-      });
-  }, [partyRows, activeCategory, searchQuery, advanceEntries]);
+    const matched = partyRows.filter(r => {
+      if (isCombineActive) {
+        if (!combinedKeySet.has(r.filterKey)) return false;
+      } else if (activeCategory !== 'all' && r.filterKey !== activeCategory) {
+        return false;
+      }
+      if (!q) return true;
+      if (r.party.name.toLowerCase().includes(q)) return true;
+      if ((r.party.phone || '').toLowerCase().includes(q)) return true;
+      if (r.categoryLabel.toLowerCase().includes(q)) return true;
+      return advanceEntries.some(
+        e =>
+          e.partyId === r.party.id &&
+          ((e.refNo || '').toLowerCase().includes(q) ||
+            (e.billNo || '').toLowerCase().includes(q) ||
+            (e.linkedBillNo || '').toLowerCase().includes(q) ||
+            (e.detail || '').toLowerCase().includes(q))
+      );
+    });
+
+    if (isCombineActive) {
+      return matched.sort((a, b) =>
+        a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' })
+      );
+    }
+
+    return matched.sort((a, b) => {
+      if (b.balance !== a.balance) return b.balance - a.balance;
+      return (b.lastActivityTs || '').localeCompare(a.lastActivityTs || '');
+    });
+  }, [partyRows, activeCategory, isCombineActive, combinedKeySet, searchQuery, advanceEntries]);
 
   const dashboardTotals = useMemo(() => {
     return filteredPartyRows.reduce(
@@ -236,9 +306,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         acc.totalGiven += r.totalGiven;
         acc.totalRecovered += r.totalRecovered;
         acc.totalBalance += r.balance;
+        if (r.balance > 0) acc.totalWillGet += r.balance;
+        else if (r.balance < 0) acc.totalWillGive += Math.abs(r.balance);
         return acc;
       },
-      { totalGiven: 0, totalRecovered: 0, totalBalance: 0 }
+      { totalGiven: 0, totalRecovered: 0, totalBalance: 0, totalWillGet: 0, totalWillGive: 0 }
     );
   }, [filteredPartyRows]);
 
@@ -484,23 +556,72 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     }
   };
 
+  const handleOpenAddCategory = () => {
+    setOpenCategoryMenuKey(null);
+    setEditingCatTarget(null);
+    setNewCatName('');
+    setNewCatColor('orange');
+    setIsAddCatOpen(true);
+  };
+
+  const handleOpenEditCategory = (catKey: string) => {
+    setOpenCategoryMenuKey(null);
+    const tab = categoryTabs.find(c => c.key === catKey);
+    if (!tab) return;
+    const customMatch = advanceCustomCategories.find(c => c.id === catKey);
+    const metaColor = settings.ledgerCategoryMeta?.[`advance_${catKey}`]?.color as CustomCategoryColor | undefined;
+    const resolvedColor: CustomCategoryColor = customMatch?.color || metaColor || 'orange';
+    setEditingCatTarget({ key: tab.key, name: tab.name, color: resolvedColor });
+    setNewCatName(tab.name);
+    setNewCatColor(resolvedColor);
+    setIsAddCatOpen(true);
+  };
+
+  const handleOpenDeleteCategory = (catKey: string) => {
+    setOpenCategoryMenuKey(null);
+    const tab = categoryTabs.find(c => c.key === catKey);
+    if (!tab) return;
+    setCategoryToDelete({
+      key: tab.key,
+      name: tab.name,
+      count: categoryCounts[tab.key] || 0
+    });
+  };
+
   const handleSaveNewCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCatName.trim()) return;
+    const trimmed = newCatName.trim();
+    if (!trimmed) return;
+    if (trimmed.toLowerCase() === 'all') {
+      showToast('All tab cannot be edited or deleted.', 'error');
+      return;
+    }
     try {
       setIsSavingCat(true);
-      const created = await createCustomPartyCategory({
-        name: newCatName.trim(),
-        color: newCatColor,
-        ledgerScope: 'advance'
-      });
-      setNewCatName('');
-      setIsAddCatOpen(false);
-      if (isPartyModalOpen) {
-        setPartyCategoryInput(created.id);
+      if (editingCatTarget) {
+        await renameLedgerCategory({
+          scope: 'advance',
+          categoryKey: editingCatTarget.key,
+          name: trimmed,
+          color: newCatColor
+        });
+        setEditingCatTarget(null);
+        setNewCatName('');
+        setIsAddCatOpen(false);
+      } else {
+        const created = await createCustomPartyCategory({
+          name: trimmed,
+          color: newCatColor,
+          ledgerScope: 'advance'
+        });
+        setNewCatName('');
+        setIsAddCatOpen(false);
+        if (isPartyModalOpen) {
+          setPartyCategoryInput(created.id);
+        }
       }
     } catch (err: any) {
-      showToast(err?.message || 'Could not create category', 'error');
+      showToast(err?.message || 'Could not save category', 'error');
     } finally {
       setIsSavingCat(false);
     }
@@ -553,8 +674,34 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     showToast(`Exported ${selectedParty.name} Advance Khata Excel`);
   };
 
-  const activeCategoryName =
-    activeCategory === 'all'
+  useEffect(() => {
+    if (!openCategoryMenuKey) return;
+    const closeMenu = () => setOpenCategoryMenuKey(null);
+    window.addEventListener('click', closeMenu);
+    return () => window.removeEventListener('click', closeMenu);
+  }, [openCategoryMenuKey]);
+
+  const startCatLongPress = (key: string) => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+    }
+    longPressTriggeredRef.current = false;
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      setOpenCategoryMenuKey(key);
+    }, 450);
+  };
+
+  const clearCatLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const activeCategoryName = isCombineActive
+    ? `Combined: ${combinedCategoryNames.join(' + ')}`
+    : activeCategory === 'all'
       ? 'All Advance Parties'
       : categoryTabs.find(c => c.key === activeCategory)?.name || 'Category';
 
@@ -699,7 +846,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             type="button"
             disabled={!isOnline}
             onClick={() => openEntryModal('advance_given', selectedParty?.id)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
           >
             <ArrowUpRight className="w-3.5 h-3.5" />
             <span>Add Advance Bill</span>
@@ -708,7 +855,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             type="button"
             disabled={!isOnline}
             onClick={() => openEntryModal('advance_recovered', selectedParty?.id)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
           >
             <ArrowDownLeft className="w-3.5 h-3.5" />
             <span>Add Advance Payment</span>
@@ -717,7 +864,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             type="button"
             disabled={!isOnline}
             onClick={() => openEntryModal('advance_recovered', selectedParty?.id)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
           >
             <Coins className="w-3.5 h-3.5" />
             <span>Add Advance Recovery</span>
@@ -728,7 +875,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               if (selectedParty && selectedPartyStats) {
                 downloadAdvancePartyKhataPdf({
                   party: selectedParty,
-                  categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories),
+                  categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
                   stats: selectedPartyStats,
                   rows: selectedPartyKhataRows,
                   settings
@@ -775,17 +922,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     {selectedParty.name}
                   </h2>
                   <span className="px-2.5 py-0.5 rounded-md bg-white border border-orange-200 text-[10px] font-bold uppercase text-orange-700">
-                    {getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories)}
+                    {getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta)}
                   </span>
-                  {selectedPartyStats.balance > 0 ? (
-                    <span className="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-300 text-[10px] font-black uppercase text-rose-700">
-                      Pending
-                    </span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-[10px] font-black uppercase text-emerald-700">
-                      Cleared
-                    </span>
-                  )}
+                  {(() => {
+                    const hdrBalColor = getBalanceColor(selectedPartyStats.balance);
+                    return (
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${hdrBalColor.pillClass}`}>
+                        {selectedPartyStats.balance > 0 ? 'Pending' : selectedPartyStats.balance < 0 ? 'Payable' : 'Cleared'}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-slate-600">
                   {selectedParty.phone && (
@@ -810,34 +956,33 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <div className="flex flex-wrap items-center gap-4 sm:gap-6">
               <div className="text-right">
                 <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Advance Given</span>
-                <span className="text-sm sm:text-base font-black font-mono text-rose-600">
+                <span className={`text-sm sm:text-base font-black font-mono ${YOU_GAVE_TEXT_CLASS}`}>
                   {formatCurrency(selectedPartyStats.totalGiven, settings.currency)}
                 </span>
               </div>
               <div className="text-right">
                 <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Recovered / Cut</span>
-                <span className="text-sm sm:text-base font-black font-mono text-emerald-700">
+                <span className={`text-sm sm:text-base font-black font-mono ${YOU_GOT_TEXT_CLASS}`}>
                   {formatCurrency(selectedPartyStats.totalRecovered, settings.currency)}
                 </span>
               </div>
-              <div className="text-right">
-                <div
-                  className={`text-xl sm:text-2xl font-black font-mono tabular-nums ${
-                    selectedPartyStats.balance > 0 ? 'text-rose-600' : 'text-emerald-700'
-                  }`}
-                >
-                  {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
-                </div>
-                <div
-                  className={`text-xs font-black ${
-                    selectedPartyStats.balance > 0 ? 'text-rose-600' : 'text-emerald-600'
-                  }`}
-                >
-                  {selectedPartyStats.balance > 0
-                    ? 'You Will Get From Party - Advance Wapas Lena Hai'
-                    : 'Cleared'}
-                </div>
-              </div>
+              {(() => {
+                const partyColor = getBalanceColor(selectedPartyStats.balance);
+                return (
+                  <div className={`text-right rounded-xl px-3.5 py-2 ${partyColor.boxClass}`}>
+                    <div className={`text-xl sm:text-2xl font-black font-mono tabular-nums ${partyColor.textClass}`}>
+                      {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
+                    </div>
+                    <div className={`text-xs font-black ${partyColor.textClass}`}>
+                      {selectedPartyStats.balance > 0
+                        ? 'You Will Get From Party • Lena Hai'
+                        : selectedPartyStats.balance < 0
+                          ? 'You Will Give To Party • Dena Hai'
+                          : 'Cleared (Settled)'}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -847,7 +992,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               type="button"
               disabled={!isOnline}
               onClick={() => openEntryModal('advance_given', selectedParty.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Advance</span>
@@ -856,7 +1001,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               type="button"
               disabled={!isOnline}
               onClick={() => openEntryModal('advance_recovered', selectedParty.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Recovery / Cut Advance</span>
@@ -933,14 +1078,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     <th className="py-3 px-4">Date</th>
                     <th className="py-3 px-4">Bill No / Ref No</th>
                     <th className="py-3 px-4">Detail</th>
-                    <th className="py-3 px-4 text-right text-rose-600">Advance Given (Debit)</th>
-                    <th className="py-3 px-4 text-right text-emerald-700">Advance Recovered / Cut (Credit)</th>
+                    <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Advance Given (Debit)</th>
+                    <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Advance Recovered / Cut (Credit)</th>
                     <th className="py-3 px-4 text-right">Balance</th>
                     <th className="py-3 px-4 text-right print:hidden">Correction</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {selectedPartyKhataRows.map(row => (
+                  {selectedPartyKhataRows.map(row => {
+                    const rowColor = getBalanceColor(row.balance);
+                    return (
                     <tr key={row.entry.id} className="hover:bg-orange-50/30 transition">
                       <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600 text-xs whitespace-nowrap">
                         {formatKhataDateTime(row.date, row.createdAt)}
@@ -968,22 +1115,21 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-rose-600 whitespace-nowrap">
+                      <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
                         {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
                       </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-emerald-700 whitespace-nowrap">
+                      <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
                         {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
-                        <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                            row.balance > 0
-                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          }`}
-                        >
-                          {formatCurrency(Math.abs(row.balance), settings.currency)}
-                        </span>
+                        <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
+                          <span className="text-[11px] font-bold">
+                            {formatCurrency(Math.abs(row.balance), settings.currency)}
+                          </span>
+                          <span className="text-[9px] font-black uppercase leading-tight">
+                            {rowColor.shortHint}
+                          </span>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-right print:hidden">
                         <button
@@ -1002,7 +1148,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         </button>
                       </td>
                     </tr>
-                  ))}
+                  );
+                  })}
                 </tbody>
               </table>
             )}
@@ -1025,14 +1172,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               </div>
             </div>
 
-            {/* Category Filters: [All] [Cutter] [Maker] [Leather Suppliers] [Packing] [Other] + [+ Add Category] */}
+            {/* Category Filters: [All] [Cutter] [Maker] [Leather Suppliers] [Packing] [Other] + [+ Add Category] + [Combine Data] */}
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl w-fit">
                 <button
                   type="button"
-                  onClick={() => setActiveCategory('all')}
+                  onClick={() => {
+                    setCombinedCategoryKeys(null);
+                    setActiveCategory('all');
+                  }}
                   className={`px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                    activeCategory === 'all'
+                    !isCombineActive && activeCategory === 'all'
                       ? 'bg-white text-orange-700 shadow-xs border border-orange-200/70'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -1040,75 +1190,191 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   All ({categoryCounts.all || 0})
                 </button>
                 {categoryTabs.map(cat => {
-                  const isActive = activeCategory === cat.key;
+                  const isActive = !isCombineActive && activeCategory === cat.key;
+                  const isMenuOpen = openCategoryMenuKey === cat.key;
                   return (
-                    <button
+                    <div
                       key={cat.key}
-                      type="button"
-                      onClick={() => setActiveCategory(cat.key)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                      onPointerDown={() => startCatLongPress(cat.key)}
+                      onPointerUp={clearCatLongPress}
+                      onPointerLeave={clearCatLongPress}
+                      onPointerCancel={clearCatLongPress}
+                      className={`group relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
                         isActive
                           ? 'bg-white text-orange-700 shadow-xs border-orange-200/80'
                           : 'bg-white/70 text-slate-700 border-slate-200 hover:bg-white'
                       }`}
                     >
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass}`} />
-                      <span>{cat.name} ({categoryCounts[cat.key] || 0})</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (longPressTriggeredRef.current) {
+                            longPressTriggeredRef.current = false;
+                            return;
+                          }
+                          setCombinedCategoryKeys(null);
+                          setActiveCategory(cat.key);
+                        }}
+                        className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass}`} />
+                        <span>{cat.name} ({categoryCounts[cat.key] || 0})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setOpenCategoryMenuKey(prev => (prev === cat.key ? null : cat.key));
+                        }}
+                        title={`Options for ${cat.name}`}
+                        aria-label={`Options for ${cat.name}`}
+                        className="p-0.5 rounded hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 cursor-pointer opacity-90 sm:opacity-60 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                      >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                      </button>
+                      {isMenuOpen && (
+                        <div
+                          onClick={e => e.stopPropagation()}
+                          className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditCategory(cat.key)}
+                            className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-orange-50 hover:text-orange-700 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit Name</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDeleteCategory(cat.key)}
+                            className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete Category</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
               <button
                 type="button"
-                onClick={() => setIsAddCatOpen(true)}
+                onClick={handleOpenAddCategory}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-xs font-bold text-orange-700 cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Category</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setIsCombineModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap transition ${
+                  isCombineActive
+                    ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                    : 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-800'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Combine Data</span>
+              </button>
             </div>
+
+            {/* Active Combined View Header Banner */}
+            {isCombineActive && (
+              <div className="rounded-xl bg-purple-50 border border-purple-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-600 text-white font-black uppercase text-[10px]">
+                    <Layers className="w-3 h-3" />
+                    Combined View
+                  </span>
+                  <span className="font-black text-slate-900">
+                    {activeCategoryName}
+                  </span>
+                  <span className="text-slate-500 font-semibold">
+                    ({filteredPartyRows.length} Parties sorted A–Z &bull; View Only)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCombinedCategoryKeys(null)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-purple-300 hover:border-rose-300 text-xs font-black text-purple-800 hover:text-rose-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Back / Clear Combine Filter</span>
+                </button>
+              </div>
+            )}
 
             {/* Top Summary Box */}
-            <div className="rounded-2xl bg-gradient-to-r from-orange-50/80 via-amber-50/50 to-purple-50/80 border border-orange-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-orange-800 block">
-                  {activeCategoryName} — Advance Balance Remaining
-                </span>
-                <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
-                  <span
-                    className={`text-2xl sm:text-3xl font-black font-mono tabular-nums ${
-                      dashboardTotals.totalBalance > 0 ? 'text-rose-600' : 'text-emerald-700'
-                    }`}
-                  >
-                    {formatCurrency(Math.abs(dashboardTotals.totalBalance), settings.currency)}
-                  </span>
-                  <span
-                    className={`text-xs sm:text-sm font-black ${
-                      dashboardTotals.totalBalance > 0 ? 'text-rose-600' : 'text-emerald-600'
-                    }`}
-                  >
-                    {dashboardTotals.totalBalance > 0
-                      ? 'You Will Get From Party - Advance Wapas Lena Hai'
-                      : 'Cleared'}
-                  </span>
-                </div>
-              </div>
+            {(() => {
+              const totalColor = getBalanceColor(dashboardTotals.totalBalance);
+              return (
+                <div className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${totalColor.bgClass} ${totalColor.borderClass}`}>
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 block">
+                      {activeCategoryName} — {isCombineActive ? 'Combined Total Balance' : 'Advance Balance Remaining'}
+                    </span>
+                    <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
+                      <span className={`text-2xl sm:text-3xl font-black font-mono tabular-nums ${totalColor.textClass}`}>
+                        {formatCurrency(Math.abs(dashboardTotals.totalBalance), settings.currency)}
+                      </span>
+                      <span className={`text-xs sm:text-sm font-black ${totalColor.textClass}`}>
+                        {dashboardTotals.totalBalance > 0
+                          ? 'You Will Get • Lena Hai'
+                          : dashboardTotals.totalBalance < 0
+                            ? 'You Will Give • Dena Hai'
+                            : 'Cleared (Settled)'}
+                      </span>
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:min-w-[300px]">
-                <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
-                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Advance Given</span>
-                  <span className="text-sm font-black font-mono tabular-nums text-rose-600">
-                    {formatCurrency(dashboardTotals.totalGiven, settings.currency)}
-                  </span>
+                  {isCombineActive ? (
+                    <div className="grid grid-cols-3 gap-2.5 sm:min-w-[380px]">
+                      <div className="bg-red-50 rounded-xl border border-red-200 px-3 py-2">
+                        <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Get</span>
+                        <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
+                          {formatCurrency(dashboardTotals.totalWillGet, settings.currency)}
+                        </span>
+                        <span className="block text-[9px] font-black text-[#DC2626]">Lena Hai</span>
+                      </div>
+                      <div className="bg-green-50 rounded-xl border border-green-200 px-3 py-2">
+                        <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Give</span>
+                        <span className={`text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
+                          {formatCurrency(dashboardTotals.totalWillGive, settings.currency)}
+                        </span>
+                        <span className="block text-[9px] font-black text-[#16A34A]">Dena Hai</span>
+                      </div>
+                      <div className={`rounded-xl border px-3 py-2 ${totalColor.boxClass}`}>
+                        <span className="text-[10px] font-bold uppercase text-slate-600 block">Net Balance</span>
+                        <span className={`text-sm font-black font-mono tabular-nums ${totalColor.textClass}`}>
+                          {formatCurrency(Math.abs(dashboardTotals.totalBalance), settings.currency)}
+                        </span>
+                        <span className={`block text-[9px] font-black ${totalColor.textClass}`}>
+                          {totalColor.shortHint}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3 sm:min-w-[300px]">
+                      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Advance Given</span>
+                        <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
+                          {formatCurrency(dashboardTotals.totalGiven, settings.currency)}
+                        </span>
+                      </div>
+                      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Recovered / Cut</span>
+                        <span className={`text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
+                          {formatCurrency(dashboardTotals.totalRecovered, settings.currency)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
-                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Recovered / Cut</span>
-                  <span className="text-sm font-black font-mono tabular-nums text-emerald-700">
-                    {formatCurrency(dashboardTotals.totalRecovered, settings.currency)}
-                  </span>
-                </div>
-              </div>
-            </div>
+              );
+            })()}
 
             {/* Search Bar */}
             <div className="relative w-full">
@@ -1145,8 +1411,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   <tr>
                     <th className="py-3 px-4">Party Name</th>
                     <th className="py-3 px-4">Category</th>
-                    <th className="py-3 px-4 text-right text-rose-600">Total Advance Given</th>
-                    <th className="py-3 px-4 text-right text-emerald-700">Total Advance Recovered / Cut</th>
+                    <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Total Advance Given</th>
+                    <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Total Advance Recovered / Cut</th>
                     <th className="py-3 px-4 text-right">Advance Balance Remaining</th>
                     <th className="py-3 px-4 text-center">Status</th>
                     <th className="py-3 px-4 text-right">Action</th>
@@ -1154,7 +1420,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredPartyRows.map(row => {
+                    const rowBalColor = getBalanceColor(row.balance);
                     const isPending = row.balance > 0;
+                    const isPayable = row.balance < 0;
                     return (
                       <tr
                         key={row.party.id}
@@ -1176,39 +1444,29 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             {row.categoryLabel}
                           </span>
                         </td>
-                        <td className="py-4 px-4 text-right font-mono tabular-nums font-bold text-rose-600 whitespace-nowrap">
+                        <td className={`py-4 px-4 text-right font-mono tabular-nums font-bold ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
                           {formatCurrency(row.totalGiven, settings.currency)}
                         </td>
-                        <td className="py-4 px-4 text-right font-mono tabular-nums font-bold text-emerald-700 whitespace-nowrap">
+                        <td className={`py-4 px-4 text-right font-mono tabular-nums font-bold ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
                           {formatCurrency(row.totalRecovered, settings.currency)}
                         </td>
                         <td className="py-4 px-4 text-right whitespace-nowrap">
-                          <div
-                            className={`text-base font-black font-mono tabular-nums ${
-                              isPending ? 'text-rose-600' : 'text-emerald-700'
-                            }`}
-                          >
-                            {formatCurrency(Math.abs(row.balance), settings.currency)}
-                          </div>
-                          <div
-                            className={`text-[10px] font-bold ${
-                              isPending ? 'text-rose-600' : 'text-emerald-600'
-                            }`}
-                          >
-                            {isPending
-                              ? 'You Will Get From Party - Advance Wapas Lena Hai'
-                              : 'Cleared'}
+                          <div className={`inline-flex flex-col items-end rounded-lg px-2.5 py-1 ${rowBalColor.badgeClass}`}>
+                            <div className={`text-base font-black font-mono tabular-nums ${rowBalColor.textClass}`}>
+                              {formatCurrency(Math.abs(row.balance), settings.currency)}
+                            </div>
+                            <div className={`text-[10px] font-black ${rowBalColor.textClass}`}>
+                              {isPending
+                                ? 'You Will Get • Lena Hai'
+                                : isPayable
+                                  ? 'You Will Give • Dena Hai'
+                                  : 'Cleared'}
+                            </div>
                           </div>
                         </td>
                         <td className="py-4 px-4 text-center">
-                          <span
-                            className={`inline-block px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${
-                              isPending
-                                ? 'bg-rose-100 text-rose-700 border border-rose-200'
-                                : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
-                            }`}
-                          >
-                            {isPending ? 'Pending' : 'Cleared'}
+                          <span className={`inline-block px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${rowBalColor.pillClass}`}>
+                            {isPending ? 'Lena Hai' : isPayable ? 'Dena Hai' : 'Cleared'}
                           </span>
                         </td>
                         <td className="py-4 px-4 text-right">
@@ -1722,14 +1980,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       )}
 
       {/* =====================================================================
-          ADD CATEGORY MODAL
+          ADD / EDIT CATEGORY MODAL
           ===================================================================== */}
       {isAddCatOpen && (
         <div
           onClick={e => {
-            if (e.target === e.currentTarget && !isSavingCat) setIsAddCatOpen(false);
+            if (e.target === e.currentTarget && !isSavingCat) {
+              setIsAddCatOpen(false);
+              setEditingCatTarget(null);
+            }
           }}
-          className="fixed inset-0 z-[92] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
         >
           <form
             onSubmit={handleSaveNewCategory}
@@ -1737,8 +1998,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden"
           >
             <div className="px-5 py-3.5 bg-orange-600 text-white flex items-center justify-between">
-              <h3 className="font-bold text-sm">Add Advance Category</h3>
-              <button type="button" onClick={() => setIsAddCatOpen(false)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
+              <h3 className="font-bold text-sm">
+                {editingCatTarget ? `Edit Category Name — ${editingCatTarget.name}` : 'Add Advance Category'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAddCatOpen(false);
+                  setEditingCatTarget(null);
+                }}
+                className="p-1 hover:bg-white/20 rounded-lg cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1776,17 +2046,20 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setIsAddCatOpen(false)}
+                onClick={() => {
+                  setIsAddCatOpen(false);
+                  setEditingCatTarget(null);
+                }}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={isSavingCat}
+                disabled={isSavingCat || !newCatName.trim()}
                 className="px-4 py-1.5 rounded-xl text-xs font-black bg-orange-600 hover:bg-orange-700 text-white cursor-pointer disabled:opacity-50"
               >
-                {isSavingCat ? 'Saving...' : 'Save Category'}
+                {isSavingCat ? 'Saving...' : editingCatTarget ? 'Save' : 'Save Category'}
               </button>
             </div>
           </form>
@@ -1841,7 +2114,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     {auditLogs.map(log => (
                       <tr key={log.id} className="hover:bg-slate-50">
                         <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                          {new Date(log.serverTimestamp || log.timestamp).toLocaleString()}
+                          {new Date(String(log.serverTimestamp || log.timestamp || log.createdAt || '')).toLocaleString()}
                         </td>
                         <td className="py-2.5 px-3 font-bold text-slate-800">{log.who}</td>
                         <td className="py-2.5 px-3">
@@ -1869,6 +2142,58 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Combine Data Categories Modal */}
+      <CombineDataModal
+        isOpen={isCombineModalOpen}
+        ledgerTitle="Advance Ledger"
+        accentTheme="orange"
+        categories={categoryTabs.map(c => ({
+          key: c.key,
+          name: c.name,
+          count: categoryCounts[c.key] || 0,
+          colorDotClass: c.colorDotClass
+        }))}
+        initialSelectedKeys={combinedCategoryKeys || []}
+        onClose={() => setIsCombineModalOpen(false)}
+        onShowCombined={keys => {
+          setCombinedCategoryKeys(keys);
+          setIsCombineModalOpen(false);
+        }}
+        onEditCategory={catKey => handleOpenEditCategory(catKey)}
+        onDeleteCategory={catKey => handleOpenDeleteCategory(catKey)}
+      />
+
+      {/* Delete Advance Category Confirmation Modal */}
+      <DeleteCategoryConfirmModal
+        isOpen={Boolean(categoryToDelete)}
+        categoryKey={categoryToDelete?.key || ''}
+        categoryName={categoryToDelete?.name || ''}
+        partyCount={categoryToDelete?.count || 0}
+        isDeleting={isDeletingCategory}
+        onClose={() => !isDeletingCategory && setCategoryToDelete(null)}
+        onConfirmDelete={async moveToKey => {
+          if (!categoryToDelete) return;
+          setIsDeletingCategory(true);
+          try {
+            await deleteLedgerCategory({
+              scope: 'advance',
+              categoryKey: categoryToDelete.key,
+              moveToKey
+            });
+            if (activeCategory === categoryToDelete.key) {
+              setActiveCategory('all');
+            }
+            if (combinedCategoryKeys) {
+              const next = combinedCategoryKeys.filter(k => k !== categoryToDelete.key);
+              setCombinedCategoryKeys(next.length >= 2 ? next : null);
+            }
+            setCategoryToDelete(null);
+          } finally {
+            setIsDeletingCategory(false);
+          }
+        }}
+      />
     </div>
   );
 };

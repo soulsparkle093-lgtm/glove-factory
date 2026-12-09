@@ -26,6 +26,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { POOrdersPage } from './pages/POOrdersPage';
 import { CuttingsPage } from './pages/CuttingsPage';
+import { DailyActivityReportPage } from './pages/DailyActivityReportPage';
 import { StitchingPage } from './pages/StitchingPage';
 import { StockManagementPage } from './pages/StockManagementPage';
 import { PurchasePage } from './pages/PurchasePage';
@@ -309,6 +310,8 @@ const FactoryAppContent: React.FC = () => {
                   onOpenCreateCutting={() => handleOpenCutting()}
                 />
               )}
+
+              {activeModule === 'daily_activity' && <DailyActivityReportPage />}
 
               {activeModule === 'stitching' && <StitchingPage />}
 

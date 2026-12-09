@@ -37,7 +37,8 @@ import {
   GitMerge,
   Tag,
   MoreVertical,
-  Coins
+  Coins,
+  Layers
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
@@ -61,6 +62,15 @@ import {
   UnifiedPartyCategoryOption
 } from '../components/khata/UnifiedPartyCategoryDropdown';
 import { AdvanceLedgerView } from '../components/khata/AdvanceLedgerView';
+import { CombineDataModal } from '../components/khata/CombineDataModal';
+import { DeleteCategoryConfirmModal } from '../components/khata/DeleteCategoryConfirmModal';
+import {
+  getBalanceColor,
+  YOU_GAVE_BTN_CLASS,
+  YOU_GAVE_TEXT_CLASS,
+  YOU_GOT_BTN_CLASS,
+  YOU_GOT_TEXT_CLASS
+} from '../utils/ledgerBalanceColor';
 import { AdvanceAdjustmentSection } from '../components/bills/AdvanceAdjustmentSection';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import {
@@ -308,6 +318,37 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [deleteCatMoveTo, setDeleteCatMoveTo] = useState<string>('all');
   const [openCategoryMenuKey, setOpenCategoryMenuKey] = useState<string | null>(null);
   const [isSavingCustomCategory, setIsSavingCustomCategory] = useState(false);
+  const [isDeletingCategory, setIsDeletingCategory] = useState(false);
+  const [localCombinedCategoryKeys, setLocalCombinedCategoryKeys] = useState<string[] | null>(null);
+  const [exportCombinedCategoryKeys, setExportCombinedCategoryKeys] = useState<string[] | null>(null);
+  const [combineModalScope, setCombineModalScope] = useState<'local' | 'export' | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+
+  const startCatLongPress = (key: string) => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+    }
+    longPressTriggeredRef.current = false;
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      setOpenCategoryMenuKey(key);
+    }, 450);
+  };
+
+  useEffect(() => {
+    if (!openCategoryMenuKey) return;
+    const closeMenu = () => setOpenCategoryMenuKey(null);
+    window.addEventListener('click', closeMenu);
+    return () => window.removeEventListener('click', closeMenu);
+  }, [openCategoryMenuKey]);
+
+  const clearCatLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
 
   // Admin Duplicate Party Merge Modal State
   const [isMergeDuplicatesModalOpen, setIsMergeDuplicatesModalOpen] = useState(false);
@@ -894,11 +935,19 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
   }, [exportParties, scopedExportBills, partyTransactions, liveBalanceByPartyId, customCatById, settings.ledgerCategoryMeta]);
 
-  // Filtered by Page 1 Category Tabs ([All] [Customers] [Suppliers] [Banks] [Custom...]) + Search (Party Name / Phone / Bill No)
+  const isExportCombineActive = Boolean(exportCombinedCategoryKeys && exportCombinedCategoryKeys.length >= 2);
+
+  // Filtered by Page 1 Category Tabs ([All] [Customers] [Suppliers] [Banks] [Custom...]) or Combine Data + Search
   const exportCompanyRows = useMemo(() => {
     const q = exportSearch.trim().toLowerCase();
-    return allExportCompanyRows.filter(row => {
-      if (partyCategoryTab !== 'all') {
+    const combineSet =
+      exportCombinedCategoryKeys && exportCombinedCategoryKeys.length >= 2
+        ? new Set(exportCombinedCategoryKeys)
+        : null;
+    const filtered = allExportCompanyRows.filter(row => {
+      if (combineSet) {
+        if (!combineSet.has(row.activeCategoryKey)) return false;
+      } else if (partyCategoryTab !== 'all') {
         if (row.activeCategoryKey !== partyCategoryTab) return false;
       }
       if (!q) return true;
@@ -908,9 +957,15 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         row.billNos.some(bn => bn.includes(q))
       );
     });
-  }, [allExportCompanyRows, partyCategoryTab, exportSearch]);
+    if (combineSet) {
+      return [...filtered].sort((a, b) =>
+        a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' })
+      );
+    }
+    return filtered;
+  }, [allExportCompanyRows, partyCategoryTab, exportCombinedCategoryKeys, exportSearch]);
 
-  // Category counts & active tab total summary
+  // Category counts & active tab / combined total summary
   const categoryStats = useMemo(() => {
     const counts = { customer: 0, supplier: 0, bank: 0, all: allExportCompanyRows.length };
     const customCounts: Record<string, number> = {};
@@ -925,15 +980,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         customCounts[r.customCategoryId] = (customCounts[r.customCategoryId] || 0) + 1;
       }
     });
-    const activeRows =
-      partyCategoryTab === 'all'
+    const combineSet =
+      exportCombinedCategoryKeys && exportCombinedCategoryKeys.length >= 2
+        ? new Set(exportCombinedCategoryKeys)
+        : null;
+    const activeRows = combineSet
+      ? allExportCompanyRows.filter(r => combineSet.has(r.activeCategoryKey))
+      : partyCategoryTab === 'all'
         ? allExportCompanyRows
         : allExportCompanyRows.filter(r => r.activeCategoryKey === partyCategoryTab);
     const netTotal = activeRows.reduce((s, r) => s + r.balanceDue, 0);
     const totalGave = activeRows.reduce((s, r) => s + r.totalBill, 0);
     const totalGot = activeRows.reduce((s, r) => s + r.totalReceived, 0);
-    return { counts, customCounts, netTotal, totalGave, totalGot };
-  }, [allExportCompanyRows, partyCategoryTab]);
+    const totalWillGet = activeRows.reduce((s, r) => s + Math.max(0, r.balanceDue), 0);
+    const totalWillGive = activeRows.reduce((s, r) => s + Math.abs(Math.min(0, r.balanceDue)), 0);
+    return { counts, customCounts, netTotal, totalGave, totalGot, totalWillGet, totalWillGive };
+  }, [allExportCompanyRows, partyCategoryTab, exportCombinedCategoryKeys]);
 
   // All Local Parties enriched identically to Export Ledger rows (Newest-first + Bill No. search)
   const allLocalCompanyRows = useMemo(() => {
@@ -1024,10 +1086,18 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
   }, [localParties, scopedLocalBills, partyTransactions, liveBalanceByPartyId, customCatById, settings.ledgerCategoryMeta]);
 
+  const isLocalCombineActive = Boolean(localCombinedCategoryKeys && localCombinedCategoryKeys.length >= 2);
+
   const localCompanyRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allLocalCompanyRows.filter(row => {
-      if (activeTab !== 'all') {
+    const combineSet =
+      localCombinedCategoryKeys && localCombinedCategoryKeys.length >= 2
+        ? new Set(localCombinedCategoryKeys)
+        : null;
+    const filtered = allLocalCompanyRows.filter(row => {
+      if (combineSet) {
+        if (!combineSet.has(row.activeCategoryKey)) return false;
+      } else if (activeTab !== 'all') {
         if (row.activeCategoryKey !== activeTab) return false;
       }
       if (!q) return true;
@@ -1037,7 +1107,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         row.billNos.some(bn => bn.includes(q))
       );
     });
-  }, [allLocalCompanyRows, activeTab, search]);
+    if (combineSet) {
+      return [...filtered].sort((a, b) =>
+        a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' })
+      );
+    }
+    return filtered;
+  }, [allLocalCompanyRows, activeTab, localCombinedCategoryKeys, search]);
 
   const localCategoryStats = useMemo(() => {
     const counts = { customer: 0, supplier: 0, cutter_maker: 0, all: allLocalCompanyRows.length };
@@ -1053,15 +1129,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         customCounts[r.customCategoryId] = (customCounts[r.customCategoryId] || 0) + 1;
       }
     });
-    const activeRows =
-      activeTab === 'all'
+    const combineSet =
+      localCombinedCategoryKeys && localCombinedCategoryKeys.length >= 2
+        ? new Set(localCombinedCategoryKeys)
+        : null;
+    const activeRows = combineSet
+      ? allLocalCompanyRows.filter(r => combineSet.has(r.activeCategoryKey))
+      : activeTab === 'all'
         ? allLocalCompanyRows
         : allLocalCompanyRows.filter(r => r.activeCategoryKey === activeTab);
     const netTotal = activeRows.reduce((s, r) => s + r.balanceDue, 0);
     const totalGave = activeRows.reduce((s, r) => s + r.totalGave, 0);
     const totalGot = activeRows.reduce((s, r) => s + r.totalGot, 0);
-    return { counts, customCounts, netTotal, totalGave, totalGot };
-  }, [allLocalCompanyRows, activeTab]);
+    const totalWillGet = activeRows.reduce((s, r) => s + Math.max(0, r.balanceDue), 0);
+    const totalWillGive = activeRows.reduce((s, r) => s + Math.abs(Math.min(0, r.balanceDue)), 0);
+    return { counts, customCounts, netTotal, totalGave, totalGot, totalWillGet, totalWillGive };
+  }, [allLocalCompanyRows, activeTab, localCombinedCategoryKeys]);
 
   const localCategoryOptions = useMemo<UnifiedPartyCategoryOption[]>(() => {
     const builtIns: UnifiedPartyCategoryOption[] = localBuiltinCategories.map(b => ({
@@ -1105,13 +1188,43 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     if (activeTab !== 'all' && !localCategoryOptions.some(c => c.key === activeTab)) {
       setActiveTab('all');
     }
-  }, [activeTab, localCategoryOptions]);
+    if (localCombinedCategoryKeys) {
+      const valid = new Set(localCategoryOptions.map(c => c.key));
+      const next = localCombinedCategoryKeys.filter(k => valid.has(k));
+      if (next.length < 2) {
+        setLocalCombinedCategoryKeys(null);
+      } else if (next.length !== localCombinedCategoryKeys.length) {
+        setLocalCombinedCategoryKeys(next);
+      }
+    }
+  }, [activeTab, localCategoryOptions, localCombinedCategoryKeys]);
 
   useEffect(() => {
     if (partyCategoryTab !== 'all' && !exportCategoryOptions.some(c => c.key === partyCategoryTab)) {
       setPartyCategoryTab('all');
     }
-  }, [partyCategoryTab, exportCategoryOptions]);
+    if (exportCombinedCategoryKeys) {
+      const valid = new Set(exportCategoryOptions.map(c => c.key));
+      const next = exportCombinedCategoryKeys.filter(k => valid.has(k));
+      if (next.length < 2) {
+        setExportCombinedCategoryKeys(null);
+      } else if (next.length !== exportCombinedCategoryKeys.length) {
+        setExportCombinedCategoryKeys(next);
+      }
+    }
+  }, [partyCategoryTab, exportCategoryOptions, exportCombinedCategoryKeys]);
+
+  const localCombinedNames = useMemo(() => {
+    if (!localCombinedCategoryKeys) return [];
+    const map = new Map(localCategoryOptions.map(c => [c.key, c.name]));
+    return localCombinedCategoryKeys.map(k => map.get(k) || k);
+  }, [localCombinedCategoryKeys, localCategoryOptions]);
+
+  const exportCombinedNames = useMemo(() => {
+    if (!exportCombinedCategoryKeys) return [];
+    const map = new Map(exportCategoryOptions.map(c => [c.key, c.name]));
+    return exportCombinedCategoryKeys.map(k => map.get(k) || k);
+  }, [exportCombinedCategoryKeys, exportCategoryOptions]);
 
   const selectedExportParty = useMemo(
     () => exportParties.find(p => p.id === selectedExportPartyId) || null,
@@ -1980,7 +2093,9 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     });
     setCatNameInput(target.name);
     setCatColorInput(resolvedColor);
-    setCatLedgerScopeInput(target.customCat?.ledgerScope || scope);
+    setCatLedgerScopeInput(
+      target.customCat?.ledgerScope === 'advance' ? scope : (target.customCat?.ledgerScope || scope)
+    );
     setIsAddCategoryModalOpen(true);
   };
 
@@ -3654,12 +3769,20 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       {localParties.length}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-blue-50/70 px-3 py-2 border border-blue-200/70">
-                    <span className="text-[10px] font-bold uppercase text-blue-700 block">Local Net Position</span>
-                    <span className="text-sm font-black font-mono text-blue-900">
-                      {formatCurrency(localNetBalance, settings.currency)}
-                    </span>
-                  </div>
+                  {(() => {
+                    const c = getBalanceColor(localNetBalance);
+                    return (
+                      <div className={`rounded-xl px-3 py-2 border ${c.bgClass} ${c.borderClass}`}>
+                        <span className="text-[10px] font-bold uppercase text-slate-600 block">Local Net Position</span>
+                        <span className={`text-sm font-black font-mono ${c.textClass}`}>
+                          {formatCurrency(Math.abs(localNetBalance), settings.currency)}
+                        </span>
+                        <span className={`block text-[10px] font-black ${c.textClass}`}>
+                          {c.shortHint}
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </button>
 
@@ -3695,12 +3818,20 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       {exportParties.length}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-blue-50/70 px-3 py-2 border border-blue-200/70">
-                    <span className="text-[10px] font-bold uppercase text-blue-700 block">Export Balance Due</span>
-                    <span className="text-sm font-black font-mono text-blue-900">
-                      {formatCurrency(exportMetrics.balanceDue, settings.currency)}
-                    </span>
-                  </div>
+                  {(() => {
+                    const c = getBalanceColor(exportMetrics.balanceDue);
+                    return (
+                      <div className={`rounded-xl px-3 py-2 border ${c.bgClass} ${c.borderClass}`}>
+                        <span className="text-[10px] font-bold uppercase text-slate-600 block">Export Balance Due</span>
+                        <span className={`text-sm font-black font-mono ${c.textClass}`}>
+                          {formatCurrency(Math.abs(exportMetrics.balanceDue), settings.currency)}
+                        </span>
+                        <span className={`block text-[10px] font-black ${c.textClass}`}>
+                          {c.shortHint}
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </button>
 
@@ -3735,24 +3866,32 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       {advanceWorkspaceStats.totalParties}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-rose-50/70 px-3 py-2 border border-rose-200/70">
-                    <span className="text-[10px] font-bold uppercase text-rose-700 block">Advance Given</span>
-                    <span className="text-sm font-black font-mono text-rose-800">
+                  <div className="rounded-xl bg-red-50/70 px-3 py-2 border border-red-200/70">
+                    <span className="text-[10px] font-bold uppercase text-[#DC2626] block">Advance Given</span>
+                    <span className={`text-sm font-black font-mono ${YOU_GAVE_TEXT_CLASS}`}>
                       {formatCurrency(advanceWorkspaceStats.totalGiven, settings.currency)}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-emerald-50/70 px-3 py-2 border border-emerald-200/70">
-                    <span className="text-[10px] font-bold uppercase text-emerald-700 block">Advance Recovered</span>
-                    <span className="text-sm font-black font-mono text-emerald-800">
+                  <div className="rounded-xl bg-green-50/70 px-3 py-2 border border-green-200/70">
+                    <span className="text-[10px] font-bold uppercase text-[#16A34A] block">Advance Recovered</span>
+                    <span className={`text-sm font-black font-mono ${YOU_GOT_TEXT_CLASS}`}>
                       {formatCurrency(advanceWorkspaceStats.totalRecovered, settings.currency)}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-orange-50/80 px-3 py-2 border border-orange-200">
-                    <span className="text-[10px] font-bold uppercase text-orange-800 block">Advance Balance</span>
-                    <span className="text-sm font-black font-mono text-purple-900">
-                      {formatCurrency(advanceWorkspaceStats.totalBalance, settings.currency)}
-                    </span>
-                  </div>
+                  {(() => {
+                    const c = getBalanceColor(advanceWorkspaceStats.totalBalance);
+                    return (
+                      <div className={`rounded-xl px-3 py-2 border ${c.bgClass} ${c.borderClass}`}>
+                        <span className="text-[10px] font-bold uppercase text-slate-600 block">Advance Balance</span>
+                        <span className={`text-sm font-black font-mono ${c.textClass}`}>
+                          {formatCurrency(Math.abs(advanceWorkspaceStats.totalBalance), settings.currency)}
+                        </span>
+                        <span className={`block text-[10px] font-black ${c.textClass}`}>
+                          {c.shortHint}
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </button>
             </div>
@@ -3878,7 +4017,11 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       showToast(`Opened ${selectedLocalParty.name} Ledger PDF`);
                     } else {
                       downloadExportPartyListPdf({
-                        tabLabel: activeTab === 'all' ? 'All Local' : activeTab.replace('_', ' '),
+                        tabLabel: isLocalCombineActive
+                          ? `Combined: ${localCombinedNames.join(' + ')}`
+                          : activeTab === 'all'
+                            ? 'All Local'
+                            : localCategoryOptions.find(c => c.key === activeTab)?.name || activeTab.replace('_', ' '),
                         rows: localCompanyRows,
                         netTotal: localCategoryStats.netTotal,
                         settings,
@@ -3965,22 +4108,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     </div>
 
-                    <div className="text-right">
-                      <div
-                        className={`text-xl sm:text-2xl font-black font-mono tabular-nums ${
-                          isGet ? 'text-emerald-700' : isGive ? 'text-rose-600' : 'text-slate-700'
-                        }`}
-                      >
-                        {formatCurrency(Math.abs(localBal), settings.currency)}
-                      </div>
-                      <div
-                        className={`text-xs font-bold ${
-                          isGet ? 'text-emerald-600' : isGive ? 'text-rose-600' : 'text-slate-500'
-                        }`}
-                      >
-                        {isGet ? 'You will get' : isGive ? 'You will give' : 'Settled'}
-                      </div>
-                    </div>
+                    {(() => {
+                      const c = getBalanceColor(localBal);
+                      return (
+                        <div className={`text-right rounded-xl px-3.5 py-2 ${c.boxClass}`}>
+                          <div className={`text-xl sm:text-2xl font-black font-mono tabular-nums ${c.textClass}`}>
+                            {formatCurrency(Math.abs(localBal), settings.currency)}
+                          </div>
+                          <div className={`text-xs font-black ${c.textClass}`}>
+                            {c.englishFull}
+                          </div>
+                          <div className={`text-[10px] font-black uppercase ${c.textClass}`}>
+                            {c.shortHint}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* 4 Action Buttons: [ Report ] [ Set Date ] [ Reminder ] [ SMS ] */}
@@ -4156,8 +4299,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             <th className="py-3 px-4">DATE</th>
                             <th className="py-3 px-4">BILL NO.</th>
                             <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
-                            <th className="py-3 px-4 text-right text-rose-600">YOU GAVE</th>
-                            <th className="py-3 px-4 text-right text-emerald-700">YOU GOT</th>
+                            <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
+                            <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>YOU GOT</th>
                             <th className="py-3 px-4 text-right">BALANCE</th>
                           </tr>
                         </thead>
@@ -4235,7 +4378,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     </span>
                                   </div>
                                 </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-rose-600 whitespace-nowrap">
+                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
                                   {row.isCancelled ? (
                                     <div>
                                       <span>{formatCurrency(0, settings.currency)}</span>
@@ -4251,22 +4394,24 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     '-'
                                   )}
                                 </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-emerald-700 whitespace-nowrap">
+                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
                                   {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
                                 </td>
                                 <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
-                                  <span
-                                    className={`rounded-md px-2 py-0.5 text-[11px] font-mono tabular-nums font-bold ${
-                                      row.balance > 0
-                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                        : row.balance < 0
-                                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                          : 'bg-slate-100 text-slate-600'
-                                    }`}
-                                  >
-                                    {formatCurrency(Math.abs(row.balance), settings.currency)}
-                                    {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
-                                  </span>
+                                  {(() => {
+                                    const rowColor = getBalanceColor(row.balance);
+                                    return (
+                                      <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
+                                        <span className={`text-[11px] font-mono tabular-nums font-black ${rowColor.textClass}`}>
+                                          {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                          {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
+                                        </span>
+                                        <span className={`text-[9px] font-black uppercase ${rowColor.textClass}`}>
+                                          {rowColor.shortHint}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             );
@@ -4281,14 +4426,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     <button
                       type="button"
                       onClick={() => handleOpenLocalEntryModal('you_gave')}
-                      className="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition"
+                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GAVE_BTN_CLASS}`}
                     >
                       YOU GAVE {settings.currency}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleOpenLocalEntryModal('you_got')}
-                      className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition"
+                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GOT_BTN_CLASS}`}
                     >
                       YOU GOT {settings.currency}
                     </button>
@@ -4370,14 +4515,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
                       )}
 
-                      {/* Category Tabs: [All (N)] FIXED FIRST + Editable/Deletable Built-in & Custom Tabs + [+ Add Category] */}
+                      {/* Category Tabs: [All (N)] FIXED FIRST + Editable/Deletable Built-in & Custom Tabs + [+ Add Category] + [Combine Data] */}
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl w-fit">
                           <button
                             type="button"
-                            onClick={() => setActiveTab('all')}
+                            onClick={() => {
+                              setLocalCombinedCategoryKeys(null);
+                              setActiveTab('all');
+                            }}
                             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                              activeTab === 'all'
+                              !isLocalCombineActive && activeTab === 'all'
                                 ? 'bg-white text-blue-700 shadow-xs border border-blue-200/70'
                                 : 'text-slate-600 hover:text-slate-900'
                             }`}
@@ -4386,13 +4534,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </button>
 
                           {localCategoryOptions.map(cat => {
-                            const isActive = activeTab === cat.key;
+                            const isActive = !isLocalCombineActive && activeTab === cat.key;
                             const menuId = `local_${cat.key}`;
                             const isMenuOpen = openCategoryMenuKey === menuId;
                             return (
                               <div
                                 key={cat.key}
-                                className={`relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                                onPointerDown={() => startCatLongPress(menuId)}
+                                onPointerUp={clearCatLongPress}
+                                onPointerLeave={clearCatLongPress}
+                                onPointerCancel={clearCatLongPress}
+                                className={`group relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
                                   isActive
                                     ? 'bg-white text-blue-700 shadow-xs border-blue-200/80'
                                     : 'bg-white/70 text-slate-700 border-slate-200 hover:bg-white'
@@ -4400,7 +4552,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               >
                                 <button
                                   type="button"
-                                  onClick={() => setActiveTab(cat.key)}
+                                  onClick={() => {
+                                    if (longPressTriggeredRef.current) {
+                                      longPressTriggeredRef.current = false;
+                                      return;
+                                    }
+                                    setLocalCombinedCategoryKeys(null);
+                                    setActiveTab(cat.key);
+                                  }}
                                   className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
                                   <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass || 'bg-blue-500'}`} />
@@ -4412,9 +4571,9 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     e.stopPropagation();
                                     setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
                                   }}
-                                  title={`Manage ${cat.name}`}
-                                  aria-label={`Manage ${cat.name}`}
-                                  className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  title={`Options for ${cat.name}`}
+                                  aria-label={`Options for ${cat.name}`}
+                                  className="p-0.5 rounded hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 cursor-pointer opacity-90 sm:opacity-60 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
                                 >
                                   <MoreVertical className="w-3.5 h-3.5" />
                                 </button>
@@ -4429,7 +4588,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
                                     >
                                       <Pencil className="w-3.5 h-3.5" />
-                                      <span>Rename Category</span>
+                                      <span>Edit Name</span>
                                     </button>
                                     <button
                                       type="button"
@@ -4453,49 +4612,114 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           <Plus className="w-3.5 h-3.5" />
                           <span>Add Category</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setCombineModalScope('local')}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap transition ${
+                            isLocalCombineActive
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                          }`}
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>Combine Data</span>
+                        </button>
                       </div>
+
+                      {/* Combined View Header Banner */}
+                      {isLocalCombineActive && (
+                        <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-600 text-white font-black uppercase text-[10px]">
+                              <Layers className="w-3 h-3" />
+                              Combined View
+                            </span>
+                            <span className="font-black text-slate-900">
+                              Combined: {localCombinedNames.join(' + ')}
+                            </span>
+                            <span className="text-slate-500 font-semibold">
+                              ({localCompanyRows.length} Parties sorted A–Z &bull; View Only)
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setLocalCombinedCategoryKeys(null)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-indigo-300 hover:border-rose-300 text-xs font-black text-indigo-800 hover:text-rose-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Back / Clear Combine Filter</span>
+                          </button>
+                        </div>
+                      )}
 
                       {/* Top Summary Total Box */}
-                      <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
-                          <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700 block">
-                            {activeTab === 'all'
-                              ? 'All Parties Total'
-                              : `${localCategoryOptions.find(c => c.key === activeTab)?.name || 'Category'} Total`}
-                          </span>
-                          <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
-                            <span
-                              className={`text-2xl sm:text-3xl font-black font-mono tabular-nums ${
-                                localCategoryStats.netTotal >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                              }`}
-                            >
-                              {formatCurrency(Math.abs(localCategoryStats.netTotal), settings.currency)}
-                            </span>
-                            <span
-                              className={`text-xs sm:text-sm font-black ${
-                                localCategoryStats.netTotal >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                              }`}
-                            >
-                              {localCategoryStats.netTotal >= 0 ? 'You will get' : 'You will give'}
-                            </span>
-                          </div>
-                        </div>
+                      {(() => {
+                        const netColor = getBalanceColor(localCategoryStats.netTotal);
+                        return (
+                          <div className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${netColor.bgClass} ${netColor.borderClass}`}>
+                            <div>
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 block">
+                                {isLocalCombineActive
+                                  ? `Combined: ${localCombinedNames.join(' + ')} — Total Balance`
+                                  : activeTab === 'all'
+                                    ? 'All Parties Total'
+                                    : `${localCategoryOptions.find(c => c.key === activeTab)?.name || 'Category'} Total`}
+                              </span>
+                              <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
+                                <span className={`text-2xl sm:text-3xl font-black font-mono tabular-nums ${netColor.textClass}`}>
+                                  {formatCurrency(Math.abs(localCategoryStats.netTotal), settings.currency)}
+                                </span>
+                                <span className={`text-xs sm:text-sm font-black ${netColor.textClass}`}>
+                                  {netColor.englishFull} &bull; {netColor.shortHint}
+                                </span>
+                              </div>
+                            </div>
 
-                        <div className="grid grid-cols-2 gap-3 sm:min-w-[280px]">
-                          <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
-                            <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Gave</span>
-                            <span className="text-sm font-black font-mono tabular-nums text-rose-600">
-                              {formatCurrency(localCategoryStats.totalGave, settings.currency)}
-                            </span>
+                            {isLocalCombineActive ? (
+                              <div className="grid grid-cols-3 gap-2.5 sm:min-w-[380px]">
+                                <div className="bg-red-50 rounded-xl border border-red-200 px-3 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Get</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
+                                    {formatCurrency(localCategoryStats.totalWillGet, settings.currency)}
+                                  </span>
+                                  <span className="block text-[9px] font-black text-[#DC2626]">Lena Hai</span>
+                                </div>
+                                <div className="bg-green-50 rounded-xl border border-green-200 px-3 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Give</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
+                                    {formatCurrency(localCategoryStats.totalWillGive, settings.currency)}
+                                  </span>
+                                  <span className="block text-[9px] font-black text-[#16A34A]">Dena Hai</span>
+                                </div>
+                                <div className={`rounded-xl border px-3 py-2 ${netColor.boxClass}`}>
+                                  <span className="text-[10px] font-bold uppercase text-slate-600 block">Net Balance</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${netColor.textClass}`}>
+                                    {formatCurrency(Math.abs(localCategoryStats.netTotal), settings.currency)}
+                                  </span>
+                                  <span className={`block text-[9px] font-black ${netColor.textClass}`}>
+                                    {netColor.shortHint}
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-3 sm:min-w-[280px]">
+                                <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Gave</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
+                                    {formatCurrency(localCategoryStats.totalGave, settings.currency)}
+                                  </span>
+                                </div>
+                                <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Got</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
+                                    {formatCurrency(localCategoryStats.totalGot, settings.currency)}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
                           </div>
-                          <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
-                            <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Got</span>
-                            <span className="text-sm font-black font-mono tabular-nums text-emerald-700">
-                              {formatCurrency(localCategoryStats.totalGot, settings.currency)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
+                        );
+                      })()}
 
                       {/* Search Bar */}
                       <div className="relative w-full">
@@ -4706,7 +4930,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   <span className="font-black text-sm sm:text-base text-slate-900 truncate">
                                     {party.name}
                                   </span>
-                                  {(activeTab === 'all' || customCategoryObj) && (
+                                  {(isLocalCombineActive || activeTab === 'all' || customCategoryObj) && (
                                     <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${customCategoryObj ? customBadgeCls : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
                                       {categoryLabel}
                                     </span>
@@ -4723,22 +4947,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               </div>
                               </div>
 
-                              <div className="text-right shrink-0">
-                                <div className="text-base sm:text-lg font-black font-mono tabular-nums text-slate-900">
-                                  {formatCurrency(Math.abs(balanceDue), settings.currency)}
-                                </div>
-                                <div
-                                  className={`text-xs font-bold mt-0.5 ${
-                                    isGet
-                                      ? 'text-emerald-600'
-                                      : isGive
-                                        ? 'text-rose-600'
-                                        : 'text-slate-400'
-                                  }`}
-                                >
-                                  {isGet ? "You'll Get" : isGive ? "You'll Give" : 'Settled'}
-                                </div>
-                              </div>
+                              {(() => {
+                                const rowColor = getBalanceColor(balanceDue);
+                                return (
+                                  <div className={`text-right shrink-0 rounded-xl px-3 py-1.5 ${rowColor.boxClass}`}>
+                                    <div className={`text-base sm:text-lg font-black font-mono tabular-nums ${rowColor.textClass}`}>
+                                      {formatCurrency(Math.abs(balanceDue), settings.currency)}
+                                    </div>
+                                    <div className={`text-[11px] font-bold mt-0.5 ${rowColor.textClass}`}>
+                                      {rowColor.englishShort}
+                                    </div>
+                                    <div className={`text-[10px] font-black uppercase ${rowColor.textClass}`}>
+                                      {rowColor.shortHint}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })}
@@ -5304,9 +5528,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl w-fit">
                           <button
                             type="button"
-                            onClick={() => setPartyCategoryTab('all')}
+                            onClick={() => {
+                              setExportCombinedCategoryKeys(null);
+                              setPartyCategoryTab('all');
+                            }}
                             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                              partyCategoryTab === 'all'
+                              !isExportCombineActive && partyCategoryTab === 'all'
                                 ? 'bg-white text-blue-700 shadow-xs border border-blue-200/70'
                                 : 'text-slate-600 hover:text-slate-900'
                             }`}
@@ -5315,13 +5542,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </button>
 
                           {exportCategoryOptions.map(cat => {
-                            const isActive = partyCategoryTab === cat.key;
+                            const isActive = !isExportCombineActive && partyCategoryTab === cat.key;
                             const menuId = `export_${cat.key}`;
                             const isMenuOpen = openCategoryMenuKey === menuId;
                             return (
                               <div
                                 key={cat.key}
-                                className={`relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                                onPointerDown={() => startCatLongPress(menuId)}
+                                onPointerUp={clearCatLongPress}
+                                onPointerLeave={clearCatLongPress}
+                                onPointerCancel={clearCatLongPress}
+                                className={`group relative inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
                                   isActive
                                     ? 'bg-white text-blue-700 shadow-xs border-blue-200/80'
                                     : 'bg-white/70 text-slate-700 border-slate-200 hover:bg-white'
@@ -5329,7 +5560,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               >
                                 <button
                                   type="button"
-                                  onClick={() => setPartyCategoryTab(cat.key)}
+                                  onClick={() => {
+                                    if (longPressTriggeredRef.current) {
+                                      longPressTriggeredRef.current = false;
+                                      return;
+                                    }
+                                    setExportCombinedCategoryKeys(null);
+                                    setPartyCategoryTab(cat.key);
+                                  }}
                                   className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                                 >
                                   <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass || 'bg-blue-500'}`} />
@@ -5341,9 +5579,9 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     e.stopPropagation();
                                     setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
                                   }}
-                                  title={`Manage ${cat.name}`}
-                                  aria-label={`Manage ${cat.name}`}
-                                  className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  title={`Options for ${cat.name}`}
+                                  aria-label={`Options for ${cat.name}`}
+                                  className="p-0.5 rounded hover:bg-slate-200/80 text-slate-500 hover:text-slate-800 cursor-pointer opacity-90 sm:opacity-60 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
                                 >
                                   <MoreVertical className="w-3.5 h-3.5" />
                                 </button>
@@ -5358,7 +5596,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
                                     >
                                       <Pencil className="w-3.5 h-3.5" />
-                                      <span>Rename Category</span>
+                                      <span>Edit Name</span>
                                     </button>
                                     <button
                                       type="button"
@@ -5382,49 +5620,114 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           <Plus className="w-3.5 h-3.5" />
                           <span>Add Category</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setCombineModalScope('export')}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap transition ${
+                            isExportCombineActive
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                          }`}
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>Combine Data</span>
+                        </button>
                       </div>
+
+                      {/* Combined View Header Banner */}
+                      {isExportCombineActive && (
+                        <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-600 text-white font-black uppercase text-[10px]">
+                              <Layers className="w-3 h-3" />
+                              Combined View
+                            </span>
+                            <span className="font-black text-slate-900">
+                              Combined: {exportCombinedNames.join(' + ')}
+                            </span>
+                            <span className="text-slate-500 font-semibold">
+                              ({exportCompanyRows.length} Parties sorted A–Z &bull; View Only)
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setExportCombinedCategoryKeys(null)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-indigo-300 hover:border-rose-300 text-xs font-black text-indigo-800 hover:text-rose-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Back / Clear Combine Filter</span>
+                          </button>
+                        </div>
+                      )}
 
                       {/* Top Summary Total Box */}
-                      <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
-                          <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700 block">
-                            {partyCategoryTab === 'all'
-                              ? 'All Parties Total'
-                              : `${exportCategoryOptions.find(c => c.key === partyCategoryTab)?.name || 'Category'} Total`}
-                          </span>
-                          <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
-                            <span
-                              className={`text-2xl sm:text-3xl font-black font-mono tabular-nums ${
-                                categoryStats.netTotal >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                              }`}
-                            >
-                              {formatCurrency(Math.abs(categoryStats.netTotal), settings.currency)}
-                            </span>
-                            <span
-                              className={`text-xs sm:text-sm font-black ${
-                                categoryStats.netTotal >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                              }`}
-                            >
-                              {categoryStats.netTotal >= 0 ? 'You will get' : 'You will give'}
-                            </span>
-                          </div>
-                        </div>
+                      {(() => {
+                        const netColor = getBalanceColor(categoryStats.netTotal);
+                        return (
+                          <div className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${netColor.bgClass} ${netColor.borderClass}`}>
+                            <div>
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 block">
+                                {isExportCombineActive
+                                  ? `Combined: ${exportCombinedNames.join(' + ')} — Total Balance`
+                                  : partyCategoryTab === 'all'
+                                    ? 'All Parties Total'
+                                    : `${exportCategoryOptions.find(c => c.key === partyCategoryTab)?.name || 'Category'} Total`}
+                              </span>
+                              <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
+                                <span className={`text-2xl sm:text-3xl font-black font-mono tabular-nums ${netColor.textClass}`}>
+                                  {formatCurrency(Math.abs(categoryStats.netTotal), settings.currency)}
+                                </span>
+                                <span className={`text-xs sm:text-sm font-black ${netColor.textClass}`}>
+                                  {netColor.englishFull} &bull; {netColor.shortHint}
+                                </span>
+                              </div>
+                            </div>
 
-                        <div className="grid grid-cols-2 gap-3 sm:min-w-[280px]">
-                          <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
-                            <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Gave</span>
-                            <span className="text-sm font-black font-mono tabular-nums text-rose-600">
-                              {formatCurrency(categoryStats.totalGave, settings.currency)}
-                            </span>
+                            {isExportCombineActive ? (
+                              <div className="grid grid-cols-3 gap-2.5 sm:min-w-[380px]">
+                                <div className="bg-red-50 rounded-xl border border-red-200 px-3 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Get</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
+                                    {formatCurrency(categoryStats.totalWillGet, settings.currency)}
+                                  </span>
+                                  <span className="block text-[9px] font-black text-[#DC2626]">Lena Hai</span>
+                                </div>
+                                <div className="bg-green-50 rounded-xl border border-green-200 px-3 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Give</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
+                                    {formatCurrency(categoryStats.totalWillGive, settings.currency)}
+                                  </span>
+                                  <span className="block text-[9px] font-black text-[#16A34A]">Dena Hai</span>
+                                </div>
+                                <div className={`rounded-xl border px-3 py-2 ${netColor.boxClass}`}>
+                                  <span className="text-[10px] font-bold uppercase text-slate-600 block">Net Balance</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${netColor.textClass}`}>
+                                    {formatCurrency(Math.abs(categoryStats.netTotal), settings.currency)}
+                                  </span>
+                                  <span className={`block text-[9px] font-black ${netColor.textClass}`}>
+                                    {netColor.shortHint}
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 gap-3 sm:min-w-[280px]">
+                                <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Gave</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
+                                    {formatCurrency(categoryStats.totalGave, settings.currency)}
+                                  </span>
+                                </div>
+                                <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Got</span>
+                                  <span className={`text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
+                                    {formatCurrency(categoryStats.totalGot, settings.currency)}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
                           </div>
-                          <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
-                            <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Got</span>
-                            <span className="text-sm font-black font-mono tabular-nums text-emerald-700">
-                              {formatCurrency(categoryStats.totalGot, settings.currency)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
+                        );
+                      })()}
 
                       {/* Search Bar (No outer Download PDF button next to Search) */}
                       <div className="relative w-full">
@@ -5637,7 +5940,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   <span className="font-black text-sm sm:text-base text-slate-900 truncate">
                                     {party.name}
                                   </span>
-                                  {(partyCategoryTab === 'all' || customCategoryObj) && (
+                                  {(isExportCombineActive || partyCategoryTab === 'all' || customCategoryObj) && (
                                     <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${customCategoryObj ? customBadgeCls : 'bg-slate-100 border-slate-200 text-slate-600'}`}>
                                       {categoryLabel}
                                     </span>
@@ -5687,22 +5990,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               </div>
                               </div>
 
-                              <div className="text-right shrink-0">
-                                <div className="text-base sm:text-lg font-black font-mono tabular-nums text-slate-900">
-                                  {formatCurrency(Math.abs(balanceDue), settings.currency)}
-                                </div>
-                                <div
-                                  className={`text-xs font-bold mt-0.5 ${
-                                    isGet
-                                      ? 'text-emerald-600'
-                                      : isGive
-                                        ? 'text-rose-600'
-                                        : 'text-slate-400'
-                                  }`}
-                                >
-                                  {isGet ? "You'll Get" : isGive ? "You'll Give" : 'Settled'}
-                                </div>
-                              </div>
+                              {(() => {
+                                const rowColor = getBalanceColor(balanceDue);
+                                return (
+                                  <div className={`text-right shrink-0 rounded-xl px-3 py-1.5 ${rowColor.boxClass}`}>
+                                    <div className={`text-base sm:text-lg font-black font-mono tabular-nums ${rowColor.textClass}`}>
+                                      {formatCurrency(Math.abs(balanceDue), settings.currency)}
+                                    </div>
+                                    <div className={`text-[11px] font-bold mt-0.5 ${rowColor.textClass}`}>
+                                      {rowColor.englishShort}
+                                    </div>
+                                    <div className={`text-[10px] font-black uppercase ${rowColor.textClass}`}>
+                                      {rowColor.shortHint}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })}
@@ -6161,22 +6464,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     </div>
 
-                    <div className="text-right">
-                      <div
-                        className={`text-xl sm:text-2xl font-black font-mono tabular-nums ${
-                          isGet ? 'text-emerald-700' : isGive ? 'text-rose-600' : 'text-slate-700'
-                        }`}
-                      >
-                        {formatCurrency(Math.abs(partyBal), settings.currency)}
-                      </div>
-                      <div
-                        className={`text-xs font-bold ${
-                          isGet ? 'text-emerald-600' : isGive ? 'text-rose-600' : 'text-slate-500'
-                        }`}
-                      >
-                        {isGet ? 'You will get' : isGive ? 'You will give' : 'Settled'}
-                      </div>
-                    </div>
+                    {(() => {
+                      const c = getBalanceColor(partyBal);
+                      return (
+                        <div className={`text-right rounded-xl px-3.5 py-2 ${c.boxClass}`}>
+                          <div className={`text-xl sm:text-2xl font-black font-mono tabular-nums ${c.textClass}`}>
+                            {formatCurrency(Math.abs(partyBal), settings.currency)}
+                          </div>
+                          <div className={`text-xs font-black ${c.textClass}`}>
+                            {c.englishFull}
+                          </div>
+                          <div className={`text-[10px] font-black uppercase ${c.textClass}`}>
+                            {c.shortHint}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* 4 Action Buttons: [ Report ] [ Set Date ] [ Reminder ] [ SMS ] */}
@@ -6352,8 +6655,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             <th className="py-3 px-4">DATE</th>
                             <th className="py-3 px-4">BILL NO.</th>
                             <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
-                            <th className="py-3 px-4 text-right text-rose-600">YOU GAVE</th>
-                            <th className="py-3 px-4 text-right text-emerald-700">YOU GOT</th>
+                            <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
+                            <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>YOU GOT</th>
                             <th className="py-3 px-4 text-right">BALANCE</th>
                           </tr>
                         </thead>
@@ -6437,7 +6740,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     </span>
                                   </div>
                                 </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-rose-600 whitespace-nowrap">
+                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
                                   {row.isCancelled ? (
                                     <div>
                                       <span>{formatCurrency(0, settings.currency)}</span>
@@ -6453,22 +6756,24 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     '-'
                                   )}
                                 </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-emerald-700 whitespace-nowrap">
+                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
                                   {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
                                 </td>
                                 <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
-                                  <span
-                                    className={`rounded-md px-2 py-0.5 text-[11px] font-mono tabular-nums font-bold ${
-                                      row.balance > 0
-                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                        : row.balance < 0
-                                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                          : 'bg-slate-100 text-slate-600'
-                                    }`}
-                                  >
-                                    {formatCurrency(Math.abs(row.balance), settings.currency)}
-                                    {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
-                                  </span>
+                                  {(() => {
+                                    const rowColor = getBalanceColor(row.balance);
+                                    return (
+                                      <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
+                                        <span className={`text-[11px] font-mono tabular-nums font-black ${rowColor.textClass}`}>
+                                          {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                          {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
+                                        </span>
+                                        <span className={`text-[9px] font-black uppercase ${rowColor.textClass}`}>
+                                          {rowColor.shortHint}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                               </tr>
                             );
@@ -6483,14 +6788,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     <button
                       type="button"
                       onClick={() => handleOpenAddExportBill(selectedExportParty.id, true)}
-                      className="w-full py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition"
+                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GAVE_BTN_CLASS}`}
                     >
                       YOU GAVE {settings.currency}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleOpenAddExportPayment(selectedExportParty.id)}
-                      className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition"
+                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GOT_BTN_CLASS}`}
                     >
                       YOU GOT {settings.currency}
                     </button>
@@ -9130,7 +9435,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               onClick={e => e.stopPropagation()}
               className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden my-auto border border-slate-200"
             >
-              <div className="px-6 py-4 bg-emerald-600 text-white flex items-center justify-between">
+              <div className="px-6 py-4 bg-[#16A34A] text-white flex items-center justify-between">
                 <h3 className="font-bold text-base">YOU GOT {settings.currency} — Record Payment</h3>
                 <button type="button" onClick={() => !isSavingExportPayment && setIsAddExportPaymentOpen(false)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
                   <X className="w-5 h-5" />
@@ -9258,7 +9563,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 <button type="button" disabled={isSavingExportPayment} onClick={() => setIsAddExportPaymentOpen(false)} className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer">
                   Cancel
                 </button>
-                <button type="submit" disabled={isSavingExportPayment} className="px-5 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50">
+                <button type="submit" disabled={isSavingExportPayment} className={`px-5 py-2 rounded-xl text-xs font-black cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}>
                   {isSavingExportPayment ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                   <span>{isSavingExportPayment ? 'Saving...' : 'Save Payment'}</span>
                 </button>
@@ -10711,7 +11016,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             >
               <div
                 className={`px-6 py-4 text-white flex items-center justify-between ${
-                  localEntryModalKind === 'you_gave' ? 'bg-rose-600' : 'bg-emerald-600'
+                  localEntryModalKind === 'you_gave' ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
                 }`}
               >
                 <h3 className="font-bold text-base">
@@ -10797,10 +11102,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 <button
                   type="submit"
                   disabled={isSavingLocalEntry}
-                  className={`px-5 py-2 rounded-xl text-xs font-black text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
+                  className={`px-5 py-2 rounded-xl text-xs font-black cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
                     localEntryModalKind === 'you_gave'
-                      ? 'bg-rose-600 hover:bg-rose-700'
-                      : 'bg-emerald-600 hover:bg-emerald-700'
+                      ? YOU_GAVE_BTN_CLASS
+                      : YOU_GOT_BTN_CLASS
                   }`}
                 >
                   {isSavingLocalEntry ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
@@ -11852,7 +12157,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               <div className="flex items-center gap-2">
                 <Tag className="w-4 h-4" />
                 <h3 className="font-bold text-base">
-                  {editingCategoryTarget ? `Rename Category — ${editingCategoryTarget.name}` : 'Create Party Category'}
+                  {editingCategoryTarget ? `Edit Category Name — ${editingCategoryTarget.name}` : 'Create Party Category'}
                 </h3>
               </div>
               <button
@@ -11928,90 +12233,106 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 disabled={isSavingCustomCategory || !catNameInput.trim()}
                 className="px-5 py-2 rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer disabled:opacity-50"
               >
-                {isSavingCustomCategory ? 'Saving...' : editingCategoryTarget ? 'Save Changes' : 'Create Category'}
+                {isSavingCustomCategory ? 'Saving...' : editingCategoryTarget ? 'Save' : 'Create Category'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Delete Party Category — 2-Step (Move Parties Choice -> Admin Delete Code) */}
-      <AdminDeleteCodeModal
+      {/* Delete Party Category Confirmation Modal */}
+      <DeleteCategoryConfirmModal
         isOpen={Boolean(categoryToDelete)}
-        title={
-          categoryToDelete && categoryToDelete.count > 0
-            ? `Delete Category '${categoryToDelete.name}'?`
-            : `Delete '${categoryToDelete?.name || ''}'?`
+        categoryKey={categoryToDelete?.key || ''}
+        categoryName={categoryToDelete?.name || ''}
+        partyCount={categoryToDelete?.count || 0}
+        isDeleting={isDeletingCategory}
+        onClose={() => {
+          if (!isDeletingCategory) setCategoryToDelete(null);
+        }}
+        onConfirmDelete={async moveToKey => {
+          if (!categoryToDelete || isDeletingCategory) return;
+          setIsDeletingCategory(true);
+          try {
+            await deleteLedgerCategory({
+              scope: categoryToDelete.scope,
+              categoryKey: categoryToDelete.key,
+              moveToKey: categoryToDelete.count > 0 ? moveToKey : 'all'
+            });
+            if (categoryToDelete.scope === 'local') {
+              if (activeTab === categoryToDelete.key) {
+                setActiveTab('all');
+              }
+              setLocalCombinedCategoryKeys(prev => {
+                if (!prev) return null;
+                const next = prev.filter(k => k !== categoryToDelete.key);
+                return next.length >= 2 ? next : null;
+              });
+            } else {
+              if (partyCategoryTab === categoryToDelete.key) {
+                setPartyCategoryTab('all');
+              }
+              setExportCombinedCategoryKeys(prev => {
+                if (!prev) return null;
+                const next = prev.filter(k => k !== categoryToDelete.key);
+                return next.length >= 2 ? next : null;
+              });
+            }
+            const remainingOpts = (
+              categoryToDelete.scope === 'local' ? localCategoryOptions : exportCategoryOptions
+            ).filter(c => c.key !== categoryToDelete.key);
+            const nextFallback =
+              categoryToDelete.count > 0 && moveToKey !== 'all'
+                ? moveToKey
+                : remainingOpts[0]?.key || '';
+            if (isAddExportCompanyOpen && expCompCategory === categoryToDelete.key) {
+              setExpCompCategory(nextFallback);
+            }
+            if (isAddOpen && localCategoryKey === categoryToDelete.key) {
+              setLocalCategoryKey(nextFallback);
+            }
+            if (isPartySettingsOpen && editPartyCategoryKey === categoryToDelete.key) {
+              setEditPartyCategoryKey(
+                categoryToDelete.count > 0 ? (moveToKey === 'all' ? '' : moveToKey) : nextFallback
+              );
+            }
+            setCategoryToDelete(null);
+          } finally {
+            setIsDeletingCategory(false);
+          }
+        }}
+      />
+
+      {/* Combine Data Categories Modal (Local & Export Ledgers — View Only) */}
+      <CombineDataModal
+        isOpen={Boolean(combineModalScope)}
+        ledgerTitle={combineModalScope === 'local' ? 'Local Ledger' : 'Export Ledger'}
+        accentTheme="blue"
+        categories={(combineModalScope === 'local' ? localCategoryOptions : exportCategoryOptions).map(c => ({
+          key: c.key,
+          name: c.name,
+          count: c.count,
+          colorDotClass: c.colorDotClass
+        }))}
+        initialSelectedKeys={
+          combineModalScope === 'local'
+            ? localCombinedCategoryKeys || []
+            : exportCombinedCategoryKeys || []
         }
-        itemLabel={
-          categoryToDelete
-            ? `${categoryToDelete.name} (${categoryToDelete.count} ${categoryToDelete.count === 1 ? 'party' : 'parties'})`
-            : undefined
-        }
-        description={
-          categoryToDelete
-            ? categoryToDelete.count === 0
-              ? `Delete '${categoryToDelete.name}'? No parties inside. Are you sure?`
-              : `What to do with its ${categoryToDelete.count} ${categoryToDelete.count === 1 ? 'party' : 'parties'}? Choose where to move them before deleting this category.`
-            : undefined
-        }
-        confirmButtonLabel="Delete Category"
-        extraConfirmContent={
-          categoryToDelete && categoryToDelete.count > 0 ? (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Move parties to:
-              </label>
-              <select
-                value={deleteCatMoveTo}
-                onChange={e => setDeleteCatMoveTo(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
-              >
-                <option value="all">All (Keep parties without category)</option>
-                {(categoryToDelete.scope === 'local' ? localCategoryOptions : exportCategoryOptions)
-                  .filter(c => c.key !== categoryToDelete.key)
-                  .map(c => (
-                    <option key={c.key} value={c.key}>
-                      {c.name} ({c.count})
-                    </option>
-                  ))}
-              </select>
-            </div>
-          ) : undefined
-        }
-        onClose={() => setCategoryToDelete(null)}
-        onConfirm={async () => {
-          if (!categoryToDelete) return;
-          await deleteLedgerCategory({
-            scope: categoryToDelete.scope,
-            categoryKey: categoryToDelete.key,
-            moveToKey: categoryToDelete.count > 0 ? deleteCatMoveTo : 'all'
-          });
-          if (categoryToDelete.scope === 'local' && activeTab === categoryToDelete.key) {
-            setActiveTab('all');
+        onClose={() => setCombineModalScope(null)}
+        onShowCombined={selectedKeys => {
+          if (combineModalScope === 'local') {
+            setLocalCombinedCategoryKeys(selectedKeys);
+          } else if (combineModalScope === 'export') {
+            setExportCombinedCategoryKeys(selectedKeys);
           }
-          if (categoryToDelete.scope === 'export' && partyCategoryTab === categoryToDelete.key) {
-            setPartyCategoryTab('all');
-          }
-          const remainingOpts = (
-            categoryToDelete.scope === 'local' ? localCategoryOptions : exportCategoryOptions
-          ).filter(c => c.key !== categoryToDelete.key);
-          const nextFallback =
-            categoryToDelete.count > 0 && deleteCatMoveTo !== 'all'
-              ? deleteCatMoveTo
-              : remainingOpts[0]?.key || '';
-          if (isAddExportCompanyOpen && expCompCategory === categoryToDelete.key) {
-            setExpCompCategory(nextFallback);
-          }
-          if (isAddOpen && localCategoryKey === categoryToDelete.key) {
-            setLocalCategoryKey(nextFallback);
-          }
-          if (isPartySettingsOpen && editPartyCategoryKey === categoryToDelete.key) {
-            setEditPartyCategoryKey(
-              categoryToDelete.count > 0 ? (deleteCatMoveTo === 'all' ? '' : deleteCatMoveTo) : nextFallback
-            );
-          }
-          setCategoryToDelete(null);
+          setCombineModalScope(null);
+        }}
+        onEditCategory={catKey => {
+          if (combineModalScope) handleOpenRenameCategory(combineModalScope, catKey);
+        }}
+        onDeleteCategory={catKey => {
+          if (combineModalScope) handleOpenDeleteCategory(combineModalScope, catKey);
         }}
       />
 

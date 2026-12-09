@@ -92,6 +92,8 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
         return { en: 'Customer Orders', sub: 'Full Order Detail & History' };
       case 'cuttings':
         return { en: 'Cutting Management', sub: 'Factory Workers & Outside Contractors' };
+      case 'daily_activity':
+        return { en: 'Daily Activity Report', sub: 'Daily Cutting, Export / Out & Closing Report' };
       case 'stitching':
         return { en: 'Stitching Management', sub: 'Stitching Orders & Stitcher Ledger' };
       case 'stock_management':

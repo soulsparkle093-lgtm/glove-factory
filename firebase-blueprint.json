@@ -465,6 +465,25 @@
         "updatedBy": { "type": "string" }
       },
       "required": ["id", "companyId", "companyKey", "updatedAt"]
+    },
+    "DailyPage": {
+      "title": "Daily Register Page",
+      "description": "Register-style daily diary pages (Cutting, Export/Out, Cut to Pack/Delivered, Receiving, Other) linked with factory ERP records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "date": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "rows": { "type": "array" },
+        "totalPairs": { "type": "number" },
+        "sequenceNo": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "date", "type", "rows", "totalPairs", "createdAt"]
     }
   },
   "firestore": {
@@ -563,6 +582,10 @@
     "/admin_settings/{settingId}": {
       "schema": "AdminSettings",
       "description": "Admin-only security keys, privacy keys, Company Key binding, and date/time key change history"
+    },
+    "/daily_pages/{pageId}": {
+      "schema": "DailyPage",
+      "description": "Daily Activity Register diary pages synced with cutting, delivery, export bills, and receipts"
     }
   }
 }

@@ -12,7 +12,8 @@ import {
   ShieldCheck,
   PackageCheck,
   Shirt,
-  Trash2
+  Trash2,
+  CalendarDays
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
@@ -50,6 +51,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     { id: 'dashboard', labelEn: 'Dashboard', description: 'Overview & Analytics', icon: LayoutDashboard },
     { id: 'orders', labelEn: 'Customer Orders', description: 'Customers, Orders & Production', icon: FileText, badge: activeOrdersCount > 0 ? activeOrdersCount : undefined, badgeColor: 'bg-blue-600' },
     { id: 'cuttings', labelEn: 'Cutting Management', description: 'Worker & Contractor Cutting', icon: Scissors },
+    { id: 'daily_activity', labelEn: 'Daily Activity Report', description: 'Daily Cutting, Export & Closing Report', icon: CalendarDays },
     { id: 'stitching', labelEn: 'Stitching Management', description: 'Stitching Orders & Stitcher Ledger', icon: Shirt },
     { id: 'stock_management', labelEn: 'Stock Management', description: 'Cutting Stock & Deliveries', icon: PackageCheck },
     { id: 'purchase', labelEn: 'Leather Purchase', description: 'Raw Leather & Materials', icon: ShoppingBag },
@@ -74,8 +76,11 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({ isOpen, onClose 
     setActiveModule(mod);
     if (mod === 'stock_management') {
       window.history.pushState({}, '', '/stock-management');
+    } else if (mod === 'daily_activity') {
+      window.history.pushState({}, '', '/daily-activity');
     } else if (
       window.location.pathname === '/stock-management' ||
+      window.location.pathname === '/daily-activity' ||
       window.location.pathname.startsWith('/settings') ||
       window.location.pathname.startsWith('/system-settings')
     ) {

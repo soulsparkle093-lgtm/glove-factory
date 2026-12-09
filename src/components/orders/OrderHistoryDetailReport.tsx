@@ -3,7 +3,6 @@ import { ArrowRightLeft, FileText } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { computeOrderBillSummary, doesBillBelongToOrder } from '../../utils/orderBillCalculations';
-import { getOrderDeliveryBreakdown } from '../../utils/deliveryCalculations';
 
 interface OrderSummaryRow {
   key: string;
@@ -14,6 +13,7 @@ interface OrderSummaryRow {
   totalOrder: number;
   delivered: number;
   transferredFromSources: string[];
+  transferableExtra: number;
 }
 
 interface OrderHistoryDetailReportProps {
@@ -67,298 +67,50 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
 }) => {
   const {
     orders,
-    cuttingTransactions,
-    cuttingEntries,
-    cuttings,
-    deletedCuttingIdsList = [],
-    deletedDeliveryIdsList = [],
-    deliveryHistory,
-    orderDispatchHistory,
-    extraCuttingTransfers = [],
-    cuttingStockTransfers = [],
-    extraCuttingSales = [],
     exportBills = [],
-    balanceTransfers = []
+    balanceTransfers = [],
+    getOrderDerivedMetrics
   } = useFactory();
   const order = orders.find(item => item.id === orderId);
 
-  const rows = useMemo(() => {
-    const groups = new Map<string, OrderSummaryRow>();
-    const getGroup = (articleValue: string, sizeValue: string): OrderSummaryRow => {
-      const rawArt = (articleValue || '').trim();
-      const article =
-        rawArt && !rawArt.includes(',')
-          ? rawArt
-          : articleName && !articleName.includes(',')
-            ? articleName
-            : 'Article';
-      const size = formatSize(sizeValue);
-      const key = `${normalize(article)}___${normalizeSize(size)}`;
-      const existing = groups.get(key);
-      if (existing) return existing;
-      const created: OrderSummaryRow = {
-        key,
-        article,
-        size,
-        rawCutting: 0,
-        cutting: 0,
-        totalOrder: 0,
-        delivered: 0,
-        transferredFromSources: []
-      };
-      groups.set(key, created);
-      return created;
-    };
+  const derivedMetrics = getOrderDerivedMetrics(orderId);
 
-    // 1. Seed strictly from customer order items and their sizes
-    (order?.items || []).forEach(item => {
-      const art = item.title || item.gloveType || item.article || 'Article';
-      if (item.customSizes && item.customSizes.length > 0) {
-        item.customSizes
-          .filter(cs => Number(cs.quantity) > 0 || (cs.size && cs.size.trim().length > 0))
-          .forEach(cs => {
-            getGroup(art, cs.size || '-').totalOrder += Number(cs.quantity) || 0;
-          });
-      } else {
-        const sizes = Object.entries(item.sizes || {}).filter(([, quantity]) => Number(quantity) > 0);
-        if (sizes.length) {
-          sizes.forEach(([size, quantity]) => {
-            getGroup(art, size).totalOrder += Number(quantity) || 0;
-          });
-        } else {
-          const quantity = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
-          getGroup(art, item.size || '-').totalOrder += quantity;
+  const rows = useMemo<OrderSummaryRow[]>(() => {
+    if (!derivedMetrics) {
+      if (!totalOrder) return [];
+      const fallbackArt = articleName && !articleName.includes(',') ? articleName : 'Article';
+      return [
+        {
+          key: `${normalize(fallbackArt)}___`,
+          article: fallbackArt,
+          size: '-',
+          rawCutting: 0,
+          cutting: 0,
+          totalOrder,
+          delivered: 0,
+          transferredFromSources: [],
+          transferableExtra: 0
         }
-      }
-    });
-
-    (order?.cuttingArticleSizes || []).forEach(item => getGroup(item.article, item.size));
-
-    // 2. DEDUPLICATED CUTTING RECEIVED (NO DOUBLE COUNTING)
-    const deletedEntryIds = new Set<string>([
-      ...deletedCuttingIdsList,
-      ...cuttingEntries.filter(e => e.isDeleted).map(e => e.id)
-    ]);
-    const dedupedCuttingById = new Map<
-      string,
-      {
-        id: string;
-        type: 'GIVE' | 'RECEIVE' | 'RETURN';
-        article: string;
-        size: string;
-        qty: number;
-        transferredFromOrderNo?: string;
-      }
-    >();
-
-    const orderCustNorm = normalize(order?.customerName || '');
-    cuttingEntries.forEach(entry => {
-      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder || deletedEntryIds.has(entry.id)) return;
-      const eCustNorm = normalize(entry.customerName || '');
-      const matchesOrder =
-        entry.orderId
-          ? entry.orderId === orderId
-          : (Boolean(order?.orderNo && entry.orderNo === order.orderNo) && (!eCustNorm || !orderCustNorm || eCustNorm === orderCustNorm));
-      if (!matchesOrder) return;
-      if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
-      const art = (entry.articleTitle || entry.article || '').trim();
-      if (!art || art.includes(',')) return;
-      const qtyVal = Math.abs(Number(entry.pairs ?? entry.totalQty ?? entry.quantity ?? 0));
-      if (qtyVal <= 0) return;
-      if (!dedupedCuttingById.has(entry.id)) {
-        dedupedCuttingById.set(entry.id, {
-          id: entry.id,
-          type: entry.type,
-          article: art,
-          size: entry.sizeName || entry.size || '-',
-          qty: qtyVal,
-          transferredFromOrderNo: entry.isExtraTransferCredit
-            ? entry.transferredFromOrderNo || entry.cutterName
-            : undefined
-        });
-      }
-    });
-
-    cuttingTransactions.forEach(tx => {
-      if (
-        tx.isDeleted ||
-        tx.isDirectStock ||
-        tx.hideInOrder ||
-        deletedEntryIds.has(tx.id) ||
-        dedupedCuttingById.has(tx.id)
-      )
-        return;
-      const txCustNorm = normalize(tx.customerName || '');
-      const matchesOrder =
-        tx.orderId
-          ? tx.orderId === orderId
-          : (Boolean(order?.orderNo && tx.orderNo === order.orderNo) && (!txCustNorm || !orderCustNorm || txCustNorm === orderCustNorm));
-      if (!matchesOrder) return;
-      if (tx.type !== 'RECEIVE' && tx.type !== 'RETURN') return;
-      const art = (tx.articleTitle || tx.article || '').trim();
-      if (!art || art.includes(',')) return;
-      const qtyVal = Math.abs(Number(tx.totalQty ?? tx.qty ?? 0));
-      if (qtyVal <= 0) return;
-      dedupedCuttingById.set(tx.id, {
-        id: tx.id,
-        type: tx.type,
-        article: art,
-        size: tx.sizeName || tx.size || '-',
-        qty: qtyVal,
-        transferredFromOrderNo: tx.isExtraTransferCredit ? tx.transferredFromOrderNo : undefined
-      });
-    });
-
-    if (dedupedCuttingById.size === 0) {
-      cuttings
-        .filter(
-          cutting => {
-            if ((cutting as any).isDeleted || cutting.status !== 'Received' || deletedEntryIds.has(cutting.id)) return false;
-            if (cutting.orderId) return cutting.orderId === orderId;
-            if (!order?.orderNo || cutting.orderNo !== order.orderNo) return false;
-            const cCustNorm = normalize((cutting as any).customerName || '');
-            return !cCustNorm || !orderCustNorm || cCustNorm === orderCustNorm;
-          }
-        )
-        .forEach(cutting => {
-          const art = (cutting.gloveType || (cutting as any).article || '').trim();
-          if (!art || art.includes(',')) return;
-          const qtyVal = Math.abs(Number(cutting.qty) || 0);
-          if (qtyVal <= 0 || dedupedCuttingById.has(cutting.id)) return;
-          dedupedCuttingById.set(cutting.id, {
-            id: cutting.id,
-            type: 'RECEIVE',
-            article: art,
-            size: cutting.size || '-',
-            qty: qtyVal
-          });
-        });
+      ];
     }
-
-    dedupedCuttingById.forEach(entry => {
-      const group = getGroup(entry.article, entry.size);
-      if (entry.type === 'RECEIVE') {
-        group.rawCutting += entry.qty;
-        if (
-          entry.transferredFromOrderNo &&
-          !group.transferredFromSources.includes(entry.transferredFromOrderNo)
-        ) {
-          group.transferredFromSources.push(entry.transferredFromOrderNo);
-        }
-      } else if (entry.type === 'RETURN') {
-        group.rawCutting -= entry.qty;
-      }
-    });
-
-    groups.forEach(group => {
-      const transferredOut = extraCuttingTransfers
-        .filter(
-          t =>
-            t.sourceOrderId === orderId &&
-            normalize(t.article) === normalize(group.article) &&
-            normalizeSize(t.size) === normalizeSize(group.size)
-        )
-        .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
-      const cuttingStockOut = cuttingStockTransfers
-        .filter(
-          t =>
-            t.sourceOrderId === orderId &&
-            normalize(t.sourceArticle) === normalize(group.article) &&
-            normalizeSize(t.sourceSize) === normalizeSize(group.size)
-        )
-        .reduce((s, t) => s + (Number(t.qty) || 0), 0);
-      group.cutting = Math.max(0, group.rawCutting - transferredOut - cuttingStockOut);
-    });
-
-    // 3. Deliveries (Single Source of Truth: deduplicated Net Delivered = Gross - Return Inward, no Size-10 guessing)
-    if (order) {
-      const breakdown = getOrderDeliveryBreakdown({
-        order,
-        deliveryHistory,
-        orderDispatchHistory,
-        deletedDeliveryIds: deletedDeliveryIdsList
-      });
-      breakdown.entries.forEach(entry => {
-        const sign = entry.entryType === 'return_inward' ? -1 : 1;
-        const sz = entry.hasExplicitSize ? entry.size : '-';
-        const grp = getGroup(entry.article, sz);
-        grp.delivered = Math.max(0, grp.delivered + sign * entry.qty);
-      });
-    }
-
-    if (groups.size === 0 && totalOrder) {
-      getGroup(articleName || 'Article', '-').totalOrder = totalOrder;
-    }
-
-    const allRows = [...groups.values()];
-
-    const filteredRows = allRows.filter(row => {
-      const cleanSize = row.size.trim().toLowerCase();
-      const isPhantom = cleanSize === '-' || cleanSize === 'matrix' || cleanSize === 'unspecified';
-      if (!isPhantom) return true;
-      const siblingsWithRealSizes = allRows.filter(
-        r =>
-          normalize(r.article) === normalize(row.article) &&
-          r.size.trim().toLowerCase() !== '-' &&
-          r.size.trim().toLowerCase() !== 'matrix' &&
-          r.size.trim().toLowerCase() !== 'unspecified'
-      );
-      if (siblingsWithRealSizes.length > 0) {
-        if (row.totalOrder === 0 && row.delivered === 0 && row.cutting === 0) return false;
-      }
-      return true;
-    });
-
-    return filteredRows.sort((a, b) => {
-      const artCmp = a.article.localeCompare(b.article);
-      if (artCmp !== 0) return artCmp;
-      const numA = parseFloat(a.size);
-      const numB = parseFloat(b.size);
-      if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
-      return a.size.localeCompare(b.size, undefined, { numeric: true });
-    });
-  }, [
-    articleName,
-    cuttingEntries,
-    cuttingTransactions,
-    cuttings,
-    deletedCuttingIdsList,
-    deletedDeliveryIdsList,
-    deliveryHistory,
-    extraCuttingTransfers,
-    cuttingStockTransfers,
-    order,
-    orderDispatchHistory,
-    orderId,
-    totalOrder
-  ]);
+    return derivedMetrics.sizeRows.map(sr => ({
+      key: sr.key,
+      article: sr.article,
+      size: sr.size,
+      rawCutting: sr.rawCutting,
+      cutting: sr.cuttingReceived,
+      totalOrder: sr.ordered,
+      delivered: sr.delivered,
+      transferredFromSources: sr.transferredFromSources,
+      transferableExtra: sr.transferableExtra
+    }));
+  }, [derivedMetrics, articleName, totalOrder]);
 
   // Formula 2: Extra Cutting = max(0, Cutting Received - Ordered Qty)
   const computeDisplayExtraCutting = (row: OrderSummaryRow) =>
     Math.max(0, row.cutting - row.totalOrder);
 
-  // Transferable stock remaining in Section D (Raw Extra - Extra Delivered - Transferred - Sold)
-  const computeTransferableExtra = (row: OrderSummaryRow) => {
-    const rawExtra = Math.max(0, row.rawCutting - row.totalOrder);
-    const extraDelivered = Math.max(0, row.delivered - row.totalOrder);
-    const transferredOut = extraCuttingTransfers
-      .filter(
-        t =>
-          t.sourceOrderId === orderId &&
-          normalize(t.article) === normalize(row.article) &&
-          normalizeSize(t.size) === normalizeSize(row.size)
-      )
-      .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
-    const soldOut = extraCuttingSales
-      .filter(
-        sale =>
-          sale.sourceOrderId === orderId &&
-          normalize(sale.article) === normalize(row.article) &&
-          normalizeSize(sale.size) === normalizeSize(row.size)
-      )
-      .reduce((s, sale) => s + (Number(sale.qty) || 0), 0);
-    return Math.max(0, rawExtra - extraDelivered - transferredOut - soldOut);
-  };
+  const computeTransferableExtra = (row: OrderSummaryRow) => row.transferableExtra;
 
   // Linked Export Bills & Synchronized Size-wise Bill Calculation
   const orderExportBills = useMemo(() => {

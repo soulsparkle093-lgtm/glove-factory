@@ -29,16 +29,23 @@ export const normalizeAdvanceCategoryKey = (raw?: string): string => {
     return 'packing';
   }
   if (clean === 'other') return 'other';
+  if (clean === '__all_only__') return '__all_only__';
   return clean;
 };
 
 export const getAdvanceCategoryLabel = (
   category?: string,
-  customCategories: CustomPartyCategory[] = []
+  customCategories: CustomPartyCategory[] = [],
+  ledgerCategoryMeta?: Record<string, { name?: string; color?: string; deleted?: boolean }>
 ): string => {
   const key = normalizeAdvanceCategoryKey(category);
+  if (key === '__all_only__') return 'Other';
   const builtin = DEFAULT_ADVANCE_CATEGORIES.find(c => c.key === key);
-  if (builtin) return builtin.name;
+  if (builtin) {
+    const meta = ledgerCategoryMeta?.[`advance_${builtin.key}`];
+    if (meta?.deleted) return 'Other';
+    return meta?.name?.trim() || builtin.name;
+  }
   const custom = customCategories.find(
     c => c.id === category || c.id.toLowerCase() === key || c.name.trim().toLowerCase() === key
   );

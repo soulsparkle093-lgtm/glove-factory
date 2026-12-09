@@ -29,6 +29,7 @@ import {
   toPlainDateYMD
 } from '../utils/factoryFormatters';
 import { resolveUserPermissions } from '../utils/permissions';
+import { getBalanceColor } from '../utils/ledgerBalanceColor';
 
 interface DashboardPageProps {
   onOpenNewOrder: () => void;
@@ -458,95 +459,105 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
 
         {/* 2. Separate Export Receivable & Local Receivable */}
-        <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-emerald-100 shadow-xs transition min-w-0 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-700 truncate">
-              Receivables (Split)
-            </span>
-            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <ArrowDownLeft className="w-4 h-4" />
+        {(() => {
+          const recColor = getBalanceColor(totalReceivable);
+          return (
+            <div className={`bg-white rounded-2xl p-3.5 sm:p-4 border ${recColor.borderClass} shadow-xs transition min-w-0 flex flex-col justify-between`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider ${recColor.textClass} truncate`}>
+                  Receivables (Lena Hai)
+                </span>
+                <div className={`w-7 h-7 rounded-lg ${recColor.bgClass} ${recColor.textClass} flex items-center justify-center shrink-0`}>
+                  <ArrowDownLeft className="w-4 h-4" />
+                </div>
+              </div>
+
+              <div className="mt-2 space-y-1.5">
+                {canViewAnyLedger ? (
+                  <>
+                    <div className={`text-base sm:text-lg font-black ${recColor.textClass} truncate`}>
+                      {formatCurrency(totalReceivable, settings.currency)}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-100">
+                      <button
+                        type="button"
+                        disabled={!perms.canViewExportLedger && !perms.canViewBills}
+                        onClick={() => setActiveModule('export_ledger')}
+                        className="text-left rounded-lg bg-red-50/80 hover:bg-red-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-[#DC2626]">
+                          <Globe2 className="w-2.5 h-2.5 shrink-0" />
+                          <span>Export</span>
+                        </span>
+                        <span className={`block text-[11px] font-black truncate ${getBalanceColor(exportReceivable).textClass}`}>
+                          {perms.canViewExportLedger || perms.canViewBills
+                            ? formatCurrency(exportReceivable, settings.currency)
+                            : 'Restricted'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!perms.canViewLocalLedger && !perms.canViewBills}
+                        onClick={() => setActiveModule('local_ledger')}
+                        className="text-left rounded-lg bg-red-50/80 hover:bg-red-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-[#DC2626]">
+                          <Building2 className="w-2.5 h-2.5 shrink-0" />
+                          <span>Local</span>
+                        </span>
+                        <span className={`block text-[11px] font-black truncate ${getBalanceColor(localReceivable).textClass}`}>
+                          {perms.canViewLocalLedger || perms.canViewBills
+                            ? formatCurrency(localReceivable, settings.currency)
+                            : 'Restricted'}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-lg sm:text-xl font-black text-slate-400 truncate">Restricted</div>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">Ledger permission required</p>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-
-          <div className="mt-2 space-y-1.5">
-            {canViewAnyLedger ? (
-              <>
-                <div className="text-base sm:text-lg font-black text-emerald-700 truncate">
-                  {formatCurrency(totalReceivable, settings.currency)}
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-emerald-100/80">
-                  <button
-                    type="button"
-                    disabled={!perms.canViewExportLedger && !perms.canViewBills}
-                    onClick={() => setActiveModule('export_ledger')}
-                    className="text-left rounded-lg bg-indigo-50/80 hover:bg-indigo-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-indigo-700">
-                      <Globe2 className="w-2.5 h-2.5 shrink-0" />
-                      <span>Export</span>
-                    </span>
-                    <span className="block text-[11px] font-black text-indigo-900 truncate">
-                      {perms.canViewExportLedger || perms.canViewBills
-                        ? formatCurrency(exportReceivable, settings.currency)
-                        : 'Restricted'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={!perms.canViewLocalLedger && !perms.canViewBills}
-                    onClick={() => setActiveModule('local_ledger')}
-                    className="text-left rounded-lg bg-emerald-50/80 hover:bg-emerald-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-emerald-700">
-                      <Building2 className="w-2.5 h-2.5 shrink-0" />
-                      <span>Local</span>
-                    </span>
-                    <span className="block text-[11px] font-black text-emerald-900 truncate">
-                      {perms.canViewLocalLedger || perms.canViewBills
-                        ? formatCurrency(localReceivable, settings.currency)
-                        : 'Restricted'}
-                    </span>
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="text-lg sm:text-xl font-black text-slate-400 truncate">Restricted</div>
-                <p className="text-[11px] text-slate-500 mt-0.5 truncate">Ledger permission required</p>
-              </>
-            )}
-          </div>
-        </div>
+          );
+        })()}
 
         {/* 3. Total Payable */}
-        <div
-          onClick={() => {
-            if (perms.canViewLocalLedger) setActiveModule('local_ledger');
-            else if (perms.canViewExportLedger) setActiveModule('export_ledger');
-            else if (perms.canViewBills) setActiveModule('khata');
-          }}
-          className={`bg-white rounded-2xl p-3.5 sm:p-4 border border-purple-100 shadow-xs transition group min-w-0 ${
-            canViewAnyLedger ? 'hover:shadow-md cursor-pointer' : 'opacity-75'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-purple-700 truncate">
-              Payable
-            </span>
-            <div className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center group-hover:scale-110 transition shrink-0">
-              <ArrowUpRight className="w-4 h-4" />
+        {(() => {
+          const payColor = getBalanceColor(-totalPayable);
+          return (
+            <div
+              onClick={() => {
+                if (perms.canViewLocalLedger) setActiveModule('local_ledger');
+                else if (perms.canViewExportLedger) setActiveModule('export_ledger');
+                else if (perms.canViewBills) setActiveModule('khata');
+              }}
+              className={`bg-white rounded-2xl p-3.5 sm:p-4 border ${payColor.borderClass} shadow-xs transition group min-w-0 ${
+                canViewAnyLedger ? 'hover:shadow-md cursor-pointer' : 'opacity-75'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider ${payColor.textClass} truncate`}>
+                  Payable (Dena Hai)
+                </span>
+                <div className={`w-7 h-7 rounded-lg ${payColor.bgClass} ${payColor.textClass} flex items-center justify-center group-hover:scale-110 transition shrink-0`}>
+                  <ArrowUpRight className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="mt-2">
+                <div className={`text-lg sm:text-xl font-black ${payColor.textClass} truncate`}>
+                  {canViewAnyLedger ? formatCurrency(totalPayable, settings.currency) : 'Restricted'}
+                </div>
+                <p className={`text-[11px] font-bold ${payColor.mutedTextClass} mt-0.5 truncate`}>
+                  Suppliers &amp; Cutters &bull; {payColor.shortHint}
+                </p>
+              </div>
             </div>
-          </div>
-          <div className="mt-2">
-            <div className="text-lg sm:text-xl font-black text-purple-700 truncate">
-              {canViewAnyLedger ? formatCurrency(totalPayable, settings.currency) : 'Restricted'}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-              Suppliers &amp; Cutters
-            </p>
-          </div>
-        </div>
+          );
+        })()}
 
         {/* 4. Today Net Balance */}
         <div

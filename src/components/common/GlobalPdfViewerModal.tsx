@@ -400,17 +400,17 @@ export const GlobalPdfViewerModal: React.FC = () => {
             <span className="hidden sm:inline">Print</span>
           </button>
 
-          {/* Open in New Browser Tab (NO download attribute -> Views instead of downloading) */}
+          {/* View in New Browser Tab (NO download attribute -> Views instead of downloading) */}
           {blobUrl && (
             <a
               href={blobUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold transition"
-              title="Open PDF in New Browser Tab"
+              title="View PDF in Full Tab"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Open Tab</span>
+              <span>View</span>
             </a>
           )}
 
@@ -422,7 +422,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
             title={`Download ${request.fileName}`}
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download</span>
+            <span>Download PDF</span>
           </button>
 
           {/* Close Viewer */}

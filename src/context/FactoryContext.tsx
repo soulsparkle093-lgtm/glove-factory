@@ -71,7 +71,10 @@ import {
   AdvanceEntry,
   AdvanceEntryType,
   AdvanceLedgerAdjustmentInput,
-  AuditLogEntry
+  AuditLogEntry,
+  DailyPage,
+  DailyPageRow,
+  DailyPageType
 } from '../types/factory';
 import { ALL_OFF_PERMISSIONS, ADMIN_ALL_PERMISSIONS } from '../utils/permissions';
 import { 
@@ -86,6 +89,7 @@ import {
   getDeliveredQty,
   getOrderDeliveryBreakdown,
   getOrderDerivedMetrics,
+  OrderDerivedMetrics,
   verifyOrderSyncConsistency
 } from '../utils/deliveryCalculations';
 import {
@@ -445,6 +449,7 @@ interface FactoryContextType {
   advanceParties: AdvanceParty[];
   advanceEntries: AdvanceEntry[];
   auditLogs: AuditLogEntry[];
+  dailyPages: DailyPage[];
   advanceLedgerSyncedAt: string | null;
 
   // Notification Toast
@@ -642,6 +647,7 @@ interface FactoryContextType {
   }) => Promise<CuttingEntry>;
   createArticleMaster: (data: Omit<FactoryArticleMaster, 'id' | 'createdAt'>) => Promise<FactoryArticleMaster>;
   addStockReceipt: (data: {
+    receiveId?: string;
     article: string;
     size: string;
     quantity: number;
@@ -650,6 +656,7 @@ interface FactoryContextType {
     source?: string;
   }) => Promise<void>;
   deliverFromStock: (data: {
+    deliveryId?: string;
     stockId?: string;
     orderId?: string;
     customerName: string;
@@ -1206,18 +1213,18 @@ interface FactoryContextType {
   createCustomPartyCategory: (params: {
     name: string;
     color: CustomCategoryColor;
-    ledgerScope: 'local' | 'export' | 'both';
+    ledgerScope: 'local' | 'export' | 'both' | 'advance';
   }) => Promise<CustomPartyCategory>;
   renameCustomPartyCategory: (id: string, name: string, color?: CustomCategoryColor) => Promise<void>;
   deleteCustomPartyCategory: (id: string) => Promise<void>;
   renameLedgerCategory: (params: {
-    scope: 'local' | 'export';
+    scope: 'local' | 'export' | 'advance';
     categoryKey: string;
     name: string;
     color?: CustomCategoryColor;
   }) => Promise<void>;
   deleteLedgerCategory: (params: {
-    scope: 'local' | 'export';
+    scope: 'local' | 'export' | 'advance';
     categoryKey: string;
     moveToKey?: string;
   }) => Promise<void>;
@@ -1342,7 +1349,26 @@ interface FactoryContextType {
   // 6. Staff Attendance
   markAttendance: (record: Omit<StaffAttendance, 'id'>) => void;
 
-  // Settings
+  // Daily Activity Register Pages
+  addDailyPage: (data: {
+    date: string;
+    type: DailyPageType;
+    title?: string;
+    rows: DailyPageRow[];
+  }) => Promise<DailyPage>;
+  updateDailyPage: (
+    pageId: string,
+    data: {
+      date: string;
+      type: DailyPageType;
+      title?: string;
+      rows: DailyPageRow[];
+    }
+  ) => Promise<DailyPage>;
+  deleteDailyPage: (pageId: string) => Promise<void>;
+
+  // Settings & Unified Order Metrics
+  getOrderDerivedMetrics: (orderOrId: CustomerOrder | string) => OrderDerivedMetrics | null;
   updateSettings: (newSettings: Partial<FactorySettings>) => void;
   clearAllFactoryData: () => Promise<void>;
 }
@@ -1375,6 +1401,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (path.startsWith('/stitching')) return 'stitching';
     if (path.startsWith('/stock-management')) return 'stock_management';
+    if (path.startsWith('/daily-activity')) return 'daily_activity';
     return null;
   };
 
@@ -1560,6 +1587,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [rawAdvanceParties, setRawAdvanceParties] = useState<AdvanceParty[]>([]);
   const [rawAdvanceEntries, setRawAdvanceEntries] = useState<AdvanceEntry[]>([]);
   const [rawAuditLogs, setRawAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [rawDailyPages, setRawDailyPages] = useState<DailyPage[]>([]);
   const [advanceLedgerSyncedAt, setAdvanceLedgerSyncedAt] = useState<string | null>(null);
   const [billUnlockCallback, setBillUnlockCallback] = useState<(() => void) | null>(null);
   const [billUnlockScope, setBillUnlockScope] = useState<'local' | 'export'>('export');
@@ -1893,6 +1921,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     () => rawAuditLogs.filter(x => isSameCompany(x, activeCompanyId)),
     [rawAuditLogs, activeCompanyId]
   );
+  const dailyPages = useMemo(
+    () =>
+      rawDailyPages
+        .filter(x => isSameCompany(x, activeCompanyId))
+        .sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt)),
+    [rawDailyPages, activeCompanyId]
+  );
   const erpUsers = useMemo(
     () => rawErpUsers.filter(u => u.status !== 'needs_company_key' && isSameCompany(u, activeCompanyId)),
     [rawErpUsers, activeCompanyId]
@@ -1971,6 +2006,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setScopedList(setRawAdvanceEntries, advanceEntries, u);
   const setAuditLogs = (u: React.SetStateAction<AuditLogEntry[]>) =>
     setScopedList(setRawAuditLogs, auditLogs, u);
+  const setDailyPages = (u: React.SetStateAction<DailyPage[]>) =>
+    setScopedList(setRawDailyPages, dailyPages, u);
   const setErpUsers = (updater: React.SetStateAction<ErpUserAccount[]>) =>
     setRawErpUsers(prevRaw => (typeof updater === 'function' ? updater(prevRaw) : updater));
   const setErpNotifications = (u: React.SetStateAction<ErpNotification[]>) =>
@@ -2295,27 +2332,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         itemsToDelete.slice(i, i + 450).forEach(item => {
           batch.delete(doc(db!, 'recycle_bin', item.id));
         });
-        const delCutAuditId = uniqueId('aud-cutd');
-    const delCutActor = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
-    const delCutHash = computeEntryHash({ id, article: articleName, size: cleanSize(sizeName), pairs });
-    batch.set(doc(db, 'audit_logs', delCutAuditId), stripUndefined({
-      id: delCutAuditId,
-      companyId: activeCompanyIdRef.current,
-      module: 'cutting_ledger',
-      action: 'cutting_delete',
-      who: delCutActor,
-      computer: formatComputerLabel(),
-      partyId: currentCutterId || undefined,
-      partyName: current?.cutterName || current?.personName || undefined,
-      entryId: id,
-      amount: pairs * (Number(current?.rate) || 0),
-      entryHash: delCutHash,
-      detail: `Deleted cutting entry: ${pairs} pairs ${articleName} (${cleanSize(sizeName)})`,
-      timestamp: now,
-      serverTimestamp: serverTimestamp()
-    }));
-
-    await batch.commit();
+        await batch.commit();
       }
     }
     showToast('Recycle Bin Emptied Successfully - All Items Deleted Permanently.', 'success');
@@ -3053,6 +3070,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setRawPurchaseOrders(list);
       }, err => console.error('Firestore onSnapshot error (purchase_orders):', err)));
 
+      unsubs.push(onSnapshot(rawCollection(db, 'daily_pages'), snap => {
+        const list = dedupeById(
+          snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as DailyPage))
+        );
+        list.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
+        setRawDailyPages(list);
+      }, err => console.error('Firestore onSnapshot error (daily_pages):', err)));
+
       unsubs.push(onSnapshot(rawCollection(db, 'erp_users'), snap => {
         const list = dedupeById(
           snap.docs.map(d => {
@@ -3178,7 +3203,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             serverTimestamp: serverTimeIso
           } as AuditLogEntry;
         });
-        list.sort((a, b) => safeStringCompare(b.serverTimestamp || b.timestamp, a.serverTimestamp || a.timestamp));
+        list.sort((a, b) => safeStringCompare(b.serverTimestamp || b.timestamp || '', a.serverTimestamp || a.timestamp || ''));
         setRawAuditLogs(list);
       }, err => console.error('Firestore onSnapshot error (audit_logs):', err)));
     } catch (e) {
@@ -6283,10 +6308,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
       const computerName = formatComputerLabel();
       const serverAdvSnap = await getDocsFromServer(
-        rawQuery(rawCollection(db, 'advance_entries'), where('partyId', '==', advLedgerAdj.advancePartyId))
+        query(rawCollection(db, 'advance_entries'), where('partyId', '==', advLedgerAdj.advancePartyId))
       ).catch(() => null);
       const serverBal = serverAdvSnap
-        ? serverAdvSnap.docs.reduce((sum, d) => sum + (Number(d.data()?.amount) || 0), 0)
+        ? serverAdvSnap.docs.reduce((sum, d) => sum + (Number((d.data() as Record<string, unknown>)?.amount) || 0), 0)
         : getAdvanceBalance(advLedgerAdj.advancePartyId, advanceEntries);
       if (advLedgerCutAmt > serverBal + 0.01) {
         throw new Error(
@@ -8091,10 +8116,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
       const computerName = formatComputerLabel();
       const serverAdvSnap = await getDocsFromServer(
-        rawQuery(rawCollection(db, 'advance_entries'), where('partyId', '==', advLedgerAdj.advancePartyId))
+        query(rawCollection(db, 'advance_entries'), where('partyId', '==', advLedgerAdj.advancePartyId))
       ).catch(() => null);
       const serverBal = serverAdvSnap
-        ? serverAdvSnap.docs.reduce((sum, d) => sum + (Number(d.data()?.amount) || 0), 0)
+        ? serverAdvSnap.docs.reduce((sum, d) => sum + (Number((d.data() as Record<string, unknown>)?.amount) || 0), 0)
         : getAdvanceBalance(advLedgerAdj.advancePartyId, advanceEntries);
       if (advLedgerCutAmt > serverBal + 0.01) {
         throw new Error(
@@ -8292,7 +8317,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         serverTimestamp: serverTimeIso
       } as AuditLogEntry;
     });
-    nextAudits.sort((a, b) => safeStringCompare(b.serverTimestamp || b.timestamp, a.serverTimestamp || a.timestamp));
+    nextAudits.sort((a, b) => safeStringCompare(b.serverTimestamp || b.timestamp || '', a.serverTimestamp || a.timestamp || ''));
     setRawAuditLogs(nextAudits);
     setAdvanceLedgerSyncedAt(new Date().toISOString());
   };
@@ -9516,6 +9541,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const linkedAdjReceiveId = existing.receiveBillId || (existing.referenceType === 'receive_bill' ? existing.referenceId : undefined);
     const adjFieldMap = {
       advance: { amount: 'advanceAmount', note: 'advanceNote' },
+      advance_ledger_cut: { amount: 'advanceLedgerCutAmount', note: '' },
       expense: { amount: 'expenseAmount', note: 'expenseNote' },
       cash_expense: { amount: 'cashExpenseAmount', note: 'cashExpenseNote' }
     } as const;
@@ -9636,6 +9662,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const linkedAdjReceiveId = existing.receiveBillId || (existing.referenceType === 'receive_bill' ? existing.referenceId : undefined);
     const adjFieldMap = {
       advance: { amount: 'advanceAmount', note: 'advanceNote' },
+      advance_ledger_cut: { amount: 'advanceLedgerCutAmount', note: '' },
       expense: { amount: 'expenseAmount', note: 'expenseNote' },
       cash_expense: { amount: 'cashExpenseAmount', note: 'cashExpenseNote' }
     } as const;
@@ -9648,7 +9675,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAdjustmentReceiveBill = {
             ...matchedRb,
             [mapping.amount]: 0,
-            [mapping.note]: '',
+            ...(mapping.note ? { [mapping.note]: '' } : {}),
             updatedAt: now
           };
         }
@@ -9658,7 +9685,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAdjustmentBill = {
             ...matchedBill,
             [mapping.amount]: 0,
-            [mapping.note]: '',
+            ...(mapping.note ? { [mapping.note]: '' } : {}),
             updatedAt: now
           };
         }
@@ -9706,7 +9733,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const mapping = adjFieldMap[existing.billAdjustmentType];
         batch.update(doc(db, 'export_bills', updatedAdjustmentBill.id), {
           [mapping.amount]: 0,
-          [mapping.note]: '',
+          ...(mapping.note ? { [mapping.note]: '' } : {}),
           updatedAt: now
         });
       }
@@ -9714,7 +9741,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const mapping = adjFieldMap[existing.billAdjustmentType];
         batch.update(doc(db, 'receive_bills', updatedAdjustmentReceiveBill.id), {
           [mapping.amount]: 0,
-          [mapping.note]: '',
+          ...(mapping.note ? { [mapping.note]: '' } : {}),
           updatedAt: now
         });
       }
@@ -10483,11 +10510,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             { key: 'supplier', defName: 'Leather Suppliers' },
             { key: 'cutter_maker', defName: 'Cutter Makers' }
           ]
-        : [
-            { key: 'customer', defName: 'Customers' },
-            { key: 'supplier', defName: 'Suppliers' },
-            { key: 'bank', defName: 'Banks' }
-          ];
+        : scope === 'advance'
+          ? [
+              { key: 'cutter', defName: 'Cutter' },
+              { key: 'maker', defName: 'Maker' },
+              { key: 'leather_supplier', defName: 'Leather Suppliers' },
+              { key: 'packing', defName: 'Packing' },
+              { key: 'other', defName: 'Other' }
+            ]
+          : [
+              { key: 'customer', defName: 'Customers' },
+              { key: 'supplier', defName: 'Suppliers' },
+              { key: 'bank', defName: 'Banks' }
+            ];
 
     const dupBuiltIn = builtInDefaults.some(b => {
       if (b.key === categoryKey) return false;
@@ -10499,7 +10534,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const dupCustom = (customPartyCategories || []).some(
       c =>
         c.id !== categoryKey &&
-        (c.ledgerScope === 'both' || c.ledgerScope === scope) &&
+        (c.ledgerScope === scope || (scope !== 'advance' && c.ledgerScope === 'both')) &&
         c.name.trim().toLowerCase() === cleanName.toLowerCase()
     );
     if (dupBuiltIn || dupCustom) {
@@ -10550,10 +10585,111 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const deleteLedgerCategory: FactoryContextType['deleteLedgerCategory'] = async params => {
     assertCanDelete();
-    const { scope, categoryKey, moveToKey = 'all' } = params;
+    const { scope, categoryKey, moveToKey = 'other' } = params;
     if (categoryKey === 'all') {
       throw new Error('All tab cannot be edited or deleted.');
     }
+    const now = new Date().toISOString();
+    const cid = activeCompanyIdRef.current;
+
+    if (scope === 'advance') {
+      const advBuiltInKeys = ['cutter', 'maker', 'leather_supplier', 'packing', 'other'];
+      const isBuiltInKey = advBuiltInKeys.includes(categoryKey);
+      const customTarget = !isBuiltInKey ? (customPartyCategories || []).find(c => c.id === categoryKey) : undefined;
+      if (!isBuiltInKey && !customTarget) {
+        throw new Error('Category not found.');
+      }
+
+      const normAdv = (raw?: string): string => {
+        const clean = (raw || '').trim().toLowerCase();
+        if (!clean) return 'other';
+        if (clean === 'cutter' || clean === 'cutters' || clean === 'cutting_man' || clean === 'cutter_maker') return 'cutter';
+        if (clean === 'maker' || clean === 'makers' || clean === 'stitcher') return 'maker';
+        if (clean === 'leather_supplier' || clean === 'leather_suppliers' || clean === 'leather supplier' || clean === 'leather suppliers' || clean === 'supplier') {
+          return 'leather_supplier';
+        }
+        if (clean === 'packing' || clean === 'packers') return 'packing';
+        if (clean === 'other') return 'other';
+        return clean;
+      };
+
+      const advCustomCats = (customPartyCategories || []).filter(c => c.ledgerScope === 'advance');
+      const affectedAdvParties = (advanceParties || []).filter(p => {
+        const customMatch = advCustomCats.find(
+          c => c.id === p.category || c.name.trim().toLowerCase() === (p.category || '').trim().toLowerCase()
+        );
+        const effKey = customMatch ? customMatch.id : normAdv(p.category);
+        return effKey === categoryKey;
+      });
+
+      const resolvedMoveKey =
+        moveToKey === 'all' || (moveToKey === 'other' && categoryKey === 'other')
+          ? '__all_only__'
+          : moveToKey || 'other';
+
+      if (affectedAdvParties.length > 0) {
+        const batch = db ? rawWriteBatch(db) : null;
+        const updatedMap = new Map<string, AdvanceParty>();
+        affectedAdvParties.forEach(p => {
+          const nextParty: AdvanceParty = {
+            ...p,
+            category: resolvedMoveKey,
+            updatedAt: now
+          };
+          updatedMap.set(p.id, nextParty);
+          if (batch && db) {
+            batch.update(doc(db, 'advance_parties', p.id), {
+              category: resolvedMoveKey,
+              updatedAt: now
+            });
+          }
+        });
+        if (batch) {
+          await batch.commit();
+        }
+        setAdvanceParties(prev => prev.map(p => updatedMap.get(p.id) || p));
+      }
+
+      // Ensure 'Other' chip is visible if parties were just moved into 'other'
+      const nextMeta = { ...(settings.ledgerCategoryMeta || {}) };
+      let metaChanged = false;
+      if (affectedAdvParties.length > 0 && resolvedMoveKey === 'other' && nextMeta.advance_other?.deleted) {
+        nextMeta.advance_other = { ...nextMeta.advance_other, deleted: false };
+        metaChanged = true;
+      }
+
+      if (isBuiltInKey) {
+        const metaKey = `advance_${categoryKey}`;
+        nextMeta[metaKey] = {
+          ...(nextMeta[metaKey] || {}),
+          deleted: true
+        };
+        metaChanged = true;
+      } else {
+        if (db) {
+          await deleteDoc(doc(db, 'custom_party_categories', categoryKey));
+        }
+        setCustomPartyCategories(prev => prev.filter(c => c.id !== categoryKey));
+      }
+
+      if (metaChanged) {
+        if (db) {
+          await rawSetDoc(
+            rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
+            stripUndefined({ companyId: cid, ledgerCategoryMeta: nextMeta, updatedAt: now }),
+            { merge: true }
+          );
+        }
+        setSettings(prev => ({ ...prev, ledgerCategoryMeta: nextMeta }));
+      }
+
+      const label = isBuiltInKey
+        ? settings.ledgerCategoryMeta?.[`advance_${categoryKey}`]?.name || categoryKey
+        : customTarget?.name || categoryKey;
+      showToast(`Category "${label}" deleted. Parties moved safely without deleting.`, 'info');
+      return;
+    }
+
     const builtInKeys = scope === 'local' ? ['customer', 'supplier', 'cutter_maker'] : ['customer', 'supplier', 'bank'];
     const isBuiltInKey = builtInKeys.includes(categoryKey);
     const customTarget = !isBuiltInKey ? (customPartyCategories || []).find(c => c.id === categoryKey) : undefined;
@@ -10579,44 +10715,84 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     const affectedParties = (parties || []).filter(doesPartyBelongToCategory);
-    const now = new Date().toISOString();
 
     if (affectedParties.length > 0) {
-      if (!moveToKey || moveToKey === categoryKey) {
-        throw new Error('Please choose a valid destination category to move parties.');
+      let effectiveMoveToKey = moveToKey || 'other';
+      if (effectiveMoveToKey === categoryKey) {
+        effectiveMoveToKey = 'all';
       }
-      const moveIsBuiltIn = builtInKeys.includes(moveToKey);
+
+      // When moving parties to "Other" in Local or Export, reuse an existing "Other" custom category
+      // in that scope or create one automatically so parties remain visible under "Other".
+      if (effectiveMoveToKey === 'other') {
+        const deletingOtherName = customTarget?.name?.trim().toLowerCase() === 'other';
+        if (deletingOtherName) {
+          effectiveMoveToKey = 'all';
+        } else {
+          const existingOtherCat = (customPartyCategories || []).find(
+            c =>
+              c.id !== categoryKey &&
+              c.name.trim().toLowerCase() === 'other' &&
+              (c.ledgerScope === scope || c.ledgerScope === 'both')
+          );
+          if (existingOtherCat) {
+            effectiveMoveToKey = existingOtherCat.id;
+          } else {
+            const createdOther: CustomPartyCategory = {
+              id: uniqueId('pcat'),
+              companyId: cid,
+              name: 'Other',
+              color: 'amber',
+              ledgerScope: scope,
+              createdAt: now,
+              createdBy: currentUser?.fullName || currentUser?.name || 'Admin',
+              updatedAt: now
+            };
+            if (db) {
+              await rawSetDoc(rawDoc(db, 'custom_party_categories', createdOther.id), stripUndefined(createdOther));
+            }
+            setCustomPartyCategories(prev =>
+              [...prev.filter(x => x.id !== createdOther.id), createdOther].sort((a, b) => a.name.localeCompare(b.name))
+            );
+            effectiveMoveToKey = createdOther.id;
+          }
+        }
+      }
+
+      const moveIsBuiltIn = builtInKeys.includes(effectiveMoveToKey);
       const batch = db ? rawWriteBatch(db) : null;
       const updatedPartiesMap = new Map<string, Party>();
 
       affectedParties.forEach(p => {
         let nextParty: Party;
         let firestorePatch: Record<string, any>;
-        if (moveToKey === 'all') {
+        if (effectiveMoveToKey === 'all') {
           nextParty = { ...p, customCategory: '__all_only__', updatedAt: now };
           firestorePatch = { customCategory: '__all_only__', updatedAt: now };
         } else if (moveIsBuiltIn) {
           if (scope === 'local') {
             const nextType: PartyType =
-              moveToKey === 'supplier'
+              effectiveMoveToKey === 'supplier'
                 ? 'supplier'
-                : moveToKey === 'cutter_maker'
+                : effectiveMoveToKey === 'cutter_maker'
                   ? 'cutter_maker'
                   : 'customer';
             nextParty = { ...p, type: nextType, updatedAt: now };
             delete nextParty.customCategory;
             firestorePatch = { type: nextType, customCategory: deleteField(), updatedAt: now };
           } else {
-            const nextType: PartyType = moveToKey === 'supplier' ? 'supplier' : 'buyer';
+            const nextType: PartyType = effectiveMoveToKey === 'supplier' ? 'supplier' : 'buyer';
             const nextExpCat: ExportPartyCategory =
-              moveToKey === 'supplier' || moveToKey === 'bank' ? (moveToKey as ExportPartyCategory) : 'customer';
+              effectiveMoveToKey === 'supplier' || effectiveMoveToKey === 'bank'
+                ? (effectiveMoveToKey as ExportPartyCategory)
+                : 'customer';
             nextParty = { ...p, type: nextType, exportCategory: nextExpCat, updatedAt: now };
             delete nextParty.customCategory;
             firestorePatch = { type: nextType, exportCategory: nextExpCat, customCategory: deleteField(), updatedAt: now };
           }
         } else {
-          nextParty = { ...p, customCategory: moveToKey, updatedAt: now };
-          firestorePatch = { customCategory: moveToKey, updatedAt: now };
+          nextParty = { ...p, customCategory: effectiveMoveToKey, updatedAt: now };
+          firestorePatch = { customCategory: effectiveMoveToKey, updatedAt: now };
         }
         updatedPartiesMap.set(p.id, nextParty);
         if (batch && db) {
@@ -10639,7 +10815,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           deleted: true
         }
       };
-      const cid = activeCompanyIdRef.current;
       if (db) {
         await rawSetDoc(
           rawDoc(db, 'settings', toCompanyScopedDocId('factory', cid)),
@@ -14543,6 +14718,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deliverFromStock = async (data: {
+    deliveryId?: string;
     stockId?: string;
     orderId?: string;
     customerName: string;
@@ -14665,7 +14841,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const stockItemId = stockItem?.id || toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current);
     const articleId = toStockArticleDocId(articleName, activeCompanyIdRef.current);
-    const deliveryId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const deliveryId = data.deliveryId || `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const dispatchHistoryId = order ? `disp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
     const orderHistoryId = order ? `ordhist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
     const now = new Date().toISOString();
@@ -15167,6 +15343,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       cuttings,
       deletedCuttingIds: deletedCuttingIdsRef.current,
       extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
       exportBills
     });
     const syncRes = verifyOrderSyncConsistency(derivedAfter, {
@@ -15349,6 +15527,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       cuttings,
       deletedCuttingIds: deletedCuttingIdsRef.current,
       extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
       exportBills
     });
     const nextStatus: CustomerOrder['status'] =
@@ -15597,6 +15777,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       cuttings,
       deletedCuttingIds: deletedCuttingIdsRef.current,
       extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
       exportBills
     });
     const nextStatus: CustomerOrder['status'] =
@@ -15866,6 +16048,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       cuttings,
       deletedCuttingIds: deletedCuttingIdsRef.current,
       extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
       exportBills
     });
     const nextStatus: CustomerOrder['status'] =
@@ -16157,6 +16341,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const addStockReceipt = async (data: {
+    receiveId?: string;
     article: string;
     size: string;
     quantity: number;
@@ -16175,7 +16360,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const articleRef = doc(db, 'article_stock', toStockArticleDocId(articleName, activeCompanyIdRef.current));
     const stockRef = doc(db, 'stock_management', toStockManagementDocId(articleName, size, activeCompanyIdRef.current));
-    const receiveRef = doc(collection(db, 'cuttingEntries'));
+    const receiveRef = data.receiveId ? doc(db, 'cuttingEntries', data.receiveId) : doc(collection(db, 'cuttingEntries'));
     const now = new Date().toISOString();
     await runTransaction(db, async transaction => {
       const [articleSnapshot, stockSnapshot] = await Promise.all([
@@ -22908,6 +23093,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           cuttings,
           deletedCuttingIds: deletedCuttingIdSet,
           extraCuttingTransfers,
+          cuttingStockTransfers,
+          extraCuttingSales,
           exportBills
         });
         const itemsSummary = (o.items || [])
@@ -24552,6 +24739,430 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const syncDailyPageRowToErp = async (
+    pageType: DailyPageType,
+    pageDate: string,
+    pageTitle: string | undefined,
+    row: DailyPageRow
+  ): Promise<DailyPageRow> => {
+    const pairs = Math.abs(Number(row.pairs) || 0);
+    const articleName = (row.article || '').trim();
+    const sizeName = cleanSize(row.size || 'Standard') || 'Standard';
+    const customerName = (row.customerName || '').trim();
+    const partyName = (row.partyName || '').trim();
+    const matchedOrder = row.orderId
+      ? orders.find(o => o.id === row.orderId)
+      : row.orderNo
+        ? orders.find(
+            o =>
+              o.orderNo.trim().toLowerCase() === row.orderNo!.trim().toLowerCase() &&
+              (!customerName || o.customerName.trim().toLowerCase() === customerName.toLowerCase())
+          )
+        : undefined;
+
+    if (pageType === 'cutting') {
+      if (!articleName || pairs <= 0) return row;
+      const cutterById = row.cutterId ? cutters.find(c => c.id === row.cutterId) : undefined;
+      const cutterByName = !cutterById && row.cutterName
+        ? cutters.find(c => c.name.trim().toLowerCase() === row.cutterName!.trim().toLowerCase())
+        : undefined;
+      const fallbackCutter = cutterById || cutterByName || cutters[0];
+      const cutterId = row.cutterId || fallbackCutter?.id || 'daily-direct-cutter';
+      const cutterName = (row.cutterName || fallbackCutter?.name || 'Direct Cutter').trim();
+      const tx = await saveCuttingTransaction({
+        cutterId,
+        cutterName,
+        cutterType: fallbackCutter?.cutterType || 'cutting_man',
+        type: 'RECEIVE',
+        date: pageDate,
+        qty: pairs,
+        rate: Number(row.rate) || 0,
+        article: articleName,
+        articleTitle: articleName,
+        orderId: matchedOrder?.id,
+        orderNo: row.orderNo || matchedOrder?.orderNo,
+        customerName: customerName || matchedOrder?.customerName,
+        size: sizeName,
+        sizeName,
+        billNo: (row.billNo || row.gatePassNo || '').trim(),
+        notes: row.notes || (pageTitle ? `Daily Register: ${pageTitle}` : 'Daily Register Cutting'),
+        addToStock: true,
+        isDirectStock: !matchedOrder
+      });
+      return {
+        ...row,
+        cutterId,
+        cutterName,
+        orderId: matchedOrder?.id || row.orderId,
+        orderNo: matchedOrder?.orderNo || row.orderNo,
+        customerName: customerName || matchedOrder?.customerName || row.customerName,
+        linkedRecordId: tx.id,
+        linkedRecordType: 'cutting'
+      };
+    }
+
+    if (pageType === 'delivered') {
+      if (!articleName || pairs <= 0 || (!customerName && !matchedOrder?.customerName)) return row;
+      const delId = uniqueId('del');
+      await deliverFromStock({
+        deliveryId: delId,
+        orderId: matchedOrder?.id,
+        customerName: customerName || matchedOrder?.customerName || 'Direct Customer',
+        quantity: pairs,
+        date: pageDate,
+        article: articleName,
+        size: sizeName,
+        billNo: (row.billNo || '').trim(),
+        gatePassNo: (row.gatePassNo || '').trim(),
+        rate: row.rate,
+        notes: row.notes || (pageTitle ? `Daily Register: ${pageTitle}` : undefined)
+      });
+      return {
+        ...row,
+        orderId: matchedOrder?.id || row.orderId,
+        orderNo: matchedOrder?.orderNo || row.orderNo,
+        customerName: customerName || matchedOrder?.customerName || row.customerName,
+        linkedRecordId: delId,
+        linkedRecordType: 'delivery'
+      };
+    }
+
+    if (pageType === 'export') {
+      if (!articleName || pairs <= 0 || (!customerName && !matchedOrder?.customerName)) return row;
+      const resolvedCust = customerName || matchedOrder?.customerName || 'Customer';
+      const matchingOrdItem = matchedOrder?.items?.find(
+        i => (i.title || i.gloveType || i.article || '').trim().toLowerCase() === articleName.toLowerCase()
+      );
+      const unitRate = Number(row.rate) > 0 ? Number(row.rate) : (Number(matchingOrdItem?.rate) || 0);
+      const billAmount = Number(row.amount) > 0 ? Number(row.amount) : pairs * unitRate;
+      if (billAmount <= 0) {
+        return row;
+      }
+      const matchedParty = parties.find(
+        p =>
+          (row.partyId && p.id === row.partyId) ||
+          (row.customerId && p.id === row.customerId) ||
+          p.name.trim().toLowerCase() === resolvedCust.toLowerCase()
+      );
+      const bill = await addExportBill({
+        partyId: matchedParty?.id || '',
+        companyName: resolvedCust,
+        billNo: (row.billNo || row.gatePassNo || `EXP-${pageDate.replace(/-/g, '')}-${Date.now().toString().slice(-4)}`).trim(),
+        date: pageDate,
+        orderId: matchedOrder?.id,
+        orderNo: row.orderNo || matchedOrder?.orderNo,
+        entryType: 'take',
+        ledgerScope: 'export',
+        items: [
+          {
+            id: uniqueId('bi'),
+            article: articleName,
+            size: sizeName,
+            qty: pairs,
+            rate: unitRate,
+            amount: billAmount
+          }
+        ],
+        totalPairs: pairs,
+        billAmount,
+        description: row.notes || (pageTitle ? `Daily Register: ${pageTitle}` : undefined)
+      });
+      return {
+        ...row,
+        orderId: matchedOrder?.id || row.orderId,
+        orderNo: matchedOrder?.orderNo || row.orderNo,
+        customerName: resolvedCust,
+        rate: unitRate,
+        amount: billAmount,
+        linkedRecordId: bill.id,
+        linkedRecordType: 'export_bill'
+      };
+    }
+
+    if (pageType === 'receiving') {
+      if (pairs <= 0 && (Number(row.amount) || 0) <= 0) return row;
+      const unitRate = Number(row.rate) || 0;
+      const billAmount = Number(row.amount) > 0 ? Number(row.amount) : pairs * unitRate;
+      const resolvedParty = partyName || customerName || matchedOrder?.customerName || 'Supplier / Party';
+      const matchedParty = parties.find(
+        p =>
+          (row.partyId && p.id === row.partyId) ||
+          p.name.trim().toLowerCase() === resolvedParty.toLowerCase()
+      );
+      if (billAmount > 0) {
+        const rb = await addReceiveBill({
+          partyId: matchedParty?.id || '',
+          partyName: resolvedParty,
+          billNo: (row.billNo || row.gatePassNo || `RCV-${pageDate.replace(/-/g, '')}-${Date.now().toString().slice(-4)}`).trim(),
+          date: pageDate,
+          receiveDate: pageDate,
+          ledgerScope: 'local',
+          orderId: matchedOrder?.id,
+          orderNo: row.orderNo || matchedOrder?.orderNo,
+          items: articleName
+            ? [
+                {
+                  id: uniqueId('rbi'),
+                  article: articleName,
+                  size: sizeName,
+                  qty: pairs,
+                  rate: unitRate,
+                  amount: billAmount
+                }
+              ]
+            : undefined,
+          totalPairs: pairs > 0 ? pairs : undefined,
+          qty: pairs > 0 ? pairs : undefined,
+          rate: unitRate > 0 ? unitRate : undefined,
+          amount: billAmount,
+          description: row.description || row.notes || pageTitle || 'Daily Register Receiving'
+        });
+        return {
+          ...row,
+          partyId: matchedParty?.id || row.partyId,
+          partyName: resolvedParty,
+          amount: billAmount,
+          linkedRecordId: rb.id,
+          linkedRecordType: 'receive_bill'
+        };
+      } else if (articleName && pairs > 0) {
+        const rcvId = uniqueId('stkrcv');
+        await addStockReceipt({
+          receiveId: rcvId,
+          article: articleName,
+          size: sizeName,
+          quantity: pairs,
+          date: pageDate,
+          source: resolvedParty
+        });
+        return {
+          ...row,
+          partyName: resolvedParty,
+          linkedRecordId: rcvId,
+          linkedRecordType: 'stock_receipt'
+        };
+      }
+    }
+
+    return row;
+  };
+
+  const unlinkDailyPageRowFromErp = async (row: DailyPageRow): Promise<void> => {
+    if (!row.linkedRecordId || !row.linkedRecordType) return;
+    try {
+      if (row.linkedRecordType === 'cutting') {
+        await deleteCuttingEntry(row.linkedRecordId, { skipRecycleBin: true, reason: 'Updated/Deleted via Daily Register' });
+      } else if (row.linkedRecordType === 'delivery') {
+        await deleteStockDelivery(
+          row.linkedRecordId,
+          { article: row.article, quantity: row.pairs, orderId: row.orderId },
+          { skipRecycleBin: true, reason: 'Updated/Deleted via Daily Register' }
+        );
+      } else if (row.linkedRecordType === 'export_bill') {
+        await deleteExportBill(row.linkedRecordId);
+      } else if (row.linkedRecordType === 'receive_bill') {
+        await deleteReceiveBill(row.linkedRecordId);
+      } else if (row.linkedRecordType === 'stock_receipt') {
+        await deleteStockInEntry(row.linkedRecordId, { skipRecycleBin: true, reason: 'Updated/Deleted via Daily Register' });
+      }
+    } catch (err) {
+      console.warn('Daily Page ERP unlink warning (already removed or permission limit):', err);
+    }
+  };
+
+  const isDailyRowSyncedSignatureSame = (
+    oldDate: string,
+    newDate: string,
+    a: DailyPageRow,
+    b: DailyPageRow
+  ): boolean => {
+    if (oldDate !== newDate) return false;
+    return (
+      (a.customerName || '').trim() === (b.customerName || '').trim() &&
+      (a.partyName || '').trim() === (b.partyName || '').trim() &&
+      (a.orderId || '').trim() === (b.orderId || '').trim() &&
+      (a.orderNo || '').trim() === (b.orderNo || '').trim() &&
+      (a.article || '').trim() === (b.article || '').trim() &&
+      (a.cutterId || '').trim() === (b.cutterId || '').trim() &&
+      (a.cutterName || '').trim() === (b.cutterName || '').trim() &&
+      (a.billNo || '').trim() === (b.billNo || '').trim() &&
+      (a.gatePassNo || '').trim() === (b.gatePassNo || '').trim() &&
+      cleanSize(a.size || 'Standard') === cleanSize(b.size || 'Standard') &&
+      (Number(a.pairs) || 0) === (Number(b.pairs) || 0) &&
+      (Number(a.rate) || 0) === (Number(b.rate) || 0) &&
+      (Number(a.amount) || 0) === (Number(b.amount) || 0)
+    );
+  };
+
+  const addDailyPage = async (data: {
+    date: string;
+    type: DailyPageType;
+    title?: string;
+    rows: DailyPageRow[];
+  }): Promise<DailyPage> => {
+    const now = new Date().toISOString();
+    const cid = activeCompanyIdRef.current;
+    const pageId = uniqueId('dpage');
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
+    const sameDateTypeCount = dailyPages.filter(p => p.date === data.date && p.type === data.type).length;
+    const cleanRows = (data.rows || []).filter(
+      r => (Number(r.pairs) || 0) > 0 || Boolean((r.article || '').trim()) || Boolean((r.description || '').trim())
+    );
+    const syncedRows: DailyPageRow[] = [];
+    for (const r of cleanRows) {
+      const normalizedRow: DailyPageRow = {
+        ...r,
+        id: r.id || uniqueId('dprow'),
+        pairs: Math.max(0, Number(r.pairs) || 0)
+      };
+      const synced = await syncDailyPageRowToErp(data.type, data.date, data.title, normalizedRow);
+      syncedRows.push(stripUndefined(synced));
+    }
+    const totalPairs = syncedRows.reduce((s, r) => s + (Number(r.pairs) || 0), 0);
+    const record: DailyPage = stripUndefined({
+      id: pageId,
+      companyId: cid,
+      date: data.date,
+      type: data.type,
+      title: data.title?.trim() || undefined,
+      rows: syncedRows,
+      totalPairs,
+      sequenceNo: sameDateTypeCount + 1,
+      createdAt: now,
+      createdBy: actorName,
+      updatedAt: now
+    });
+    if (db) {
+      await setDoc(doc(db, 'daily_pages', pageId), record);
+    }
+    setDailyPages(prev => [record, ...prev.filter(p => p.id !== pageId)]);
+    return record;
+  };
+
+  const updateDailyPage = async (
+    pageId: string,
+    data: {
+      date: string;
+      type: DailyPageType;
+      title?: string;
+      rows: DailyPageRow[];
+    }
+  ): Promise<DailyPage> => {
+    const existing = dailyPages.find(p => p.id === pageId);
+    if (!existing) throw new Error('Daily Page not found.');
+    const now = new Date().toISOString();
+    const oldRowMap = new Map<string, DailyPageRow>(existing.rows.map(r => [r.id, r]));
+    const incomingRows = (data.rows || []).filter(
+      r => (Number(r.pairs) || 0) > 0 || Boolean((r.article || '').trim()) || Boolean((r.description || '').trim())
+    );
+    const nextRowIds = new Set(incomingRows.map(r => r.id));
+
+    for (const oldR of existing.rows) {
+      if (!nextRowIds.has(oldR.id)) {
+        await unlinkDailyPageRowFromErp(oldR);
+      }
+    }
+
+    const finalRows: DailyPageRow[] = [];
+    for (const r of incomingRows) {
+      const normalizedRow: DailyPageRow = {
+        ...r,
+        id: r.id || uniqueId('dprow'),
+        pairs: Math.max(0, Number(r.pairs) || 0)
+      };
+      const oldMatch = oldRowMap.get(normalizedRow.id);
+      if (
+        oldMatch &&
+        existing.type === data.type &&
+        oldMatch.linkedRecordId &&
+        isDailyRowSyncedSignatureSame(existing.date, data.date, oldMatch, normalizedRow)
+      ) {
+        finalRows.push(
+          stripUndefined({
+            ...normalizedRow,
+            linkedRecordId: oldMatch.linkedRecordId,
+            linkedRecordType: oldMatch.linkedRecordType
+          })
+        );
+      } else {
+        if (oldMatch?.linkedRecordId) {
+          await unlinkDailyPageRowFromErp(oldMatch);
+        }
+        const synced = await syncDailyPageRowToErp(data.type, data.date, data.title, {
+          ...normalizedRow,
+          linkedRecordId: undefined,
+          linkedRecordType: undefined
+        });
+        finalRows.push(stripUndefined(synced));
+      }
+    }
+
+    const totalPairs = finalRows.reduce((s, r) => s + (Number(r.pairs) || 0), 0);
+    const updated: DailyPage = stripUndefined({
+      ...existing,
+      date: data.date,
+      type: data.type,
+      title: data.title?.trim() || undefined,
+      rows: finalRows,
+      totalPairs,
+      updatedAt: now
+    });
+    if (db) {
+      await setDoc(doc(db, 'daily_pages', pageId), updated);
+    }
+    setDailyPages(prev => prev.map(p => (p.id === pageId ? updated : p)));
+    return updated;
+  };
+
+  const deleteDailyPage = async (pageId: string): Promise<void> => {
+    assertCanDelete();
+    const existing = dailyPages.find(p => p.id === pageId);
+    if (!existing) return;
+
+    await archiveToRecycleBin({
+      whatWasDeleted: `Daily Register Page: ${existing.date} (${existing.type}) - ${existing.totalPairs} Pairs`,
+      module: 'Daily Activity Report',
+      itemType: 'daily_page',
+      deletedBy: currentUser?.fullName || currentUser?.name || 'Admin',
+      reason: 'Deleted from Daily Activity Register',
+      originalData: existing
+    });
+
+    for (const r of existing.rows || []) {
+      if (r.linkedRecordId) {
+        await unlinkDailyPageRowFromErp(r);
+      }
+    }
+
+    if (db) {
+      await deleteDoc(doc(db, 'daily_pages', pageId)).catch(err => {
+        console.warn('Error deleting daily_pages doc:', err);
+      });
+    }
+    setDailyPages(prev => prev.filter(p => p.id !== pageId));
+  };
+
+  const computeOrderDerivedMetrics = (orderOrId: CustomerOrder | string): OrderDerivedMetrics | null => {
+    const targetOrder = typeof orderOrId === 'string'
+      ? orders.find(o => o.id === orderOrId || o.orderNo === orderOrId)
+      : orderOrId;
+    if (!targetOrder) return null;
+    return getOrderDerivedMetrics({
+      order: targetOrder,
+      deliveryHistory,
+      orderDispatchHistory,
+      deletedDeliveryIds: deletedDeliveryIdsList,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds: deletedCuttingIdsList,
+      extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
+      exportBills
+    });
+  };
+
   return (
     <FactoryContext.Provider
       value={{
@@ -24810,12 +25421,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         advanceParties,
         advanceEntries,
         auditLogs,
+        dailyPages,
+        addDailyPage,
+        updateDailyPage,
+        deleteDailyPage,
         advanceLedgerSyncedAt,
         addAdvanceParty,
         updateAdvanceParty,
         addAdvanceEntry,
         syncAdvanceLedgerFromServer,
-        getAdvanceBalanceForParty
+        getAdvanceBalanceForParty,
+        getOrderDerivedMetrics: computeOrderDerivedMetrics
       }}
     >
       {children}

@@ -18,6 +18,7 @@ import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
+import { openArticleCuttingPdfPreview } from '../../utils/articlePdfHelper';
 
 interface CuttingLedgerProps {
   cutter: Cutter | null | undefined;
@@ -82,7 +83,24 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
   // Debugging log for ledger data
   console.log('Rendering CuttingLedger for cutter:', cutter.name, 'with entries count:', ledgerData.length, ledgerData);
 
-  const { orders = [], setSelectedOrderId, setSelectedCompanyName, setActiveModule, canDeleteRecords } = useFactory();
+  const {
+    orders = [],
+    cuttingEntries = [],
+    cuttingTransactions = [],
+    cuttings = [],
+    deletedCuttingIdsList = [],
+    extraCuttingTransfers = [],
+    cuttingStockTransfers = [],
+    deliveryHistory = [],
+    orderDispatchHistory = [],
+    deletedDeliveryIdsList = [],
+    getOrderDerivedMetrics,
+    settings,
+    setSelectedOrderId,
+    setSelectedCompanyName,
+    setActiveModule,
+    canDeleteRecords
+  } = useFactory();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<LedgerDateFilter>('All Time');
@@ -124,12 +142,15 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
   // Filter entries
   const visibleEntries = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
+    const strippedQ = q.replace(/^(gp[-\s:]*|bill[:#\s-]*)/i, '').trim();
     return ledgerData.filter(entry => {
+      const billLow = (entry.billNo || '').toLowerCase();
       const matchSearch = !q || 
         (entry.customerName && entry.customerName.toLowerCase().includes(q)) ||
         (entry.orderNo && entry.orderNo.toLowerCase().includes(q)) ||
         (entry.article && entry.article.toLowerCase().includes(q)) ||
-        (entry.billNo && entry.billNo.toLowerCase().includes(q));
+        billLow.includes(q) ||
+        (strippedQ.length > 0 && billLow.includes(strippedQ));
 
       if (!matchSearch) return false;
 
@@ -169,6 +190,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
 
         return [
           formatDate(entry.date),
+          entry.billNo && entry.billNo.trim() ? `Bill: ${entry.billNo.trim()}` : '-',
           entry.customerName || 'Stock - No Order',
           entry.orderNo || 'Stock - No Order',
           entry.article || '-',
@@ -182,10 +204,11 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
       });
 
       autoTable(doc, {
-        head: [['DATE', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'AMOUNT', 'BALANCE']],
+        head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'AMOUNT', 'BALANCE']],
         body: tableRows,
         foot: [[
           'TOTAL',
+          '',
           '',
           '',
           '',
@@ -418,6 +441,12 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
               {visibleEntries.map(entry => {
                 const isReceive = entry.type === 'RECEIVE';
                 const isReturn = entry.type === 'RETURN';
+                const billLabel = entry.billNo && entry.billNo.trim() ? `Bill: ${entry.billNo.trim()}` : '-';
+                const linkedOrder =
+                  (entry.orderId ? orders.find(o => o.id === entry.orderId) : undefined) ||
+                  (entry.orderNo
+                    ? orders.find(o => o.orderNo === entry.orderNo && (!entry.customerName || o.customerName.trim().toLowerCase() === entry.customerName.trim().toLowerCase()))
+                    : undefined);
                 return (
                   <div key={`${entry.id}-mob`} className="p-3.5 bg-white space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -427,6 +456,9 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                         </div>
                         <div className="text-[11px] font-semibold text-slate-600 erp-wrap-text">
                           {entry.customerName || 'Stock - No Order'} &bull; {formatDate(entry.date)}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          {billLabel}
                         </div>
                       </div>
                       <div className="text-right shrink-0">
@@ -464,6 +496,35 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                             {entry.orderNo}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openArticleCuttingPdfPreview({
+                              articleName: entry.articleTitle || entry.article || 'Article',
+                              order: linkedOrder,
+                              derivedMetrics: linkedOrder ? getOrderDerivedMetrics(linkedOrder) : null,
+                              cuttingEntries,
+                              cuttingTransactions,
+                              cuttings,
+                              extraCuttingTransfers,
+                              cuttingStockTransfers,
+                              deletedCuttingIds: deletedCuttingIdsList,
+                              deliveryHistory,
+                              orderDispatchHistory,
+                              deletedDeliveryIds: deletedDeliveryIdsList,
+                              factoryName: settings?.factoryName,
+                              fallbackCustomerName: entry.customerName || 'Stock',
+                              fallbackOrderNo: entry.orderNo || 'DirectStock',
+                              fallbackDate: entry.date,
+                              fallbackCutterId: cutter.id
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-1 text-[10px] font-bold text-rose-700 cursor-pointer"
+                          title="PDF Preview for this Article"
+                        >
+                          <FileText className="w-3 h-3 text-rose-600" />
+                          <span>PDF</span>
+                        </button>
                         {onEditEntry && (
                           <button
                             type="button"
@@ -493,10 +554,11 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
 
             {/* Desktop Table (>= 769px) */}
             <DragScrollDiv className="erp-desktop-only overflow-x-auto">
-              <table className="w-full min-w-[1000px] text-left text-xs">
+              <table className="w-full min-w-[1120px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                   <tr>
                     <th className="px-4 py-3">1. Date</th>
+                    <th className="px-4 py-3">Bill / Gate Pass No</th>
                     <th className="px-4 py-3">2. Customer</th>
                     <th className="px-4 py-3">3. Order No / PO No</th>
                     <th className="px-4 py-3">4. Article</th>
@@ -508,19 +570,26 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                     {(onEditEntry || (canDeleteRecords && onDeleteEntry) || onReturnCutting) && (
                       <th className="px-4 py-3 text-center">10. Actions</th>
                     )}
+                    <th className="px-3 py-3 text-center">PDF</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                   {visibleEntries.map(entry => {
                     const isReceive = entry.type === 'RECEIVE';
                     const isReturn = entry.type === 'RETURN';
+                    const billDisplay = entry.billNo && entry.billNo.trim() ? `Bill: ${entry.billNo.trim()}` : '-';
+                    const linkedOrder =
+                      (entry.orderId ? orders.find(o => o.id === entry.orderId) : undefined) ||
+                      (entry.orderNo
+                        ? orders.find(o => o.orderNo === entry.orderNo && (!entry.customerName || o.customerName.trim().toLowerCase() === entry.customerName.trim().toLowerCase()))
+                        : undefined);
                     return (
                       <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap">
                           {formatDate(entry.date)}
-                          {entry.billNo && (
-                            <span className="ml-1 text-[10px] text-slate-400">#{entry.billNo}</span>
-                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                          {billDisplay}
                         </td>
                         <td className="px-4 py-3 font-semibold text-slate-900">
                           {entry.customerName || 'Stock - No Order'}
@@ -569,7 +638,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                         <td className="px-4 py-3 text-right font-mono font-bold text-blue-700">
                           Rs. {(entry.runningBalance || 0).toLocaleString()}
                         </td>
-                        {(onEditEntry || (canDeleteRecords && onDeleteEntry)) && (
+                        {(onEditEntry || (canDeleteRecords && onDeleteEntry) || onReturnCutting) && (
                           <td className="px-4 py-3 text-center">
                             <div className="flex items-center justify-center gap-1">
                               {onEditEntry && (
@@ -595,6 +664,37 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                             </div>
                           </td>
                         )}
+                        <td className="px-3 py-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              openArticleCuttingPdfPreview({
+                                articleName: entry.articleTitle || entry.article || 'Article',
+                                order: linkedOrder,
+                                derivedMetrics: linkedOrder ? getOrderDerivedMetrics(linkedOrder) : null,
+                                cuttingEntries,
+                                cuttingTransactions,
+                                cuttings,
+                                extraCuttingTransfers,
+                                cuttingStockTransfers,
+                                deletedCuttingIds: deletedCuttingIdsList,
+                                deliveryHistory,
+                                orderDispatchHistory,
+                                deletedDeliveryIds: deletedDeliveryIdsList,
+                                factoryName: settings?.factoryName,
+                                fallbackCustomerName: entry.customerName || 'Stock',
+                                fallbackOrderNo: entry.orderNo || 'DirectStock',
+                                fallbackDate: entry.date,
+                                fallbackCutterId: cutter.id
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-1 text-[10px] font-bold text-rose-700 cursor-pointer transition"
+                            title={`PDF Preview for Article ${entry.articleTitle || entry.article}`}
+                          >
+                            <FileText className="w-3 h-3 text-rose-600" />
+                            <span>PDF</span>
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}

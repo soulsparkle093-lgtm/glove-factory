@@ -87,18 +87,18 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
       }
       return;
     }
-    if (value?.partyId === activeAdvanceParty.id) {
+    if (value?.advancePartyId === activeAdvanceParty.id) {
       if (value.mode === 'full' && Math.abs(value.cutAmount - maxCut) >= 0.01) {
         onChange({
-          partyId: activeAdvanceParty.id,
-          partyName: activeAdvanceParty.name,
+          advancePartyId: activeAdvanceParty.id,
+          advancePartyName: activeAdvanceParty.name,
           mode: 'full',
           cutAmount: maxCut
         });
       } else if (value.mode === 'partial' && value.cutAmount > maxCut) {
         onChange({
-          partyId: activeAdvanceParty.id,
-          partyName: activeAdvanceParty.name,
+          advancePartyId: activeAdvanceParty.id,
+          advancePartyName: activeAdvanceParty.name,
           mode: 'partial',
           cutAmount: maxCut
         });
@@ -110,8 +110,8 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
     if (!activeAdvanceParty || !isOnline || disabled) return;
     if (mode === 'none') {
       onChange({
-        partyId: activeAdvanceParty.id,
-        partyName: activeAdvanceParty.name,
+        advancePartyId: activeAdvanceParty.id,
+        advancePartyName: activeAdvanceParty.name,
         mode: 'none',
         cutAmount: 0
       });
@@ -119,16 +119,16 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
     }
     if (mode === 'full') {
       onChange({
-        partyId: activeAdvanceParty.id,
-        partyName: activeAdvanceParty.name,
+        advancePartyId: activeAdvanceParty.id,
+        advancePartyName: activeAdvanceParty.name,
         mode: 'full',
         cutAmount: maxCut
       });
       return;
     }
     onChange({
-      partyId: activeAdvanceParty.id,
-      partyName: activeAdvanceParty.name,
+      advancePartyId: activeAdvanceParty.id,
+      advancePartyName: activeAdvanceParty.name,
       mode: 'partial',
       cutAmount: value && value.cutAmount > 0 ? Math.min(maxCut, value.cutAmount) : maxCut
     });
@@ -178,7 +178,7 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
                   const defaultCut = Math.min(bal, cleanBillAmt);
                   onChange(
                     defaultCut > 0
-                      ? { partyId: target.id, partyName: target.name, mode: 'none', cutAmount: 0 }
+                      ? { advancePartyId: target.id, advancePartyName: target.name, mode: 'none', cutAmount: 0 }
                       : null
                   );
                 }
@@ -257,8 +257,8 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
                 onChange={e => {
                   const raw = Math.max(0, Math.min(maxCut, Number(e.target.value) || 0));
                   onChange({
-                    partyId: activeAdvanceParty.id,
-                    partyName: activeAdvanceParty.name,
+                    advancePartyId: activeAdvanceParty.id,
+                    advancePartyName: activeAdvanceParty.name,
                     mode: raw >= maxCut && maxCut > 0 ? 'full' : raw === 0 ? 'none' : 'partial',
                     cutAmount: raw
                   });

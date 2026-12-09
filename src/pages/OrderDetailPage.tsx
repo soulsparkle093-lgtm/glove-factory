@@ -71,11 +71,11 @@ import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import { LocalBillSummaryBox, computeBillSummaryData } from '../components/bills/LocalBillSummaryBox';
 import {
   getOrderDeliveryBreakdown,
-  getOrderDerivedMetrics,
   verifyOrderSyncConsistency,
   normalizeTextKey,
   normalizeSizeKey
 } from '../utils/deliveryCalculations';
+import { openArticleCuttingPdfPreview } from '../utils/articlePdfHelper';
 
 interface OrderDetailPageProps {
   orderId: string;
@@ -90,6 +90,7 @@ interface OrderDetailPageProps {
 interface CuttingHistoryRow {
   id: string;
   date: string;
+  billNo?: string;
   cutterName: string;
   deletedCutterDisplay?: string;
   article: string;
@@ -226,6 +227,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     stockManagement,
     deletedProductsList,
     deletedCuttingIdsList = [],
+    deletedDeliveryIdsList = [],
+    getOrderDerivedMetrics: getOrderDerivedMetricsFromContext,
     getDistinctArticles,
     resyncStockFromHistory,
     settings,
@@ -778,6 +781,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
 
+  const orderDerivedMetrics = useMemo(
+    () => (order ? getOrderDerivedMetricsFromContext(order) : null),
+    [order, getOrderDerivedMetricsFromContext]
+  );
+
   // --- 2. SECTION B DATA: LIVE CALCULATED FROM LIVE cuttingEntries (Single Source of Truth) ---
   const liveOrderCuttingEntries = useMemo(() => {
     const byId = new Map<string, (typeof cuttingEntries)[number]>();
@@ -834,6 +842,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       recordsById.set(entry.id, {
         id: entry.id,
         date: entry.date,
+        billNo: (entry.billNo || '').trim() || undefined,
         cutterName: entry.deletedCutterDisplay || entry.cutterName || 'Unknown Cutter',
         deletedCutterDisplay: entry.deletedCutterDisplay,
         article: entry.articleTitle || entry.article || 'Unspecified Article',
@@ -874,6 +883,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           recordsById.set(tx.id, {
             id: tx.id,
             date: tx.date,
+            billNo: (tx.billNo || '').trim() || undefined,
             cutterName: tx.deletedCutterDisplay || tx.cutterName || 'Unknown Cutter',
             deletedCutterDisplay: tx.deletedCutterDisplay,
             article: tx.articleTitle || tx.article || 'Unspecified Article',
@@ -1143,35 +1153,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const getArticleDelivered = (article: string) =>
     orderDeliveryBreakdown.deliveredByArticle.get(normalizeTextKey(article)) || 0;
 
-  const cuttingByArtSize = useMemo(() => {
-    const map = new Map<string, number>();
-    liveOrderCuttingEntries.forEach(entry => {
-      if (entry.isDeleted || entry.isDirectStock || entry.hideInOrder) return;
-      if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
-      const art = (entry.articleTitle || entry.article || '').trim();
-      if (!art || art.includes(',')) return;
-      const qtyVal = Math.abs(Number(entry.pairs ?? (entry as any).totalQty ?? entry.quantity ?? 0));
-      if (qtyVal <= 0) return;
-      const key = `${normalizeTextKey(art)}___${normalizeSizeKey(entry.sizeName || entry.size || '-')}`;
-      map.set(key, (map.get(key) || 0) + (entry.type === 'RETURN' ? -qtyVal : qtyVal));
-    });
-    extraCuttingTransfers
-      .filter(t => t.sourceOrderId === orderId)
-      .forEach(t => {
-        const key = `${normalizeTextKey(t.article)}___${normalizeSizeKey(t.size)}`;
-        map.set(key, (map.get(key) || 0) - (Number((t as any).qty ?? (t as any).transferQty) || 0));
-      });
-    cuttingStockTransfers
-      .filter(t => t.sourceOrderId === orderId)
-      .forEach(t => {
-        const key = `${normalizeTextKey(t.sourceArticle)}___${normalizeSizeKey(t.sourceSize)}`;
-        map.set(key, (map.get(key) || 0) - (Number(t.qty) || 0));
-      });
-    return map;
-  }, [liveOrderCuttingEntries, extraCuttingTransfers, cuttingStockTransfers, orderId]);
-
   const getSizeCuttingReceived = (article: string, size: string) =>
-    Math.max(0, cuttingByArtSize.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`) || 0);
+    orderDerivedMetrics?.getSizeMetrics(article, size)?.cuttingReceived ?? 0;
 
   const orderDeliveryRecords = useMemo(() => {
     const normalize = (s: string) => (s || '').trim().toLowerCase();
@@ -1233,30 +1216,33 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   }, [orderDeliveryBreakdown, order, totalOriginalPairs]);
 
   const orderSyncCheck = useMemo(() => {
-    if (!order) {
+    if (!order || !orderDerivedMetrics) {
       return { isSynced: true, topDelivered: 0, historyDelivered: 0, sectionADelivered: 0, message: '' };
     }
-    const metrics = getOrderDerivedMetrics({
-      order,
-      deliveryHistory: deliveryHistory || [],
-      orderDispatchHistory: orderDispatchHistory || [],
-      cuttingEntries,
-      cuttingTransactions,
-      cuttings,
-      deletedCuttingIds: deletedCuttingIdsList,
-      extraCuttingTransfers,
-      exportBills
-    });
     const topDelivered = orderDeliveryBreakdown.netDeliveredPairs;
     const historyDelivered = orderDeliveryRecords.reduce((s, r) => s + r.signedQty, 0);
     const sectionADelivered = validOrderItems.reduce((sum, item) => {
       const art = item.title || item.gloveType || item.article || 'Glove Article';
       return sum + (orderDeliveryBreakdown.deliveredByArticle.get(normalizeTextKey(art)) || 0);
     }, 0) || topDelivered;
-    const check = verifyOrderSyncConsistency(metrics, {
+
+    const articleWiseCutting = orderDerivedMetrics.sizeRows.reduce(
+      (sum, r) => sum + (orderDerivedMetrics.getSizeMetrics(r.article, r.size)?.cuttingReceived ?? 0),
+      0
+    );
+    const cuttingHistoryCutting = cuttingArticleGroups.reduce(
+      (sum, g) => sum + (orderDerivedMetrics.getSizeMetrics(g.article, g.size)?.cuttingReceived ?? 0),
+      0
+    );
+    const summaryCutting = orderDerivedMetrics.cuttingReceived;
+
+    const check = verifyOrderSyncConsistency(orderDerivedMetrics, {
       topDelivered,
       historyDelivered,
-      sectionADelivered
+      sectionADelivered,
+      articleWiseCutting,
+      cuttingHistoryCutting,
+      summaryCutting
     });
     return {
       ...check,
@@ -1264,7 +1250,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       historyDelivered,
       sectionADelivered
     };
-  }, [order, deliveryHistory, orderDispatchHistory, cuttingEntries, cuttingTransactions, cuttings, deletedCuttingIdsList, extraCuttingTransfers, exportBills, orderDeliveryBreakdown, orderDeliveryRecords, validOrderItems]);
+  }, [order, orderDerivedMetrics, orderDeliveryBreakdown, orderDeliveryRecords, validOrderItems, cuttingArticleGroups]);
 
   useEffect(() => {
     if (order && !orderSyncCheck.isSynced) {
@@ -1942,28 +1928,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
            orderCuttingTxs.filter(t => !t.isDeleted && t.type === 'RECEIVE').reduce((sum, t) => sum + Math.abs(Number(t.qty) || 0), 0) ||
            orderCuttings.reduce((sum, c) => sum + Math.abs(Number(c.qty) || 0), 0)));
 
-  const rawCuttingReceivedPairs = liveOrderCuttingEntries.length > 0
-    ? (liveReceive.reduce((sum, e) => sum + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0) -
-       liveReturn.reduce((sum, e) => sum + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0))
-    : (orderCuttingTxs.filter(t => !t.isDeleted).length > 0
-        ? (orderCuttingTxs
-            .filter(t => !t.isDeleted && t.type === 'RECEIVE')
-            .reduce((sum, t) => sum + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0) -
-           orderCuttingTxs
-            .filter(t => !t.isDeleted && t.type === 'RETURN')
-            .reduce((sum, t) => sum + Math.abs(Number(t.totalQty ?? t.qty) || 0), 0))
-        : orderCuttings
-            .filter(c => c.status === 'Received')
-            .reduce((sum, c) => sum + Math.abs(Number(c.qty) || 0), 0));
-
-  const transferredOutPairs = extraCuttingTransfers
-    .filter(t => t.sourceOrderId === order.id)
-    .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
-  const cuttingStockTransferredOutPairs = cuttingStockTransfers
-    .filter(t => t.sourceOrderId === order.id)
-    .reduce((s, t) => s + (Number(t.qty) || 0), 0);
-
-  const cuttingReceivedPairs = Math.max(0, rawCuttingReceivedPairs - transferredOutPairs - cuttingStockTransferredOutPairs);
+  // Single Source of Truth for Cutting Received / Balance / Extra across all views (includes Transferred Cutting uniformly)
+  const cuttingReceivedPairs = orderDerivedMetrics?.cuttingReceived ?? 0;
 
   // Formula 2: Extra Cutting = max(0, Cutting Received - Ordered Qty)
   const cuttingBalancePairs = Math.max(0, totalOriginalPairs - cuttingReceivedPairs);
@@ -3793,114 +3759,26 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       });
     });
 
-    // 2. Summary rows (Article, Size, Ordered, Cutting Received, Cutting Balance, Extra, Delivered, Remaining)
-    const summaryMap = new Map<string, OrderPdfSummaryRow>();
-    const ensureSummaryRow = (artValue: string, sizeValue: string) => {
-      const art = (artValue || 'Article').trim();
-      const sz = (sizeValue || '-').trim() || '-';
-      const key = `${normArt(art)}___${normSize(sz)}`;
-      const existing = summaryMap.get(key);
-      if (existing) return existing;
-      const created: OrderPdfSummaryRow = {
-        article: art,
-        size: sz,
-        ordered: 0,
-        cuttingReceived: 0,
-        cuttingBalance: 0,
-        extraCutting: 0,
-        delivered: 0,
-        remaining: 0
-      };
-      summaryMap.set(key, created);
-      return created;
-    };
+    // 2. Summary rows from Single Source of Truth (Article, Size, Ordered, Cutting Received, Cutting Balance, Extra, Delivered, Remaining)
+    const derivedForPdf = orderDerivedMetrics || getOrderDerivedMetricsFromContext(order);
+    const summaryRows: OrderPdfSummaryRow[] = (derivedForPdf?.sizeRows || []).map(r => ({
+      article: r.article,
+      size: r.size,
+      ordered: r.ordered,
+      cuttingReceived: r.cuttingReceived,
+      cuttingBalance: r.cuttingBalance,
+      extraCutting: r.extraCutting,
+      delivered: r.delivered,
+      remaining: Math.max(0, r.remainingToDeliver)
+    }));
 
-    originalSizeRows.forEach(r => {
-      const row = ensureSummaryRow(r.article, r.size);
-      row.ordered += r.ordered;
-    });
-
-    cuttingArticleGroups.forEach(g => {
-      const row = ensureSummaryRow(g.article, g.size);
-      const recv = g.rows.reduce((sum, r) => {
-        if (r.type === 'RECEIVE') return sum + r.qty;
-        if (r.type === 'RETURN') return sum - r.qty;
-        return sum;
-      }, 0);
-      const grpTransferredOut =
-        extraCuttingTransfers
-          .filter(
-            t =>
-              t.sourceOrderId === order.id &&
-              t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
-              normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
-          )
-          .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0) +
-        cuttingStockTransfers
-          .filter(
-            t =>
-              t.sourceOrderId === order.id &&
-              t.sourceArticle.trim().toLowerCase() === g.article.trim().toLowerCase() &&
-              normalizeArticleSize(t.sourceSize) === normalizeArticleSize(g.size)
-          )
-          .reduce((s, t) => s + (Number(t.qty) || 0), 0);
-      row.cuttingReceived += Math.max(0, recv - grpTransferredOut);
-    });
-
-    orderDeliveryRecords.forEach(d => {
-      const row = ensureSummaryRow(d.article, d.size || '-');
-      row.delivered += d.signedQty;
-    });
-
-    const summaryRows = Array.from(summaryMap.values())
-      .map(r => {
-        const extraDel = Math.max(0, r.delivered - r.ordered);
-        return {
-          ...r,
-          cuttingBalance: Math.max(0, r.ordered - r.cuttingReceived),
-          extraCutting: Math.max(0, Math.max(0, r.cuttingReceived - r.ordered) - extraDel),
-          remaining: Math.max(0, r.ordered - r.delivered)
-        };
-      })
-      .sort((a, b) => a.article.localeCompare(b.article) || a.size.localeCompare(b.size, undefined, { numeric: true }));
-
-    // 3. Cutting groups for PDF
+    // 3. Cutting groups for PDF using same Single Source of Truth
     const pdfCuttingGroups: OrderPdfCuttingGroup[] = cuttingArticleGroups.map(g => {
       const issuedPairs = g.rows.reduce((sum, row) => sum + (row.type === 'GIVE' || row.isLegacyCut ? row.qty : 0), 0);
-      const rawReceived = g.rows.reduce((sum, row) => {
-        if (row.type === 'TRANSFER_OUT') return sum;
-        if (row.type === 'RECEIVE') return sum + row.qty;
-        if (row.type === 'RETURN') return sum - row.qty;
-        return sum;
-      }, 0);
-      const grpTransferredOut =
-        extraCuttingTransfers
-          .filter(
-            t =>
-              t.sourceOrderId === order.id &&
-              t.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
-              normalizeArticleSize(t.size) === normalizeArticleSize(g.size)
-          )
-          .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0) +
-        cuttingStockTransfers
-          .filter(
-            t =>
-              t.sourceOrderId === order.id &&
-              t.sourceArticle.trim().toLowerCase() === g.article.trim().toLowerCase() &&
-              normalizeArticleSize(t.sourceSize) === normalizeArticleSize(g.size)
-          )
-          .reduce((s, t) => s + (Number(t.qty) || 0), 0);
-      const receivedPairs = Math.max(0, rawReceived - grpTransferredOut);
-      const grpDelivered = orderDeliveryRecords
-        .filter(
-          d =>
-            d.article.trim().toLowerCase() === g.article.trim().toLowerCase() &&
-            normalizeArticleSize(d.size) === normalizeArticleSize(g.size)
-        )
-        .reduce((s, d) => s + d.signedQty, 0);
-      const grpExtraDel = Math.max(0, grpDelivered - g.orderedPairs);
-      const cuttingBalance = Math.max(0, g.orderedPairs - receivedPairs);
-      const extraCutting = Math.max(0, Math.max(0, rawReceived - g.orderedPairs) - grpExtraDel - grpTransferredOut);
+      const dm = derivedForPdf?.getSizeMetrics(g.article, g.size);
+      const receivedPairs = dm?.cuttingReceived ?? 0;
+      const cuttingBalance = dm?.cuttingBalance ?? Math.max(0, g.orderedPairs - receivedPairs);
+      const extraCutting = dm?.extraCutting ?? Math.max(0, receivedPairs - g.orderedPairs);
       const status =
         extraCutting > 0
           ? 'Extra Cutting'
@@ -3925,7 +3803,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
     const pdfCuttingBatches = cuttingArticleGroups
       .flatMap(g => g.rows.filter(r => r.type !== 'TRANSFER_OUT' && !r.isExtraTransferCredit))
-      .sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.id, b.id));
+      .map(r => ({
+        date: r.date,
+        billNo: r.billNo ? `Bill: ${r.billNo}` : '-',
+        cutterName: r.deletedCutterDisplay || r.cutterName,
+        article: r.article,
+        size: r.size,
+        qty: r.qty,
+        type: r.type,
+        status: r.status,
+        notes: r.notes
+      }))
+      .sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.article, b.article));
 
     const pdfCuttingTransferOutRows: OrderPdfCuttingTransferRow[] = orderTransferOutList.map(tr => ({
       date: tr.date,
@@ -4411,7 +4300,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           <div className="flex items-center gap-2 font-bold">
             <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
             <span>
-              SYNC ERROR - Top {orderSyncCheck.topDelivered.toLocaleString()} != History {orderSyncCheck.historyDelivered.toLocaleString()} != Section A {orderSyncCheck.sectionADelivered.toLocaleString()} - Recalculating
+              {orderSyncCheck.message}
             </span>
           </div>
           <button
@@ -5187,10 +5076,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   const cutRec = getSizeCuttingReceived(itemArticle, sr.size);
                                   const cutStock = Math.max(0, cutRec - deliveredForSize);
                                   return (
-                                    <div className="mt-1.5 pt-1 border-t border-slate-200">
-                                      <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">Cutting Stock</span>
-                                      <div className={`font-black ${cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
-                                        {cutStock > 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
+                                    <div className="mt-1.5 pt-1 border-t border-slate-200 space-y-1">
+                                      <div>
+                                        <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">Cutting Received</span>
+                                        <div className="font-black text-amber-700">
+                                          {cutRec.toLocaleString()} Pairs
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">Cutting Stock</span>
+                                        <div className={`font-black ${cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                          {cutStock > 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
+                                        </div>
                                       </div>
                                     </div>
                                   );
@@ -5477,6 +5374,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       <div className="space-y-1">
                                         <div className={`font-black ${cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
                                           {cutStock > 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
+                                        </div>
+                                        <div className="text-[10px] font-semibold text-amber-700">
+                                          Cutting Rec: {cutRec.toLocaleString()}
                                         </div>
                                         {cutStock > 0 && !isOrderClosed && (
                                           <button
@@ -6207,6 +6107,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       group.filteredRows.some(
                         r =>
                           r.cutterName.toLowerCase().includes(q) ||
+                          (r.billNo || '').toLowerCase().includes(q) ||
                           (r.notes || '').toLowerCase().includes(q) ||
                           (r.transferredToOrderNo || '').toLowerCase().includes(q) ||
                           (r.transferredFromOrderNo || '').toLowerCase().includes(q)
@@ -6257,49 +6158,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         onDeleteSelected={() => setIsBulkCuttingDeleteOpen(true)}
                       />
                     )}
+                    <div className="hidden sm:grid sm:grid-cols-[minmax(190px,1.4fr)_minmax(80px,.4fr)_repeat(2,minmax(120px,.75fr))_minmax(95px,.5fr)_64px] items-center gap-2 px-3 py-2 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600">
+                      <span>Article</span>
+                      <span>Size</span>
+                      <span>Cutting Received</span>
+                      <span>Remaining Balance</span>
+                      <span>Progress</span>
+                      <span className="text-center">PDF</span>
+                    </div>
                     {visibleGroups.map(group => {
-                      const rawGroupReceived = group.rows.reduce((sum, row) => {
-                        if (row.type === 'TRANSFER_OUT') return sum;
-                        if (row.type === 'RECEIVE') return sum + row.qty;
-                        if (row.type === 'RETURN') return sum - row.qty;
-                        return sum;
-                      }, 0);
-                      const groupExtraTransferredOut = extraCuttingTransfers
-                        .filter(
-                          t =>
-                            t.sourceOrderId === order.id &&
-                            t.article.trim().toLowerCase() === group.article.trim().toLowerCase() &&
-                            normalizeArticleSize(t.size) === normalizeArticleSize(group.size)
-                        )
-                        .reduce((s, t) => s + (Number((t as any).qty ?? (t as any).transferQty) || 0), 0);
-                      const groupStockTransferredOut = cuttingStockTransfers
-                        .filter(
-                          t =>
-                            t.sourceOrderId === order.id &&
-                            t.sourceArticle.trim().toLowerCase() === group.article.trim().toLowerCase() &&
-                            normalizeArticleSize(t.sourceSize) === normalizeArticleSize(group.size)
-                        )
-                        .reduce((s, t) => s + (Number(t.qty) || 0), 0);
-                      const groupTransferredOut = groupExtraTransferredOut + groupStockTransferredOut;
-                      const groupSoldOut = extraCuttingSales
-                        .filter(
-                          s =>
-                            s.sourceOrderId === order.id &&
-                            s.article.trim().toLowerCase() === group.article.trim().toLowerCase() &&
-                            normalizeArticleSize(s.size) === normalizeArticleSize(group.size)
-                        )
-                        .reduce((s, r) => s + (Number(r.qty) || 0), 0);
-                      const groupDelivered = orderDeliveryRecords
-                        .filter(
-                          d =>
-                            d.article.trim().toLowerCase() === group.article.trim().toLowerCase() &&
-                            normalizeArticleSize(d.size) === normalizeArticleSize(group.size)
-                        )
-                        .reduce((s, d) => s + d.signedQty, 0);
-                      const groupExtraDelivered = Math.max(0, groupDelivered - group.orderedPairs);
-                      const receivedPairs = Math.max(0, rawGroupReceived - groupTransferredOut);
-                      const cuttingBalance = Math.max(0, group.orderedPairs - receivedPairs);
-                      const extraCutting = Math.max(0, Math.max(0, rawGroupReceived - group.orderedPairs) - groupExtraDelivered - groupTransferredOut - groupSoldOut);
+                      const derivedGroupRow = orderDerivedMetrics?.getSizeMetrics(group.article, group.size);
+                      const receivedPairs = derivedGroupRow?.cuttingReceived ?? 0;
+                      const cuttingBalance = derivedGroupRow?.cuttingBalance ?? Math.max(0, group.orderedPairs - receivedPairs);
+                      const extraCutting = derivedGroupRow?.extraCutting ?? Math.max(0, receivedPairs - group.orderedPairs);
                       const totalTransferredOutInGroup = group.transferOutRows.reduce((s, r) => s + r.qty, 0);
                       const totalTransferredInInGroup = group.transferInRows.reduce((s, r) => s + r.qty, 0);
                       const hasMismatch = group.filteredRows.some(r => r.isMismatch);
@@ -6312,10 +6183,31 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           ? expandedCuttingGroups[group.key] !== false
                           : Boolean(expandedCuttingGroups[group.key]);
 
+                      const handleOpenSingleArticlePdf = (e: React.MouseEvent) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openArticleCuttingPdfPreview({
+                          articleName: group.article,
+                          order,
+                          derivedMetrics: orderDerivedMetrics,
+                          cuttingEntries,
+                          cuttingTransactions,
+                          cuttings,
+                          extraCuttingTransfers,
+                          cuttingStockTransfers,
+                          deletedCuttingIds: deletedCuttingIdsList,
+                          deliveryHistory,
+                          orderDispatchHistory,
+                          deletedDeliveryIds: deletedDeliveryIdsList,
+                          factoryName: settings?.factoryName
+                        });
+                      };
+
                       return (
                         <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${hasMismatch ? 'border-orange-300' : isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
-                          <button
-                            type="button"
+                          <div
+                            role="button"
+                            tabIndex={0}
                             onMouseDown={e => e.stopPropagation()}
                             onClick={e => {
                               e.preventDefault();
@@ -6325,9 +6217,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 [group.key]: !expanded
                               }));
                             }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setExpandedCuttingGroups(prev => ({
+                                  ...prev,
+                                  [group.key]: !expanded
+                                }));
+                              }
+                            }}
                             title={expanded ? 'Click to collapse cutting & transfer details' : 'Click to expand cutting & transfer details'}
                             aria-expanded={expanded}
-                            className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(190px,1.4fr)_minmax(90px,.45fr)_repeat(2,minmax(125px,.75fr))_auto] sm:items-center cursor-pointer ${expanded ? 'bg-amber-50/60' : ''}`}
+                            className={`grid w-full grid-cols-1 gap-2 p-3 text-left transition hover:bg-amber-50/50 sm:grid-cols-[minmax(190px,1.4fr)_minmax(80px,.4fr)_repeat(2,minmax(120px,.75fr))_minmax(95px,.5fr)_64px] sm:items-center cursor-pointer ${expanded ? 'bg-amber-50/60' : ''}`}
                           >
                             <span className="flex min-w-0 items-center gap-2">
                               {expanded ? <ChevronDown className="h-4 w-4 shrink-0 text-amber-700" /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />}
@@ -6386,7 +6287,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               </span>
                               <span className="text-xs font-bold text-slate-600">{progress}%</span>
                             </span>
-                          </button>
+                            <span className="flex items-center justify-end sm:justify-center">
+                              <button
+                                type="button"
+                                onMouseDown={e => e.stopPropagation()}
+                                onClick={handleOpenSingleArticlePdf}
+                                className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-1 text-[11px] font-bold text-rose-700 cursor-pointer transition"
+                                title={`PDF Preview for Article ${group.article}`}
+                              >
+                                <FileText className="w-3.5 h-3.5 text-rose-600" />
+                                <span>PDF</span>
+                              </button>
+                            </span>
+                          </div>
 
                           {expanded && (
                             <div
@@ -6450,7 +6363,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                 </span>
                                               </div>
                                               <div className="text-[11px] font-mono text-slate-500">
-                                                {formatDate(row.date)} &bull; {row.article} &bull; Size {row.size}
+                                                {formatDate(row.date)} &bull; {row.billNo ? `Bill: ${row.billNo}` : '-'} &bull; {row.article} &bull; Size {row.size}
                                               </div>
                                               <div className="flex items-center justify-between gap-2 pt-0.5">
                                                 {isMismatchRow ? (
@@ -6515,6 +6428,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                   </th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Sr #</th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Date</th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Bill / Gate Pass No</th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter / Type</th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Article</th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Size</th>
@@ -6547,6 +6461,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                       </td>
                                                       <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600">{rIdx + 1}</td>
                                                       <td className="border border-slate-200 px-3 py-2 font-mono text-black">{formatDate(row.date)}</td>
+                                                      <td className="border border-slate-200 px-3 py-2 font-mono text-[11px] text-slate-500">
+                                                        {row.billNo ? `Bill: ${row.billNo}` : '-'}
+                                                      </td>
                                                       <td className={`border border-slate-200 px-3 py-2 font-bold ${
                                                         row.deletedCutterDisplay ? 'text-amber-700 font-black' : 'text-black'
                                                       }`}>
@@ -6610,7 +6527,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                   );
                                                 })}
                                                 <tr className="bg-white font-bold text-[14px] text-black border-t border-b border-[#D0D0D0]">
-                                                  <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-black" colSpan={6}>TOTAL CUTTING RECEIVED</td>
+                                                  <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-black" colSpan={7}>TOTAL CUTTING RECEIVED</td>
                                                   <td className="border-t border-b border-[#D0D0D0] bg-white px-3 py-2.5 text-right font-mono text-black">
                                                     <span>{receivedPairs.toLocaleString()} Pairs</span>
                                                     {extraCutting > 0 && (

@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { CustomerOrder, ExportBill, StitchingHistoryEntry, StitchingOrder } from '../types/factory';
+import { CustomerOrder, DailyPage, DailyPageType, ExportBill, StitchingHistoryEntry, StitchingOrder } from '../types/factory';
 import { formatDate } from './factoryFormatters';
 
 export type OrderPdfSectionKey =
@@ -35,6 +35,7 @@ export interface OrderPdfSummaryRow {
 
 export interface OrderPdfCuttingBatchRow {
   date: string;
+  billNo?: string;
   cutterName: string;
   article: string;
   size: string;
@@ -566,6 +567,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     const batchBody = originalBatchesOnly.map((b, idx) => [
       idx + 1,
       formatDate(b.date),
+      b.billNo ? `Bill: ${b.billNo}` : '-',
       b.cutterName,
       b.article,
       `Size ${b.size}`,
@@ -576,7 +578,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
     ]);
 
     if (batchBody.length === 0) {
-      batchBody.push(['-', '-', 'No original cutting work batches recorded for this order', '-', '-', '-', '0', '-', '-']);
+      batchBody.push(['-', '-', '-', 'No original cutting work batches recorded for this order', '-', '-', '-', '0', '-', '-']);
     }
 
     startPage = doc.getNumberOfPages();
@@ -584,13 +586,13 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       startY: curY,
       margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
       theme: 'grid',
-      head: [['#', 'Date', 'Cutter Name', 'Article', 'Size', 'Batch Type', 'Qty (Pairs)', 'Status', 'Notes']],
+      head: [['#', 'Date', 'Bill / GP No', 'Cutter Name', 'Article', 'Size', 'Batch Type', 'Qty (Pairs)', 'Status', 'Notes']],
       body: batchBody,
-      styles: { fontSize: 7.5, cellPadding: 2.1, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
-      headStyles: { fillColor: [217, 119, 6], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      styles: { fontSize: 7.2, cellPadding: 2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [217, 119, 6], textColor: 255, fontStyle: 'bold', fontSize: 7.2 },
       columnStyles: {
-        0: { halign: 'center', cellWidth: 8 },
-        6: { halign: 'right', fontStyle: 'bold' }
+        0: { halign: 'center', cellWidth: 7 },
+        7: { halign: 'right', fontStyle: 'bold' }
       }
     });
     endPage = doc.getNumberOfPages();
@@ -1360,3 +1362,936 @@ export const generateOrderBillsPdfDocument = (input: {
   return { doc, blob, blobUrl, fileName };
 };
 
+export interface ArticlePdfContractRow {
+  size: string;
+  originalPairs: number;
+  rate: number | null;
+}
+
+export interface ArticlePdfCuttingRow {
+  srNo: number;
+  date: string;
+  billNo: string;
+  cutterType: string;
+  article: string;
+  size: string;
+  pairs: number;
+  rateTag: string;
+  status: string;
+}
+
+export interface ArticlePdfTransferRow {
+  date: string;
+  fromOrderLabel: string;
+  toOrderLabel: string;
+  size: string;
+  pairs: number;
+  note?: string;
+  direction: 'out' | 'in';
+}
+
+export interface ArticlePdfDeliveryRow {
+  date: string;
+  size: string;
+  pairs: number;
+}
+
+export interface ArticleCuttingPdfInput {
+  factoryName?: string;
+  customerName: string;
+  orderNo: string;
+  orderDate: string;
+  articleName: string;
+  contractRows: ArticlePdfContractRow[];
+  cuttingRows: ArticlePdfCuttingRow[];
+  transferRows?: ArticlePdfTransferRow[];
+  deliveryRows: ArticlePdfDeliveryRow[];
+  summary: {
+    totalOriginal: number;
+    totalCuttingReceived: number;
+    totalDelivered: number;
+    remainingBalance: number;
+  };
+}
+
+export const generateArticleCuttingPdfDocument = (
+  input: ArticleCuttingPdfInput
+): GeneratedOrderPdfResult => {
+  const {
+    factoryName,
+    customerName,
+    orderNo,
+    orderDate,
+    articleName,
+    contractRows,
+    cuttingRows,
+    transferRows = [],
+    deliveryRows,
+    summary
+  } = input;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 10;
+  const contentTopY = 56;
+  const marginBottom = 24;
+
+  const getFinalY = (): number => {
+    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    return typeof last?.finalY === 'number' ? last.finalY : contentTopY;
+  };
+
+  const ensureSpace = (currentY: number, neededMm: number): number => {
+    if (currentY + neededMm > pageHeight - marginBottom) {
+      doc.addPage();
+      return contentTopY;
+    }
+    return currentY;
+  };
+
+  const drawSubHeading = (title: string, y: number): number => {
+    const safeY = ensureSpace(y, 18);
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(marginX, safeY, pageWidth - marginX * 2, 7.5, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text(title, marginX + 3, safeY + 5);
+    return safeY + 9.5;
+  };
+
+  let curY = contentTopY;
+
+  // 1. MAIN TABLE — CUTTING HISTORY FOR THIS ARTICLE ONLY (Exact screen columns, oldest -> newest)
+  curY = drawSubHeading(`CUTTING HISTORY — ${articleName} ONLY (${cuttingRows.length} Entries)`, curY);
+  const cuttingBody: Array<Array<string | number>> =
+    cuttingRows.length > 0
+      ? cuttingRows.map((r, idx) => [
+          String(r.srNo || idx + 1),
+          formatDate(r.date),
+          r.billNo && r.billNo.trim() ? r.billNo.trim() : '-',
+          r.cutterType || '-',
+          r.article || articleName,
+          r.size ? `Size ${r.size}` : '-',
+          r.pairs.toLocaleString(),
+          r.rateTag || '-',
+          r.status || 'Cutting Received'
+        ])
+      : [['-', '-', '-', '-', articleName, '-', '0', '-', 'No Cutting Recorded']];
+
+  cuttingBody.push([
+    '',
+    'TOTAL CUTTING RECEIVED',
+    '',
+    '',
+    '',
+    '',
+    summary.totalCuttingReceived.toLocaleString(),
+    '',
+    'Pairs'
+  ]);
+
+  autoTable(doc, {
+    startY: curY,
+    margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+    theme: 'grid',
+    head: [[
+      'Sr No',
+      'Date',
+      'Bill / Gate Pass No',
+      'Cutter / Type',
+      'Article',
+      'Size',
+      'Pairs',
+      'Rate / Tag',
+      'Status'
+    ]],
+    body: cuttingBody,
+    styles: {
+      fontSize: 7.4,
+      cellPadding: 1.8,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      overflow: 'linebreak'
+    },
+    headStyles: {
+      fillColor: [180, 83, 9],
+      textColor: 255,
+      fontStyle: 'bold',
+      fontSize: 7.4
+    },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 21 },
+      2: { cellWidth: 21 },
+      3: { cellWidth: 29 },
+      4: { cellWidth: 23 },
+      5: { cellWidth: 15 },
+      6: { cellWidth: 17, halign: 'right', fontStyle: 'bold' },
+      7: { cellWidth: 26 },
+      8: { cellWidth: 28 }
+    },
+    didParseCell: data => {
+      const secondVal = Array.isArray(data.row.raw) ? String(data.row.raw[1] ?? '') : '';
+      if (secondVal === 'TOTAL CUTTING RECEIVED') {
+        data.cell.styles.fillColor = [254, 243, 199];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.textColor = [120, 53, 15];
+      }
+    }
+  });
+  curY = getFinalY() + 6;
+
+  // 2. TRANSFER HISTORY FOR THIS ARTICLE (OUT & IN)
+  const transferOutRows = transferRows.filter(t => t.direction === 'out');
+  const transferInRows = transferRows.filter(t => t.direction === 'in');
+
+  if (transferOutRows.length > 0) {
+    const outTotal = transferOutRows.reduce((s, t) => s + t.pairs, 0);
+    curY = drawSubHeading(
+      `TRANSFER HISTORY — CUTTING TRANSFERRED TO OTHER ORDERS (${articleName})`,
+      curY
+    );
+    const outBody: Array<Array<string | number>> = transferOutRows.map(t => [
+      `${t.fromOrderLabel} -> ${t.toOrderLabel}`,
+      formatDate(t.date),
+      `Size ${t.size || '-'}`,
+      t.pairs.toLocaleString(),
+      t.note || '-'
+    ]);
+    outBody.push(['TOTAL TRANSFERRED OUT', '', '', outTotal.toLocaleString(), '']);
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['From Order -> To Order', 'Date', 'Size', 'Pairs', 'Note']],
+      body: outBody,
+      styles: { fontSize: 7.8, cellPadding: 2, textColor: [30, 41, 59], lineColor: [253, 186, 116] },
+      headStyles: { fillColor: [194, 65, 12], textColor: 255, fontStyle: 'bold', fontSize: 7.8 },
+      columnStyles: {
+        3: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL TRANSFERRED OUT') {
+          data.cell.styles.fillColor = [255, 237, 213];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [154, 52, 18];
+        }
+      }
+    });
+    curY = getFinalY() + 6;
+  }
+
+  if (transferInRows.length > 0) {
+    const inTotal = transferInRows.reduce((s, t) => s + t.pairs, 0);
+    curY = drawSubHeading(
+      `TRANSFER HISTORY — CUTTING RECEIVED FROM OTHER ORDERS (${articleName})`,
+      curY
+    );
+    const inBody: Array<Array<string | number>> = transferInRows.map(t => [
+      `${t.fromOrderLabel} -> ${t.toOrderLabel}`,
+      formatDate(t.date),
+      `Size ${t.size || '-'}`,
+      `+${t.pairs.toLocaleString()}`,
+      t.note || '-'
+    ]);
+    inBody.push(['TOTAL TRANSFERRED IN', '', '', `+${inTotal.toLocaleString()}`, '']);
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['From Order -> To Order', 'Date', 'Size', 'Pairs', 'Note']],
+      body: inBody,
+      styles: { fontSize: 7.8, cellPadding: 2, textColor: [30, 41, 59], lineColor: [134, 239, 172] },
+      headStyles: { fillColor: [21, 128, 61], textColor: 255, fontStyle: 'bold', fontSize: 7.8 },
+      columnStyles: {
+        3: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL TRANSFERRED IN') {
+          data.cell.styles.fillColor = [220, 252, 231];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [20, 83, 45];
+        }
+      }
+    });
+    curY = getFinalY() + 6;
+  }
+
+  // 3. Size-wise Original Contract (if any contract rows exist)
+  if (contractRows.length > 0) {
+    curY = drawSubHeading(`Size-Wise Original Contract (${articleName})`, curY);
+    const contractBody: Array<Array<string | number>> = contractRows.map(r => [
+      `Size ${r.size || '-'}`,
+      r.originalPairs.toLocaleString(),
+      r.rate !== null && Number.isFinite(r.rate) ? `Rs. ${r.rate.toLocaleString()}` : '-'
+    ]);
+    contractBody.push(['TOTAL CONTRACT', summary.totalOriginal.toLocaleString(), '']);
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Size', 'Original Pairs', 'Rate']],
+      body: contractBody,
+      styles: { fontSize: 7.8, cellPadding: 2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 7.8 },
+      columnStyles: {
+        1: { halign: 'right', fontStyle: 'bold' },
+        2: { halign: 'right' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL CONTRACT') {
+          data.cell.styles.fillColor = [239, 246, 255];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [30, 64, 175];
+        }
+      }
+    });
+    curY = getFinalY() + 6;
+  }
+
+  // 4. Delivery / Cut to Pack for THIS Article only
+  if (deliveryRows.length > 0 || summary.totalDelivered > 0) {
+    curY = drawSubHeading(`Delivery / Cut to Pack (${articleName} Only)`, curY);
+    const deliveryBody: Array<Array<string | number>> =
+      deliveryRows.length > 0
+        ? deliveryRows.map(r => [
+            formatDate(r.date),
+            `Size ${r.size || '-'}`,
+            r.pairs.toLocaleString()
+          ])
+        : [['-', '-', '0']];
+    deliveryBody.push(['TOTAL DELIVERED', '', summary.totalDelivered.toLocaleString()]);
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Date', 'Size', 'Pairs']],
+      body: deliveryBody,
+      styles: { fontSize: 7.8, cellPadding: 2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [22, 101, 52], textColor: 255, fontStyle: 'bold', fontSize: 7.8 },
+      columnStyles: {
+        2: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL DELIVERED') {
+          data.cell.styles.fillColor = [220, 252, 231];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [20, 83, 45];
+        }
+      }
+    });
+    curY = getFinalY() + 6;
+  }
+
+  // 5. TRANSACTION / SUMMARY at end of PDF
+  curY = drawSubHeading(`ARTICLE TRANSACTION SUMMARY — ${articleName}`, curY);
+  curY = ensureSpace(curY, 26);
+  autoTable(doc, {
+    startY: curY,
+    margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+    theme: 'grid',
+    head: [[
+      'Original Contract Pairs',
+      'Total Cutting Received',
+      'Total Delivered / Cut to Pack',
+      'Remaining Balance'
+    ]],
+    body: [[
+      `${summary.totalOriginal.toLocaleString()} Pairs`,
+      `${summary.totalCuttingReceived.toLocaleString()} Pairs`,
+      `${summary.totalDelivered.toLocaleString()} Pairs`,
+      `${summary.remainingBalance.toLocaleString()} Pairs`
+    ]],
+    styles: {
+      fontSize: 8.8,
+      cellPadding: 3,
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      halign: 'center',
+      lineColor: [148, 163, 184]
+    },
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: 255,
+      fontStyle: 'bold',
+      fontSize: 8.2,
+      halign: 'center'
+    }
+  });
+
+  // Consistent Brand Header & Footer across pages
+  const totalPages = doc.getNumberOfPages();
+  const printedAt = formatPrintDateTime(new Date());
+  const customSub =
+    factoryName && factoryName.trim() && factoryName.trim().toLowerCase() !== 'glove factory erp'
+      ? factoryName.trim()
+      : '';
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    doc.setPage(pageNum);
+    doc.setFillColor(15, 23, 42);
+    doc.rect(marginX, 10, pageWidth - marginX * 2, 13, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Glove Factory ERP', marginX + 4, 17.5);
+    if (customSub) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(203, 213, 225);
+      doc.text(customSub, marginX + 52, 17.5);
+    }
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(marginX, 23, pageWidth - marginX * 2, 17, 'FD');
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Customer Name:', marginX + 3, 29);
+    doc.text('Order No:', marginX + 108, 29);
+    doc.text('Article Name:', marginX + 3, 36);
+    doc.text('Date:', marginX + 108, 36);
+
+    doc.setTextColor(15, 23, 42);
+    doc.text(String(customerName || '-').slice(0, 40), marginX + 31, 29);
+    doc.text(orderNo ? `#${orderNo}` : '-', marginX + 126, 29);
+    doc.text(String(articleName || '-').slice(0, 40), marginX + 27, 36);
+    doc.setFont('helvetica', 'normal');
+    doc.text(orderDate ? formatDate(orderDate) : '-', marginX + 119, 36);
+
+    doc.setFillColor(30, 58, 138);
+    doc.rect(marginX, 42, pageWidth - marginX * 2, 9, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(255, 255, 255);
+    doc.text(`ARTICLE CUTTING HISTORY & SUMMARY — ${articleName}`, marginX + 3, 47.8);
+
+    const footerLineY = pageHeight - 17;
+    doc.setDrawColor(148, 163, 184);
+    doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Page ${pageNum} of ${totalPages}`, marginX, pageHeight - 11);
+    doc.text(`Generated On ${printedAt} - Glove Factory ERP`, pageWidth / 2, pageHeight - 11, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text('Signature: _______________________', pageWidth - marginX, pageHeight - 11, { align: 'right' });
+  }
+
+  const cleanToken = (val: string, fallback: string) =>
+    (val || fallback)
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || fallback;
+
+  const fileName = `${cleanToken(customerName, 'Customer')}_${cleanToken(orderNo, 'Stock')}_${cleanToken(articleName, 'Article')}.pdf`;
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+  return { doc, blob, blobUrl, fileName };
+};
+
+export interface DailyActivityClosingPdfInput {
+  factoryName?: string;
+  selectedDate: string;
+  filterLabel: string;
+  showCutting: boolean;
+  showExport: boolean;
+  showDelivered: boolean;
+  summary: {
+    cuttingReceivedToday: number;
+    deliveredToday: number;
+    exportOutToday: number;
+    totalReceivedToday: number;
+    closingBalance: number;
+  };
+  cuttingRows: Array<{
+    date: string;
+    orderNo: string;
+    customer: string;
+    article: string;
+    billNo: string;
+    sizeBreakdown: string;
+    totalPairs: number;
+  }>;
+  exportRows: Array<{
+    date: string;
+    customerName: string;
+    orderNo: string;
+    article: string;
+    sizeBreakdown: string;
+    totalPairsOut: number;
+  }>;
+  exportCustomerTotals: Array<{
+    customerName: string;
+    totalPairsOut: number;
+  }>;
+  deliveredRows: Array<{
+    date: string;
+    customerName: string;
+    orderNo: string;
+    article: string;
+    gatePassNo: string;
+    size: string;
+    pairs: number;
+  }>;
+}
+
+export const generateDailyActivityClosingPdfDocument = (
+  input: DailyActivityClosingPdfInput
+): GeneratedOrderPdfResult => {
+  const {
+    factoryName,
+    selectedDate,
+    filterLabel,
+    showCutting,
+    showExport,
+    showDelivered,
+    summary,
+    cuttingRows,
+    exportRows,
+    exportCustomerTotals,
+    deliveredRows
+  } = input;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentTopY = 56;
+  const marginBottom = 24;
+
+  const getFinalY = (): number => {
+    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    return typeof last?.finalY === 'number' ? last.finalY : contentTopY;
+  };
+
+  const ensureSpace = (currentY: number, neededMm: number): number => {
+    if (currentY + neededMm > pageHeight - marginBottom) {
+      doc.addPage();
+      return contentTopY;
+    }
+    return currentY;
+  };
+
+  const drawSubHeading = (title: string, y: number): number => {
+    const safeY = ensureSpace(y, 18);
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(marginX, safeY, pageWidth - marginX * 2, 7.5, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(title, marginX + 3, safeY + 5);
+    return safeY + 10;
+  };
+
+  let curY = contentTopY;
+
+  autoTable(doc, {
+    startY: curY,
+    margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+    theme: 'grid',
+    head: [['Cutting Received Today', 'Cut to Pack / Delivered', 'Export / Out Today', 'Total Received Today']],
+    body: [[
+      `${summary.cuttingReceivedToday.toLocaleString()} Pairs`,
+      `${summary.deliveredToday.toLocaleString()} Pairs`,
+      `${summary.exportOutToday.toLocaleString()} Pairs`,
+      `${summary.totalReceivedToday.toLocaleString()} Pairs`
+    ]],
+    styles: { fontSize: 8.5, cellPadding: 2.8, textColor: [15, 23, 42], fontStyle: 'bold', halign: 'center' },
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 7.5, halign: 'center' }
+  });
+  curY = getFinalY() + 6;
+
+  if (showCutting) {
+    curY = drawSubHeading('Section 1 — Cutting Detail (Is date ko itni Cutting hui hai)', curY);
+    const body =
+      cuttingRows.length > 0
+        ? cuttingRows.map(r => [
+            formatDate(r.date),
+            r.orderNo || '-',
+            r.customer || '-',
+            r.article || '-',
+            r.billNo || '-',
+            r.sizeBreakdown || '-',
+            r.totalPairs.toLocaleString()
+          ])
+        : [['-', '-', 'No cutting entries on this date', '-', '-', '-', '0']];
+    body.push([
+      'TOTAL',
+      '',
+      '',
+      '',
+      '',
+      'Total Cutting Pairs:',
+      summary.cuttingReceivedToday.toLocaleString()
+    ]);
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Date', 'Order No', 'Customer', 'Article', 'Bill / GP No', 'Size-wise Cutting', 'Total Pairs']],
+      body,
+      styles: { fontSize: 7.5, cellPadding: 2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [180, 83, 9], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL') {
+          data.cell.styles.fillColor = [254, 243, 199];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [120, 53, 15];
+        }
+      }
+    });
+    curY = getFinalY() + 6;
+  }
+
+  if (showExport) {
+    curY = drawSubHeading('Section 2 — Export / Out Detail', curY);
+    const body =
+      exportRows.length > 0
+        ? exportRows.map(r => [
+            formatDate(r.date),
+            r.customerName || '-',
+            r.orderNo || '-',
+            r.article || '-',
+            r.sizeBreakdown || '-',
+            r.totalPairsOut.toLocaleString()
+          ])
+        : [['-', 'No export / out entries on this date', '-', '-', '-', '0']];
+    body.push([
+      'TOTAL EXPORT',
+      `${exportCustomerTotals.length} Customer(s)`,
+      '',
+      '',
+      '',
+      summary.exportOutToday.toLocaleString()
+    ]);
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Date', 'Customer Name', 'Order No', 'Article', 'Size-wise Export', 'Total Pairs Out']],
+      body,
+      styles: { fontSize: 7.5, cellPadding: 2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: { 5: { halign: 'right', fontStyle: 'bold' } },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL EXPORT') {
+          data.cell.styles.fillColor = [239, 246, 255];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [30, 64, 175];
+        }
+      }
+    });
+    curY = getFinalY() + 5;
+
+    if (exportCustomerTotals.length > 0) {
+      autoTable(doc, {
+        startY: curY,
+        margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+        theme: 'grid',
+        head: [['Customer-Wise Export Summary', 'Total Pairs Out']],
+        body: exportCustomerTotals.map(c => [c.customerName, `${c.totalPairsOut.toLocaleString()} Pairs`]),
+        styles: { fontSize: 7.8, cellPadding: 2, textColor: [30, 41, 59] },
+        headStyles: { fillColor: [71, 85, 105], textColor: 255, fontStyle: 'bold', fontSize: 7.8 },
+        columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } }
+      });
+      curY = getFinalY() + 6;
+    }
+  }
+
+  if (showDelivered && deliveredRows.length > 0) {
+    curY = drawSubHeading('Section 3 — Cut to Pack / Delivered Detail', curY);
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Date', 'Gate Pass No', 'Customer', 'Order No', 'Article', 'Size', 'Delivered Pairs']],
+      body: deliveredRows.map(r => [
+        formatDate(r.date),
+        r.gatePassNo || '-',
+        r.customerName || '-',
+        r.orderNo || '-',
+        r.article || '-',
+        r.size || '-',
+        r.pairs.toLocaleString()
+      ]),
+      styles: { fontSize: 7.5, cellPadding: 2, textColor: [30, 41, 59] },
+      headStyles: { fillColor: [22, 101, 52], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+      columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } }
+    });
+    curY = getFinalY() + 6;
+  }
+
+  // Closing Report Box
+  curY = ensureSpace(curY, 24);
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(30, 58, 138);
+  doc.roundedRect(marginX, curY, pageWidth - marginX * 2, 18, 2, 2, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(30, 58, 138);
+  doc.text(`Closing Report - ${formatDate(selectedDate)}`, marginX + 4, curY + 6.5);
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `Total Cutting Received (${summary.cuttingReceivedToday.toLocaleString()}) - Total Delivered (${summary.deliveredToday.toLocaleString()}) - Total Export (${summary.exportOutToday.toLocaleString()}) = Balance (${summary.closingBalance.toLocaleString()} Pairs)`,
+    marginX + 4,
+    curY + 13
+  );
+
+  const totalPages = doc.getNumberOfPages();
+  const printedAt = formatPrintDateTime(new Date());
+  const customSub =
+    factoryName && factoryName.trim() && factoryName.trim().toLowerCase() !== 'glove factory erp'
+      ? factoryName.trim()
+      : '';
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    doc.setPage(pageNum);
+    doc.setFillColor(15, 23, 42);
+    doc.rect(marginX, 10, pageWidth - marginX * 2, 13, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Glove Factory ERP', marginX + 4, 17.5);
+    if (customSub) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(203, 213, 225);
+      doc.text(customSub, marginX + 52, 17.5);
+    }
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(marginX, 23, pageWidth - marginX * 2, 17, 'FD');
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Report Date:', marginX + 3, 29);
+    doc.text('View Filter:', marginX + 100, 29);
+    doc.text('Closing Balance:', marginX + 3, 36);
+    doc.setTextColor(15, 23, 42);
+    doc.text(formatDate(selectedDate), marginX + 26, 29);
+    doc.text(filterLabel, marginX + 121, 29);
+    doc.text(`${summary.closingBalance.toLocaleString()} Pairs`, marginX + 33, 36);
+
+    doc.setFillColor(30, 58, 138);
+    doc.rect(marginX, 42, pageWidth - marginX * 2, 9, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(255, 255, 255);
+    doc.text(`DAILY ACTIVITY & CLOSING REPORT — ${formatDate(selectedDate)}`, marginX + 3, 47.8);
+
+    const footerLineY = pageHeight - 17;
+    doc.setDrawColor(148, 163, 184);
+    doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Page ${pageNum} of ${totalPages}`, marginX, pageHeight - 11);
+    doc.text(`Generated On ${printedAt} - Glove Factory ERP`, pageWidth / 2, pageHeight - 11, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text('Signature: _______________________', pageWidth - marginX, pageHeight - 11, { align: 'right' });
+  }
+
+  const fileName = `Closing_Report_${selectedDate}.pdf`;
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+  return { doc, blob, blobUrl, fileName };
+};
+
+export const DAILY_PAGE_TYPE_LABELS: Record<DailyPageType, string> = {
+  cutting: 'Cutting Detail',
+  export: 'Export / Out Detail',
+  delivered: 'Cut to Pack / Delivered Detail',
+  receiving: 'Receiving Detail',
+  other: 'Other Detail'
+};
+
+export const generateDailyPagePdfDocument = (
+  dailyPage: DailyPage,
+  factoryName?: string
+): GeneratedOrderPdfResult => {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 12;
+  const contentTopY = 54;
+  const marginBottom = 22;
+
+  const typeLabel = DAILY_PAGE_TYPE_LABELS[dailyPage.type] || 'Daily Detail';
+  const formattedDate = formatDate(dailyPage.date);
+  const rows = Array.isArray(dailyPage.rows) ? dailyPage.rows : [];
+  const totalPairs = rows.reduce((s, r) => s + (Number(r.pairs) || 0), 0);
+
+  const isOther = dailyPage.type === 'other';
+  const head = isOther
+    ? [['Sr No', 'Party / Ref', 'Description / Item', 'Article', 'Size', 'Pairs / Qty', 'Bill / Ref No', 'Note']]
+    : [['Sr No', 'Customer / Party', 'Order No', 'Article', 'Size', 'Pairs', 'Bill / Gate Pass No', 'Cutter / Note']];
+
+  const body: string[][] =
+    rows.length > 0
+      ? rows.map((r, idx) => {
+          const partyOrCust =
+            dailyPage.type === 'receiving' || dailyPage.type === 'other'
+              ? r.partyName || r.customerName || '-'
+              : r.customerName || r.partyName || '-';
+          const gpOrBill = [r.billNo ? `Bill: ${r.billNo}` : '', r.gatePassNo ? `GP: ${r.gatePassNo}` : '']
+            .filter(Boolean)
+            .join(' / ') || '-';
+          if (isOther) {
+            return [
+              String(idx + 1),
+              partyOrCust,
+              r.description || '-',
+              r.article || '-',
+              r.size || '-',
+              (Number(r.pairs) || 0).toLocaleString(),
+              gpOrBill,
+              r.notes || '-'
+            ];
+          }
+          return [
+            String(idx + 1),
+            partyOrCust,
+            r.orderNo || '-',
+            r.article || '-',
+            r.size || '-',
+            (Number(r.pairs) || 0).toLocaleString(),
+            gpOrBill,
+            dailyPage.type === 'cutting'
+              ? r.cutterName || r.notes || '-'
+              : r.notes || r.description || '-'
+          ];
+        })
+      : [['-', 'No rows entered on this page', '-', '-', '-', '0', '-', '-']];
+
+  body.push([
+    'TOTAL',
+    `${rows.length} Entry Row(s)`,
+    '',
+    '',
+    'Total:',
+    `${totalPairs.toLocaleString()} Pairs`,
+    '',
+    ''
+  ]);
+
+  autoTable(doc, {
+    startY: contentTopY,
+    margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+    theme: 'grid',
+    head,
+    body,
+    styles: {
+      fontSize: 7.8,
+      cellPadding: 2.2,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      valign: 'middle'
+    },
+    headStyles: {
+      fillColor: [30, 58, 138],
+      textColor: 255,
+      fontStyle: 'bold',
+      fontSize: 7.5
+    },
+    columnStyles: {
+      0: { cellWidth: 11, halign: 'center' },
+      5: { halign: 'right', fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+      if (firstVal === 'TOTAL') {
+        data.cell.styles.fillColor = [239, 246, 255];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.textColor = [30, 64, 175];
+      }
+    }
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  const printedAt = formatPrintDateTime(new Date());
+  const customSub =
+    factoryName && factoryName.trim() && factoryName.trim().toLowerCase() !== 'glove factory erp'
+      ? factoryName.trim()
+      : '';
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    doc.setPage(pageNum);
+    doc.setFillColor(15, 23, 42);
+    doc.rect(marginX, 10, pageWidth - marginX * 2, 13, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text('Glove Factory ERP', marginX + 4, 17.5);
+    if (customSub) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(203, 213, 225);
+      doc.text(customSub, marginX + 52, 17.5);
+    }
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.rect(marginX, 23, pageWidth - marginX * 2, 17, 'FD');
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Date:', marginX + 3, 29);
+    doc.text('Page Type:', marginX + 68, 29);
+    doc.text('Total Pairs:', marginX + 140, 29);
+    doc.text('Note / Title:', marginX + 3, 36);
+    doc.setTextColor(15, 23, 42);
+    doc.text(formattedDate, marginX + 14, 29);
+    doc.text(typeLabel, marginX + 87, 29);
+    doc.text(`${totalPairs.toLocaleString()} Pairs`, marginX + 159, 29);
+    doc.setFont('helvetica', 'normal');
+    doc.text(dailyPage.title?.trim() || '-', marginX + 24, 36, { maxWidth: pageWidth - marginX * 2 - 28 });
+
+    doc.setFillColor(30, 58, 138);
+    doc.rect(marginX, 42, pageWidth - marginX * 2, 9, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(255, 255, 255);
+    doc.text(`Daily Activity - ${formattedDate} - ${typeLabel}`, marginX + 3, 47.8);
+
+    const footerLineY = pageHeight - 17;
+    doc.setDrawColor(148, 163, 184);
+    doc.line(marginX, footerLineY, pageWidth - marginX, footerLineY);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Page ${pageNum} of ${totalPages}`, marginX, pageHeight - 11);
+    doc.text(`Generated On ${printedAt} - Glove Factory ERP`, pageWidth / 2, pageHeight - 11, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(30, 41, 59);
+    doc.text('Signature: _______________________', pageWidth - marginX, pageHeight - 11, { align: 'right' });
+  }
+
+  const safeType = typeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const fileName = `Daily_Activity_${dailyPage.date}_${safeType}.pdf`;
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+  return { doc, blob, blobUrl, fileName };
+};

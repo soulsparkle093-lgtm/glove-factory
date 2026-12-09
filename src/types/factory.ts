@@ -1059,7 +1059,8 @@ export type RecycleBinItemType =
   | 'cashbook'
   | 'purchase'
   | 'purchase_order'
-  | 'product';
+  | 'product'
+  | 'daily_page';
 
 export type POStatus =
   | 'Pending'
@@ -1149,6 +1150,7 @@ export type FactoryModule =
   | 'order_companies'
   | 'company_detail'
   | 'cuttings' 
+  | 'daily_activity'
   | 'stitching'
   | 'stock_management'
   | 'stock' 
@@ -1310,6 +1312,8 @@ export interface AdvanceParty {
   address?: string;
   openingBalance: number;
   note?: string;
+  createdBy?: string;
+  computer?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1329,7 +1333,10 @@ export interface AdvanceEntry {
   note?: string;
   linkedBillId?: string;
   linkedBillNo?: string;
+  linkedBillScope?: 'local' | 'export' | 'cutting';
   linkedLedgerScope?: 'local' | 'export' | 'cutting';
+  linkedLocalPartyId?: string;
+  linkedLocalPartyName?: string;
   isPossibleDuplicate?: boolean;
   correctionOfEntryId?: string;
   correctionReason?: string;
@@ -1352,20 +1359,70 @@ export interface AuditLogEntry {
   companyId?: string;
   module: 'advance_ledger' | 'cutting_ledger' | 'local_ledger' | 'system';
   action: 'advance_given' | 'advance_recovered' | 'advance_correction' | 'advance_party_created' | 'cutting_entry_created' | 'cutting_entry_updated' | 'cutting_entry_deleted' | string;
-  entityType: string;
-  entityId: string;
+  entityType?: string;
+  entityId?: string;
+  entryId?: string;
   partyId?: string;
   partyName?: string;
   amount?: number;
+  totalPairs?: number;
   billNo?: string;
+  linkedBillId?: string;
+  linkedBillNo?: string;
   who: string;
   whoEmail?: string;
   whoRole?: string;
   computer: string;
-  details: string;
+  detail?: string;
+  details?: string;
   entryHash?: string;
-  createdAt: string;
+  timestamp?: string;
+  createdAt?: string;
   serverTimestamp?: string | unknown;
 }
 
+export type DailyPageType = 'cutting' | 'export' | 'delivered' | 'receiving' | 'other';
 
+export type DailyPageLinkedRecordType =
+  | 'cutting'
+  | 'export_bill'
+  | 'delivery'
+  | 'receive_bill'
+  | 'stock_receipt';
+
+export interface DailyPageRow {
+  id: string;
+  customerId?: string;
+  customerName?: string;
+  orderId?: string;
+  orderNo?: string;
+  article?: string;
+  cutterId?: string;
+  cutterName?: string;
+  partyId?: string;
+  partyName?: string;
+  billNo?: string;
+  gatePassNo?: string;
+  size?: string;
+  pairs: number;
+  rate?: number;
+  amount?: number;
+  description?: string;
+  notes?: string;
+  linkedRecordId?: string;
+  linkedRecordType?: DailyPageLinkedRecordType;
+}
+
+export interface DailyPage {
+  id: string;
+  companyId?: string;
+  date: string;
+  type: DailyPageType;
+  title?: string;
+  rows: DailyPageRow[];
+  totalPairs: number;
+  sequenceNo?: number;
+  createdAt: string;
+  createdBy?: string;
+  updatedAt?: string;
+}

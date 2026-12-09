@@ -1,15 +1,17 @@
 import {
   CustomerOrder,
   CuttingEntry,
+  CuttingStockTransfer,
   CuttingTransaction,
   Cutting,
   DeliveryHistoryEntry,
   ExportBill,
+  ExtraCuttingSale,
   ExtraCuttingTransfer,
   OrderDispatchHistory
 } from '../types/factory';
 import { getTodayKarachiDate, toPlainDateYMD } from './factoryFormatters';
-import { doesBillBelongToOrder } from './orderBillCalculations';
+import { computeOrderBillSummary, doesBillBelongToOrder } from './orderBillCalculations';
 
 export const normalizeTextKey = (value?: string | null): string =>
   (value || '').trim().toLowerCase();
@@ -310,10 +312,37 @@ export function getDeliveredQty(params: {
   return getOrderDeliveryBreakdown(params).netDeliveredPairs;
 }
 
+export interface OrderDerivedSizeRow {
+  key: string;
+  article: string;
+  size: string;
+  ordered: number;
+  normalCutting: number;
+  transferredIn: number;
+  transferredOut: number;
+  rawCutting: number;
+  /** Net cutting available on this article+size = Math.max(0, normalCutting + transferredIn - transferredOut) */
+  cuttingReceived: number;
+  delivered: number;
+  billed: number;
+  cuttingStock: number;
+  cuttingBalance: number;
+  remainingToDeliver: number;
+  /** Canonical size formula: Original Order + Normal Cutting + Transferred Cutting (net) - Delivered */
+  totalSizeQty: number;
+  extraCutting: number;
+  transferableExtra: number;
+  soldOut: number;
+  transferredFromSources: string[];
+}
+
 export interface OrderDerivedMetrics {
   orderId: string;
   orderNo: string;
   orderedQty: number;
+  normalCutting: number;
+  transferredIn: number;
+  transferredOut: number;
   cuttingReceived: number;
   grossDelivered: number;
   returnInward: number;
@@ -323,11 +352,15 @@ export interface OrderDerivedMetrics {
   remainingToDeliver: number;
   fulfilledPct: number;
   extraDelivered: number;
+  sizeRows: OrderDerivedSizeRow[];
+  sizeRowMap: Map<string, OrderDerivedSizeRow>;
+  getSizeMetrics: (article: string, size: string) => OrderDerivedSizeRow | undefined;
 }
 
 /**
- * Computes ALL 7+ core metrics for ANY order using a single authoritative formula.
- * Never returns negative Extra Delivered (always Math.max(0, delivered - ordered)).
+ * Computes ALL order & per-(article, size) metrics using ONE single authoritative formula.
+ * Transferred Cutting (In and Out) is handled uniformly across Article Wise, Cutting History,
+ * Summary (`OrderHistoryDetailReport`), and PDF exports — never added in one place and skipped in another.
  * Remaining To Deliver = Ordered - Delivered (never uses Cutting).
  */
 export function getOrderDerivedMetrics(params: {
@@ -340,6 +373,8 @@ export function getOrderDerivedMetrics(params: {
   cuttings?: Cutting[];
   deletedCuttingIds?: Set<string> | string[];
   extraCuttingTransfers?: ExtraCuttingTransfer[];
+  cuttingStockTransfers?: CuttingStockTransfer[];
+  extraCuttingSales?: ExtraCuttingSale[];
   exportBills?: ExportBill[];
 }): OrderDerivedMetrics {
   const {
@@ -352,78 +387,268 @@ export function getOrderDerivedMetrics(params: {
     cuttings = [],
     deletedCuttingIds,
     extraCuttingTransfers = [],
+    cuttingStockTransfers = [],
+    extraCuttingSales = [],
     exportBills = []
   } = params;
 
   const deletedCutSet =
     deletedCuttingIds instanceof Set ? deletedCuttingIds : new Set(deletedCuttingIds || []);
+  const ordCustNorm = normalizeTextKey(order.customerName);
+
+  const sizeMap = new Map<string, OrderDerivedSizeRow>();
+  const ensureRow = (articleValue: string, sizeValue: string): OrderDerivedSizeRow => {
+    const rawArt = (articleValue || '').trim();
+    const article = rawArt && !rawArt.includes(',') ? rawArt : (order.items?.[0]?.title || order.items?.[0]?.article || 'Article').trim();
+    const size = (sizeValue || '').trim() || '-';
+    const key = `${normalizeTextKey(article)}___${normalizeSizeKey(size)}`;
+    const existing = sizeMap.get(key);
+    if (existing) return existing;
+    const created: OrderDerivedSizeRow = {
+      key,
+      article,
+      size,
+      ordered: 0,
+      normalCutting: 0,
+      transferredIn: 0,
+      transferredOut: 0,
+      rawCutting: 0,
+      cuttingReceived: 0,
+      delivered: 0,
+      billed: 0,
+      cuttingStock: 0,
+      cuttingBalance: 0,
+      remainingToDeliver: 0,
+      totalSizeQty: 0,
+      extraCutting: 0,
+      transferableExtra: 0,
+      soldOut: 0,
+      transferredFromSources: []
+    };
+    sizeMap.set(key, created);
+    return created;
+  };
 
   // 1. Ordered Qty from Original Order items (Immutable)
   const validItems = (order.items || []).filter(i => {
     const qty = Number(i.originalQty) || Number(i.totalPairs) || Number(i.qty) || 0;
     const title = (i.title || i.gloveType || i.article || '').trim().toLowerCase();
-    return qty > 0 && title !== 'unspecified article';
+    return (qty > 0 || (i.customSizes && i.customSizes.length > 0)) && !title.includes('size matrix') && !title.includes('/ matrix') && title !== 'unspecified article';
   });
-  const orderedFromItems = validItems.reduce(
-    (s, i) => s + (Number(i.originalQty) || Number(i.totalPairs) || Number(i.qty) || 0),
-    0
-  );
-  const orderedQty =
-    orderedFromItems > 0
-      ? orderedFromItems
-      : Number(order.originalTotalPairs) || Number(order.totalPairs) || Number(order.totalQty) || 0;
 
-  // 2. Cutting Received (deduplicated from Cutting History ONLY)
-  const ordCustNorm = normalizeTextKey(order.customerName);
-  const seenCutIds = new Set<string>();
-  let cutRecv = 0;
-  let cutRet = 0;
-  const allCutRecords: Array<{
+  validItems.forEach(item => {
+    const art = (item.title || item.gloveType || item.article || 'Article').trim();
+    if (item.customSizes && item.customSizes.length > 0) {
+      item.customSizes
+        .filter(cs => Number(cs.quantity) > 0 || (cs.size && cs.size.trim().length > 0))
+        .forEach(cs => {
+          ensureRow(art, cs.size || '-').ordered += Number(cs.quantity) || 0;
+        });
+    } else {
+      const sizes = Object.entries(item.sizes || {}).filter(([, quantity]) => Number(quantity) > 0);
+      if (sizes.length > 0) {
+        sizes.forEach(([size, quantity]) => {
+          ensureRow(art, size).ordered += Number(quantity) || 0;
+        });
+      } else {
+        const origQty = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
+        const rawSz = (item.size || '').trim();
+        const cleanSz = rawSz === '10000' || rawSz === '10,000' || rawSz === String(origQty) ? 'Standard' : rawSz || '-';
+        ensureRow(art, cleanSz).ordered += origQty;
+      }
+    }
+  });
+
+  (order.cuttingArticleSizes || []).forEach(cas => {
+    if (cas?.article) ensureRow(cas.article, cas.size || '-');
+  });
+
+  // 2. Cutting Received: Deduplicated Normal Cutting + Deduplicated Transferred In - Deduplicated Transferred Out
+  const deletedEntryIds = new Set<string>([
+    ...deletedCutSet,
+    ...cuttingEntries.filter(e => e.isDeleted).map(e => e.id),
+    ...cuttingTransactions.filter(t => t.isDeleted).map(t => t.id)
+  ]);
+
+  const seenNormalIds = new Set<string>();
+  const creditEntriesPool: Array<{
     id: string;
-    type: string;
+    extraTransferId?: string;
+    article: string;
+    size: string;
+    qty: number;
+    sourceLabel?: string;
+  }> = [];
+
+  const matchesThisOrder = (c: {
     orderId?: string;
     customerOrder?: string;
     orderNo?: string;
     customerName?: string;
-    isDeleted?: boolean;
-    isDirectStock?: boolean;
-    hideInOrder?: boolean;
-    pairs?: number;
-    totalQty?: number;
-    qty?: number;
-  }> = [
-    ...cuttingEntries,
-    ...cuttingTransactions.filter(tx => !cuttingEntries.some(e => e.id === tx.id)),
-    ...cuttings.map(c => ({
-      id: c.id,
-      type: c.status === 'Received' ? 'RECEIVE' : 'GIVE',
-      orderId: c.orderId,
-      orderNo: c.orderNo,
-      qty: c.qty,
-      pairs: c.qty
-    }))
-  ];
-
-  allCutRecords.forEach(c => {
-    if (!c || c.isDeleted || c.isDirectStock || c.hideInOrder || deletedCutSet.has(c.id)) return;
-    if (seenCutIds.has(c.id)) return;
+  }) => {
+    const cCustNorm = normalizeTextKey(c.customerName);
     const hasExplicitId = Boolean(c.orderId || c.customerOrder);
-    const idMatch = c.orderId === order.id || c.customerOrder === order.id;
-    const noMatch =
-      !hasExplicitId &&
-      Boolean(order.orderNo && c.orderNo === order.orderNo) &&
-      (!c.customerName || !ordCustNorm || normalizeTextKey(c.customerName) === ordCustNorm);
-    if (!idMatch && !noMatch) return;
-    seenCutIds.add(c.id);
-    const q = Math.abs(Number(c.pairs ?? c.totalQty ?? c.qty ?? 0));
-    if (c.type === 'RECEIVE') cutRecv += q;
-    else if (c.type === 'RETURN') cutRet += q;
+    if (hasExplicitId) {
+      return c.orderId === order.id || c.customerOrder === order.id;
+    }
+    const orderNoNorm = normalizeTextKey(c.orderNo);
+    if (
+      cCustNorm === 'direct stock (no order)' ||
+      orderNoNorm === 'no order' ||
+      orderNoNorm === 'direct to stock'
+    ) {
+      return false;
+    }
+    return Boolean(order.orderNo && c.orderNo === order.orderNo) && (!cCustNorm || !ordCustNorm || cCustNorm === ordCustNorm);
+  };
+
+  cuttingEntries.forEach(entry => {
+    if (!entry || entry.isDeleted || entry.isDirectStock || entry.hideInOrder || deletedEntryIds.has(entry.id)) return;
+    if (!matchesThisOrder(entry)) return;
+    if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
+    const art = (entry.articleTitle || entry.article || '').trim();
+    if (!art || art.includes(',')) return;
+    const qtyVal = Math.abs(Number(entry.pairs ?? entry.totalQty ?? entry.quantity ?? 0));
+    if (qtyVal <= 0) return;
+
+    if (entry.isExtraTransferCredit) {
+      creditEntriesPool.push({
+        id: entry.id,
+        extraTransferId: entry.extraTransferId,
+        article: art,
+        size: entry.sizeName || entry.size || '-',
+        qty: qtyVal,
+        sourceLabel: entry.transferredFromOrderNo || entry.cutterName
+      });
+      return;
+    }
+
+    if (seenNormalIds.has(entry.id)) return;
+    seenNormalIds.add(entry.id);
+    const row = ensureRow(art, entry.sizeName || entry.size || '-');
+    row.normalCutting += entry.type === 'RETURN' ? -qtyVal : qtyVal;
   });
 
-  const transferredOut = (extraCuttingTransfers || [])
-    .filter(t => t.sourceOrderId === order.id)
-    .reduce((s, t) => s + (Number(t.qty) || 0), 0);
-  const cuttingReceived = Math.max(0, cutRecv - cutRet - transferredOut);
+  // Fallback for cuttingTransactions not already represented by cuttingEntries
+  if (seenNormalIds.size === 0) {
+    cuttingTransactions.forEach(tx => {
+      if (!tx || tx.isDeleted || tx.isDirectStock || tx.hideInOrder || deletedEntryIds.has(tx.id) || seenNormalIds.has(tx.id)) return;
+      if (!matchesThisOrder(tx)) return;
+      if (tx.type !== 'RECEIVE' && tx.type !== 'RETURN') return;
+      const art = (tx.articleTitle || tx.article || '').trim();
+      if (!art || art.includes(',')) return;
+      const qtyVal = Math.abs(Number(tx.totalQty ?? tx.qty ?? 0));
+      if (qtyVal <= 0) return;
+
+      if (tx.isExtraTransferCredit) {
+        if (!creditEntriesPool.some(ce => ce.id === tx.id)) {
+          creditEntriesPool.push({
+            id: tx.id,
+            extraTransferId: tx.extraTransferId,
+            article: art,
+            size: tx.sizeName || tx.size || '-',
+            qty: qtyVal,
+            sourceLabel: tx.transferredFromOrderNo
+          });
+        }
+        return;
+      }
+
+      seenNormalIds.add(tx.id);
+      const row = ensureRow(art, tx.sizeName || tx.size || '-');
+      row.normalCutting += tx.type === 'RETURN' ? -qtyVal : qtyVal;
+    });
+
+    if (seenNormalIds.size === 0) {
+      cuttings.forEach(c => {
+        if (!c || (c as any).isDeleted || c.status !== 'Received' || deletedEntryIds.has(c.id)) return;
+        const cCustNorm = normalizeTextKey((c as any).customerName);
+        const ok = c.orderId
+          ? c.orderId === order.id
+          : Boolean(order.orderNo && c.orderNo === order.orderNo) && (!cCustNorm || !ordCustNorm || cCustNorm === ordCustNorm);
+        if (!ok || seenNormalIds.has(c.id)) return;
+        const art = (c.gloveType || (c as any).article || '').trim();
+        if (!art || art.includes(',')) return;
+        const qtyVal = Math.abs(Number(c.qty) || 0);
+        if (qtyVal <= 0) return;
+        seenNormalIds.add(c.id);
+        ensureRow(art, c.size || '-').normalCutting += qtyVal;
+      });
+    }
+  } else {
+    // Also capture any extra transfer credit entries stored only in cuttingTransactions
+    cuttingTransactions.forEach(tx => {
+      if (!tx || tx.isDeleted || tx.isDirectStock || tx.hideInOrder || deletedEntryIds.has(tx.id)) return;
+      if (!tx.isExtraTransferCredit || !matchesThisOrder(tx)) return;
+      if (creditEntriesPool.some(ce => ce.id === tx.id)) return;
+      const art = (tx.articleTitle || tx.article || '').trim();
+      const qtyVal = Math.abs(Number(tx.totalQty ?? tx.qty ?? 0));
+      if (!art || qtyVal <= 0) return;
+      creditEntriesPool.push({
+        id: tx.id,
+        extraTransferId: tx.extraTransferId,
+        article: art,
+        size: tx.sizeName || tx.size || '-',
+        qty: qtyVal,
+        sourceLabel: tx.transferredFromOrderNo
+      });
+    });
+  }
+
+  // Transfers IN & OUT (deduplicated by transfer ID across cuttingStockTransfers & extraCuttingTransfers)
+  const seenTransferInIds = new Set<string>();
+  const seenTransferOutIds = new Set<string>();
+  const seenCreditEntryIds = new Set<string>();
+
+  (cuttingStockTransfers || []).forEach(tr => {
+    const qty = Math.abs(Number(tr.qty) || 0);
+    if (qty <= 0) return;
+    if (tr.sourceOrderId === order.id && !seenTransferOutIds.has(tr.id)) {
+      seenTransferOutIds.add(tr.id);
+      ensureRow(tr.sourceArticle, tr.sourceSize || '-').transferredOut += qty;
+    }
+    if (tr.targetOrderId === order.id && !seenTransferInIds.has(tr.id)) {
+      seenTransferInIds.add(tr.id);
+      if (tr.creditedCuttingEntryId) seenCreditEntryIds.add(tr.creditedCuttingEntryId);
+      const row = ensureRow(tr.targetArticle || tr.sourceArticle, tr.targetSize || tr.sourceSize || '-');
+      row.transferredIn += qty;
+      const src = tr.sourceOrderNo ? `#${tr.sourceOrderNo}` : tr.sourceCustomerName || 'Other Order';
+      if (src && !row.transferredFromSources.includes(src)) {
+        row.transferredFromSources.push(src);
+      }
+    }
+  });
+
+  (extraCuttingTransfers || []).forEach(tr => {
+    const qty = Math.abs(Number((tr as any).qty ?? (tr as any).transferQty ?? 0));
+    if (qty <= 0) return;
+    if (tr.sourceOrderId === order.id && !seenTransferOutIds.has(tr.id)) {
+      seenTransferOutIds.add(tr.id);
+      ensureRow(tr.article, tr.size || '-').transferredOut += qty;
+    }
+    if (tr.targetOrderId === order.id && !seenTransferInIds.has(tr.id)) {
+      seenTransferInIds.add(tr.id);
+      if (tr.creditedCuttingEntryId) seenCreditEntryIds.add(tr.creditedCuttingEntryId);
+      const row = ensureRow(tr.article, tr.size || '-');
+      row.transferredIn += qty;
+      const src = tr.sourceOrderNo ? `#${tr.sourceOrderNo}` : tr.sourceCustomerName || 'Other Order';
+      if (src && !row.transferredFromSources.includes(src)) {
+        row.transferredFromSources.push(src);
+      }
+    }
+  });
+
+  // Fallback for any legacy credited entry without a matching transfer record in memory
+  creditEntriesPool.forEach(ce => {
+    if (seenCreditEntryIds.has(ce.id)) return;
+    if (ce.extraTransferId && seenTransferInIds.has(ce.extraTransferId)) return;
+    seenCreditEntryIds.add(ce.id);
+    const row = ensureRow(ce.article, ce.size || '-');
+    row.transferredIn += ce.qty;
+    if (ce.sourceLabel && !row.transferredFromSources.includes(ce.sourceLabel)) {
+      row.transferredFromSources.push(ce.sourceLabel);
+    }
+  });
 
   // 3. Delivered Qty (Single Source of Truth from Delivery History)
   const delBreakdown = getOrderDeliveryBreakdown({
@@ -432,7 +657,12 @@ export function getOrderDerivedMetrics(params: {
     orderDispatchHistory,
     deletedDeliveryIds
   });
-  const delivered = delBreakdown.netDeliveredPairs;
+  delBreakdown.entries.forEach(entry => {
+    const sign = entry.entryType === 'return_inward' ? -1 : 1;
+    const sz = entry.hasExplicitSize ? entry.size : '-';
+    const row = ensureRow(entry.article, sz);
+    row.delivered = Math.max(0, row.delivered + sign * entry.qty);
+  });
 
   // 4. Bills linked strictly to this Order
   const matchingBills = (exportBills || []).filter(b => {
@@ -440,9 +670,99 @@ export function getOrderDerivedMetrics(params: {
     return doesBillBelongToOrder(b, order);
   });
   const billCompleted = matchingBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
-  const billRemaining = Math.max(0, delivered - billCompleted);
 
-  // 5. Remaining, Fulfilled %, Extra Delivered (never negative!)
+  // Extra sales per row
+  (extraCuttingSales || []).forEach(sale => {
+    if (sale.sourceOrderId !== order.id) return;
+    const qty = Math.abs(Number(sale.qty) || 0);
+    if (qty <= 0) return;
+    ensureRow(sale.article, sale.size || '-').soldOut += qty;
+  });
+
+  const allRawRows = [...sizeMap.values()];
+  const filteredSizeRows = allRawRows.filter(row => {
+    const cleanSz = row.size.trim().toLowerCase();
+    const isPhantom = cleanSz === '-' || cleanSz === 'matrix' || cleanSz === 'unspecified';
+    if (!isPhantom) return true;
+    const hasRealSibling = allRawRows.some(
+      r =>
+        normalizeTextKey(r.article) === normalizeTextKey(row.article) &&
+        r.size.trim().toLowerCase() !== '-' &&
+        r.size.trim().toLowerCase() !== 'matrix' &&
+        r.size.trim().toLowerCase() !== 'unspecified'
+    );
+    if (hasRealSibling && row.ordered === 0 && row.normalCutting === 0 && row.transferredIn === 0 && row.transferredOut === 0 && row.delivered === 0) {
+      return false;
+    }
+    return true;
+  });
+
+  const billSummary = computeOrderBillSummary({
+    orderExportBills: matchingBills,
+    sizeCatalog: filteredSizeRows.map(r => ({
+      article: r.article,
+      size: r.size,
+      ordered: r.ordered,
+      delivered: r.delivered
+    })),
+    validOrderItems: validItems,
+    totalOriginalPairs: filteredSizeRows.reduce((s, r) => s + r.ordered, 0),
+    totalDeliveredPairs: delBreakdown.netDeliveredPairs
+  });
+
+  const finalSizeRows: OrderDerivedSizeRow[] = filteredSizeRows
+    .map(r => {
+      const billMatch = billSummary.sizeRows.find(b => b.key === r.key);
+      const billed = billMatch?.billedQty || 0;
+      const rawCutting = Math.max(0, r.normalCutting + r.transferredIn);
+      const cuttingReceived = Math.max(0, r.normalCutting + r.transferredIn - r.transferredOut);
+      const cuttingStock = Math.max(0, cuttingReceived - r.delivered);
+      const cuttingBalance = Math.max(0, r.ordered - cuttingReceived);
+      const remainingToDeliver = r.ordered - r.delivered;
+      const extraDeliveredRow = Math.max(0, r.delivered - r.ordered);
+      const rawExtra = Math.max(0, rawCutting - r.ordered);
+      const extraCutting = Math.max(0, cuttingReceived - r.ordered);
+      const transferableExtra = Math.max(0, rawExtra - extraDeliveredRow - r.transferredOut - r.soldOut);
+      const totalSizeQty = r.ordered + r.normalCutting + r.transferredIn - r.transferredOut - r.delivered;
+
+      return {
+        ...r,
+        rawCutting,
+        cuttingReceived,
+        billed,
+        cuttingStock,
+        cuttingBalance,
+        remainingToDeliver,
+        totalSizeQty,
+        extraCutting,
+        transferableExtra
+      };
+    })
+    .sort((a, b) => {
+      const artCmp = a.article.localeCompare(b.article);
+      if (artCmp !== 0) return artCmp;
+      const numA = parseFloat(a.size);
+      const numB = parseFloat(b.size);
+      if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+      return a.size.localeCompare(b.size, undefined, { numeric: true });
+    });
+
+  const finalSizeMap = new Map<string, OrderDerivedSizeRow>();
+  finalSizeRows.forEach(r => finalSizeMap.set(r.key, r));
+
+  const orderedFromItems = finalSizeRows.reduce((s, r) => s + r.ordered, 0);
+  const orderedQty =
+    orderedFromItems > 0
+      ? orderedFromItems
+      : Number(order.originalTotalPairs) || Number(order.totalPairs) || Number(order.totalQty) || 0;
+
+  const normalCutting = finalSizeRows.reduce((s, r) => s + r.normalCutting, 0);
+  const transferredIn = finalSizeRows.reduce((s, r) => s + r.transferredIn, 0);
+  const transferredOut = finalSizeRows.reduce((s, r) => s + r.transferredOut, 0);
+  const cuttingReceived = finalSizeRows.reduce((s, r) => s + r.cuttingReceived, 0);
+
+  const delivered = delBreakdown.netDeliveredPairs;
+  const billRemaining = Math.max(0, delivered - billCompleted);
   const remainingToDeliver = orderedQty - delivered;
   const fulfilledPct =
     orderedQty > 0 ? Math.min(100, Math.round((delivered / orderedQty) * 100)) : 0;
@@ -452,6 +772,9 @@ export function getOrderDerivedMetrics(params: {
     orderId: order.id,
     orderNo: order.orderNo,
     orderedQty,
+    normalCutting,
+    transferredIn,
+    transferredOut,
     cuttingReceived,
     grossDelivered: delBreakdown.grossDeliveredPairs,
     returnInward: delBreakdown.returnInwardPairs,
@@ -460,25 +783,56 @@ export function getOrderDerivedMetrics(params: {
     billRemaining,
     remainingToDeliver,
     fulfilledPct,
-    extraDelivered
+    extraDelivered,
+    sizeRows: finalSizeRows,
+    sizeRowMap: finalSizeMap,
+    getSizeMetrics: (article: string, size: string) =>
+      finalSizeMap.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`)
   };
 }
 
-export function verifyOrderSyncConsistency(metrics: OrderDerivedMetrics, views: {
-  topDelivered: number;
-  historyDelivered: number;
-  sectionADelivered: number;
-}): { isSynced: boolean; message: string } {
-  const { topDelivered, historyDelivered, sectionADelivered } = views;
-  const isSynced = topDelivered === historyDelivered && historyDelivered === sectionADelivered;
+export function verifyOrderSyncConsistency(
+  metrics: OrderDerivedMetrics,
+  views: {
+    topDelivered: number;
+    historyDelivered: number;
+    sectionADelivered: number;
+    articleWiseCutting?: number;
+    cuttingHistoryCutting?: number;
+    summaryCutting?: number;
+  }
+): { isSynced: boolean; message: string } {
+  const {
+    topDelivered,
+    historyDelivered,
+    sectionADelivered,
+    articleWiseCutting,
+    cuttingHistoryCutting,
+    summaryCutting
+  } = views;
+  const deliverySynced = topDelivered === historyDelivered && historyDelivered === sectionADelivered;
+  const cuttingVals = [articleWiseCutting, cuttingHistoryCutting, summaryCutting].filter(
+    (v): v is number => typeof v === 'number'
+  );
+  const cuttingSynced =
+    cuttingVals.length === 0 || cuttingVals.every(v => v === cuttingVals[0] && v === metrics.cuttingReceived);
+
+  const isSynced = deliverySynced && cuttingSynced;
   if (isSynced) {
     return {
       isSynced: true,
       message: `${metrics.orderNo} - Ordered ${metrics.orderedQty} - Cutting ${metrics.cuttingReceived} - Delivered ${metrics.delivered} - Remaining ${Math.max(0, metrics.remainingToDeliver)} - Check PASSED`
     };
   }
+  if (!cuttingSynced) {
+    return {
+      isSynced: false,
+      message: `SYNC MISMATCH - Article Wise (${articleWiseCutting ?? '-'}) != Cutting History (${cuttingHistoryCutting ?? '-'}) != Summary (${summaryCutting ?? metrics.cuttingReceived})`
+    };
+  }
   return {
     isSynced: false,
-    message: `SYNC ERROR - Top ${topDelivered} != History ${historyDelivered} != Section A ${sectionADelivered} - Recalculating`
+    message: `SYNC MISMATCH - Top ${topDelivered} != History ${historyDelivered} != Section A ${sectionADelivered} - Recalculating`
   };
 }
+

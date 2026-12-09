@@ -17,7 +17,7 @@ export interface StyledExcelCellStyle {
 
 export interface StyledExcelRow {
   values: Array<string | number>;
-  cellStyles?: Record<number, StyledExcelCellStyle>;
+  cellStyles?: Record<number, StyledExcelCellStyle | undefined>;
 }
 
 export interface StyledExcelTotalCell {

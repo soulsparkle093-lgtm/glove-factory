@@ -212,6 +212,8 @@ export function canAccessModule(
       return Boolean(p.canViewOrders);
     case 'cuttings':
       return Boolean(p.canViewCutting);
+    case 'daily_activity':
+      return Boolean(p.canViewDashboard || p.canViewCutting || p.canViewDelivery || p.canViewExportLedger || p.canViewOrders);
     case 'stitching':
       return Boolean(p.canViewStitching);
     case 'stock_management':
