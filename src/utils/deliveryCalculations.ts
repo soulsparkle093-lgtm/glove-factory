@@ -827,12 +827,12 @@ export function verifyOrderSyncConsistency(
   if (!cuttingSynced) {
     return {
       isSynced: false,
-      message: `SYNC MISMATCH - Article Wise (${articleWiseCutting ?? '-'}) != Cutting History (${cuttingHistoryCutting ?? '-'}) != Summary (${summaryCutting ?? metrics.cuttingReceived})`
+      message: `SYNC MISMATCH - Refresh karein (Article Wise ${articleWiseCutting ?? '-'} != Cutting History ${cuttingHistoryCutting ?? '-'} != Summary ${summaryCutting ?? metrics.cuttingReceived})`
     };
   }
   return {
     isSynced: false,
-    message: `SYNC MISMATCH - Top ${topDelivered} != History ${historyDelivered} != Section A ${sectionADelivered} - Recalculating`
+    message: `SYNC MISMATCH - Refresh karein (Top ${topDelivered} != History ${historyDelivered} != Section A ${sectionADelivered})`
   };
 }
 

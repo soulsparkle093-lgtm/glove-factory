@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 
 interface UseDragToScrollOptions {
   disabled?: boolean;
@@ -113,18 +113,121 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
 
 export interface DragScrollDivProps extends React.HTMLAttributes<HTMLDivElement> {
   disabled?: boolean;
+  hideTopScrollbar?: boolean;
 }
 
 /**
- * Drop-in replacement for <div className="overflow-x-auto ..."> that gives every table
- * its own independent click-and-drag horizontal/vertical scrolling without needing separate hooks.
+ * Drop-in replacement for <div className="overflow-x-auto ..."> that gives every table:
+ * 1. Click-and-drag horizontal/vertical scrolling without blocking inputs/buttons
+ * 2. Synced top horizontal scrollbar whenever horizontal overflow exists
  */
 export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
   disabled,
+  hideTopScrollbar = false,
   children,
   className = '',
   ...rest
 }) => {
   const ref = useDragToScroll<HTMLDivElement>({ disabled });
-  return React.createElement('div', { ref, className, ...rest }, children);
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
+  const syncLockRef = useRef<'top' | 'body' | null>(null);
+  const [contentWidth, setContentWidth] = useState(0);
+  const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
+
+  useEffect(() => {
+    const bodyEl = ref.current;
+    if (!bodyEl) return;
+
+    const measure = () => {
+      const nextScrollWidth = bodyEl.scrollWidth;
+      const nextClientWidth = bodyEl.clientWidth;
+      const overflow = nextScrollWidth > nextClientWidth + 2;
+      setHasHorizontalOverflow(overflow);
+      setContentWidth(nextScrollWidth);
+      if (topScrollRef.current && topScrollRef.current.scrollLeft !== bodyEl.scrollLeft) {
+        topScrollRef.current.scrollLeft = bodyEl.scrollLeft;
+      }
+    };
+
+    measure();
+    const rafId = window.requestAnimationFrame(measure);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(measure);
+      resizeObserver.observe(bodyEl);
+      Array.from(bodyEl.children).forEach(child => resizeObserver?.observe(child));
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver(() => {
+        window.requestAnimationFrame(measure);
+      });
+      mutationObserver.observe(bodyEl, { childList: true, subtree: true });
+    }
+
+    window.addEventListener('resize', measure);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [ref, children]);
+
+  useEffect(() => {
+    const bodyEl = ref.current;
+    const topEl = topScrollRef.current;
+    if (!bodyEl || !topEl) return;
+
+    const onTopScroll = () => {
+      if (syncLockRef.current === 'body') return;
+      syncLockRef.current = 'top';
+      bodyEl.scrollLeft = topEl.scrollLeft;
+      window.requestAnimationFrame(() => {
+        if (syncLockRef.current === 'top') syncLockRef.current = null;
+      });
+    };
+
+    const onBodyScroll = () => {
+      if (syncLockRef.current === 'top') return;
+      syncLockRef.current = 'body';
+      topEl.scrollLeft = bodyEl.scrollLeft;
+      window.requestAnimationFrame(() => {
+        if (syncLockRef.current === 'body') syncLockRef.current = null;
+      });
+    };
+
+    topEl.addEventListener('scroll', onTopScroll, { passive: true });
+    bodyEl.addEventListener('scroll', onBodyScroll, { passive: true });
+    return () => {
+      topEl.removeEventListener('scroll', onTopScroll);
+      bodyEl.removeEventListener('scroll', onBodyScroll);
+    };
+  }, [ref, hasHorizontalOverflow, hideTopScrollbar]);
+
+  const wrapperVisibilityClass = className.includes('erp-desktop-only') ? 'erp-desktop-only' : '';
+
+  return React.createElement(
+    'div',
+    { className: `relative ${wrapperVisibilityClass}`.trim() },
+    !hideTopScrollbar
+      ? React.createElement(
+          'div',
+          {
+            ref: topScrollRef,
+            'aria-hidden': !hasHorizontalOverflow,
+            className:
+              'overflow-x-auto overflow-y-hidden h-3 mb-1 rounded-full bg-slate-100/90 border border-slate-200/80 print:hidden [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-500 [&::-webkit-scrollbar-track]:bg-slate-100',
+            style: { display: hasHorizontalOverflow ? 'block' : 'none' }
+          },
+          React.createElement('div', {
+            style: { width: `${contentWidth}px`, height: '1px' }
+          })
+        )
+      : null,
+    React.createElement('div', { ref, className, ...rest }, children)
+  );
 };

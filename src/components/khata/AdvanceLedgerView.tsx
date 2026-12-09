@@ -1075,8 +1075,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
                   <tr>
-                    <th className="py-3 px-4">Date</th>
-                    <th className="py-3 px-4">Bill No / Ref No</th>
+                    <th className="py-3 px-4 sticky left-0 z-20 bg-slate-50 w-[132px] min-w-[132px]">Date</th>
+                    <th className="py-3 px-4 sticky left-[132px] z-20 bg-slate-50 min-w-[140px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No / Ref No</th>
                     <th className="py-3 px-4">Detail</th>
                     <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Advance Given (Debit)</th>
                     <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Advance Recovered / Cut (Credit)</th>
@@ -1088,11 +1088,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   {selectedPartyKhataRows.map(row => {
                     const rowColor = getBalanceColor(row.balance);
                     return (
-                    <tr key={row.entry.id} className="hover:bg-orange-50/30 transition">
-                      <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600 text-xs whitespace-nowrap">
+                    <tr key={row.entry.id} className="group hover:bg-orange-50/40 transition">
+                      <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600 text-xs whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-orange-50 w-[132px] min-w-[132px]">
                         {formatKhataDateTime(row.date, row.createdAt)}
                       </td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-orange-700 whitespace-nowrap">
+                      <td className="py-3.5 px-4 font-mono font-bold text-orange-700 whitespace-nowrap sticky left-[132px] z-10 bg-white group-hover:bg-orange-50 min-w-[140px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
                         {row.refNo}
                       </td>
                       <td className="py-3.5 px-4 font-semibold text-slate-900">
@@ -1159,7 +1159,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         /* ===================================================================
            ADVANCE LEDGER DASHBOARD (PARTY LIST — 100% Clone of Local Ledger)
            =================================================================== */
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-visible">
           <div className="p-4 sm:p-5 border-b border-slate-200 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -1409,8 +1409,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <table className="w-full text-left text-xs sm:text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
                   <tr>
-                    <th className="py-3 px-4">Party Name</th>
-                    <th className="py-3 px-4">Category</th>
+                    <th className="py-3 px-4 sticky left-0 z-20 bg-slate-50 w-[195px] min-w-[195px]">Party Name</th>
+                    <th className="py-3 px-4 sticky left-[195px] z-20 bg-slate-50 min-w-[125px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Category</th>
                     <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Total Advance Given</th>
                     <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Total Advance Recovered / Cut</th>
                     <th className="py-3 px-4 text-right">Advance Balance Remaining</th>
@@ -1430,16 +1430,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           setSelectedPartyId(row.party.id);
                           setKhataSearch('');
                         }}
-                        className="hover:bg-orange-50/40 transition cursor-pointer"
+                        className="group hover:bg-orange-50/40 transition cursor-pointer"
                       >
-                        <td className="py-4 px-4">
+                        <td className="py-4 px-4 sticky left-0 z-10 bg-white group-hover:bg-orange-50 w-[195px] min-w-[195px]">
                           <div className="font-black text-sm text-slate-900">{row.party.name}</div>
                           <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2 font-mono">
                             {row.party.phone && <span>{row.party.phone}</span>}
                             <span>{formatKhataDateTime(row.lastActivityDate, row.lastActivityTs)}</span>
                           </div>
                         </td>
-                        <td className="py-4 px-4">
+                        <td className="py-4 px-4 sticky left-[195px] z-10 bg-white group-hover:bg-orange-50 min-w-[125px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
                           <span className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[10px] font-bold uppercase text-orange-800">
                             {row.categoryLabel}
                           </span>

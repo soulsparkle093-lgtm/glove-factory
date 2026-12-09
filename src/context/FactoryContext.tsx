@@ -127,6 +127,13 @@ import {
   deleteField
 } from '../firebase';
 import type { DocumentData, DocumentReference, QuerySnapshot } from 'firebase/firestore';
+import {
+  enqueueOfflineOp,
+  flushOfflineQueue,
+  isLikelyNetworkError,
+  isNavigatorOffline,
+  serializeFirestorePayload
+} from '../utils/offlineSyncQueue';
 
 const LEGACY_STORAGE_KEYS = [
   'gferp_parties_v2',
@@ -1369,6 +1376,7 @@ interface FactoryContextType {
 
   // Settings & Unified Order Metrics
   getOrderDerivedMetrics: (orderOrId: CustomerOrder | string) => OrderDerivedMetrics | null;
+  forceRefetchFromFirebase: () => Promise<void>;
   updateSettings: (newSettings: Partial<FactorySettings>) => void;
   clearAllFactoryData: () => Promise<void>;
 }
@@ -1494,8 +1502,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const colId = ref?.parent?.id || '';
     if (GLOBAL_UNSCOPED_COLLECTIONS.has(colId)) return data;
     const cid = activeCompanyIdRef.current;
-    if (data.companyId) return data;
-    return { ...data, companyId: cid };
+    return {
+      ...data,
+      companyId: data.companyId || cid,
+      updatedAtServer: serverTimestamp()
+    };
   };
 
   const setDoc = (ref: any, data: any, options?: any) => {
@@ -1506,8 +1517,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const addDoc = (colRef: any, data: any) => {
     const colId = colRef?.id || '';
     const payload =
-      !GLOBAL_UNSCOPED_COLLECTIONS.has(colId) && data && typeof data === 'object' && !data.companyId
-        ? { ...data, companyId: activeCompanyIdRef.current }
+      !GLOBAL_UNSCOPED_COLLECTIONS.has(colId) && data && typeof data === 'object'
+        ? {
+            ...data,
+            companyId: data.companyId || activeCompanyIdRef.current,
+            updatedAtServer: serverTimestamp()
+          }
         : data;
     return rawAddDoc(colRef, payload);
   };
@@ -2352,14 +2367,228 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setToasts(prev => prev.filter(t => t.id !== id));
   };
 
-  // Helper to sync to Firestore if online
-  const syncFirestoreDoc = async (colName: string, id: string, data: any) => {
-    if (!isFirebaseOnline || !db) return;
-    try {
-      await setDoc(doc(db, colName, id), stripUndefined(data), { merge: true });
-    } catch (e) {
-      console.warn(`Firestore sync note (${colName}):`, e);
+  // Helper to sync to Firestore with confirmation + offline retry queue
+  const syncFirestoreDoc = async (
+    colName: string,
+    id: string,
+    data: any
+  ): Promise<'synced' | 'queued' | 'error'> => {
+    const cid = activeCompanyIdRef.current;
+    const scopedId =
+      DETERMINISTIC_COMPANY_SCOPED_COLLECTIONS.has(colName) && id && !id.startsWith(`${cid}__`)
+        ? toCompanyScopedDocId(id, cid)
+        : id;
+    const cleaned = stripUndefined(data);
+    if (!isFirebaseOnline || !db || isNavigatorOffline()) {
+      enqueueOfflineOp({
+        collection: colName,
+        docId: scopedId,
+        type: 'set',
+        data: serializeFirestorePayload({ ...cleaned, companyId: cleaned.companyId || cid }),
+        merge: true
+      });
+      showToast('Offline - Sync Pending', 'info');
+      return 'queued';
     }
+    try {
+      await setDoc(doc(db, colName, id), cleaned, { merge: true });
+      return 'synced';
+    } catch (e) {
+      if (isLikelyNetworkError(e)) {
+        enqueueOfflineOp({
+          collection: colName,
+          docId: scopedId,
+          type: 'set',
+          data: serializeFirestorePayload({ ...cleaned, companyId: cleaned.companyId || cid }),
+          merge: true
+        });
+        showToast('Offline - Sync Pending', 'info');
+        return 'queued';
+      }
+      console.error(`Firestore write failed (${colName}/${id}):`, e);
+      showToast('Save nahi hua, dobara try karein', 'error');
+      return 'error';
+    }
+  };
+
+  const mapCustomerOrderDocs = (docs: Array<{ id: string; data: () => any }>): CustomerOrder[] => {
+    const list = docs
+      .filter(d => !d.data()?.isDeleted)
+      .map(d => {
+        const data = d.data();
+        const items = (data.items || []).map((itm: any, idx: number) => {
+          const sizes = itm.sizes || {
+            small: 0,
+            medium: 0,
+            large: itm.qty || 0,
+            xl: 0,
+            xxl: 0
+          };
+          const customSizes = Array.isArray(itm.customSizes) && itm.customSizes.length > 0
+            ? itm.customSizes.map((cs: any) => {
+                const csQty = Number(cs.quantity) || 0;
+                const csRate = cs.rate !== undefined && cs.rate !== null ? Number(cs.rate) : undefined;
+                const csAmt = cs.amount !== undefined && cs.amount !== null
+                  ? Number(cs.amount)
+                  : (csRate !== undefined ? csQty * csRate : undefined);
+                return {
+                  id: cs.id || `cs-${Math.random().toString(36).slice(2, 6)}`,
+                  size: String(cs.size || 'Standard').trim(),
+                  quantity: csQty,
+                  ...(csRate !== undefined ? { rate: csRate } : {}),
+                  ...(csAmt !== undefined ? { amount: csAmt } : {})
+                };
+              })
+            : (Array.isArray(itm.customSizesList) && itm.customSizesList.length > 0
+                ? itm.customSizesList.map((cs: any) => {
+                    const csQty = Number(cs.quantity) || 0;
+                    const csRate = cs.rate !== undefined && cs.rate !== null ? Number(cs.rate) : undefined;
+                    const csAmt = cs.amount !== undefined && cs.amount !== null
+                      ? Number(cs.amount)
+                      : (csRate !== undefined ? csQty * csRate : undefined);
+                    return {
+                      id: cs.id || `cs-${Math.random().toString(36).slice(2, 6)}`,
+                      size: String(cs.size || 'Standard').trim(),
+                      quantity: csQty,
+                      ...(csRate !== undefined ? { rate: csRate } : {}),
+                      ...(csAmt !== undefined ? { amount: csAmt } : {})
+                    };
+                  })
+                : undefined);
+
+          const customPairsSum = customSizes ? customSizes.reduce((sum: number, cs: any) => sum + cs.quantity, 0) : 0;
+          const totalPairs = customPairsSum > 0 ? customPairsSum : (Number(itm.totalPairs) || Number(itm.qty) || (
+            (Number(sizes.small) || 0) +
+            (Number(sizes.medium) || 0) +
+            (Number(sizes.large) || 0) +
+            (Number(sizes.xl) || 0) +
+            (Number(sizes.xxl) || 0)
+          ));
+          const originalQty = Number(itm.originalQty) || totalPairs;
+          const customAmountSum = customSizes
+            ? customSizes.reduce((sum: number, cs: any) => sum + (Number(cs.amount) || (Number(cs.rate) > 0 ? cs.quantity * Number(cs.rate) : 0)), 0)
+            : 0;
+          const itemRate = Number(itm.rate) || (customAmountSum > 0 && totalPairs > 0 ? customAmountSum / totalPairs : 0);
+          const itemAmount = Number(itm.amount) || (customAmountSum > 0 ? customAmountSum : totalPairs * itemRate);
+          return {
+            ...itm,
+            id: itm.id || `item-${idx + 1}`,
+            title: itm.title || itm.gloveType || itm.article || 'Custom Glove',
+            gloveType: itm.gloveType || itm.title || itm.article || 'Custom Glove',
+            article: itm.article || itm.title || itm.gloveType || 'Custom Glove',
+            color: itm.color || '',
+            size: itm.size || (customSizes?.[0]?.size || ''),
+            customSizes,
+            sizes: {
+              small: Number(sizes.small) || 0,
+              medium: Number(sizes.medium) || 0,
+              large: Number(sizes.large) || 0,
+              xl: Number(sizes.xl) || 0,
+              xxl: Number(sizes.xxl) || 0
+            },
+            totalPairs,
+            originalQty,
+            qty: totalPairs,
+            rate: itemRate,
+            manualUnitRate: itm.manualUnitRate !== undefined ? itm.manualUnitRate : null,
+            amount: itemAmount,
+            cuttingGivenQty: Number(itm.cuttingGivenQty) || 0,
+            stockReceivedQty: Number(itm.stockReceivedQty) || 0,
+            billedQty: Number(itm.billedQty) || 0,
+            pendingQty: itm.pendingQty ?? Math.max(0, totalPairs - (Number(itm.billedQty) || 0))
+          };
+        });
+
+        const totalPairs = Number(data.totalPairs) || Number(data.totalQty) || items.reduce((s: number, i: any) => s + i.totalPairs, 0);
+        const originalTotalPairs = Number(data.originalTotalPairs) || items.reduce((s: number, i: any) => s + (i.originalQty || i.totalPairs), 0) || totalPairs;
+        const computedOrderAmount = Number(data.totalAmount) || items.reduce((s: number, i: any) => s + (Number(i.amount) || 0), 0);
+
+        return {
+          ...data,
+          id: d.id,
+          companyId: getDocCompanyId(data),
+          orderNo: data.orderNo || `ORD-${d.id.slice(-4).toUpperCase()}`,
+          poId: data.poId || undefined,
+          poNo: data.poNo || undefined,
+          customerName: data.customerName || 'Walk-in Customer',
+          orderDate: data.orderDate || '',
+          deliveryDate: data.deliveryDate || '',
+          items,
+          totalPairs,
+          originalTotalPairs,
+          totalQty: totalPairs,
+          totalAmount: computedOrderAmount,
+          status: data.status || 'Pending',
+          createdAt: toComparableString(data.createdAt) || new Date().toISOString(),
+          createdBy: data.createdBy || 'Factory Admin',
+          notes: data.notes || ''
+        } as CustomerOrder;
+      });
+    const deduped = dedupeById(list);
+    deduped.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
+    return deduped;
+  };
+
+  const mapCuttingEntryDocs = (docs: Array<{ id: string; data: () => any }>): CuttingEntry[] => {
+    const pickNum = (...vals: unknown[]): number | undefined => {
+      for (const v of vals) {
+        if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) {
+          return Number(v);
+        }
+      }
+      return undefined;
+    };
+    const rawList: CuttingEntry[] = [];
+    docs.forEach(d => {
+      const data = d.data();
+      if (data.isDeleted) return;
+      const rawPairs = pickNum(data.pairs, data.totalQty, data.quantity, data.qty) ?? 0;
+      if (data.type !== 'RETURN' && rawPairs < 0) return;
+      if (data.type === 'RETURN' && Math.abs(rawPairs) < 0) return;
+      const pairs = data.type === 'RETURN' ? -Math.abs(rawPairs) : Math.abs(rawPairs);
+      const rate = pickNum(data.rate, data.boxRate) ?? 0;
+      const rawTotal = pickNum(data.totalBalance, data.lotTotal) ?? (Math.abs(pairs) * rate);
+      const totalBalance = data.type === 'RETURN' ? -Math.abs(rawTotal) : Math.abs(rawTotal);
+
+      const orderId = data.orderId || '';
+      const orderNo = data.orderNo || '';
+      const customerName = data.customerName || data.customerOrder || '';
+
+      rawList.push({
+        ...data,
+        id: d.id,
+        companyId: getDocCompanyId(data),
+        customerName: customerName || 'Direct',
+        orderId,
+        orderNo,
+        article: data.article || data.articleTitle || '',
+        size: data.size || data.sizeName || '',
+        pairs,
+        quantity: pairs,
+        totalQty: pairs,
+        rate,
+        boxRate: rate,
+        lotTotal: totalBalance,
+        totalBalance,
+        average: data.average || '',
+        runningBalance: Number(data.runningBalance) || 0,
+        isExtraCutting: Boolean(data.isExtraCutting),
+        extraCuttingQty: data.extraCuttingQty !== undefined ? Number(data.extraCuttingQty) : (data.isExtraCutting ? -Math.abs(pairs) : 0),
+        createdAt: toComparableString(data.createdAt) || new Date().toISOString()
+      } as CuttingEntry);
+    });
+
+    const seenSignatures = new Set<string>();
+    const dedupedList: CuttingEntry[] = [];
+    rawList.forEach(entry => {
+      const signature = `${getDocCompanyId(entry)}::${getCuttingSignature(entry)}`;
+      if (seenSignatures.has(signature)) return;
+      seenSignatures.add(signature);
+      dedupedList.push(entry);
+    });
+
+    dedupedList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+    return dedupedList;
   };
 
   // Real-time Firestore snapshot listeners for live multi-device sync (raw collections partitioned in memory by activeCompanyId)
@@ -2422,122 +2651,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       // 1. customer_orders: Live sync across Mobile & Laptop
       unsubs.push(onSnapshot(rawCollection(db, 'customer_orders'), snap => {
-        let list = snap.docs
-          .filter(d => !d.data()?.isDeleted)
-          .map(d => {
-          const data = d.data();
-          const items = (data.items || []).map((itm: any, idx: number) => {
-            const sizes = itm.sizes || {
-              small: 0,
-              medium: 0,
-              large: itm.qty || 0,
-              xl: 0,
-              xxl: 0
-            };
-
-            const customSizes = Array.isArray(itm.customSizes) && itm.customSizes.length > 0
-              ? itm.customSizes.map((cs: any) => {
-                  const csQty = Number(cs.quantity) || 0;
-                  const csRate = cs.rate !== undefined && cs.rate !== null ? Number(cs.rate) : undefined;
-                  const csAmt = cs.amount !== undefined && cs.amount !== null
-                    ? Number(cs.amount)
-                    : (csRate !== undefined ? csQty * csRate : undefined);
-                  return {
-                    id: cs.id || `cs-${Math.random().toString(36).slice(2, 6)}`,
-                    size: String(cs.size || 'Standard').trim(),
-                    quantity: csQty,
-                    ...(csRate !== undefined ? { rate: csRate } : {}),
-                    ...(csAmt !== undefined ? { amount: csAmt } : {})
-                  };
-                })
-              : (Array.isArray(itm.customSizesList) && itm.customSizesList.length > 0
-                  ? itm.customSizesList.map((cs: any) => {
-                      const csQty = Number(cs.quantity) || 0;
-                      const csRate = cs.rate !== undefined && cs.rate !== null ? Number(cs.rate) : undefined;
-                      const csAmt = cs.amount !== undefined && cs.amount !== null
-                        ? Number(cs.amount)
-                        : (csRate !== undefined ? csQty * csRate : undefined);
-                      return {
-                        id: cs.id || `cs-${Math.random().toString(36).slice(2, 6)}`,
-                        size: String(cs.size || 'Standard').trim(),
-                        quantity: csQty,
-                        ...(csRate !== undefined ? { rate: csRate } : {}),
-                        ...(csAmt !== undefined ? { amount: csAmt } : {})
-                      };
-                    })
-                  : undefined);
-
-            const customPairsSum = customSizes ? customSizes.reduce((sum: number, cs: any) => sum + cs.quantity, 0) : 0;
-            const totalPairs = customPairsSum > 0 ? customPairsSum : (Number(itm.totalPairs) || Number(itm.qty) || (
-              (Number(sizes.small) || 0) + 
-              (Number(sizes.medium) || 0) + 
-              (Number(sizes.large) || 0) + 
-              (Number(sizes.xl) || 0) + 
-              (Number(sizes.xxl) || 0)
-            ));
-            const originalQty = Number(itm.originalQty) || totalPairs;
-            const customAmountSum = customSizes
-              ? customSizes.reduce((sum: number, cs: any) => sum + (Number(cs.amount) || (Number(cs.rate) > 0 ? cs.quantity * Number(cs.rate) : 0)), 0)
-              : 0;
-            const itemRate = Number(itm.rate) || (customAmountSum > 0 && totalPairs > 0 ? customAmountSum / totalPairs : 0);
-            const itemAmount = Number(itm.amount) || (customAmountSum > 0 ? customAmountSum : totalPairs * itemRate);
-            return {
-              ...itm,
-              id: itm.id || `item-${idx + 1}`,
-              title: itm.title || itm.gloveType || itm.article || 'Custom Glove',
-              gloveType: itm.gloveType || itm.title || itm.article || 'Custom Glove',
-              article: itm.article || itm.title || itm.gloveType || 'Custom Glove',
-              color: itm.color || '',
-              size: itm.size || (customSizes?.[0]?.size || ''),
-              customSizes,
-              sizes: {
-                small: Number(sizes.small) || 0,
-                medium: Number(sizes.medium) || 0,
-                large: Number(sizes.large) || 0,
-                xl: Number(sizes.xl) || 0,
-                xxl: Number(sizes.xxl) || 0
-              },
-              totalPairs,
-              originalQty, // IMMUTABLE: Never subtracted
-              qty: totalPairs,
-              rate: itemRate,
-              manualUnitRate: itm.manualUnitRate !== undefined ? itm.manualUnitRate : null,
-              amount: itemAmount,
-              cuttingGivenQty: Number(itm.cuttingGivenQty) || 0,
-              stockReceivedQty: Number(itm.stockReceivedQty) || 0,
-              billedQty: Number(itm.billedQty) || 0,
-              pendingQty: itm.pendingQty ?? Math.max(0, totalPairs - (Number(itm.billedQty) || 0))
-            };
-          });
-
-          const totalPairs = Number(data.totalPairs) || Number(data.totalQty) || items.reduce((s: number, i: any) => s + i.totalPairs, 0);
-          const originalTotalPairs = Number(data.originalTotalPairs) || items.reduce((s: number, i: any) => s + (i.originalQty || i.totalPairs), 0) || totalPairs;
-          const computedOrderAmount = Number(data.totalAmount) || items.reduce((s: number, i: any) => s + (Number(i.amount) || 0), 0);
-
-          return {
-            ...data,
-            id: d.id,
-            companyId: getDocCompanyId(data),
-            orderNo: data.orderNo || `ORD-${d.id.slice(-4).toUpperCase()}`,
-            poId: data.poId || undefined,
-            poNo: data.poNo || undefined,
-            customerName: data.customerName || 'Walk-in Customer',
-            orderDate: data.orderDate || '',
-            deliveryDate: data.deliveryDate || '',
-            items,
-            totalPairs,
-            originalTotalPairs,
-            totalQty: totalPairs,
-            totalAmount: computedOrderAmount,
-            status: data.status || 'Pending',
-            createdAt: toComparableString(data.createdAt) || new Date().toISOString(),
-            createdBy: data.createdBy || 'Factory Admin',
-            notes: data.notes || ''
-          } as CustomerOrder;
-        });
-
-        list = dedupeById(list);
-        list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
+        const list = mapCustomerOrderDocs(snap.docs);
         setRawOrders(list);
         if (!snapshotReadyRef.current.orders) {
           snapshotReadyRef.current.orders = true;
@@ -2723,65 +2837,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       // 7. cuttingEntries: editable notebook ledger - Single Source of Truth
       unsubs.push(onSnapshot(rawCollection(db, 'cuttingEntries'), snap => {
-        const pickNum = (...vals: unknown[]): number | undefined => {
-          for (const v of vals) {
-            if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) {
-              return Number(v);
-            }
-          }
-          return undefined;
-        };
-        const rawList: CuttingEntry[] = [];
-        snap.docs.forEach(d => {
-          const data = d.data();
-          if (data.isDeleted) return;
-          const rawPairs = pickNum(data.pairs, data.totalQty, data.quantity, data.qty) ?? 0;
-          if (data.type !== 'RETURN' && rawPairs < 0) return;
-          if (data.type === 'RETURN' && Math.abs(rawPairs) < 0) return;
-          const pairs = data.type === 'RETURN' ? -Math.abs(rawPairs) : Math.abs(rawPairs);
-          const rate = pickNum(data.rate, data.boxRate) ?? 0;
-          const rawTotal = pickNum(data.totalBalance, data.lotTotal) ?? (Math.abs(pairs) * rate);
-          const totalBalance = data.type === 'RETURN' ? -Math.abs(rawTotal) : Math.abs(rawTotal);
-
-          const orderId = data.orderId || '';
-          const orderNo = data.orderNo || '';
-          const customerName = data.customerName || data.customerOrder || '';
-
-          rawList.push({
-            ...data,
-            id: d.id,
-            companyId: getDocCompanyId(data),
-            customerName: customerName || 'Direct',
-            orderId,
-            orderNo,
-            article: data.article || data.articleTitle || '',
-            size: data.size || data.sizeName || '',
-            pairs,
-            quantity: pairs,
-            totalQty: pairs,
-            rate,
-            boxRate: rate,
-            lotTotal: totalBalance,
-            totalBalance,
-            average: data.average || '',
-            runningBalance: Number(data.runningBalance) || 0,
-            isExtraCutting: Boolean(data.isExtraCutting),
-            extraCuttingQty: data.extraCuttingQty !== undefined ? Number(data.extraCuttingQty) : (data.isExtraCutting ? -Math.abs(pairs) : 0),
-            createdAt: toComparableString(data.createdAt) || new Date().toISOString()
-          } as CuttingEntry);
-        });
-
-        // Deduplicate per company for identical entries
-        const seenSignatures = new Set<string>();
-        const dedupedList: CuttingEntry[] = [];
-        rawList.forEach(entry => {
-          const signature = `${getDocCompanyId(entry)}::${getCuttingSignature(entry)}`;
-          if (seenSignatures.has(signature)) return;
-          seenSignatures.add(signature);
-          dedupedList.push(entry);
-        });
-
-        dedupedList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        const dedupedList = mapCuttingEntryDocs(snap.docs);
         setRawCuttingEntries(dedupedList);
         if (!snapshotReadyRef.current.cuttingEntries) {
           snapshotReadyRef.current.cuttingEntries = true;
@@ -3214,6 +3270,217 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unsubs.forEach(unsub => unsub());
     };
   }, []);
+
+  const refetchInFlightRef = useRef<Promise<void> | null>(null);
+  const forceRefetchFromFirebase = async (): Promise<void> => {
+    if (!isFirebaseOnline || !db || isNavigatorOffline()) return;
+    if (refetchInFlightRef.current) return refetchInFlightRef.current;
+
+    const run = async () => {
+      try {
+        const [
+          ordersSnap,
+          cuttingEntriesSnap,
+          cuttingTxSnap,
+          cuttingsSnap,
+          deliveriesSnap,
+          dispatchSnap,
+          extraTransferSnap,
+          stockTransferSnap,
+          exportBillsSnap,
+          receiveBillsSnap,
+          partiesSnap,
+          dailyPagesSnap,
+          stockMgmtSnap,
+          deletedCuttingSnap,
+          deletedDeliverySnap
+        ] = await Promise.all([
+          getDocsFromServer(rawCollection(db!, 'customer_orders')),
+          getDocsFromServer(rawCollection(db!, 'cuttingEntries')),
+          getDocsFromServer(rawCollection(db!, 'cutting_transactions')),
+          getDocsFromServer(rawCollection(db!, 'cuttings')),
+          getDocsFromServer(rawCollection(db!, 'stock_delivery_history')),
+          getDocsFromServer(rawCollection(db!, 'order_dispatch_history')),
+          getDocsFromServer(rawCollection(db!, 'extra_cutting_transfers')),
+          getDocsFromServer(rawCollection(db!, 'cutting_stock_transfers')),
+          getDocsFromServer(rawCollection(db!, 'export_bills')),
+          getDocsFromServer(rawCollection(db!, 'receive_bills')),
+          getDocsFromServer(rawCollection(db!, 'parties')),
+          getDocsFromServer(rawCollection(db!, 'daily_pages')),
+          getDocsFromServer(rawCollection(db!, 'stock_management')),
+          getDocsFromServer(rawCollection(db!, 'deleted_cutting_ids')),
+          getDocsFromServer(rawCollection(db!, 'deleted_delivery_ids'))
+        ]);
+
+        setRawOrders(mapCustomerOrderDocs(ordersSnap.docs));
+        setRawCuttingEntries(mapCuttingEntryDocs(cuttingEntriesSnap.docs));
+        const cutTxList = dedupeById(
+          cuttingTxSnap.docs
+            .filter(d => !d.data()?.isDeleted)
+            .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as CuttingTransaction))
+        );
+        cutTxList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setRawCuttingTransactions(cutTxList);
+
+        setRawCuttings(
+          cuttingsSnap.docs
+            .filter(d => !d.data()?.isDeleted)
+            .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Cutting))
+        );
+
+        const rawDelList = deliveriesSnap.docs
+          .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as DeliveryHistoryEntry))
+          .filter(d => !d.article || !d.article.includes(','));
+        rawDelList.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
+        const seenDel = new Set<string>();
+        setRawDeliveryHistory(
+          dedupeById(rawDelList).filter(d => {
+            const gp = (d.gatePassNo || '').trim().toLowerCase();
+            if (!gp) return true;
+            const sig = `${getDocCompanyId(d)}|${gp}|${(d.orderId || d.customerOrderId || d.customerName || '').trim().toLowerCase()}|${(d.article || '').trim().toLowerCase()}|${(d.size || '').trim().toLowerCase()}|${(d.date || d.deliveryDate || '').slice(0, 10)}`;
+            if (seenDel.has(sig)) return false;
+            seenDel.add(sig);
+            return true;
+          })
+        );
+
+        const dispList = dispatchSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as OrderDispatchHistory));
+        dispList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setRawOrderDispatchHistory(dispList);
+
+        const exTrList = dedupeById(extraTransferSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ExtraCuttingTransfer)));
+        exTrList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setRawExtraCuttingTransfers(exTrList);
+
+        const stkTrList = dedupeById(stockTransferSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as CuttingStockTransfer)));
+        stkTrList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setRawCuttingStockTransfers(stkTrList);
+
+        const expList = dedupeById(exportBillsSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ExportBill)));
+        expList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+        setRawExportBills(expList);
+
+        const rcvList = dedupeById(receiveBillsSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ReceiveBill)));
+        rcvList.sort((a, b) => safeStringCompare(b.receiveDate || b.date || b.createdAt, a.receiveDate || a.date || a.createdAt));
+        setRawReceiveBills(rcvList);
+
+        setRawParties(dedupeById(partiesSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Party))));
+
+        const dpList = dedupeById(dailyPagesSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as DailyPage)));
+        dpList.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
+        setRawDailyPages(dpList);
+
+        const smList = stockMgmtSnap.docs.map(d => {
+          const data = d.data();
+          return {
+            ...data,
+            id: d.id,
+            companyId: getDocCompanyId(data),
+            article: String(data.article || data.articleName || ''),
+            articleName: String(data.articleName || data.article || ''),
+            size: String(data.size || ''),
+            qty: Number(data.qty) || Number(data.totalCuttingReceived) || 0,
+            totalStock: Number(data.totalStock) || Number(data.totalCuttingReceived) || 0,
+            totalCuttingReceived: Number(data.totalCuttingReceived) || 0,
+            totalDelivered: Number(data.totalDelivered) || 0,
+            balance: Number(data.balance) || 0,
+            rate: Number(data.rate) || 0,
+            receiveIds: Array.isArray(data.receiveIds) ? data.receiveIds : [],
+            deliveryIds: Array.isArray(data.deliveryIds) ? data.deliveryIds : []
+          } as FactoryStockItem;
+        });
+        smList.sort((a, b) => a.article.localeCompare(b.article) || a.size.localeCompare(b.size));
+        setRawStockManagement(smList);
+
+        setRawDeletedCuttingIds(deletedCuttingSnap.docs.map(d => {
+          const data = d.data();
+          const cid = getDocCompanyId(data);
+          const baseVal = String(data?.id || (cid !== COMPANY_A_ID && d.id.startsWith(`${cid}__`) ? d.id.slice(cid.length + 2) : d.id));
+          return { id: d.id, value: baseVal, companyId: cid };
+        }));
+
+        setRawDeletedDeliveryIds(deletedDeliverySnap.docs.map(d => {
+          const data = d.data();
+          const cid = getDocCompanyId(data);
+          const baseVal = String(data?.id || (cid !== COMPANY_A_ID && d.id.startsWith(`${cid}__`) ? d.id.slice(cid.length + 2) : d.id));
+          return { id: d.id, value: baseVal, companyId: cid };
+        }));
+      } catch (err) {
+        console.warn('forceRefetchFromFirebase warning:', err);
+      } finally {
+        refetchInFlightRef.current = null;
+      }
+    };
+    const promise = run();
+    refetchInFlightRef.current = promise;
+    return promise;
+  };
+
+  // Auto-flush offline retry queue whenever browser reconnects
+  useEffect(() => {
+    if (!db || !isFirebaseOnline) return;
+    let active = true;
+    const tryFlush = async () => {
+      if (!active || isNavigatorOffline() || !db) return;
+      const result = await flushOfflineQueue(db);
+      if (active && result.flushed > 0) {
+        showToast(`Synced ${result.flushed} offline change(s) to Firebase`);
+        await forceRefetchFromFirebase();
+      }
+    };
+    void tryFlush();
+    const handleOnline = () => {
+      void tryFlush();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      active = false;
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
+  // Automatic localStorage backup of last good Firestore snapshot (read-only safety copy)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (
+      rawOrders.length === 0 &&
+      rawCuttingEntries.length === 0 &&
+      rawDeliveryHistory.length === 0 &&
+      rawExportBills.length === 0 &&
+      rawParties.length === 0 &&
+      rawDailyPages.length === 0
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      try {
+        const backupPayload = {
+          savedAt: new Date().toISOString(),
+          companyId: activeCompanyIdRef.current,
+          counts: {
+            orders: rawOrders.length,
+            cuttingEntries: rawCuttingEntries.length,
+            deliveries: rawDeliveryHistory.length,
+            exportBills: rawExportBills.length,
+            receiveBills: rawReceiveBills.length,
+            parties: rawParties.length,
+            dailyPages: rawDailyPages.length
+          },
+          orders: rawOrders.slice(0, 200),
+          cuttingEntries: rawCuttingEntries.slice(0, 400),
+          deliveryHistory: rawDeliveryHistory.slice(0, 400),
+          exportBills: rawExportBills.slice(0, 300),
+          receiveBills: rawReceiveBills.slice(0, 300),
+          parties: rawParties.slice(0, 300),
+          dailyPages: rawDailyPages.slice(0, 200)
+        };
+        window.localStorage.setItem('gferp_last_good_backup_v1', JSON.stringify(backupPayload));
+      } catch {
+        // Ignore storage quota errors silently
+      }
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [rawOrders, rawCuttingEntries, rawDeliveryHistory, rawExportBills, rawReceiveBills, rawParties, rawDailyPages]);
 
   // Per-company Factory Settings listener
   useEffect(() => {
@@ -4046,8 +4313,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     const next = [newParty, ...parties];
     setParties(next);
-    void syncFirestoreDoc('parties', id, newParty);
-    showToast(`Party "${data.name}" added successfully`);
+    void syncFirestoreDoc('parties', id, newParty).then(res => {
+      if (res === 'synced') {
+        showToast(`Party "${data.name}" added successfully`);
+      }
+    });
     return newParty;
   };
 
@@ -4066,16 +4336,46 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const updatedDoc = next.find(p => p.id === id);
     if (updatedDoc) {
       if (shouldClearCustomCat && db) {
-        void setDoc(
-          doc(db, 'parties', id),
-          { ...stripUndefined(updatedDoc), customCategory: deleteField() },
-          { merge: true }
-        ).catch(err => console.warn('Firestore sync note (parties):', err));
+        if (isNavigatorOffline()) {
+          enqueueOfflineOp({
+            collection: 'parties',
+            docId: id,
+            type: 'set',
+            data: serializeFirestorePayload({ ...stripUndefined(updatedDoc), companyId: activeCompanyIdRef.current }),
+            merge: true
+          });
+          showToast('Offline - Sync Pending', 'info');
+        } else {
+          void setDoc(
+            doc(db, 'parties', id),
+            { ...stripUndefined(updatedDoc), customCategory: deleteField() },
+            { merge: true }
+          )
+            .then(() => showToast('Party details updated'))
+            .catch(err => {
+              if (isLikelyNetworkError(err)) {
+                enqueueOfflineOp({
+                  collection: 'parties',
+                  docId: id,
+                  type: 'set',
+                  data: serializeFirestorePayload({ ...stripUndefined(updatedDoc), companyId: activeCompanyIdRef.current }),
+                  merge: true
+                });
+                showToast('Offline - Sync Pending', 'info');
+              } else {
+                console.error('Firestore party update failed:', err);
+                showToast('Save nahi hua, dobara try karein', 'error');
+              }
+            });
+        }
       } else {
-        void syncFirestoreDoc('parties', id, updatedDoc);
+        void syncFirestoreDoc('parties', id, updatedDoc).then(res => {
+          if (res === 'synced') {
+            showToast('Party details updated');
+          }
+        });
       }
     }
-    showToast('Party details updated');
   };
 
   const deleteParty = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
@@ -4600,14 +4900,40 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Save permanently to Firestore collection "customer_orders"
     const companyNorm = orderData.customerName.trim().toLowerCase();
+    let saveState: 'synced' | 'queued' = 'synced';
     if (db) {
-      try {
-        await setDoc(doc(db, 'customer_orders', id), stripUndefined(newOrder));
-        if (companyNorm && deletedCompanyNormsRef.current.has(companyNorm)) {
-          await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(companyNorm))).catch(() => {});
+      const payload = stripUndefined(newOrder);
+      if (isNavigatorOffline()) {
+        enqueueOfflineOp({
+          collection: 'customer_orders',
+          docId: id,
+          type: 'set',
+          data: serializeFirestorePayload({ ...payload, companyId: activeCompanyIdRef.current }),
+          merge: true
+        });
+        saveState = 'queued';
+      } else {
+        try {
+          await setDoc(doc(db, 'customer_orders', id), payload);
+          if (companyNorm && deletedCompanyNormsRef.current.has(companyNorm)) {
+            await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(companyNorm))).catch(() => {});
+          }
+        } catch (e) {
+          if (isLikelyNetworkError(e)) {
+            enqueueOfflineOp({
+              collection: 'customer_orders',
+              docId: id,
+              type: 'set',
+              data: serializeFirestorePayload({ ...payload, companyId: activeCompanyIdRef.current }),
+              merge: true
+            });
+            saveState = 'queued';
+          } else {
+            console.error('Error writing customer order to Firestore:', e);
+            showToast('Save nahi hua, dobara try karein', 'error');
+            throw e;
+          }
         }
-      } catch (e) {
-        console.error('Error writing customer order to Firestore:', e);
       }
     }
 
@@ -4617,7 +4943,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setDeletedCompanyNorms(prev => prev.filter(n => n !== companyNorm));
     }
 
-    showToast('Order Saved Successfully');
+    if (saveState === 'queued') {
+      showToast('Offline - Sync Pending', 'info');
+    } else {
+      void forceRefetchFromFirebase();
+      showToast('Order Saved Successfully');
+    }
     return newOrder;
   };
 
@@ -4746,11 +5077,37 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updates.status = orderData.status;
     }
 
+    let saveState: 'synced' | 'queued' = 'synced';
     if (db) {
-      try {
-        await updateDoc(doc(db, 'customer_orders', orderId), stripUndefined(updates));
-      } catch (e) {
-        console.error('Error updating customer order in Firestore:', e);
+      const payload = stripUndefined({ ...updates, updatedAtServer: serverTimestamp() });
+      if (isNavigatorOffline()) {
+        enqueueOfflineOp({
+          collection: 'customer_orders',
+          docId: orderId,
+          type: 'set',
+          data: serializeFirestorePayload({ ...updates, companyId: activeCompanyIdRef.current }),
+          merge: true
+        });
+        saveState = 'queued';
+      } else {
+        try {
+          await updateDoc(doc(db, 'customer_orders', orderId), payload);
+        } catch (e) {
+          if (isLikelyNetworkError(e)) {
+            enqueueOfflineOp({
+              collection: 'customer_orders',
+              docId: orderId,
+              type: 'set',
+              data: serializeFirestorePayload({ ...updates, companyId: activeCompanyIdRef.current }),
+              merge: true
+            });
+            saveState = 'queued';
+          } else {
+            console.error('Error updating customer order in Firestore:', e);
+            showToast('Save nahi hua, dobara try karein', 'error');
+            throw e;
+          }
+        }
       }
     }
 
@@ -4758,7 +5115,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const sizeLabels = updatedItems.flatMap(i => (i.customSizes || []).map(cs => cs.size).filter(Boolean));
     const sizeText = sizeLabels.length > 0 ? sizeLabels.join(', ') : (updatedItems[0]?.size || '');
-    showToast(sizeText ? `Order Updated - Size ${sizeText} Saved` : 'Order Updated Successfully');
+    if (saveState === 'queued') {
+      showToast('Offline - Sync Pending', 'info');
+    } else {
+      void forceRefetchFromFirebase();
+      showToast(sizeText ? `Order Updated - Size ${sizeText} Saved` : 'Order Updated Successfully');
+    }
   };
 
   const updateOrderStatus = (orderId: string, status: CustomerOrder['status']) => {
@@ -12177,9 +12539,29 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }));
 
         await batch.commit();
+        void forceRefetchFromFirebase();
       } catch (e) {
-        console.error('Error executing dual entry batched write:', e);
-        throw e;
+        if (isNavigatorOffline() || isLikelyNetworkError(e)) {
+          enqueueOfflineOp({
+            collection: 'cutting_transactions',
+            docId: txId,
+            type: 'set',
+            data: serializeFirestorePayload(stripUndefined(txDoc)),
+            merge: true
+          });
+          enqueueOfflineOp({
+            collection: 'cuttingEntries',
+            docId: entry.id,
+            type: 'set',
+            data: serializeFirestorePayload(stripUndefined(entry)),
+            merge: true
+          });
+          showToast('Offline - Sync Pending', 'info');
+        } else {
+          console.error('Error executing dual entry batched write:', e);
+          showToast('Save nahi hua, dobara try karein', 'error');
+          throw e;
+        }
       }
     }
 
@@ -14969,8 +15351,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }, { merge: true });
 
         await batch.commit();
+        void forceRefetchFromFirebase();
       } catch (err) {
-        console.warn('Firestore delivery write notice:', err);
+        if (isNavigatorOffline() || isLikelyNetworkError(err)) {
+          enqueueOfflineOp({
+            collection: 'stock_delivery_history',
+            docId: deliveryId,
+            type: 'set',
+            data: serializeFirestorePayload(stripUndefined(delivery)),
+            merge: true
+          });
+          showToast('Offline - Sync Pending', 'info');
+        } else {
+          console.error('Firestore delivery write failed:', err);
+          showToast('Save nahi hua, dobara try karein', 'error');
+          throw err;
+        }
       }
     }
 
@@ -15282,10 +15678,39 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         )
       );
 
-      for (let i = 0; i < ops.length; i += 450) {
-        const batch = writeBatch(db);
-        ops.slice(i, i + 450).forEach(fn => fn(batch));
-        await batch.commit();
+      try {
+        for (let i = 0; i < ops.length; i += 450) {
+          const batch = writeBatch(db);
+          ops.slice(i, i + 450).forEach(fn => fn(batch));
+          await batch.commit();
+        }
+        void forceRefetchFromFirebase();
+      } catch (err) {
+        if (isNavigatorOffline() || isLikelyNetworkError(err)) {
+          newDeliveries.forEach(del => {
+            enqueueOfflineOp({
+              collection: 'stock_delivery_history',
+              docId: del.id,
+              type: 'set',
+              data: serializeFirestorePayload(stripUndefined(del)),
+              merge: true
+            });
+          });
+          newDispatches.forEach(disp => {
+            enqueueOfflineOp({
+              collection: 'order_dispatch_history',
+              docId: disp.id,
+              type: 'set',
+              data: serializeFirestorePayload(stripUndefined(disp)),
+              merge: true
+            });
+          });
+          showToast('Offline - Sync Pending', 'info');
+        } else {
+          console.error('Firestore bulk delivery write failed:', err);
+          showToast('Save nahi hua, dobara try karein', 'error');
+          throw err;
+        }
       }
     }
 
@@ -25033,7 +25458,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAt: now
     });
     if (db) {
-      await setDoc(doc(db, 'daily_pages', pageId), record);
+      if (isNavigatorOffline()) {
+        enqueueOfflineOp({
+          collection: 'daily_pages',
+          docId: pageId,
+          type: 'set',
+          data: serializeFirestorePayload(record),
+          merge: true
+        });
+        showToast('Offline - Sync Pending', 'info');
+      } else {
+        try {
+          await setDoc(doc(db, 'daily_pages', pageId), record);
+          void forceRefetchFromFirebase();
+        } catch (err) {
+          if (isLikelyNetworkError(err)) {
+            enqueueOfflineOp({
+              collection: 'daily_pages',
+              docId: pageId,
+              type: 'set',
+              data: serializeFirestorePayload(record),
+              merge: true
+            });
+            showToast('Offline - Sync Pending', 'info');
+          } else {
+            console.error('Error saving daily_pages doc:', err);
+            showToast('Save nahi hua, dobara try karein', 'error');
+            throw err;
+          }
+        }
+      }
     }
     setDailyPages(prev => [record, ...prev.filter(p => p.id !== pageId)]);
     return record;
@@ -25108,7 +25562,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAt: now
     });
     if (db) {
-      await setDoc(doc(db, 'daily_pages', pageId), updated);
+      if (isNavigatorOffline()) {
+        enqueueOfflineOp({
+          collection: 'daily_pages',
+          docId: pageId,
+          type: 'set',
+          data: serializeFirestorePayload(updated),
+          merge: true
+        });
+        showToast('Offline - Sync Pending', 'info');
+      } else {
+        try {
+          await setDoc(doc(db, 'daily_pages', pageId), updated);
+          void forceRefetchFromFirebase();
+        } catch (err) {
+          if (isLikelyNetworkError(err)) {
+            enqueueOfflineOp({
+              collection: 'daily_pages',
+              docId: pageId,
+              type: 'set',
+              data: serializeFirestorePayload(updated),
+              merge: true
+            });
+            showToast('Offline - Sync Pending', 'info');
+          } else {
+            console.error('Error updating daily_pages doc:', err);
+            showToast('Save nahi hua, dobara try karein', 'error');
+            throw err;
+          }
+        }
+      }
     }
     setDailyPages(prev => prev.map(p => (p.id === pageId ? updated : p)));
     return updated;
@@ -25135,9 +25618,32 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     if (db) {
-      await deleteDoc(doc(db, 'daily_pages', pageId)).catch(err => {
-        console.warn('Error deleting daily_pages doc:', err);
-      });
+      if (isNavigatorOffline()) {
+        enqueueOfflineOp({
+          collection: 'daily_pages',
+          docId: pageId,
+          type: 'delete'
+        });
+        showToast('Offline - Sync Pending', 'info');
+      } else {
+        try {
+          await deleteDoc(doc(db, 'daily_pages', pageId));
+          void forceRefetchFromFirebase();
+        } catch (err) {
+          if (isLikelyNetworkError(err)) {
+            enqueueOfflineOp({
+              collection: 'daily_pages',
+              docId: pageId,
+              type: 'delete'
+            });
+            showToast('Offline - Sync Pending', 'info');
+          } else {
+            console.error('Error deleting daily_pages doc:', err);
+            showToast('Save nahi hua, dobara try karein', 'error');
+            throw err;
+          }
+        }
+      }
     }
     setDailyPages(prev => prev.filter(p => p.id !== pageId));
   };
@@ -25431,7 +25937,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addAdvanceEntry,
         syncAdvanceLedgerFromServer,
         getAdvanceBalanceForParty,
-        getOrderDerivedMetrics: computeOrderDerivedMetrics
+        getOrderDerivedMetrics: computeOrderDerivedMetrics,
+        forceRefetchFromFirebase
       }}
     >
       {children}

@@ -4278,7 +4278,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <table className="w-full text-left text-xs sm:text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
                           <tr>
-                            <th className="py-3 px-3 text-center w-9">
+                            <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
                               {(() => {
                                 const selectableIds = filteredLocalRows
                                   .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
@@ -4296,7 +4296,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 );
                               })()}
                             </th>
-                            <th className="py-3 px-4">DATE</th>
+                            <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">DATE</th>
                             <th className="py-3 px-4">BILL NO.</th>
                             <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
                             <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
@@ -4308,6 +4308,15 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           {filteredLocalRows.map(row => {
                             const clickable = Boolean(row.linkedBill || row.rawTx);
                             const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
+                            const stickyBg = row.isCancelled
+                              ? 'bg-rose-50'
+                              : row.isReceiveBill
+                                ? 'bg-orange-50 group-hover:bg-orange-100'
+                                : row.isOpening
+                                  ? 'bg-slate-50'
+                                  : clickable
+                                    ? 'bg-white group-hover:bg-blue-50'
+                                    : 'bg-white';
                             return (
                               <tr
                                 key={row.id}
@@ -4321,7 +4330,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     handleOpenEditKhataTx(row.rawTx);
                                   }
                                 }}
-                                className={`${
+                                className={`group ${
                                   row.isCancelled
                                     ? 'bg-rose-50/50 border-l-4 border-l-rose-400 hover:bg-rose-50/80'
                                     : row.isReceiveBill
@@ -4333,7 +4342,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           : ''
                                 } ${clickable ? 'cursor-pointer' : ''} transition`}
                               >
-                                <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
                                   {isSelectable && (
                                     <input
                                       type="checkbox"
@@ -4348,7 +4357,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     />
                                   )}
                                 </td>
-                                <td className="py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap">
+                                <td className={`py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap sticky left-[44px] z-10 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
                                   {row.date && row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening'}
                                 </td>
                                 <td className="py-3.5 px-4 font-mono font-bold whitespace-nowrap">
@@ -4455,7 +4464,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
 
             {/* LOCAL LIST PAGE: PARTY LIST & ALL BILLS (100% Same Layout as Export Ledger) */}
             {!selectedLocalParty && (
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-visible">
                 {/* Header + PARTY / ALL BILLS Switcher */}
                 <div className="p-4 sm:p-5 border-b border-slate-200 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -5011,7 +5020,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <table className="w-full text-left text-xs sm:text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                           <tr>
-                            <th className="py-3 px-3 text-center w-9">
+                            <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
                               <input
                                 type="checkbox"
                                 checked={
@@ -5027,7 +5036,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 aria-label="Select all local bills"
                               />
                             </th>
-                            <th className="py-3 px-4">Bill No</th>
+                            <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No</th>
                             <th className="py-3 px-4">Date</th>
                             <th className="py-3 px-4">Party</th>
                             <th className="py-3 px-4 text-right">Qty</th>
@@ -5046,15 +5055,16 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             const paid = isCancelled ? 0 : (Number(bill.paidAmount) || 0);
                             const bal = Math.max(0, effAmt - paid);
                             const isGive = bill.entryType === 'give';
+                            const stickyBg = isCancelled ? 'bg-rose-50' : 'bg-white group-hover:bg-blue-50';
                             return (
                               <tr
                                 key={bill.id}
                                 onClick={() => setSelectedLocalBillDetail(bill)}
-                                className={`${
+                                className={`group ${
                                   isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
                                 } transition cursor-pointer`}
                               >
-                                <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
                                   <input
                                     type="checkbox"
                                     checked={selectedLocalBillIds.includes(bill.id)}
@@ -5067,7 +5077,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     aria-label={`Select local bill ${bill.billNo}`}
                                   />
                                 </td>
-                                <td className="py-3.5 px-4 font-mono font-black">
+                                <td className={`py-3.5 px-4 font-mono font-black sticky left-[44px] z-10 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
                                   <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
                                     {bill.billNo}
                                   </span>
@@ -5115,7 +5125,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-bold">
                                   {formatCurrency(paid, settings.currency)}
                                 </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-rose-600">
+                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-bold ${getBalanceColor(isGive ? -bal : bal).textClass}`}>
                                   {formatCurrency(bal, settings.currency)}
                                 </td>
                                 <td className="py-3.5 px-4 text-xs text-slate-600">
@@ -5463,7 +5473,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 PAGE 1: PARTY LIST & ALL BILLS (LIGHT / BLUE / WHITE THEME)
                 =============================================================== */}
             {exportView === 'list' && (
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-visible">
                 {/* Header + PARTY / BILL Switcher */}
                 <div className="p-4 sm:p-5 border-b border-slate-200 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -6054,7 +6064,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         <table className="w-full text-left text-xs sm:text-sm">
                           <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                             <tr>
-                              <th className="py-3 px-3 text-center w-9">
+                              <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
                                 <input
                                   type="checkbox"
                                   checked={
@@ -6070,7 +6080,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   aria-label="Select all export bills"
                                 />
                               </th>
-                              <th className="py-3 px-4">Bill No.</th>
+                              <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No.</th>
                               <th className="py-3 px-4">Date</th>
                               <th className="py-3 px-4">Party</th>
                               <th className="py-3 px-4">Order No.</th>
@@ -6084,6 +6094,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             {filteredExportBills.map(bill => {
                               const isCancelled = Boolean(bill.isCancelled);
                               const isPaid = !isCancelled && bill.status === 'paid';
+                              const stickyBg = isCancelled ? 'bg-rose-50' : 'bg-white group-hover:bg-blue-50';
                               return (
                                 <tr
                                   key={bill.id}
@@ -6096,11 +6107,11 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       setExportView('bill_detail');
                                     });
                                   }}
-                                  className={`${
+                                  className={`group ${
                                     isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
                                   } transition cursor-pointer`}
                                 >
-                                  <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                  <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
                                     <input
                                       type="checkbox"
                                       checked={selectedExportBillIds.includes(bill.id)}
@@ -6113,7 +6124,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       aria-label={`Select export bill ${bill.billNo}`}
                                     />
                                   </td>
-                                  <td className="py-3.5 px-4 font-mono font-black">
+                                  <td className={`py-3.5 px-4 font-mono font-black sticky left-[44px] z-10 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
                                     <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
                                       {bill.billNo}
                                     </span>
@@ -6634,7 +6645,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <table className="w-full text-left text-xs sm:text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
                           <tr>
-                            <th className="py-3 px-3 text-center w-9">
+                            <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
                               {(() => {
                                 const selectableIds = filteredLedgerRows
                                   .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
@@ -6652,7 +6663,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 );
                               })()}
                             </th>
-                            <th className="py-3 px-4">DATE</th>
+                            <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">DATE</th>
                             <th className="py-3 px-4">BILL NO.</th>
                             <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
                             <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
@@ -6664,6 +6675,15 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           {filteredLedgerRows.map(row => {
                             const isClickable = Boolean(row.linkedBill || row.rawTx);
                             const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
+                            const stickyBg = row.isCancelled
+                              ? 'bg-rose-50'
+                              : row.isReceiveBill
+                                ? 'bg-orange-50 group-hover:bg-orange-100'
+                                : row.isOpening
+                                  ? 'bg-slate-50'
+                                  : isClickable
+                                    ? 'bg-white group-hover:bg-blue-50'
+                                    : 'bg-white';
                             return (
                               <tr
                                 key={row.id}
@@ -6683,7 +6703,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     handleOpenEditKhataTx(row.rawTx);
                                   }
                                 }}
-                                className={`${
+                                className={`group ${
                                   row.isCancelled
                                     ? 'bg-rose-50/50 border-l-4 border-l-rose-400 hover:bg-rose-50/80 cursor-pointer'
                                     : row.isReceiveBill
@@ -6695,7 +6715,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           : ''
                                 } transition`}
                               >
-                                <td className="py-3.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
                                   {isSelectable && (
                                     <input
                                       type="checkbox"
@@ -6710,7 +6730,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     />
                                   )}
                                 </td>
-                                <td className="py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap">
+                                <td className={`py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap sticky left-[44px] z-10 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
                                   {row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening Entry'}
                                 </td>
                                 <td className="py-3.5 px-4 font-mono font-bold whitespace-nowrap">
@@ -12297,6 +12317,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               );
             }
             setCategoryToDelete(null);
+          } catch (err: any) {
+            showToast(err?.message || 'Could not delete category.', 'error');
           } finally {
             setIsDeletingCategory(false);
           }

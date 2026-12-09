@@ -36,6 +36,7 @@ import {
   DailyPageType
 } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
 
 type ActivityFilterMode = 'all' | 'export' | 'cutting';
 type MainTabMode = 'register' | 'closing';
@@ -221,7 +222,8 @@ export const DailyActivityReportPage: React.FC = () => {
   const [pageToDelete, setPageToDelete] = useState<DailyPage | null>(null);
   const [isDeletingPage, setIsDeletingPage] = useState(false);
 
-  // Closing Summary States (preserved)
+  // Diary Filters + Closing Summary States
+  const [diaryTypeFilter, setDiaryTypeFilter] = useState<'all' | 'cutting' | 'export'>('all');
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [filterMode, setFilterMode] = useState<ActivityFilterMode>('all');
 
@@ -285,6 +287,8 @@ export const DailyActivityReportPage: React.FC = () => {
     const q = searchText.trim().toLowerCase();
     return dailyPages.filter(p => {
       if (searchDate && p.date !== searchDate) return false;
+      if (diaryTypeFilter === 'cutting' && p.type !== 'cutting') return false;
+      if (diaryTypeFilter === 'export' && p.type !== 'export') return false;
       if (!q) return true;
       const typeLabel = (DAILY_PAGE_TYPE_LABELS[p.type] || p.type).toLowerCase();
       if (p.date.toLowerCase().includes(q)) return true;
@@ -302,7 +306,7 @@ export const DailyActivityReportPage: React.FC = () => {
           (r.cutterName || '').toLowerCase().includes(q)
       );
     });
-  }, [dailyPages, searchDate, searchText]);
+  }, [dailyPages, searchDate, diaryTypeFilter, searchText]);
 
   const viewingPage = useMemo(
     () => (viewingPageId ? dailyPages.find(p => p.id === viewingPageId) || null : null),
@@ -619,6 +623,32 @@ export const DailyActivityReportPage: React.FC = () => {
       });
     }
 
+    // Include any unlinked Daily Register 'cutting' rows for selectedDate so zero-skip visibility matches Daily Pages
+    (dailyPages || []).forEach(page => {
+      if (page.type !== 'cutting' || toPlainDateYMD(page.date) !== selectedDate) return;
+      (page.rows || []).forEach(row => {
+        if (row.linkedRecordId && seenIds.has(row.linkedRecordId)) return;
+        const art = (row.article || '').trim();
+        const qty = Math.abs(Number(row.pairs) || 0);
+        if (!art || qty <= 0) return;
+        const recId = row.linkedRecordId || `dp-cut-${page.id}-${row.id}`;
+        if (seenIds.has(recId)) return;
+        seenIds.add(recId);
+        const linkedOrd = findLinkedOrder(row.orderId, row.orderNo, row.customerName);
+        matchedEntries.push({
+          id: recId,
+          date: selectedDate,
+          orderId: linkedOrd?.id || row.orderId,
+          orderNo: linkedOrd?.orderNo || row.orderNo || 'Stock - No Order',
+          customer: linkedOrd?.customerName || row.customerName || 'Direct Stock',
+          article: art,
+          size: (row.size || '-').trim() || '-',
+          billNo: (row.billNo || row.gatePassNo || '').trim(),
+          signedQty: qty
+        });
+      });
+    });
+
     matchedEntries.forEach(item => {
       const billKey = item.billNo.toLowerCase() || '-';
       const key = `${item.orderId || item.orderNo.toLowerCase()}___${item.customer.toLowerCase()}___${item.article.toLowerCase()}___${billKey}`;
@@ -655,7 +685,7 @@ export const DailyActivityReportPage: React.FC = () => {
     );
 
     return { cuttingDetailRows: rows, cuttingReceivedToday: total };
-  }, [cuttingEntries, cuttingTransactions, cuttings, deletedCuttingSet, selectedDate, orders]);
+  }, [cuttingEntries, cuttingTransactions, cuttings, dailyPages, deletedCuttingSet, selectedDate, orders]);
 
   const { deliveredRows, deliveredToday } = useMemo(() => {
     const list: DeliveredDetailRow[] = [];
@@ -706,6 +736,32 @@ export const DailyActivityReportPage: React.FC = () => {
       });
     });
 
+    // Include any unlinked Daily Register 'delivered' rows on selectedDate
+    (dailyPages || []).forEach(page => {
+      if (page.type !== 'delivered' || toPlainDateYMD(page.date) !== selectedDate) return;
+      (page.rows || []).forEach(row => {
+        if (row.linkedRecordId && seenIds.has(row.linkedRecordId)) return;
+        const art = (row.article || '').trim();
+        const qty = Math.abs(Number(row.pairs) || 0);
+        if (!art || qty <= 0) return;
+        const recId = row.linkedRecordId || `dp-del-${page.id}-${row.id}`;
+        if (seenIds.has(recId)) return;
+        seenIds.add(recId);
+        const linkedOrd = findLinkedOrder(row.orderId, row.orderNo, row.customerName);
+        list.push({
+          id: recId,
+          date: selectedDate,
+          gatePassNo: (row.gatePassNo || row.billNo || '-').trim() || '-',
+          customerName: linkedOrd?.customerName || row.customerName || 'Direct Customer',
+          orderId: linkedOrd?.id || row.orderId,
+          orderNo: linkedOrd?.orderNo || row.orderNo || '-',
+          article: art,
+          size: (row.size || '-').trim() || '-',
+          pairs: qty
+        });
+      });
+    });
+
     list.sort((a, b) => a.customerName.localeCompare(b.customerName) || a.article.localeCompare(b.article));
     const total = Math.max(
       0,
@@ -713,7 +769,7 @@ export const DailyActivityReportPage: React.FC = () => {
     );
 
     return { deliveredRows: list, deliveredToday: total };
-  }, [deliveryHistory, orderDispatchHistory, deletedDeliverySet, selectedDate, orders]);
+  }, [deliveryHistory, orderDispatchHistory, dailyPages, deletedDeliverySet, selectedDate, orders]);
 
   const { exportRows, exportCustomerTotals, exportOutToday } = useMemo(() => {
     const groups = new Map<string, ExportOutDetailRow>();
@@ -836,6 +892,33 @@ export const DailyActivityReportPage: React.FC = () => {
       grp.sizeCounts.set(sz, (grp.sizeCounts.get(sz) || 0) + qty);
     });
 
+    // Include any Daily Register 'export' rows without a linked ExportBill (e.g. rate 0 or offline)
+    const linkedExportBillIds = new Set(
+      (exportBills || []).filter(b => !b.isCancelled).map(b => b.id)
+    );
+    (dailyPages || []).forEach(page => {
+      if (page.type !== 'export' || toPlainDateYMD(page.date) !== selectedDate) return;
+      (page.rows || []).forEach(row => {
+        if (row.linkedRecordId && linkedExportBillIds.has(row.linkedRecordId)) return;
+        const qty = Math.abs(Number(row.pairs) || 0);
+        const art = (row.article || '').trim();
+        if (!art || qty <= 0) return;
+        const linkedOrd = findLinkedOrder(row.orderId, row.orderNo, row.customerName);
+        const billRef = (row.billNo || row.gatePassNo || '').trim();
+        const grp = ensureExportRow({
+          date: selectedDate,
+          customerName: row.customerName || linkedOrd?.customerName || 'Customer',
+          orderId: linkedOrd?.id || row.orderId,
+          orderNo: row.orderNo || linkedOrd?.orderNo || '-',
+          article: art,
+          billNo: billRef ? `Bill #${billRef}` : undefined
+        });
+        const sz = (row.size || '-').trim() || '-';
+        grp.totalPairsOut += qty;
+        grp.sizeCounts.set(sz, (grp.sizeCounts.get(sz) || 0) + qty);
+      });
+    });
+
     const rows = Array.from(groups.values())
       .map(g => ({
         ...g,
@@ -853,7 +936,7 @@ export const DailyActivityReportPage: React.FC = () => {
 
     const totalOut = rows.reduce((s, r) => s + r.totalPairsOut, 0);
     return { exportRows: rows, exportCustomerTotals: customerTotals, exportOutToday: totalOut };
-  }, [exportBills, invoices, extraCuttingSales, selectedDate, orders]);
+  }, [exportBills, invoices, extraCuttingSales, dailyPages, selectedDate, orders]);
 
   const otherReceivingToday = useMemo(() => {
     const cuttingAndStitchIds = new Set<string>();
@@ -975,6 +1058,7 @@ export const DailyActivityReportPage: React.FC = () => {
       })),
       exportRows: exportRows.map(r => ({
         date: r.date,
+        billNos: r.billNos.join(', '),
         customerName: r.customerName,
         orderNo: r.orderNo,
         article: r.article,
@@ -1077,6 +1161,40 @@ export const DailyActivityReportPage: React.FC = () => {
                 </button>
 
                 <div className="flex flex-wrap items-center gap-2.5 flex-1 lg:justify-end">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSearchDate(todayStr)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        searchDate === todayStr
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSearchDate(yesterdayStr)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        searchDate === yesterdayStr
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Yesterday
+                    </button>
+                    {searchDate && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchDate('')}
+                        className="px-2.5 py-2 rounded-xl text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        All Dates
+                      </button>
+                    )}
+                  </div>
+
                   <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2">
                     <Calendar className="w-3.5 h-3.5 text-slate-500" />
                     <span className="text-[11px] font-bold text-slate-600">Date:</span>
@@ -1097,6 +1215,36 @@ export const DailyActivityReportPage: React.FC = () => {
                         <X className="w-3.5 h-3.5" />
                       </button>
                     )}
+                  </div>
+
+                  <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setDiaryTypeFilter('all')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer transition ${
+                        diaryTypeFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiaryTypeFilter('export')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer transition ${
+                        diaryTypeFilter === 'export' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Only Export
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiaryTypeFilter('cutting')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer transition ${
+                        diaryTypeFilter === 'cutting' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Only Cutting
+                    </button>
                   </div>
 
                   <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
@@ -1281,14 +1429,14 @@ export const DailyActivityReportPage: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse min-w-[820px]">
+                <DragScrollDiv className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse min-w-[920px]">
                     <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                       <tr>
-                        <th className="py-2.5 px-2.5 w-10 text-center">#</th>
+                        <th className="py-2.5 px-2.5 w-[44px] min-w-[44px] text-center sticky left-0 z-10 bg-slate-100">#</th>
                         {draftType === 'other' ? (
                           <>
-                            <th className="py-2.5 px-2.5">Description / Item</th>
+                            <th className="py-2.5 px-2.5 sticky left-[44px] z-10 bg-slate-100 min-w-[180px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Description / Item</th>
                             <th className="py-2.5 px-2.5">Party / Reference</th>
                             <th className="py-2.5 px-2.5">Article</th>
                             <th className="py-2.5 px-2.5">Size</th>
@@ -1297,7 +1445,7 @@ export const DailyActivityReportPage: React.FC = () => {
                           </>
                         ) : (
                           <>
-                            <th className="py-2.5 px-2.5">
+                            <th className="py-2.5 px-2.5 sticky left-[44px] z-10 bg-slate-100 min-w-[170px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                               {draftType === 'receiving' ? 'Party / Source' : 'Customer'}
                             </th>
                             <th className="py-2.5 px-2.5">Order No</th>
@@ -1346,14 +1494,14 @@ export const DailyActivityReportPage: React.FC = () => {
                           : [];
 
                         return (
-                          <tr key={row.id} className="hover:bg-slate-50/70 align-top">
-                            <td className="py-2.5 px-2.5 text-center font-mono font-bold text-slate-500 pt-4">
+                          <tr key={row.id} className="group bg-white hover:bg-slate-50/70 align-top">
+                            <td className="py-2.5 px-2.5 text-center font-mono font-bold text-slate-500 pt-4 sticky left-0 z-10 bg-white group-hover:bg-slate-50">
                               {idx + 1}
                             </td>
 
                             {draftType === 'other' ? (
                               <>
-                                <td className="py-2 px-2">
+                                <td className="py-2 px-2 sticky left-[44px] z-10 bg-white group-hover:bg-slate-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                                   <input
                                     type="text"
                                     value={row.description || ''}
@@ -1412,7 +1560,7 @@ export const DailyActivityReportPage: React.FC = () => {
                               </>
                             ) : (
                               <>
-                                <td className="py-2 px-2">
+                                <td className="py-2 px-2 sticky left-[44px] z-10 bg-white group-hover:bg-slate-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                                   <input
                                     type="text"
                                     list="daily-register-customers-list"
@@ -1562,7 +1710,7 @@ export const DailyActivityReportPage: React.FC = () => {
                       })}
                     </tbody>
                   </table>
-                </div>
+                </DragScrollDiv>
 
                 <div className="px-4 sm:px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
                   <div className="text-xs sm:text-sm font-black text-slate-800">
@@ -1668,12 +1816,12 @@ export const DailyActivityReportPage: React.FC = () => {
 
               {/* Detail Table */}
               <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
+                <DragScrollDiv className="overflow-x-auto">
+                  <table className="w-full min-w-[820px] text-left text-xs border-collapse">
                     <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                       <tr>
-                        <th className="py-3 px-3 w-12 text-center">Sr No</th>
-                        <th className="py-3 px-4">Customer / Party</th>
+                        <th className="py-3 px-3 w-[56px] min-w-[56px] text-center sticky left-0 z-10 bg-slate-100">Sr No</th>
+                        <th className="py-3 px-4 sticky left-[56px] z-10 bg-slate-100 min-w-[160px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Customer / Party</th>
                         <th className="py-3 px-4">Order No</th>
                         <th className="py-3 px-4">Article</th>
                         <th className="py-3 px-4">Size</th>
@@ -1698,9 +1846,9 @@ export const DailyActivityReportPage: React.FC = () => {
                             .join(' / ') || '-';
                         const canOpenArticlePdf = Boolean((row.article || '').trim());
                         return (
-                          <tr key={row.id || idx} className="hover:bg-slate-50 transition">
-                            <td className="py-3 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
-                            <td className="py-3 px-4 font-bold text-slate-900">{partyOrCust}</td>
+                          <tr key={row.id || idx} className="group bg-white hover:bg-slate-50 transition">
+                            <td className="py-3 px-3 text-center font-mono text-slate-500 sticky left-0 z-10 bg-white group-hover:bg-slate-50">{idx + 1}</td>
+                            <td className="py-3 px-4 font-bold text-slate-900 sticky left-[56px] z-10 bg-white group-hover:bg-slate-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">{partyOrCust}</td>
                             <td className="py-3 px-4">
                               {row.orderId ? (
                                 <button
@@ -1766,7 +1914,7 @@ export const DailyActivityReportPage: React.FC = () => {
                       </tr>
                     </tfoot>
                   </table>
-                </div>
+                </DragScrollDiv>
               </div>
             </div>
           )}
@@ -2003,12 +2151,12 @@ export const DailyActivityReportPage: React.FC = () => {
                         ))}
                       </div>
 
-                      <div className="erp-desktop-only overflow-x-auto">
-                        <table className="w-full text-left text-xs border-collapse">
+                      <DragScrollDiv className="erp-desktop-only overflow-x-auto">
+                        <table className="w-full min-w-[820px] text-left text-xs border-collapse">
                           <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                             <tr>
-                              <th className="py-3 px-4">Date</th>
-                              <th className="py-3 px-3">Bill / Gate Pass No</th>
+                              <th className="py-3 px-4 sticky left-0 z-10 bg-slate-100 w-[108px] min-w-[108px]">Date</th>
+                              <th className="py-3 px-3 sticky left-[108px] z-10 bg-slate-100 w-[135px] min-w-[135px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Bill / Gate Pass No</th>
                               <th className="py-3 px-4">Order No</th>
                               <th className="py-3 px-4">Customer</th>
                               <th className="py-3 px-4">Article</th>
@@ -2019,9 +2167,9 @@ export const DailyActivityReportPage: React.FC = () => {
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {cuttingDetailRows.map(row => (
-                              <tr key={row.key} className="hover:bg-amber-50/40 transition">
-                                <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">{formatDate(row.date)}</td>
-                                <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">{row.billNo}</td>
+                              <tr key={row.key} className="group bg-white hover:bg-amber-50/40 transition">
+                                <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-amber-50">{formatDate(row.date)}</td>
+                                <td className="py-3 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap sticky left-[108px] z-10 bg-white group-hover:bg-amber-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">{row.billNo}</td>
                                 <td className="py-3 px-4">
                                   {row.orderId ? (
                                     <button
@@ -2068,7 +2216,7 @@ export const DailyActivityReportPage: React.FC = () => {
                             </tr>
                           </tfoot>
                         </table>
-                      </div>
+                      </DragScrollDiv>
                     </>
                   )}
                 </section>
@@ -2130,12 +2278,13 @@ export const DailyActivityReportPage: React.FC = () => {
                         ))}
                       </div>
 
-                      <div className="erp-desktop-only overflow-x-auto">
-                        <table className="w-full text-left text-xs border-collapse">
+                      <DragScrollDiv className="erp-desktop-only overflow-x-auto">
+                        <table className="w-full min-w-[820px] text-left text-xs border-collapse">
                           <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                             <tr>
-                              <th className="py-3 px-4">Date</th>
-                              <th className="py-3 px-4">Customer Name</th>
+                              <th className="py-3 px-4 sticky left-0 z-10 bg-slate-100 w-[108px] min-w-[108px]">Date</th>
+                              <th className="py-3 px-4 sticky left-[108px] z-10 bg-slate-100 min-w-[160px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Customer Name</th>
+                              <th className="py-3 px-3">Bill / Gate Pass No</th>
                               <th className="py-3 px-4">Order No</th>
                               <th className="py-3 px-4">Article</th>
                               <th className="py-3 px-4">Size-wise Export</th>
@@ -2145,15 +2294,13 @@ export const DailyActivityReportPage: React.FC = () => {
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {exportRows.map(row => (
-                              <tr key={row.key} className="hover:bg-blue-50/40 transition">
-                                <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">{formatDate(row.date)}</td>
-                                <td className="py-3 px-4 font-bold text-slate-900">
+                              <tr key={row.key} className="group bg-white hover:bg-blue-50/40 transition">
+                                <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-blue-50">{formatDate(row.date)}</td>
+                                <td className="py-3 px-4 font-bold text-slate-900 sticky left-[108px] z-10 bg-white group-hover:bg-blue-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                                   <div>{row.customerName}</div>
-                                  {row.billNos.length > 0 && (
-                                    <div className="text-[10px] font-mono font-normal text-slate-500">
-                                      {row.billNos.join(', ')}
-                                    </div>
-                                  )}
+                                </td>
+                                <td className="py-3 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                  {row.billNos.length > 0 ? row.billNos.join(', ') : '-'}
                                 </td>
                                 <td className="py-3 px-4">
                                   {row.orderId ? (
@@ -2194,13 +2341,13 @@ export const DailyActivityReportPage: React.FC = () => {
                           </tbody>
                           <tfoot className="bg-blue-50 font-black text-xs border-t border-blue-200 text-blue-950">
                             <tr>
-                              <td className="py-3 px-4" colSpan={5}>TOTAL EXPORT / OUT ({formatDate(selectedDate)})</td>
+                              <td className="py-3 px-4" colSpan={6}>TOTAL EXPORT / OUT ({formatDate(selectedDate)})</td>
                               <td className="py-3 px-4 text-right font-mono">{exportOutToday.toLocaleString()} Pairs</td>
                               <td />
                             </tr>
                           </tfoot>
                         </table>
-                      </div>
+                      </DragScrollDiv>
 
                       {exportCustomerTotals.length > 0 && (
                         <div className="border-t border-blue-100 bg-slate-50 px-5 py-3.5">
@@ -2239,12 +2386,12 @@ export const DailyActivityReportPage: React.FC = () => {
                       </p>
                     </div>
                   </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse">
+                  <DragScrollDiv className="overflow-x-auto">
+                    <table className="w-full min-w-[820px] text-left text-xs border-collapse">
                       <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                         <tr>
-                          <th className="py-3 px-4">Date</th>
-                          <th className="py-3 px-4">Gate Pass No</th>
+                          <th className="py-3 px-4 sticky left-0 z-10 bg-slate-100 w-[108px] min-w-[108px]">Date</th>
+                          <th className="py-3 px-4 sticky left-[108px] z-10 bg-slate-100 w-[135px] min-w-[135px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Gate Pass No</th>
                           <th className="py-3 px-4">Customer</th>
                           <th className="py-3 px-4">Order No</th>
                           <th className="py-3 px-4">Article</th>
@@ -2255,9 +2402,9 @@ export const DailyActivityReportPage: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {deliveredRows.map(row => (
-                          <tr key={row.id} className="hover:bg-emerald-50/40 transition">
-                            <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">{formatDate(row.date)}</td>
-                            <td className="py-3 px-4 font-mono text-slate-600">{row.gatePassNo}</td>
+                          <tr key={row.id} className="group bg-white hover:bg-emerald-50/40 transition">
+                            <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-emerald-50">{formatDate(row.date)}</td>
+                            <td className="py-3 px-4 font-mono text-slate-600 sticky left-[108px] z-10 bg-white group-hover:bg-emerald-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">{row.gatePassNo}</td>
                             <td className="py-3 px-4 font-semibold text-slate-900">{row.customerName}</td>
                             <td className="py-3 px-4 font-mono text-blue-700 font-bold">{row.orderNo}</td>
                             <td className="py-3 px-4 font-black text-slate-900">{row.article}</td>
@@ -2285,7 +2432,7 @@ export const DailyActivityReportPage: React.FC = () => {
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </DragScrollDiv>
                 </section>
               )}
             </div>

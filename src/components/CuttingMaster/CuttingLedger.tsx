@@ -557,8 +557,8 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
               <table className="w-full min-w-[1120px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                   <tr>
-                    <th className="px-4 py-3">1. Date</th>
-                    <th className="px-4 py-3">Bill / Gate Pass No</th>
+                    <th className="px-4 py-3 sticky left-0 z-20 bg-slate-50 w-[108px] min-w-[108px]">1. Date</th>
+                    <th className="px-4 py-3 sticky left-[108px] z-20 bg-slate-50 min-w-[132px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill / Gate Pass No</th>
                     <th className="px-4 py-3">2. Customer</th>
                     <th className="px-4 py-3">3. Order No / PO No</th>
                     <th className="px-4 py-3">4. Article</th>
@@ -584,11 +584,11 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                         ? orders.find(o => o.orderNo === entry.orderNo && (!entry.customerName || o.customerName.trim().toLowerCase() === entry.customerName.trim().toLowerCase()))
                         : undefined);
                     return (
-                      <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap">
+                      <tr key={entry.id} className="group hover:bg-slate-50 transition-colors">
+                        <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-slate-50 w-[108px] min-w-[108px]">
                           {formatDate(entry.date)}
                         </td>
-                        <td className="px-4 py-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-500 whitespace-nowrap sticky left-[108px] z-10 bg-white group-hover:bg-slate-50 min-w-[132px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
                           {billDisplay}
                         </td>
                         <td className="px-4 py-3 font-semibold text-slate-900">

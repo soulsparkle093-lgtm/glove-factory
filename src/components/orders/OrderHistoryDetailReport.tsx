@@ -631,8 +631,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
         <table className="w-full min-w-[780px] border-collapse text-left text-sm bg-white">
           <thead>
             <tr className="bg-[#F2F2F2] text-xs font-bold uppercase tracking-wide text-black border-b border-[#D0D0D0]">
-              <th className="border border-slate-200 px-3 py-2.5 bg-[#F2F2F2] text-black">Article</th>
-              <th className="border border-slate-200 px-3 py-2.5 bg-[#F2F2F2] text-black">Size</th>
+              <th className="border border-slate-200 px-3 py-2.5 bg-[#F2F2F2] text-black sticky left-0 z-10 w-[160px] min-w-[160px]">Article</th>
+              <th className="border border-slate-200 px-3 py-2.5 bg-[#F2F2F2] text-black sticky left-[160px] z-10 w-[130px] min-w-[130px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Size</th>
               <th className="border border-slate-200 px-3 py-2.5 text-right bg-[#F2F2F2] text-black">
                 Ordered Qty
               </th>
@@ -675,11 +675,11 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   );
 
                   return (
-                    <tr key={row.key} className="bg-white text-black hover:bg-[#F8F9FA] transition">
-                      <td className="border border-slate-200 px-3 py-2.5 text-xs font-semibold text-black pl-6 bg-white">
+                    <tr key={row.key} className="group bg-white text-black hover:bg-[#F8F9FA] transition">
+                      <td className="border border-slate-200 px-3 py-2.5 text-xs font-semibold text-black pl-6 bg-white group-hover:bg-[#F8F9FA] sticky left-0 z-10">
                         {row.article}
                       </td>
-                      <td className="border border-slate-200 px-3 py-2.5 font-mono font-bold text-xs text-black bg-white">
+                      <td className="border border-slate-200 px-3 py-2.5 font-mono font-bold text-xs text-black bg-white group-hover:bg-[#F8F9FA] sticky left-[160px] z-10 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span>Size {row.size}</span>
                           {row.transferredFromSources.map(src => (

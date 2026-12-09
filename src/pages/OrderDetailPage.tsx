@@ -274,7 +274,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     setSelectedCompanyName,
     currentUser,
     canDeleteRecords,
-    showToast
+    showToast,
+    forceRefetchFromFirebase
   } = useFactory();
 
   const resolvedPerms = resolveUserPermissions(currentUser);
@@ -578,10 +579,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   });
   const [isUpdatingDelivery, setIsUpdatingDelivery] = useState(false);
 
-  // Drag-to-scroll refs for tables
-  const deliveryTableScrollRef = useDragToScroll<HTMLDivElement>();
-  const cuttingTableScrollRef = useDragToScroll<HTMLDivElement>();
-  const poTableScrollRef = useDragToScroll<HTMLDivElement>();
+  // Table scroll refs cleaned up in favor of DragScrollDiv synced top+drag scrollbars
   const [isReviewOrderOpen, setIsReviewOrderOpen] = useState(false);
 
   // Auto-adjusting top header on scroll (Full Big at top -> <=40px single line on scroll down)
@@ -1252,11 +1250,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     };
   }, [order, orderDerivedMetrics, orderDeliveryBreakdown, orderDeliveryRecords, validOrderItems, cuttingArticleGroups]);
 
+  const lastMismatchRefetchKeyRef = useRef<string>('');
   useEffect(() => {
     if (order && !orderSyncCheck.isSynced) {
       console.warn('[OrderSyncError]', order.orderNo, orderSyncCheck.message);
+      const mismatchKey = `${order.id}::${orderSyncCheck.message}`;
+      if (lastMismatchRefetchKeyRef.current !== mismatchKey && forceRefetchFromFirebase) {
+        lastMismatchRefetchKeyRef.current = mismatchKey;
+        void forceRefetchFromFirebase();
+      }
+    } else if (order && orderSyncCheck.isSynced) {
+      lastMismatchRefetchKeyRef.current = '';
     }
-  }, [order, orderSyncCheck]);
+  }, [order, orderSyncCheck, forceRefetchFromFirebase]);
 
   const totalGrossDeliveredPairs = orderDeliveryBreakdown.grossDeliveredPairs;
   const totalReturnInwardPairs = orderDeliveryBreakdown.returnInwardPairs;
@@ -1643,17 +1649,27 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       const key = norm(artName);
       if (!key) return;
 
-      const artCutReceive = liveOrderCuttingEntries
-        .filter(e => e.type === 'RECEIVE' && !e.isExtraTransferCredit && norm(e.articleTitle || e.article || '') === key)
-        .reduce((s, e) => s + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0);
-      const artCutReturn = liveOrderCuttingEntries
-        .filter(e => e.type === 'RETURN' && !e.isExtraTransferCredit && norm(e.articleTitle || e.article || '') === key)
-        .reduce((s, e) => s + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0);
-      const orderCuttingReceived = Math.max(0, artCutReceive - artCutReturn);
+      const orderCuttingReceived = orderDerivedMetrics
+        ? orderDerivedMetrics.sizeRows
+            .filter(sr => norm(sr.article) === key)
+            .reduce((s, sr) => s + sr.cuttingReceived, 0)
+        : Math.max(
+            0,
+            liveOrderCuttingEntries
+              .filter(e => e.type === 'RECEIVE' && !e.isExtraTransferCredit && norm(e.articleTitle || e.article || '') === key)
+              .reduce((s, e) => s + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0) -
+              liveOrderCuttingEntries
+                .filter(e => e.type === 'RETURN' && !e.isExtraTransferCredit && norm(e.articleTitle || e.article || '') === key)
+                .reduce((s, e) => s + Math.abs(Number(e.pairs ?? (e as any).totalQty) || 0), 0)
+          );
 
-      const orderDelivered = orderDeliveryRecords
-        .filter(d => norm(d.article) === key)
-        .reduce((s, d) => s + d.signedQty, 0);
+      const orderDelivered = orderDerivedMetrics
+        ? orderDerivedMetrics.sizeRows
+            .filter(sr => norm(sr.article) === key)
+            .reduce((s, sr) => s + sr.delivered, 0)
+        : orderDeliveryRecords
+            .filter(d => norm(d.article) === key)
+            .reduce((s, d) => s + d.signedQty, 0);
 
       if (orderCuttingReceived === 0 && orderDelivered === 0) return;
 
@@ -1706,7 +1722,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       issues,
       articleNames
     };
-  }, [getDistinctArticles, deletedProductsList, validOrderItems, orderDeliveryRecords, liveOrderCuttingEntries, stockManagement]);
+  }, [getDistinctArticles, deletedProductsList, validOrderItems, orderDerivedMetrics, orderDeliveryRecords, liveOrderCuttingEntries, stockManagement]);
 
   // Extra Cutting Stock rows & transfer logs for this order (must stay before early return)
   const orderExtraCuttingStockRows = useMemo(() => {
@@ -1733,53 +1749,72 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return entry;
     };
 
-    validOrderItems.forEach(item => {
-      const art = (item.title || item.gloveType || item.article || 'Article').trim();
-      if (item.customSizes && item.customSizes.length > 0) {
-        item.customSizes.forEach(cs => {
-          ensureEntry(art, cs.size || 'Standard').ordered += Number(cs.quantity) || 0;
-        });
-      } else {
-        const sizeEntries = Object.entries(item.sizes || {}).filter(([, q]) => Number(q) > 0);
-        if (sizeEntries.length > 0) {
-          sizeEntries.forEach(([sz, q]) => {
-            ensureEntry(art, sz).ordered += Number(q) || 0;
+    if (orderDerivedMetrics) {
+      orderDerivedMetrics.sizeRows.forEach(sr => {
+        const entry = ensureEntry(sr.article, sr.size);
+        entry.ordered = sr.ordered;
+        entry.cuttingReceived = sr.cuttingReceived;
+      });
+    } else {
+      validOrderItems.forEach(item => {
+        const art = (item.title || item.gloveType || item.article || 'Article').trim();
+        if (item.customSizes && item.customSizes.length > 0) {
+          item.customSizes.forEach(cs => {
+            ensureEntry(art, cs.size || 'Standard').ordered += Number(cs.quantity) || 0;
           });
         } else {
-          ensureEntry(art, item.size || 'Standard').ordered += Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
+          const sizeEntries = Object.entries(item.sizes || {}).filter(([, q]) => Number(q) > 0);
+          if (sizeEntries.length > 0) {
+            sizeEntries.forEach(([sz, q]) => {
+              ensureEntry(art, sz).ordered += Number(q) || 0;
+            });
+          } else {
+            ensureEntry(art, item.size || 'Standard').ordered += Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
+          }
         }
-      }
-    });
+      });
+
+      liveOrderCuttingEntries.forEach(e => {
+        if (e.isDeleted) return;
+        if (e.type !== 'RECEIVE' && e.type !== 'RETURN') return;
+        const art = (e.articleTitle || e.article || '').trim();
+        if (!art || art.includes(',')) return;
+        const sz = (e.sizeName || e.size || 'Standard').trim() || 'Standard';
+        const qty = Math.abs(Number(e.pairs ?? (e as any).totalQty ?? e.quantity ?? 0));
+        if (qty <= 0) return;
+        const entry = ensureEntry(art, sz);
+        if (e.type === 'RECEIVE') {
+          entry.cuttingReceived += qty;
+        } else {
+          entry.cuttingReceived -= qty;
+        }
+      });
+    }
 
     liveOrderCuttingEntries.forEach(e => {
-      if (e.isDeleted) return;
-      if (e.type !== 'RECEIVE' && e.type !== 'RETURN') return;
+      if (e.isDeleted || e.type !== 'RECEIVE') return;
       const art = (e.articleTitle || e.article || '').trim();
       if (!art || art.includes(',')) return;
       const sz = (e.sizeName || e.size || 'Standard').trim() || 'Standard';
-      const qty = Math.abs(Number(e.pairs ?? (e as any).totalQty ?? e.quantity ?? 0));
-      if (qty <= 0) return;
-      const entry = ensureEntry(art, sz);
-      if (e.type === 'RECEIVE') {
-        entry.cuttingReceived += qty;
-        if (e.date && (!entry.latestDate || e.date > entry.latestDate)) {
-          entry.latestDate = e.date;
-        }
-      } else {
-        entry.cuttingReceived -= qty;
+      const entry = map.get(`${normArt(art)}___${normSz(sz)}`);
+      if (entry && e.date && (!entry.latestDate || e.date > entry.latestDate)) {
+        entry.latestDate = e.date;
       }
     });
 
     return Array.from(map.values())
       .map(row => {
+        const metricsRow = orderDerivedMetrics?.getSizeMetrics(row.article, row.size);
         const rawExtra = Math.max(0, row.cuttingReceived - row.ordered);
-        const delivered = orderDeliveryRecords
-          .filter(
-            d =>
-              normArt(d.article) === normArt(row.article) &&
-              normSz(d.size) === normSz(row.size)
-          )
-          .reduce((s, d) => s + d.signedQty, 0);
+        const delivered = metricsRow
+          ? metricsRow.delivered
+          : orderDeliveryRecords
+              .filter(
+                d =>
+                  normArt(d.article) === normArt(row.article) &&
+                  normSz(d.size) === normSz(row.size)
+              )
+              .reduce((s, d) => s + d.signedQty, 0);
         const extraDelivered = Math.max(0, delivered - row.ordered);
         const transferredOut = extraCuttingTransfers
           .filter(
@@ -2022,6 +2057,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     if (!resyncStockFromHistory || isResyncingOrderStock) return;
     setIsResyncingOrderStock(true);
     try {
+      await forceRefetchFromFirebase?.();
       const targetArts = orderStockSyncInfo.issues.length > 0
         ? orderStockSyncInfo.issues.map(i => i.article)
         : orderStockSyncInfo.articleNames;
@@ -5295,11 +5331,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                     {/* Size-Wise Breakdown Table (>= 769px) — BILL (Billed | Remaining) replaces standalone BALANCE column */}
                     <DragScrollDiv className="erp-desktop-only overflow-x-auto">
-                      <table className="w-full text-left text-xs bg-white">
+                      <table className="w-full min-w-[780px] text-left text-xs bg-white">
                         <thead className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
                           <tr>
-                            <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Size Name</th>
-                            <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Ordered Quantity</th>
+                            <th className="py-2.5 px-4 bg-[#F2F2F2] text-black sticky left-0 z-10 w-[130px] min-w-[130px] border-r border-[#D0D0D0]">Size Name</th>
+                            <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2] sticky left-[130px] z-10 w-[140px] min-w-[140px] border-r border-[#D0D0D0] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Ordered Quantity</th>
                             <th className="py-2.5 px-4 text-right font-bold text-black bg-[#F2F2F2]">Delivered</th>
                             <th className="py-2.5 px-4 text-right font-bold text-emerald-900 bg-[#F2F2F2]">
                               Cutting Stock <span className="block text-[9px] font-semibold normal-case text-slate-600">(Cut - Del)</span>
@@ -5331,8 +5367,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             );
 
                             return (
-                              <tr key={`${sr.origIdx ?? sIdx}-${sr.size}`} className="bg-white hover:bg-[#F8F9FA] transition">
-                                <td className="py-2.5 px-4 font-mono font-bold text-black">
+                              <tr key={`${sr.origIdx ?? sIdx}-${sr.size}`} className="group bg-white hover:bg-[#F8F9FA] transition">
+                                <td className="py-2.5 px-4 font-mono font-bold text-black sticky left-0 z-10 bg-white group-hover:bg-[#F8F9FA] border-r border-slate-200">
                                   <span className="inline-flex items-center gap-1.5">
                                     <span className="w-2 h-2 rounded-full bg-blue-500"></span>
                                     Size {sr.size}
@@ -5343,7 +5379,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     </div>
                                   ))}
                                 </td>
-                                <td className="py-2.5 px-4 text-right font-mono font-bold text-black">
+                                <td className="py-2.5 px-4 text-right font-mono font-bold text-black sticky left-[130px] z-10 bg-white group-hover:bg-[#F8F9FA] border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                                   {sr.quantity.toLocaleString()} Pairs
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono">
@@ -5905,12 +5941,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 );
               })}
             </div>
-            <div className="erp-desktop-only overflow-x-auto" ref={poTableScrollRef}>
-              <table className="w-full text-left text-xs bg-white">
+            <DragScrollDiv className="erp-desktop-only overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-xs bg-white">
                 <thead>
                   <tr className="bg-[#F2F2F2] text-black font-bold border-b border-[#D0D0D0] uppercase text-[10px] tracking-wider">
-                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">#</th>
-                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Order No</th>
+                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black sticky left-0 z-10 w-[52px] min-w-[52px] border-r border-[#D0D0D0]">#</th>
+                    <th className="py-2.5 px-4 bg-[#F2F2F2] text-black sticky left-[52px] z-10 w-[120px] min-w-[120px] border-r border-[#D0D0D0] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Order No</th>
                     <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Customer</th>
                     <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Article / Glove</th>
                     <th className="py-2.5 px-4 bg-[#F2F2F2] text-black">Size Matrix</th>
@@ -5924,9 +5960,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     const orig = Number(itm.originalQty) || Number(itm.totalPairs) || Number(itm.qty) || 0;
                     const sz = itm.sizes || { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 };
                     return (
-                      <tr key={itm.id || resolvedIdx} className="bg-white hover:bg-[#F8F9FA] transition">
-                        <td className="py-3 px-4 font-mono text-slate-500">{idx + 1}</td>
-                        <td className="py-3 px-4 font-mono font-bold text-blue-700">#{order.orderNo}</td>
+                      <tr key={itm.id || resolvedIdx} className="group bg-white hover:bg-[#F8F9FA] transition">
+                        <td className="py-3 px-4 font-mono text-slate-500 sticky left-0 z-10 bg-white group-hover:bg-[#F8F9FA] border-r border-slate-200">{idx + 1}</td>
+                        <td className="py-3 px-4 font-mono font-bold text-blue-700 sticky left-[52px] z-10 bg-white group-hover:bg-[#F8F9FA] border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">#{order.orderNo}</td>
                         <td className="py-3 px-4 font-bold text-black">{order.customerName}</td>
                         <td className="py-3 px-4 font-bold text-black">{itm.title || itm.gloveType}</td>
                         <td className="py-3 px-4 font-mono text-slate-600 text-[11px]">
@@ -5940,7 +5976,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   })}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
           </div>
         )}
 
@@ -6400,17 +6436,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       </div>
 
                                       {/* Desktop Table */}
-                                      <div className="erp-desktop-only overflow-x-auto rounded-lg border border-slate-200 bg-white" ref={cuttingTableScrollRef}>
+                                      <DragScrollDiv className="erp-desktop-only overflow-x-auto rounded-lg border border-slate-200 bg-white">
                                         {(() => {
                                           const groupDeletableIds = group.filteredRows.map(r => r.id);
                                           const groupAllSelected =
                                             groupDeletableIds.length > 0 &&
                                             groupDeletableIds.every(id => selectedCuttingRowIds.includes(id));
                                           return (
-                                            <table className="w-full min-w-[700px] border-collapse text-left text-xs bg-white">
+                                            <table className="w-full min-w-[780px] border-collapse text-left text-xs bg-white">
                                               <thead>
                                                 <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0]">
-                                                  <th className="border border-slate-200 px-2.5 py-2 text-center bg-[#F2F2F2] w-9">
+                                                  <th className="border border-slate-200 px-2.5 py-2 text-center bg-[#F2F2F2] sticky left-0 z-10 w-[40px] min-w-[40px]">
                                                     <input
                                                       type="checkbox"
                                                       checked={groupAllSelected}
@@ -6426,7 +6462,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                       aria-label={`Select all cutting entries in ${group.article} ${group.size}`}
                                                     />
                                                   </th>
-                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Sr #</th>
+                                                  <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black sticky left-[40px] z-10 w-[62px] min-w-[62px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Sr #</th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Date</th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Bill / Gate Pass No</th>
                                                   <th className="border border-slate-200 px-3 py-2 bg-[#F2F2F2] text-black">Cutter / Type</th>
@@ -6444,9 +6480,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                   return (
                                                     <tr
                                                       key={row.id}
-                                                      className="bg-white hover:bg-[#F8F9FA] text-black"
+                                                      className="group bg-white hover:bg-[#F8F9FA] text-black"
                                                     >
-                                                      <td className="border border-slate-200 px-2.5 py-2 text-center">
+                                                      <td className="border border-slate-200 px-2.5 py-2 text-center sticky left-0 z-10 bg-white group-hover:bg-[#F8F9FA]">
                                                         <input
                                                           type="checkbox"
                                                           checked={selectedCuttingRowIds.includes(row.id)}
@@ -6459,7 +6495,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                           aria-label={`Select cutting entry ${row.article} ${row.size}`}
                                                         />
                                                       </td>
-                                                      <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600">{rIdx + 1}</td>
+                                                      <td className="border border-slate-200 px-3 py-2 font-mono text-slate-600 sticky left-[40px] z-10 bg-white group-hover:bg-[#F8F9FA] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">{rIdx + 1}</td>
                                                       <td className="border border-slate-200 px-3 py-2 font-mono text-black">{formatDate(row.date)}</td>
                                                       <td className="border border-slate-200 px-3 py-2 font-mono text-[11px] text-slate-500">
                                                         {row.billNo ? `Bill: ${row.billNo}` : '-'}
@@ -6543,7 +6579,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             </table>
                                           );
                                         })()}
-                                      </div>
+                                      </DragScrollDiv>
                                     </>
                                   )}
                                 </div>
@@ -6568,12 +6604,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         No Transfer History - No Cutting Transferred Yet
                                       </div>
                                     ) : (
-                                      <div className="overflow-x-auto">
+                                      <DragScrollDiv className="overflow-x-auto">
                                         <table className="w-full min-w-[820px] border-collapse text-left text-[11px] bg-orange-50/30">
                                           <thead>
                                             <tr className="bg-orange-100/70 text-orange-950 font-bold border-b border-orange-200 uppercase text-[10px]">
-                                              <th className="px-3 py-2 border-r border-orange-200/70">Date</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70">From Order</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70 sticky left-0 z-10 bg-orange-100 w-[100px] min-w-[100px]">Date</th>
+                                              <th className="px-3 py-2 border-r border-orange-200/70 sticky left-[100px] z-10 bg-orange-100 w-[110px] min-w-[110px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">From Order</th>
                                               <th className="px-3 py-2 border-r border-orange-200/70">From Article</th>
                                               <th className="px-3 py-2 border-r border-orange-200/70">From Size</th>
                                               <th className="px-3 py-2 border-r border-orange-200/70 text-right">Transfer Qty</th>
@@ -6586,9 +6622,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           </thead>
                                           <tbody className="divide-y divide-orange-200/60">
                                             {group.transferOutRows.map(tr => (
-                                              <tr key={tr.id} className="hover:bg-orange-100/40 text-slate-900">
-                                                <td className="px-3 py-2 font-mono whitespace-nowrap">{formatDate(tr.date)}</td>
-                                                <td className="px-3 py-2 font-mono font-bold text-slate-800">
+                                              <tr key={tr.id} className="group hover:bg-orange-100/40 text-slate-900">
+                                                <td className="px-3 py-2 font-mono whitespace-nowrap sticky left-0 z-10 bg-orange-50 group-hover:bg-orange-100 border-r border-orange-200/70">{formatDate(tr.date)}</td>
+                                                <td className="px-3 py-2 font-mono font-bold text-slate-800 sticky left-[100px] z-10 bg-orange-50 group-hover:bg-orange-100 border-r border-orange-200/70 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                                                   #{tr.fromOrderNo || order.orderNo}
                                                 </td>
                                                 <td className="px-3 py-2 font-semibold">{tr.fromArticle}</td>
@@ -6646,7 +6682,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             </tr>
                                           </tfoot>
                                         </table>
-                                      </div>
+                                      </DragScrollDiv>
                                     )}
                                   </div>
 
@@ -6662,12 +6698,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           Total Transferred In: {totalTransferredInInGroup.toLocaleString()} Pairs
                                         </span>
                                       </div>
-                                      <div className="overflow-x-auto">
+                                      <DragScrollDiv className="overflow-x-auto">
                                         <table className="w-full min-w-[820px] border-collapse text-left text-[11px] bg-emerald-50/30">
                                           <thead>
                                             <tr className="bg-emerald-100/70 text-emerald-950 font-bold border-b border-emerald-200 uppercase text-[10px]">
-                                              <th className="px-3 py-2 border-r border-emerald-200/70">Date</th>
-                                              <th className="px-3 py-2 border-r border-emerald-200/70">From Order</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70 sticky left-0 z-10 bg-emerald-100 w-[100px] min-w-[100px]">Date</th>
+                                              <th className="px-3 py-2 border-r border-emerald-200/70 sticky left-[100px] z-10 bg-emerald-100 w-[140px] min-w-[140px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">From Order</th>
                                               <th className="px-3 py-2 border-r border-emerald-200/70">From Article</th>
                                               <th className="px-3 py-2 border-r border-emerald-200/70">From Size</th>
                                               <th className="px-3 py-2 border-r border-emerald-200/70 text-right">Transfer Qty</th>
@@ -6680,9 +6716,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           </thead>
                                           <tbody className="divide-y divide-emerald-200/60">
                                             {group.transferInRows.map(tr => (
-                                              <tr key={tr.id} className="hover:bg-emerald-100/40 text-slate-900">
-                                                <td className="px-3 py-2 font-mono whitespace-nowrap">{formatDate(tr.date)}</td>
-                                                <td className="px-3 py-2 font-bold">
+                                              <tr key={tr.id} className="group hover:bg-emerald-100/40 text-slate-900">
+                                                <td className="px-3 py-2 font-mono whitespace-nowrap sticky left-0 z-10 bg-emerald-50 group-hover:bg-emerald-100 border-r border-emerald-200/70">{formatDate(tr.date)}</td>
+                                                <td className="px-3 py-2 font-bold sticky left-[100px] z-10 bg-emerald-50 group-hover:bg-emerald-100 border-r border-emerald-200/70 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                                                   {tr.fromOrderId ? (
                                                     <button
                                                       type="button"
@@ -6725,7 +6761,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             </tr>
                                           </tfoot>
                                         </table>
-                                      </div>
+                                      </DragScrollDiv>
                                     </div>
                                   )}
                                 </div>
@@ -7116,11 +7152,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </div>
 
                   {/* Desktop Original Delivery History Table */}
-                  <div className="erp-desktop-only overflow-x-auto bg-white" ref={deliveryTableScrollRef}>
+                  <DragScrollDiv className="erp-desktop-only overflow-x-auto bg-white">
                     <table className="w-full min-w-[1080px] border-collapse text-left text-xs bg-white">
                       <thead>
                         <tr className="bg-[#F2F2F2] font-bold text-black border-b border-[#D0D0D0] uppercase text-[10px]">
-                          <th className="py-2.5 px-2.5 text-center w-9">
+                          <th className="py-2.5 px-2.5 text-center w-[40px] min-w-[40px] sticky left-0 z-10 bg-[#F2F2F2]">
                             <input
                               type="checkbox"
                               checked={activeSelectedGroupKeys.length === visibleGroupKeys.length && visibleGroupKeys.length > 0}
@@ -7135,7 +7171,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               aria-label="Select all visible gate passes"
                             />
                           </th>
-                          <th className="py-2.5 px-3">Date</th>
+                          <th className="py-2.5 px-3 sticky left-[40px] z-10 bg-[#F2F2F2] w-[108px] min-w-[108px] border-r border-[#D0D0D0] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Date</th>
                           <th className="py-2.5 px-3">GP / Return No</th>
                           <th className="py-2.5 px-3">Article</th>
                           <th className="py-2.5 px-3">Size</th>
@@ -7159,17 +7195,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           return (
                             <React.Fragment key={grp.key}>
                               <tr
-                                className={`transition ${
+                                className={`group transition ${
                                   isExpanded
                                     ? isReturn
                                       ? 'bg-orange-50'
                                       : 'bg-emerald-50/50'
                                     : isReturn
                                       ? 'bg-orange-50/50 hover:bg-orange-50'
-                                      : 'hover:bg-slate-50'
+                                      : 'bg-white hover:bg-slate-50'
                                 }`}
                               >
-                                <td className="py-2.5 px-2.5 text-center">
+                                <td className={`py-2.5 px-2.5 text-center sticky left-0 z-10 ${isReturn ? 'bg-orange-50' : 'bg-white group-hover:bg-slate-50'}`}>
                                   <input
                                     type="checkbox"
                                     checked={selectedDeliveryPassKeys.includes(grp.key)}
@@ -7182,7 +7218,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     aria-label={`Select gate pass ${grp.gatePassNo}`}
                                   />
                                 </td>
-                                <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                                <td className={`py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap sticky left-[40px] z-10 border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${isReturn ? 'bg-orange-50' : 'bg-white group-hover:bg-slate-50'}`}>
                                   {formatDate(grp.date)}
                                 </td>
                                 <td className="py-2.5 px-3 whitespace-nowrap">
@@ -7469,7 +7505,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </DragScrollDiv>
                 </>
               )}
             </div>
