@@ -36,11 +36,13 @@ import {
   AlertTriangle,
   GitMerge,
   Tag,
-  MoreVertical
+  MoreVertical,
+  Coins
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import {
+  AdvanceLedgerAdjustmentInput,
   CustomCategoryColor,
   CustomPartyCategory,
   ExportBill,
@@ -58,6 +60,8 @@ import {
   UnifiedPartyCategoryDropdown,
   UnifiedPartyCategoryOption
 } from '../components/khata/UnifiedPartyCategoryDropdown';
+import { AdvanceLedgerView } from '../components/khata/AdvanceLedgerView';
+import { AdvanceAdjustmentSection } from '../components/bills/AdvanceAdjustmentSection';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import {
   LocalBillSummaryBox,
@@ -67,6 +71,7 @@ import {
 } from '../components/bills/LocalBillSummaryBox';
 import { CreateLocalPaperBillModal } from '../components/bills/CreateLocalPaperBillModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { getAdvanceStatsForParty } from '../utils/advanceLedger';
 import {
   downloadAllExportBillsPdf,
   downloadExportBillPdf,
@@ -176,11 +181,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     isManagerKeyValue,
     settings,
     canDeleteRecords,
+    advanceParties = [],
+    advanceEntries = [],
     showToast
   } = useFactory();
 
-  // Top-level Ledger Mode: Home (2 cards) -> Local Ledger (Direct Open) / Export Ledger (Key Locked)
-  const [ledgerMode, setLedgerMode] = useState<'home' | 'local' | 'export'>(() =>
+  // Top-level Ledger Mode: Home (3 cards) -> Local Ledger / Export Ledger (Key Locked) / Advance Ledger
+  const [ledgerMode, setLedgerMode] = useState<'home' | 'local' | 'export' | 'advance'>(() =>
     initialMode === 'local' ? 'local' : 'home'
   );
   const [isLocalUnlocked] = useState(true);
@@ -375,6 +382,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   }>>([]);
   const [billAdvanceBeforeInput, setBillAdvanceBeforeInput] = useState('0');
   const [billAdvanceBeforeTouched, setBillAdvanceBeforeTouched] = useState(false);
+  const [billAdvanceLedgerAdj, setBillAdvanceLedgerAdj] = useState<AdvanceLedgerAdjustmentInput | null>(null);
   const [directDebitAmount, setDirectDebitAmount] = useState('');
   const [billDescInput, setBillDescInput] = useState('');
   const [billMarkPaid, setBillMarkPaid] = useState(false);
@@ -427,6 +435,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [rcvMarkPaid, setRcvMarkPaid] = useState(false);
   const [rcvRateError, setRcvRateError] = useState('');
   const [rcvDesc, setRcvDesc] = useState('');
+  const [rcvAdvanceLedgerAdj, setRcvAdvanceLedgerAdj] = useState<AdvanceLedgerAdjustmentInput | null>(null);
   const [selectedReceiveBillDetail, setSelectedReceiveBillDetail] = useState<ReceiveBill | null>(null);
   const { isLocked: isSavingReceiveBill, runWithLock: runWithReceiveBillLock } = useSubmitLock(2000);
   const lastAutoRcvSnapshotRef = useRef<{
@@ -778,6 +787,24 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     const balanceDue = exportParties.reduce((s, p) => s + (liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0)), 0);
     return { totalBilled, totalReceived, balanceDue };
   }, [exportParties, scopedExportBills, partyTransactions, liveBalanceByPartyId]);
+
+  const advanceWorkspaceStats = useMemo(() => {
+    let totalGiven = 0;
+    let totalRecovered = 0;
+    let totalBalance = 0;
+    advanceParties.forEach(p => {
+      const st = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt);
+      totalGiven += st.totalGiven;
+      totalRecovered += st.totalRecovered;
+      totalBalance += st.balance;
+    });
+    return {
+      totalParties: advanceParties.length,
+      totalGiven: Number(totalGiven.toFixed(2)),
+      totalRecovered: Number(totalRecovered.toFixed(2)),
+      totalBalance: Number(totalBalance.toFixed(2))
+    };
+  }, [advanceParties, advanceEntries]);
 
 
   // All Export Companies enriched with category, totals & newest-first timestamp
@@ -1328,6 +1355,11 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           const finalAmt = Number(linkedBill.finalTotalAmount ?? linkedBill.billAmount) || 0;
           displayDesc = `Bill ${linkedBill.billNo} - Plus Rs. ${plusAmt.toLocaleString()} - Minus Rs. ${minusAmt.toLocaleString()}${advAmt > 0 ? ` - Adv Rs. ${advAmt.toLocaleString()}` : ''} - Final Rs. ${finalAmt.toLocaleString()}`;
         }
+        if ((linkedBill.advanceLedgerCutAmount || 0) > 0) {
+          const cutAmt = Number(linkedBill.advanceLedgerCutAmount) || 0;
+          const payable = Number(linkedBill.payableNowAmount ?? (Number(linkedBill.billAmount || 0) - cutAmt)) || 0;
+          displayDesc = `${displayDesc} (Bill ${Number(linkedBill.billAmount || 0).toLocaleString()} - Advance Cut ${cutAmt.toLocaleString()} = Payable ${payable.toLocaleString()})`;
+        }
       }
 
       rows.push({
@@ -1453,6 +1485,11 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const handleOpenLocalLedger = () => {
     setIsExportUnlocked(false);
     setLedgerMode('local');
+  };
+
+  const handleOpenAdvanceLedger = () => {
+    setIsExportUnlocked(false);
+    setLedgerMode('advance');
   };
 
   const openExportLedgerView = (billIdToOpen?: string | null) => {
@@ -2473,6 +2510,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       setBillAdvanceBeforeTouched(false);
     }
     setDirectDebitAmount('');
+    setBillAdvanceLedgerAdj(null);
     setBillDescInput('');
     setBillMarkPaid(false);
     setBillRateError('');
@@ -2483,6 +2521,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const handleOpenEditExportBill = (bill: ExportBill) => {
     const scope: 'export' | 'local' = bill.ledgerScope === 'local' ? 'local' : 'export';
     setBillModalScope(scope);
+    setBillAdvanceLedgerAdj(null);
     setBillAllowQuickDebitChoice(false);
     setEditingExportBillId(bill.id);
     setBillSaveKind('bill');
@@ -2943,13 +2982,18 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               : {}),
             billAmount: computedBillTotals.totalAmount,
             description: billDescInput.trim() || autoLocalDesc,
-            markPaid: billMarkPaid
+            markPaid: billMarkPaid,
+            advanceLedgerAdjustment:
+              billModalScope === 'local' && billAdvanceLedgerAdj && billAdvanceLedgerAdj.cutAmount > 0
+                ? billAdvanceLedgerAdj
+                : undefined
           });
         }
         setIsConfirmSaveExportBillOpen(false);
         setPendingExportBillTransfer(null);
         setIsAddExportBillOpen(false);
         setEditingExportBillId(null);
+        setBillAdvanceLedgerAdj(null);
       } catch (err: any) {
         showToast(err?.message || 'Could not save Bill.', 'error');
       }
@@ -3239,6 +3283,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     setRcvMarkPaid(false);
     setRcvRateError('');
     setRcvDesc('');
+    setRcvAdvanceLedgerAdj(null);
     lastAutoRcvSnapshotRef.current = {
       partyId: defaultPartyId,
       orderId: '',
@@ -3259,6 +3304,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
 
     setEditingReceiveBillId(rb.id);
     setRcvScope(scope);
+    setRcvAdvanceLedgerAdj(null);
     setRcvEntryMode(rb.entryMode || (rb.items && rb.items.length > 0 ? 'automatic' : 'manual'));
     setRcvPartyId(resolvedPartyId);
     setRcvBillNo(rb.billNo || '');
@@ -3337,7 +3383,11 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           totalPairs: computedRcvTotals.totalPairs,
           amount: computedRcvTotals.totalAmount,
           markPaid: rcvMarkPaid,
-          description: rcvDesc.trim() || undefined
+          description: rcvDesc.trim() || undefined,
+          advanceLedgerAdjustment:
+            !editingReceiveBillId && rcvScope === 'local' && rcvAdvanceLedgerAdj && rcvAdvanceLedgerAdj.cutAmount > 0
+              ? rcvAdvanceLedgerAdj
+              : undefined
         };
 
         if (editingReceiveBillId) {
@@ -3349,6 +3399,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           await addReceiveBill(payload);
         }
         setEditingReceiveBillId(null);
+        setRcvAdvanceLedgerAdj(null);
         setIsAddReceiveBillOpen(false);
       } catch (err: any) {
         showToast(err?.message || 'Could not save Receive Bill.', 'error');
@@ -3551,12 +3602,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 Choose Ledger Workspace
               </h2>
               <p className="text-xs sm:text-sm text-slate-500">
-                Select Local or Export to continue
+                Select Local, Export or Advance to continue
               </p>
             </div>
 
             {isAdminUser && duplicatePartyClusters.length > 0 && (
-              <div className="w-full max-w-4xl mb-6 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="w-full max-w-6xl mb-6 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 text-xs text-amber-900">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                   <span>
@@ -3574,7 +3625,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full max-w-4xl">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full max-w-6xl">
               {/* Card 1: LOCAL LEDGER (Direct Open) */}
               <button
                 type="button"
@@ -3652,12 +3703,72 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   </div>
                 </div>
               </button>
+
+              {/* Card 3: ADVANCE LEDGER (Exact Clone Style with Orange / Purple Accent) */}
+              <button
+                type="button"
+                onClick={handleOpenAdvanceLedger}
+                className="group text-left bg-white hover:bg-orange-50/40 rounded-3xl border-2 border-orange-200 hover:border-purple-600 p-7 sm:p-8 shadow-sm hover:shadow-xl transition-all cursor-pointer flex flex-col justify-between gap-6"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-orange-100 to-purple-100 text-orange-700 flex items-center justify-center group-hover:from-orange-500 group-hover:to-purple-600 group-hover:text-white transition-colors">
+                    <Coins className="w-7 h-7" />
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-black uppercase tracking-wide">
+                    Live Advance
+                  </span>
+                </div>
+
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 group-hover:text-purple-700 transition-colors">
+                    ADVANCE LEDGER
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-500 mt-1.5">
+                    For Labour Advance / Party Advance - Cutter / Maker / Leather Supplier / Any Party
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-4 border-t border-slate-100">
+                  <div className="rounded-xl bg-slate-50 px-3 py-2 border border-slate-200/70">
+                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Advance Parties</span>
+                    <span className="text-sm font-black font-mono text-slate-900">
+                      {advanceWorkspaceStats.totalParties}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-rose-50/70 px-3 py-2 border border-rose-200/70">
+                    <span className="text-[10px] font-bold uppercase text-rose-700 block">Advance Given</span>
+                    <span className="text-sm font-black font-mono text-rose-800">
+                      {formatCurrency(advanceWorkspaceStats.totalGiven, settings.currency)}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-emerald-50/70 px-3 py-2 border border-emerald-200/70">
+                    <span className="text-[10px] font-bold uppercase text-emerald-700 block">Advance Recovered</span>
+                    <span className="text-sm font-black font-mono text-emerald-800">
+                      {formatCurrency(advanceWorkspaceStats.totalRecovered, settings.currency)}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-orange-50/80 px-3 py-2 border border-orange-200">
+                    <span className="text-[10px] font-bold uppercase text-orange-800 block">Advance Balance</span>
+                    <span className="text-sm font-black font-mono text-purple-900">
+                      {formatCurrency(advanceWorkspaceStats.totalBalance, settings.currency)}
+                    </span>
+                  </div>
+                </div>
+              </button>
             </div>
 
             <p className="mt-6 text-xs font-bold uppercase tracking-widest text-slate-400">
-              Select Local or Export to continue
+              Select Local, Export or Advance to continue
             </p>
           </div>
+        )}
+
+        {ledgerMode === 'advance' && (
+          <AdvanceLedgerView
+            onBackHome={() => setLedgerMode('home')}
+            onSwitchLocal={handleOpenLocalLedger}
+            onSwitchExport={handleOpenExportLedger}
+          />
         )}
 
         {/* =====================================================================
@@ -3695,6 +3806,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   >
                     <Globe2 className="w-3.5 h-3.5" />
                     <span>Export Ledger</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAdvanceLedger}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-orange-700 hover:text-orange-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Coins className="w-3.5 h-3.5" />
+                    <span>Advance Ledger</span>
                   </button>
                 </div>
               </div>
@@ -5038,6 +5157,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   >
                     <Globe2 className="w-3.5 h-3.5" />
                     <span>Export Ledger</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAdvanceLedger}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-orange-700 hover:text-orange-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Coins className="w-3.5 h-3.5" />
+                    <span>Advance Ledger</span>
                   </button>
                 </div>
               </div>
@@ -8671,6 +8798,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               </span>
                             </div>
                           </div>
+
+                          {!editingExportBillId && (
+                            <AdvanceAdjustmentSection
+                              selectedPartyName={selectedLocParty?.name}
+                              billAmount={Math.max(0, computedBillTotals.totalAmount)}
+                              value={billAdvanceLedgerAdj}
+                              onChange={setBillAdvanceLedgerAdj}
+                              currency={settings.currency}
+                              disabled={isSavingExportBill}
+                            />
+                          )}
                         </div>
                       );
                     })()}
@@ -9679,6 +9817,17 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   </div>
                 </div>
 
+                {!editingReceiveBillId && rcvScope === 'local' && (
+                  <AdvanceAdjustmentSection
+                    selectedPartyName={rcvSelectedParty?.name || rcvLegacyCutterFallback?.name}
+                    billAmount={computedRcvTotals.totalAmount}
+                    value={rcvAdvanceLedgerAdj}
+                    onChange={setRcvAdvanceLedgerAdj}
+                    currency={settings.currency}
+                    disabled={isSavingReceiveBill}
+                  />
+                )}
+
                 {(overRcvBaqayaCheck.hasError || rcvRateError) && (
                   <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs font-black text-rose-700 flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -10102,6 +10251,19 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       setSelectedLocalBillDetail(updated);
                     }}
                   />
+                  {(lb.advanceLedgerCutAmount || 0) > 0 && (
+                    <div className="rounded-xl border-2 border-purple-200 bg-purple-50 px-4 py-2.5 text-xs font-black text-purple-900 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Advance Ledger Cut ({lb.advanceLedgerPartyName || lb.companyName}):{' '}
+                        <span className="text-rose-700">- {formatCurrency(lb.advanceLedgerCutAmount || 0, settings.currency)}</span>
+                      </span>
+                      <span>
+                        Bill {formatCurrency(lb.billAmount, settings.currency)} - Advance Cut{' '}
+                        {formatCurrency(lb.advanceLedgerCutAmount || 0, settings.currency)} = Payable{' '}
+                        {formatCurrency(lb.payableNowAmount ?? (lb.billAmount - (lb.advanceLedgerCutAmount || 0)), settings.currency)}
+                      </span>
+                    </div>
+                  )}
                   {lb.description && (
                     <p className="text-slate-600"><strong>Details:</strong> {formatGloveItemName(lb.description)}</p>
                   )}
@@ -10269,7 +10431,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                 finalTotalAmount: payload.finalTotalAmount,
                 paidAmount: payload.paidAmount,
                 billAmount: payload.billAmount,
-                description: payload.description
+                description: payload.description,
+                advanceLedgerAdjustment: payload.advanceLedgerAdjustment
               });
             }
           }}

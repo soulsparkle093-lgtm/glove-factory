@@ -16,7 +16,7 @@ export interface CustomPartyCategory {
   companyId?: string;
   name: string;
   color: CustomCategoryColor;
-  ledgerScope: 'local' | 'export' | 'both';
+  ledgerScope: 'local' | 'export' | 'both' | 'advance';
   createdAt: string;
   createdBy?: string;
   updatedAt?: string;
@@ -566,7 +566,7 @@ export interface PartyTransaction {
   receiptNo?: string;
   itemCategory?: string;
   receiveDate?: string;
-  billAdjustmentType?: 'advance' | 'expense' | 'cash_expense';
+  billAdjustmentType?: 'advance' | 'advance_ledger_cut' | 'expense' | 'cash_expense';
   createdAt: string;
 }
 
@@ -693,6 +693,11 @@ export interface ExportBill {
   cashExpenseNote?: string;
   preBalanceSnapshot?: number;
   finalTotalAmount?: number;
+  advanceLedgerPartyId?: string;
+  advanceLedgerPartyName?: string;
+  advanceLedgerCutAmount?: number;
+  advanceLedgerCutMode?: 'full' | 'partial' | 'none';
+  payableNowAmount?: number;
   billAmount: number;
   paidAmount: number;
   status: 'paid' | 'unpaid';
@@ -751,6 +756,11 @@ export interface ReceiveBill {
   cashExpenseAmount?: number;
   cashExpenseNote?: string;
   paidAmount?: number;
+  advanceLedgerPartyId?: string;
+  advanceLedgerPartyName?: string;
+  advanceLedgerCutAmount?: number;
+  advanceLedgerCutMode?: 'full' | 'partial' | 'none';
+  payableNowAmount?: number;
   amount: number;
   status?: 'paid' | 'unpaid';
   itemCategory?: string;
@@ -1288,4 +1298,74 @@ export interface AdminSecuritySettings {
   updatedAt: string;
   updatedBy?: string;
 }
+
+export type AdvanceEntryType = 'advance_given' | 'advance_recovered' | 'correction';
+
+export interface AdvanceParty {
+  id: string;
+  companyId?: string;
+  name: string;
+  phone: string;
+  category: string; // 'cutter' | 'maker' | 'leather_supplier' | 'packing' | 'other' | custom category id/name
+  address?: string;
+  openingBalance: number;
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdvanceEntry {
+  id: string;
+  companyId?: string;
+  partyId: string;
+  partyName: string;
+  type: AdvanceEntryType;
+  /** Signed amount: positive for advance_given / positive correction, negative for advance_recovered / negative correction */
+  amount: number;
+  date: string;
+  refNo?: string;
+  billNo?: string;
+  detail: string;
+  note?: string;
+  linkedBillId?: string;
+  linkedBillNo?: string;
+  linkedLedgerScope?: 'local' | 'export' | 'cutting';
+  isPossibleDuplicate?: boolean;
+  correctionOfEntryId?: string;
+  correctionReason?: string;
+  entryHash?: string;
+  createdBy?: string;
+  computer?: string;
+  createdAt: string;
+  serverTimestamp?: string | unknown;
+}
+
+export interface AdvanceLedgerAdjustmentInput {
+  advancePartyId: string;
+  advancePartyName: string;
+  cutAmount: number;
+  mode: 'full' | 'partial' | 'none';
+}
+
+export interface AuditLogEntry {
+  id: string;
+  companyId?: string;
+  module: 'advance_ledger' | 'cutting_ledger' | 'local_ledger' | 'system';
+  action: 'advance_given' | 'advance_recovered' | 'advance_correction' | 'advance_party_created' | 'cutting_entry_created' | 'cutting_entry_updated' | 'cutting_entry_deleted' | string;
+  entityType: string;
+  entityId: string;
+  partyId?: string;
+  partyName?: string;
+  amount?: number;
+  billNo?: string;
+  who: string;
+  whoEmail?: string;
+  whoRole?: string;
+  computer: string;
+  details: string;
+  entryHash?: string;
+  createdAt: string;
+  serverTimestamp?: string | unknown;
+}
+
 

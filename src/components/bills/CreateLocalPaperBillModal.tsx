@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Loader2, Minus, Plus, Receipt, Trash2, X } from 'lucide-react';
-import { ExportBill, Party, PartyTransaction } from '../../types/factory';
+import { AdvanceLedgerAdjustmentInput, ExportBill, Party, PartyTransaction } from '../../types/factory';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { computePartyPreBalanceBeforeBill, computePartyPriorAdvanceBeforeBill } from './LocalBillSummaryBox';
+import { AdvanceAdjustmentSection } from './AdvanceAdjustmentSection';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
 interface PaperBillDraftRow {
@@ -68,6 +69,7 @@ interface CreateLocalPaperBillModalProps {
     paidAmount: number;
     billAmount: number;
     description?: string;
+    advanceLedgerAdjustment?: AdvanceLedgerAdjustmentInput;
   }) => Promise<void>;
 }
 
@@ -106,6 +108,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
   const [cashExpenseInput, setCashExpenseInput] = useState('');
   const [cashExpenseNote, setCashExpenseNote] = useState('');
   const [paidInput, setPaidInput] = useState('');
+  const [advLedgerAdj, setAdvLedgerAdj] = useState<AdvanceLedgerAdjustmentInput | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -230,6 +233,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
       setPaidInput('');
       setPreBalTouched(false);
     }
+    setAdvLedgerAdj(null);
   }, [isOpen, editingBill, party, localParties, defaultBillNo]);
 
   useEffect(() => {
@@ -993,6 +997,17 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
               </div>
             </div>
           </div>
+
+          {!editingBill && (
+            <AdvanceAdjustmentSection
+              selectedPartyName={activeParty?.name}
+              billAmount={Math.max(0, calc.subTotal)}
+              value={advLedgerAdj}
+              onChange={setAdvLedgerAdj}
+              currency={currency}
+              disabled={isSaving}
+            />
+          )}
 
           {errorMsg && (
             <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">
