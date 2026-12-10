@@ -36,7 +36,9 @@ import {
   DailyPageType
 } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { buildSameEntryMessage } from '../utils/formHelpers';
 
 type ActivityFilterMode = 'all' | 'export' | 'cutting';
 type MainTabMode = 'register' | 'closing';
@@ -221,6 +223,10 @@ export const DailyActivityReportPage: React.FC = () => {
   const [viewingPageId, setViewingPageId] = useState<string | null>(null);
   const [pageToDelete, setPageToDelete] = useState<DailyPage | null>(null);
   const [isDeletingPage, setIsDeletingPage] = useState(false);
+  const [duplicateDailyConfirm, setDuplicateDailyConfirm] = useState<{
+    message: string;
+    onConfirmAdd: () => Promise<void>;
+  } | null>(null);
 
   // Diary Filters + Closing Summary States
   const [diaryTypeFilter, setDiaryTypeFilter] = useState<'all' | 'cutting' | 'export'>('all');
@@ -410,46 +416,7 @@ export const DailyActivityReportPage: React.FC = () => {
     updateDraftRow(rowId, { article: articleName, rate });
   };
 
-  const handleSaveDailyPage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSavingPage) return;
-
-    const validRows = draftRows.filter(r => {
-      const pairs = Number(r.pairs) || 0;
-      const hasContent =
-        pairs > 0 ||
-        Boolean((r.article || '').trim()) ||
-        Boolean((r.description || '').trim());
-      return hasContent;
-    });
-
-    if (validRows.length === 0) {
-      showToast('Kam se kam 1 row mein Article / Pairs enter karein.', 'error');
-      return;
-    }
-
-    if (draftType !== 'other') {
-      const missingPairs = validRows.some(r => (Number(r.pairs) || 0) <= 0);
-      if (missingPairs) {
-        showToast('Har row mein Pairs 0 se zyada honay chahiye.', 'error');
-        return;
-      }
-      if (draftType === 'cutting' || draftType === 'delivered' || draftType === 'export') {
-        const missingArt = validRows.some(r => !(r.article || '').trim());
-        if (missingArt) {
-          showToast('Har row mein Article select ya enter karein.', 'error');
-          return;
-        }
-      }
-      if (draftType === 'delivered' || draftType === 'export') {
-        const missingCust = validRows.some(r => !(r.customerName || '').trim());
-        if (missingCust) {
-          showToast('Har row mein Customer Name enter karein.', 'error');
-          return;
-        }
-      }
-    }
-
+  const executeSaveDailyPage = async (validRows: DailyPageRow[]) => {
     setIsSavingPage(true);
     try {
       const normalizedRows: DailyPageRow[] = validRows.map(r => {
@@ -490,6 +457,166 @@ export const DailyActivityReportPage: React.FC = () => {
     } finally {
       setIsSavingPage(false);
     }
+  };
+
+  const handleSaveDailyPage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingPage) return;
+
+    const validRows = draftRows.filter(r => {
+      const pairs = Number(r.pairs) || 0;
+      const hasContent =
+        pairs > 0 ||
+        Boolean((r.article || '').trim()) ||
+        Boolean((r.description || '').trim());
+      return hasContent;
+    });
+
+    if (validRows.length === 0) {
+      showToast('Kam se kam 1 row mein Article / Pairs enter karein.', 'error');
+      return;
+    }
+
+    if (draftType !== 'other') {
+      const missingPairs = validRows.some(r => (Number(r.pairs) || 0) <= 0);
+      if (missingPairs) {
+        showToast('Har row mein Pairs 0 se zyada honay chahiye.', 'error');
+        return;
+      }
+      if (draftType === 'cutting' || draftType === 'delivered' || draftType === 'export') {
+        const missingArt = validRows.some(r => !(r.article || '').trim());
+        if (missingArt) {
+          showToast('Har row mein Article select ya enter karein.', 'error');
+          return;
+        }
+      }
+      if (draftType === 'delivered' || draftType === 'export') {
+        const missingCust = validRows.some(r => !(r.customerName || '').trim());
+        if (missingCust) {
+          showToast('Har row mein Customer Name enter karein.', 'error');
+          return;
+        }
+      }
+    }
+
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+    const normSz = (v?: string) => (v || '').trim().replace(/^size\s+/i, '').toLowerCase() || 'standard';
+    const targetDate = (draftDate || '').slice(0, 10);
+
+    let matchedDupRow: DailyPageRow | undefined;
+    if (!editingPageId) {
+      matchedDupRow = validRows.find((r, idx) => {
+        const rPairs = Math.max(0, Number(r.pairs) || 0);
+        if (rPairs <= 0) return false;
+        const rArt = norm(r.article);
+        const rSz = normSz(r.size);
+        const rActor = norm(draftType === 'cutting' ? r.cutterName : (r.customerName || r.partyName));
+        const rOrdNo = norm(r.orderNo);
+        const rOrdId = r.orderId || '';
+
+        const dupInBatch = validRows.slice(0, idx).some(prev => {
+          if (Math.abs((Number(prev.pairs) || 0) - rPairs) >= 0.01) return false;
+          if (norm(prev.article) !== rArt || normSz(prev.size) !== rSz) return false;
+          const pActor = norm(draftType === 'cutting' ? prev.cutterName : (prev.customerName || prev.partyName));
+          return (!rActor && !pActor) || pActor === rActor;
+        });
+        if (dupInBatch) return true;
+
+        const dupInDailyPages = (dailyPages || []).some(p => {
+          if (p.id === editingPageId || p.type !== draftType) return false;
+          if ((p.date || '').slice(0, 10) !== targetDate) return false;
+          return (p.rows || []).some(pr => {
+            if (Math.abs((Number(pr.pairs) || 0) - rPairs) >= 0.01) return false;
+            if (norm(pr.article) !== rArt || normSz(pr.size) !== rSz) return false;
+            const prActor = norm(draftType === 'cutting' ? pr.cutterName : (pr.customerName || pr.partyName));
+            if (rActor && prActor !== rActor) return false;
+            if (rOrdId && pr.orderId && pr.orderId !== rOrdId) return false;
+            if (rOrdNo && pr.orderNo && norm(pr.orderNo) !== rOrdNo) return false;
+            return true;
+          });
+        });
+        if (dupInDailyPages) return true;
+
+        if (draftType === 'cutting') {
+          return (cuttingEntries || []).some(e => {
+            if (e.isDeleted || e.type !== 'RECEIVE') return false;
+            if ((e.date || '').slice(0, 10) !== targetDate) return false;
+            if (norm(e.articleTitle || e.article) !== rArt) return false;
+            if (normSz(e.sizeName || e.size) !== rSz) return false;
+            if (Math.abs(Math.abs(Number(e.pairs ?? (e as any).totalQty ?? 0)) - rPairs) >= 0.01) return false;
+            if (r.cutterId && e.cutterId !== r.cutterId) return false;
+            if (!r.cutterId && rActor && norm(e.cutterName) !== rActor) return false;
+            if (rOrdId && e.orderId !== rOrdId && (!rOrdNo || norm(e.orderNo) !== rOrdNo)) return false;
+            return true;
+          });
+        }
+
+        if (draftType === 'delivered') {
+          return (deliveryHistory || []).some(d => {
+            if ((d as any).isDeleted || d.entryType === 'return_inward') return false;
+            if ((d.date || d.deliveryDate || '').slice(0, 10) !== targetDate) return false;
+            if (norm(d.article) !== rArt) return false;
+            if (normSz(d.size) !== rSz) return false;
+            if (Math.abs(Math.abs(Number(d.quantity) || 0) - rPairs) >= 0.01) return false;
+            if (rActor && norm(d.customerName || d.partyName) !== rActor) return false;
+            if (rOrdId && d.orderId !== rOrdId && d.customerOrderId !== rOrdId) return false;
+            return true;
+          });
+        }
+
+        if (draftType === 'export') {
+          return (exportBills || []).some(b => {
+            if ((b as any).isCancelled || (b as any).isDeleted) return false;
+            if ((b.date || '').slice(0, 10) !== targetDate) return false;
+            if (rActor && norm(b.companyName) !== rActor) return false;
+            if (rOrdId && b.orderId !== rOrdId && (!rOrdNo || norm(b.orderNo) !== rOrdNo)) return false;
+            return (b.items || []).some(it =>
+              norm(it.article) === rArt &&
+              normSz(it.size) === rSz &&
+              Math.abs((Number(it.qty) || 0) - rPairs) < 0.01
+            );
+          });
+        }
+
+        if (draftType === 'receiving') {
+          return (receiveBills || []).some(rb => {
+            if ((rb as any).isDeleted) return false;
+            if ((rb.date || rb.receiveDate || '').slice(0, 10) !== targetDate) return false;
+            if (rActor && norm(rb.partyName) !== rActor) return false;
+            return (rb.items || []).some(it =>
+              norm(it.article) === rArt &&
+              normSz(it.size) === rSz &&
+              Math.abs((Number(it.qty) || 0) - rPairs) < 0.01
+            );
+          });
+        }
+
+        return false;
+      });
+    }
+
+    if (matchedDupRow) {
+      const actor =
+        draftType === 'cutting'
+          ? (matchedDupRow.cutterName || matchedDupRow.customerName || 'Cutter')
+          : (matchedDupRow.customerName || matchedDupRow.partyName || 'Party');
+      setDuplicateDailyConfirm({
+        message: buildSameEntryMessage({
+          date: draftDate,
+          actor,
+          article: matchedDupRow.article || matchedDupRow.description || getTypeMeta(draftType).shortLabel,
+          size: matchedDupRow.size,
+          qty: Number(matchedDupRow.pairs) || 0,
+          orderNo: matchedDupRow.orderNo
+        }),
+        onConfirmAdd: async () => {
+          await executeSaveDailyPage(validRows);
+        }
+      });
+      return;
+    }
+
+    await executeSaveDailyPage(validRows);
   };
 
   const handleConfirmDeleteDailyPage = async () => {
@@ -2599,6 +2726,22 @@ export const DailyActivityReportPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* DUPLICATE ENTRY CONFIRM MODAL */}
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicateDailyConfirm)}
+        title="Same Entry Dobara?"
+        message={duplicateDailyConfirm?.message || ''}
+        confirmLabel="YES - Add Karain"
+        cancelLabel="NO - Mat Karain"
+        isBusy={isSavingPage}
+        onConfirmYes={async () => {
+          const pending = duplicateDailyConfirm;
+          setDuplicateDailyConfirm(null);
+          if (pending) await pending.onConfirmAdd();
+        }}
+        onCancelNo={() => setDuplicateDailyConfirm(null)}
+      />
 
       {/* DELETE DAILY PAGE CONFIRM MODAL */}
       <ActionConfirmModal

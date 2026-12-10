@@ -94,6 +94,7 @@ import {
   getExportSellerName
 } from '../utils/exportLedgerPdf';
 import {
+  buildSameEntryMessage,
   findDuplicateBillNo,
   findRecentDuplicateEntry,
   formatGloveItemName,
@@ -3573,11 +3574,56 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     const targetPartyId = rcvSelectedParty?.id || rcvLegacyCutterFallback?.id || '';
     const targetPartyName = rcvSelectedParty?.name || rcvLegacyCutterFallback?.name || 'Unassigned';
     const scopeRcvBills = rcvScope === 'local' ? scopedLocalReceiveBills : scopedExportReceiveBills;
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+    const normSz = (v?: string) => (v || '').trim().replace(/^size\s+/i, '').toLowerCase() || 'standard';
+    const targetDate = (toPlainDateYMD(rcvBillDate) || getTodayKarachiDate()).slice(0, 10);
+    const targetOrdNo = norm(rcvOrderNo);
+
+    let matchedDupRow: (typeof activeRows)[number] | undefined;
+    if (!editingReceiveBillId) {
+      matchedDupRow = activeRows.find(row => {
+        const rowArt = norm(formatGloveItemName(row.article.trim()));
+        const rowSz = normSz(row.size);
+        return scopeRcvBills.some(b => {
+          if ((b as any).isDeleted) return false;
+          if ((b.date || b.receiveDate || '').slice(0, 10) !== targetDate) return false;
+          if (targetPartyId && b.partyId && b.partyId !== targetPartyId) return false;
+          if (!targetPartyId && norm(b.partyName) !== norm(targetPartyName)) return false;
+          if (rcvOrderId && b.orderId && b.orderId !== rcvOrderId) return false;
+          if (targetOrdNo && b.orderNo && norm(b.orderNo) !== targetOrdNo) return false;
+          return (b.items || []).some(it =>
+            norm(it.article) === rowArt &&
+            normSz(it.size) === rowSz &&
+            Math.abs((Number(it.qty) || 0) - row.qtyNum) < 0.01
+          );
+        });
+      });
+    }
+
+    if (matchedDupRow) {
+      setDuplicateConfirm({
+        title: 'Same Entry Dobara?',
+        message: buildSameEntryMessage({
+          date: targetDate,
+          actor: targetPartyName,
+          article: formatGloveItemName(matchedDupRow.article.trim()),
+          size: matchedDupRow.size.trim() || 'Standard',
+          qty: matchedDupRow.qtyNum,
+          orderNo: rcvOrderNo.trim()
+        }),
+        onConfirm: async () => {
+          setDuplicateConfirm(null);
+          await executeSaveReceiveBill(targetPartyId, targetPartyName);
+        }
+      });
+      return;
+    }
+
     const dupBill = findDuplicateBillNo(rcvBillNo, scopeRcvBills, editingReceiveBillId || undefined);
     if (dupBill) {
       setDuplicateConfirm({
-        title: 'Duplicate Bill No.',
-        message: `Bill No. ${rcvBillNo.trim()} already exists. Do you want to create another bill with the same number?`,
+        title: 'Same Entry Dobara?',
+        message: `Bill No. ${rcvBillNo.trim()} pehle se hai. Kya dobara Add karni hai?`,
         onConfirm: async () => {
           setDuplicateConfirm(null);
           await executeSaveReceiveBill(targetPartyId, targetPartyName);
@@ -11466,6 +11512,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           isOpen={Boolean(duplicateConfirm)}
           title={duplicateConfirm?.title}
           message={duplicateConfirm?.message || ''}
+          confirmLabel={duplicateConfirm?.title === 'Same Entry Dobara?' ? 'YES - Add Karain' : 'YES'}
+          cancelLabel={duplicateConfirm?.title === 'Same Entry Dobara?' ? 'NO - Mat Karain' : 'NO'}
           onConfirmYes={() => {
             if (duplicateConfirm) duplicateConfirm.onConfirm();
           }}

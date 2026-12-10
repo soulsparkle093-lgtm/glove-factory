@@ -65,7 +65,7 @@ import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModa
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../components/common/ExtraDeliveryConfirmModal';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
-import { useSubmitLock } from '../utils/formHelpers';
+import { buildSameEntryMessage, useSubmitLock } from '../utils/formHelpers';
 import { computeOrderBillSummary, doesBillBelongToOrder } from '../utils/orderBillCalculations';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import { LocalBillSummaryBox, computeBillSummaryData } from '../components/bills/LocalBillSummaryBox';
@@ -328,10 +328,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [pendingDuplicateDelivery, setPendingDuplicateDelivery] = useState<{
     mode: 'quick' | 'bulk';
     message: string;
-    matches: Array<{ existingId: string; article: string; size: string; quantity: number }>;
     payload: any;
   } | null>(null);
-  const [isUpdatingDuplicateDelivery, setIsUpdatingDuplicateDelivery] = useState(false);
+  const [pendingTransferDuplicate, setPendingTransferDuplicate] = useState<{
+    message: string;
+    onConfirmAdd: () => Promise<void> | void;
+  } | null>(null);
   const [balanceTransferModal, setBalanceTransferModal] = useState<{
     article: string;
     targetArticle: string;
@@ -2330,6 +2332,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return;
     }
 
+    const cleanTransferDate = toPlainDateYMD(transferDate) || getTodayKarachiDate();
     if (transferTargetMode === 'new') {
       const custName = transferNewCustomerName.trim();
       const newOrdName = transferNewOrderNo.trim();
@@ -2344,14 +2347,43 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       }
       if (hasErr) return;
 
-      setPendingNewOrderTransferConfirm({
-        article: matchedRow.article,
-        size: matchedRow.size,
-        qty: qtyNum,
-        customerName: custName,
-        orderNo: newOrdName,
-        date: toPlainDateYMD(transferDate) || getTodayKarachiDate()
-      });
+      const openNewOrderConfirm = () => {
+        setPendingNewOrderTransferConfirm({
+          article: matchedRow.article,
+          size: matchedRow.size,
+          qty: qtyNum,
+          customerName: custName,
+          orderNo: newOrdName,
+          date: cleanTransferDate
+        });
+      };
+
+      const isDupNewTransfer = (extraCuttingTransfers || []).some(t =>
+        !(t as any).isDeleted &&
+        t.sourceOrderId === order.id &&
+        (t.date || '').slice(0, 10) === cleanTransferDate.slice(0, 10) &&
+        (t.article || '').trim().toLowerCase() === matchedRow.article.trim().toLowerCase() &&
+        normalizeArticleSize(t.size || '') === normalizeArticleSize(matchedRow.size) &&
+        Math.abs((Number(t.qty) || 0) - qtyNum) < 0.01 &&
+        (t.targetCustomerName || '').trim().toLowerCase() === custName.toLowerCase() &&
+        (t.targetOrderNo || '').trim().toLowerCase() === newOrdName.toLowerCase()
+      );
+      if (isDupNewTransfer) {
+        setPendingTransferDuplicate({
+          message: buildSameEntryMessage({
+            date: cleanTransferDate,
+            actor: custName,
+            article: matchedRow.article,
+            size: matchedRow.size,
+            qty: qtyNum,
+            orderNo: newOrdName
+          }),
+          onConfirmAdd: openNewOrderConfirm
+        });
+        return;
+      }
+
+      openNewOrderConfirm();
       return;
     }
 
@@ -2360,25 +2392,54 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return;
     }
 
-    await runSaveWithLock(async () => {
-      setIsTransferringExtra(true);
-      try {
-        await transferExtraCutting({
-          sourceOrderId: order.id,
+    const executeExistingTransfer = async () => {
+      await runSaveWithLock(async () => {
+        setIsTransferringExtra(true);
+        try {
+          await transferExtraCutting({
+            sourceOrderId: order.id,
+            article: matchedRow.article,
+            size: matchedRow.size,
+            qty: qtyNum,
+            date: cleanTransferDate,
+            targetMode: 'existing',
+            targetOrderId: transferTargetOrderId
+          });
+          setIsTransferExtraOpen(false);
+        } catch (err: any) {
+          setTransferExtraError(err?.message || 'Could not transfer extra cutting.');
+        } finally {
+          setIsTransferringExtra(false);
+        }
+      });
+    };
+
+    const isDupExistingTransfer = (extraCuttingTransfers || []).some(t =>
+      !(t as any).isDeleted &&
+      t.sourceOrderId === order.id &&
+      t.targetOrderId === transferTargetOrderId &&
+      (t.date || '').slice(0, 10) === cleanTransferDate.slice(0, 10) &&
+      (t.article || '').trim().toLowerCase() === matchedRow.article.trim().toLowerCase() &&
+      normalizeArticleSize(t.size || '') === normalizeArticleSize(matchedRow.size) &&
+      Math.abs((Number(t.qty) || 0) - qtyNum) < 0.01
+    );
+    if (isDupExistingTransfer) {
+      const targetOrd = orders.find(o => o.id === transferTargetOrderId);
+      setPendingTransferDuplicate({
+        message: buildSameEntryMessage({
+          date: cleanTransferDate,
+          actor: targetOrd?.customerName || order.customerName,
           article: matchedRow.article,
           size: matchedRow.size,
           qty: qtyNum,
-          date: toPlainDateYMD(transferDate) || getTodayKarachiDate(),
-          targetMode: 'existing',
-          targetOrderId: transferTargetOrderId
-        });
-        setIsTransferExtraOpen(false);
-      } catch (err: any) {
-        setTransferExtraError(err?.message || 'Could not transfer extra cutting.');
-      } finally {
-        setIsTransferringExtra(false);
-      }
-    });
+          orderNo: targetOrd?.orderNo
+        }),
+        onConfirmAdd: executeExistingTransfer
+      });
+      return;
+    }
+
+    await executeExistingTransfer();
   };
 
   const handleExecuteNewOrderTransfer = async () => {
@@ -2826,6 +2887,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     gatePassNo: string;
     isExtraDeliveryConfirmed?: boolean;
     totalExtraDeliveredQty?: number;
+    allowDuplicate?: boolean;
     items: Array<{ article: string; size: string; quantity: number; extraDeliveredQty?: number }>;
   }) => {
     if (isSavingBulkDeliver || isSaveLocked) return;
@@ -2849,21 +2911,26 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   };
 
   const findDuplicateDeliveryMatches = (
-    gatePassNo: string,
+    _gatePassNo: string,
     date: string,
     items: Array<{ article: string; size: string; quantity: number }>
   ) => {
-    const cleanGp = gatePassNo.trim().toLowerCase();
+    const cleanDate = (date || '').slice(0, 10);
     const matches: Array<{ existingId: string; article: string; size: string; quantity: number }> = [];
     items.forEach(itm => {
-      const match = (deliveryHistory || []).find(
-        d =>
-          !(d as any).isDeleted &&
-          String(d.gatePassNo || d.billNo || '').trim().toLowerCase() === cleanGp &&
-          (d.article || '').trim().toLowerCase() === itm.article.trim().toLowerCase() &&
-          normalizeArticleSize(d.size || '') === normalizeArticleSize(itm.size) &&
-          (d.date || d.deliveryDate || '') === date
-      );
+      const match = (deliveryHistory || []).find(d => {
+        if ((d as any).isDeleted || d.entryType === 'return_inward') return false;
+        if ((d.date || d.deliveryDate || '').slice(0, 10) !== cleanDate) return false;
+        const sameOrder = order
+          ? d.orderId === order.id ||
+            d.customerOrderId === order.id ||
+            (!d.orderId && !d.customerOrderId && Boolean(order.orderNo) && String(d.orderNo || '').trim().toLowerCase() === order.orderNo.trim().toLowerCase())
+          : true;
+        if (!sameOrder) return false;
+        if ((d.article || '').trim().toLowerCase() !== itm.article.trim().toLowerCase()) return false;
+        if (normalizeArticleSize(d.size || '') !== normalizeArticleSize(itm.size)) return false;
+        return Math.abs(Math.abs(Number(d.quantity) || 0) - itm.quantity) < 0.01;
+      });
       if (match) {
         matches.push({
           existingId: match.id,
@@ -2880,7 +2947,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     cleanDate: string,
     cleanPass: string,
     itemsToDeliver: Array<{ article: string; size: string; quantity: number }>,
-    combinedByArtSize: Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>
+    combinedByArtSize: Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>,
+    allowDuplicate = false
   ) => {
     if (!order) return;
     const extraBreakdown: ExtraDeliveryLineBreakdown[] = [];
@@ -2929,6 +2997,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           gatePassNo: cleanPass,
           isExtraDeliveryConfirmed: true,
           totalExtraDeliveredQty: totalExtraQty,
+          allowDuplicate,
           items: itemsWithExtra
         }
       });
@@ -2940,6 +3009,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       customerName: order.customerName,
       date: cleanDate,
       gatePassNo: cleanPass,
+      allowDuplicate,
       items: itemsToDeliver
     });
   };
@@ -3001,8 +3071,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       const first = dupMatches[0];
       setPendingDuplicateDelivery({
         mode: 'bulk',
-        message: `This entry already exists (Gate Pass ${cleanPass}, ${first.article}, Size ${first.size}, ${cleanDate}). Do you want to update it?`,
-        matches: dupMatches,
+        message: buildSameEntryMessage({
+          date: cleanDate,
+          actor: order.customerName,
+          article: first.article,
+          size: first.size,
+          qty: first.quantity,
+          orderNo: order.orderNo
+        }),
         payload: {
           cleanDate,
           cleanPass,
@@ -3412,6 +3488,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     biltyNo?: string;
     isExtraDeliveryConfirmed?: boolean;
     totalExtraDeliveredQty?: number;
+    allowDuplicate?: boolean;
     items: Array<{ article: string; size: string; quantity: number; extraDeliveredQty?: number }>;
   }) => {
     if (savingDeliveryLockRef.current || isSavingDelivery || isSaveLocked) return;
@@ -3459,6 +3536,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       vehicleNo: string;
       driverName: string;
       biltyNo: string;
+      allowDuplicate?: boolean;
       itemsToDeliver: Array<{ article: string; size: string; quantity: number }>;
       combinedByArtSize: Map<string, { article: string; size: string; totalQty: number; ordered: number; delivered: number; balance: number }>;
     }
@@ -3472,6 +3550,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       vehicleNo,
       driverName,
       biltyNo,
+      allowDuplicate,
       itemsToDeliver,
       combinedByArtSize
     } = params;
@@ -3526,6 +3605,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           biltyNo,
           isExtraDeliveryConfirmed: true,
           totalExtraDeliveredQty: totalExtraQty,
+          allowDuplicate,
           items: itemsWithExtra
         }
       });
@@ -3541,6 +3621,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       vehicleNo,
       driverName,
       biltyNo,
+      allowDuplicate,
       items: itemsToDeliver
     });
   };
@@ -3640,24 +3721,19 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return;
     }
 
-    // Prevent Duplicate Gate Pass on New Entry
-    const duplicateGpExists = orderDeliveryRecords.some(
-      r =>
-        r.entryType === 'delivery' &&
-        r.gatePassNo.trim().toLowerCase() === gatePassNo.toLowerCase()
-    );
-    if (duplicateGpExists) {
-      showToast('Gate Pass Already Exists - Duplicate Blocked', 'error');
-      return;
-    }
-
     const dupMatches = findDuplicateDeliveryMatches(gatePassNo, deliveryDate, itemsToDeliver);
     if (dupMatches.length > 0) {
       const first = dupMatches[0];
       setPendingDuplicateDelivery({
         mode: 'quick',
-        message: `Duplicate entry detected for Gate Pass ${gatePassNo} (${first.article}, Size ${first.size}, ${deliveryDate}). Would you like to update the existing entry?`,
-        matches: dupMatches,
+        message: buildSameEntryMessage({
+          date: deliveryDate,
+          actor: customerName,
+          article: first.article,
+          size: first.size,
+          qty: first.quantity,
+          orderNo: order?.orderNo
+        }),
         payload: {
           customerName,
           deliveryDate,
@@ -10914,45 +10990,87 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!cuttingStockTransferModal || isTransferringCuttingStock || isSaveLocked) return;
-                const qtyNum = Math.round(Number(cuttingStockTransferModal.qty) || 0);
-                if (qtyNum <= 0 || qtyNum > cuttingStockTransferModal.availableStock) {
+                const snapshot = { ...cuttingStockTransferModal };
+                const qtyNum = Math.round(Number(snapshot.qty) || 0);
+                if (qtyNum <= 0 || qtyNum > snapshot.availableStock) {
                   showToast(
-                    `Transfer Qty must be between 1 and ${cuttingStockTransferModal.availableStock.toLocaleString()} Pairs.`,
+                    `Transfer Qty must be between 1 and ${snapshot.availableStock.toLocaleString()} Pairs.`,
                     'error'
                   );
                   return;
                 }
-                if (cuttingStockTransferModal.targetMode === 'existing' && !cuttingStockTransferModal.targetOrderId) {
+                if (snapshot.targetMode === 'existing' && !snapshot.targetOrderId) {
                   showToast('Please select a Target Active Order.', 'error');
                   return;
                 }
-                if (cuttingStockTransferModal.targetMode === 'new' && !cuttingStockTransferModal.newCustomerName.trim()) {
+                if (snapshot.targetMode === 'new' && !snapshot.newCustomerName.trim()) {
                   showToast('Please select or enter Customer Name for New PO / Order.', 'error');
                   return;
                 }
-                await runSaveWithLock(async () => {
-                  setIsTransferringCuttingStock(true);
-                  try {
-                    await transferCuttingStockToOrder({
-                      sourceOrderId: order.id,
-                      sourceArticle: cuttingStockTransferModal.article,
-                      sourceSize: cuttingStockTransferModal.size,
-                      qty: qtyNum,
-                      date: cuttingStockTransferModal.date,
-                      targetMode: cuttingStockTransferModal.targetMode,
-                      targetOrderId: cuttingStockTransferModal.targetOrderId || undefined,
-                      newCustomerName: cuttingStockTransferModal.newCustomerName.trim() || undefined,
-                      newOrderNo: cuttingStockTransferModal.newOrderNo.trim() || undefined,
-                      targetArticle: cuttingStockTransferModal.targetArticle.trim() || cuttingStockTransferModal.article,
-                      notes: cuttingStockTransferModal.notes.trim() || undefined
-                    });
-                    setCuttingStockTransferModal(null);
-                  } catch (err: any) {
-                    showToast(err?.message || 'Could not transfer cutting stock.', 'error');
-                  } finally {
-                    setIsTransferringCuttingStock(false);
+
+                const executeCuttingStockTransfer = async () => {
+                  await runSaveWithLock(async () => {
+                    setIsTransferringCuttingStock(true);
+                    try {
+                      await transferCuttingStockToOrder({
+                        sourceOrderId: order.id,
+                        sourceArticle: snapshot.article,
+                        sourceSize: snapshot.size,
+                        qty: qtyNum,
+                        date: snapshot.date,
+                        targetMode: snapshot.targetMode,
+                        targetOrderId: snapshot.targetOrderId || undefined,
+                        newCustomerName: snapshot.newCustomerName.trim() || undefined,
+                        newOrderNo: snapshot.newOrderNo.trim() || undefined,
+                        targetArticle: snapshot.targetArticle.trim() || snapshot.article,
+                        notes: snapshot.notes.trim() || undefined
+                      });
+                      setCuttingStockTransferModal(null);
+                    } catch (err: any) {
+                      showToast(err?.message || 'Could not transfer cutting stock.', 'error');
+                    } finally {
+                      setIsTransferringCuttingStock(false);
+                    }
+                  });
+                };
+
+                const cleanTransferDate = (snapshot.date || '').slice(0, 10);
+                const isDupTransfer = (cuttingStockTransfers || []).some(t => {
+                  if ((t as any).isDeleted) return false;
+                  if (t.sourceOrderId !== order.id) return false;
+                  if ((t.date || '').slice(0, 10) !== cleanTransferDate) return false;
+                  if ((t.sourceArticle || '').trim().toLowerCase() !== snapshot.article.trim().toLowerCase()) return false;
+                  if (normalizeArticleSize(t.sourceSize || '') !== normalizeArticleSize(snapshot.size)) return false;
+                  if (Math.abs((Number(t.qty) || 0) - qtyNum) >= 0.01) return false;
+                  if (snapshot.targetMode === 'existing') {
+                    return t.targetOrderId === snapshot.targetOrderId;
                   }
+                  return (
+                    (t.targetCustomerName || '').trim().toLowerCase() === snapshot.newCustomerName.trim().toLowerCase() &&
+                    (!snapshot.newOrderNo.trim() ||
+                      (t.targetOrderNo || '').trim().toLowerCase() === snapshot.newOrderNo.trim().toLowerCase())
+                  );
                 });
+
+                if (isDupTransfer) {
+                  const targetOrd = snapshot.targetMode === 'existing'
+                    ? orders.find(o => o.id === snapshot.targetOrderId)
+                    : undefined;
+                  setPendingTransferDuplicate({
+                    message: buildSameEntryMessage({
+                      date: snapshot.date,
+                      actor: targetOrd?.customerName || snapshot.newCustomerName.trim() || order.customerName,
+                      article: snapshot.article,
+                      size: snapshot.size,
+                      qty: qtyNum,
+                      orderNo: targetOrd?.orderNo || snapshot.newOrderNo.trim()
+                    }),
+                    onConfirmAdd: executeCuttingStockTransfer
+                  });
+                  return;
+                }
+
+                await executeCuttingStockTransfer();
               }}
               className="p-5 space-y-3.5 text-xs"
             >
@@ -11120,45 +11238,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       {/* DUPLICATE DELIVERY CONFIRMATION MODAL */}
       <DuplicateConfirmModal
         isOpen={Boolean(pendingDuplicateDelivery)}
-        title="Duplicate Delivery Detected"
+        title="Same Entry Dobara?"
         message={pendingDuplicateDelivery?.message || ''}
-        confirmLabel="YES - Update Existing"
-        secondaryLabel="Save New"
-        cancelLabel="Cancel"
-        isBusy={isUpdatingDuplicateDelivery || isSavingDelivery || isSavingBulkDeliver || isSaveLocked}
+        confirmLabel="YES - Add Karain"
+        cancelLabel="NO - Mat Karain"
+        isBusy={isSavingDelivery || isSavingBulkDeliver || isSaveLocked}
         onConfirmYes={async () => {
-          if (!pendingDuplicateDelivery || !updateStockDelivery) return;
-          setIsUpdatingDuplicateDelivery(true);
-          try {
-            const p = pendingDuplicateDelivery.payload;
-            for (const match of pendingDuplicateDelivery.matches) {
-              await updateStockDelivery(match.existingId, {
-                date: pendingDuplicateDelivery.mode === 'quick' ? p.deliveryDate : p.cleanDate,
-                gatePassNo: pendingDuplicateDelivery.mode === 'quick' ? p.gatePassNo : p.cleanPass,
-                article: match.article,
-                size: match.size,
-                quantity: match.quantity,
-                ...(pendingDuplicateDelivery.mode === 'quick'
-                  ? {
-                      billNo: p.billNo || '',
-                      vehicleNo: p.vehicleNo || '',
-                      driverName: p.driverName || '',
-                      biltyNo: p.biltyNo || ''
-                    }
-                  : {})
-              });
-            }
-            showToast(`Updated ${pendingDuplicateDelivery.matches.length} existing delivery record(s).`);
-            setPendingDuplicateDelivery(null);
-            setIsDeliverModalOpen(false);
-            setIsBulkDeliverOpen(false);
-          } catch (err: any) {
-            showToast(err?.message || 'Could not update existing delivery.', 'error');
-          } finally {
-            setIsUpdatingDuplicateDelivery(false);
-          }
-        }}
-        onConfirmSecondary={async () => {
           const pending = pendingDuplicateDelivery;
           setPendingDuplicateDelivery(null);
           if (!pending) return;
@@ -11167,13 +11252,30 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               pending.payload.cleanDate,
               pending.payload.cleanPass,
               pending.payload.itemsToDeliver,
-              pending.payload.combinedByArtSize
+              pending.payload.combinedByArtSize,
+              true
             );
           } else {
-            await proceedQuickDeliveryAfterDupCheck(pending.payload);
+            await proceedQuickDeliveryAfterDupCheck({ ...pending.payload, allowDuplicate: true });
           }
         }}
         onCancelNo={() => setPendingDuplicateDelivery(null)}
+      />
+
+      {/* DUPLICATE TRANSFER CONFIRMATION MODAL */}
+      <DuplicateConfirmModal
+        isOpen={Boolean(pendingTransferDuplicate)}
+        title="Same Entry Dobara?"
+        message={pendingTransferDuplicate?.message || ''}
+        confirmLabel="YES - Add Karain"
+        cancelLabel="NO - Mat Karain"
+        isBusy={isTransferringExtra || isTransferringCuttingStock || isSaveLocked}
+        onConfirmYes={async () => {
+          const pending = pendingTransferDuplicate;
+          setPendingTransferDuplicate(null);
+          if (pending) await pending.onConfirmAdd();
+        }}
+        onCancelNo={() => setPendingTransferDuplicate(null)}
       />
 
       {/* ORDER BILLS LIST MODAL (Clicked from Summary Patti or BILL Column) */}

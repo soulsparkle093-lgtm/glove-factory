@@ -330,8 +330,10 @@ const toStockArticleDocId = (articleName: string, companyId: string): string =>
 const toStockManagementDocId = (articleName: string, size: string, companyId: string): string =>
   toCompanyScopedDocId(`${normalizeStockDocumentId(articleName)}__${normalizeStockDocumentId(size)}`, companyId);
 
+let uniqueIdSeq = 0;
+
 const uniqueId = (prefix: string): string =>
-  `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  `${prefix}-${Date.now()}-${++uniqueIdSeq}-${Math.random().toString(36).slice(2, 9)}`;
 
 const dedupeById = <T extends { id: string }>(items: T[]): T[] => {
   const map = new Map<string, T>();
@@ -683,6 +685,7 @@ interface FactoryContextType {
     notes?: string;
     isExtraDeliveryConfirmed?: boolean;
     extraDeliveredQty?: number;
+    allowDuplicate?: boolean;
   }) => Promise<void>;
   deliverBulkFromStock: (data: {
     orderId: string;
@@ -695,6 +698,7 @@ interface FactoryContextType {
     biltyNo?: string;
     isExtraDeliveryConfirmed?: boolean;
     totalExtraDeliveredQty?: number;
+    allowDuplicate?: boolean;
     items: Array<{
       article: string;
       size: string;
@@ -800,6 +804,7 @@ interface FactoryContextType {
     lossQuantity?: number;
     rate?: number;
     remarks?: string;
+    allowDuplicate?: boolean;
   }) => Promise<StitchingHistoryEntry>;
   returnStitchingOrder: (data: {
     stitcherId: string;
@@ -812,6 +817,7 @@ interface FactoryContextType {
     size?: string;
     returnReason?: string;
     remarks?: string;
+    allowDuplicate?: boolean;
   }) => Promise<StitchingHistoryEntry>;
   updateStitchingHistoryEntry: (id: string, updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'> & { size?: string; returnReason?: string }) => Promise<void>;
   deleteStitchingHistoryEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
@@ -2169,32 +2175,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const isCleaningOrphanExtraRef = useRef(false);
   const cleanedCompaniesRef = useRef<Set<string>>(new Set());
 
-  const getCuttingSignature = (item: {
-    cutterId?: string;
-    date?: string;
-    article?: string;
-    articleTitle?: string;
-    size?: string;
-    sizeName?: string;
-    pairs?: number;
-    quantity?: number;
-    totalQty?: number;
-    qty?: number;
-    type?: string;
-    orderId?: string;
-    orderNo?: string;
-    customerName?: string;
-  }): string => {
-    const artKey = (item.articleTitle || item.article || '').trim().toLowerCase();
-    const sizeKey = (item.sizeName || item.size || '').trim().toLowerCase();
-    const cutterKey = (item.cutterId || '').trim();
-    const dateKey = (item.date || '').slice(0, 10);
-    const pairsKey = Math.abs(Number(item.pairs ?? item.totalQty ?? item.quantity ?? item.qty ?? 0));
-    const typeKey = item.type || 'RECEIVE';
-    const orderKey = (item.orderId || item.orderNo || (item.customerName || '').toLowerCase().trim());
-    return `${cutterKey}__${dateKey}__${artKey}__${sizeKey}__${pairsKey}__${typeKey}__${orderKey}`;
-  };
-
   const unmarkDeletedArticle = async (articleName: string): Promise<void> => {
     const norm = (articleName || '').trim().toLowerCase();
     if (!norm) return;
@@ -2578,15 +2558,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } as CuttingEntry);
     });
 
-    const seenSignatures = new Set<string>();
-    const dedupedList: CuttingEntry[] = [];
-    rawList.forEach(entry => {
-      const signature = `${getDocCompanyId(entry)}::${getCuttingSignature(entry)}`;
-      if (seenSignatures.has(signature)) return;
-      seenSignatures.add(signature);
-      dedupedList.push(entry);
-    });
-
+    const dedupedList = dedupeById(rawList);
     dedupedList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
     return dedupedList;
   };
@@ -2914,15 +2886,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as DeliveryHistoryEntry))
           .filter(d => !d.article || !d.article.includes(','));
         rawList.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
-        const seenDel = new Set<string>();
-        const list = dedupeById(rawList).filter(d => {
-          const gp = (d.gatePassNo || '').trim().toLowerCase();
-          if (!gp) return true;
-          const sig = `${getDocCompanyId(d)}|${gp}|${(d.orderId || d.customerOrderId || d.customerName || '').trim().toLowerCase()}|${(d.article || '').trim().toLowerCase()}|${(d.size || '').trim().toLowerCase()}|${(d.date || d.deliveryDate || '').slice(0, 10)}`;
-          if (seenDel.has(sig)) return false;
-          seenDel.add(sig);
-          return true;
-        });
+        const list = dedupeById(rawList);
         setRawDeliveryHistory(list);
       }, err => console.error('Firestore onSnapshot error (stock_delivery_history):', err)));
 
@@ -3332,17 +3296,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as DeliveryHistoryEntry))
           .filter(d => !d.article || !d.article.includes(','));
         rawDelList.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
-        const seenDel = new Set<string>();
-        setRawDeliveryHistory(
-          dedupeById(rawDelList).filter(d => {
-            const gp = (d.gatePassNo || '').trim().toLowerCase();
-            if (!gp) return true;
-            const sig = `${getDocCompanyId(d)}|${gp}|${(d.orderId || d.customerOrderId || d.customerName || '').trim().toLowerCase()}|${(d.article || '').trim().toLowerCase()}|${(d.size || '').trim().toLowerCase()}|${(d.date || d.deliveryDate || '').slice(0, 10)}`;
-            if (seenDel.has(sig)) return false;
-            seenDel.add(sig);
-            return true;
-          })
-        );
+        setRawDeliveryHistory(dedupeById(rawDelList));
 
         const dispList = dispatchSnap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as OrderDispatchHistory));
         dispList.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
@@ -3623,13 +3577,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (isBackfillingCuttingStockRef.current) return;
 
     const recycleDeletedIds = new Set<string>();
-    const recycleDeletedSigs = new Set<string>();
     (recycleBin || []).forEach(rb => {
       if (rb.itemType === 'cutting_entry' || rb.itemType === 'cutting_return' || rb.itemType === 'stock_in' || rb.itemType === 'cutter') {
         if (rb.originalData?.id) recycleDeletedIds.add(String(rb.originalData.id));
-        if (rb.originalData && rb.itemType !== 'cutter') {
-          recycleDeletedSigs.add(getCuttingSignature(rb.originalData));
-        }
         (rb.relatedRecords?.cuttingEntries || []).forEach((ce: any) => {
           if (ce?.id) recycleDeletedIds.add(String(ce.id));
         });
@@ -3664,7 +3614,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         e.hideInStock ||
         deletedCuttingIdsRef.current.has(e.id) ||
         recycleDeletedIds.has(e.id) ||
-        recycleDeletedSigs.has(getCuttingSignature(e)) ||
         deletedOrderIdsRef.current.has(e.orderId || '')
       ) return;
       if (e.type !== 'RECEIVE') return;
@@ -3693,7 +3642,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         tx.hideInStock ||
         deletedCuttingIdsRef.current.has(tx.id) ||
         recycleDeletedIds.has(tx.id) ||
-        recycleDeletedSigs.has(getCuttingSignature(tx)) ||
         deletedOrderIdsRef.current.has(tx.orderId || '') ||
         candidatesMap.has(tx.id)
       ) return;
@@ -3896,13 +3844,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ]);
 
         const deletedIds = new Set<string>(deletedCuttingIdsRef.current);
-        const deletedSigs = new Set<string>();
         (recycleBin || []).forEach(rb => {
           if (rb.itemType === 'cutting_entry' || rb.itemType === 'cutting_return' || rb.itemType === 'stock_in' || rb.itemType === 'cutter') {
             if (rb.originalData?.id) deletedIds.add(String(rb.originalData.id));
-            if (rb.originalData && rb.itemType !== 'cutter') {
-              deletedSigs.add(getCuttingSignature(rb.originalData));
-            }
             (rb.relatedRecords?.cuttingEntries || []).forEach((ce: any) => { if (ce?.id) deletedIds.add(String(ce.id)); });
             (rb.relatedRecords?.cuttingTransactions || []).forEach((ct: any) => { if (ct?.id) deletedIds.add(String(ct.id)); });
           }
@@ -3912,8 +3856,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const activeOrderCuttingCounts = new Map<string, number>();
         entriesSnap.docs.forEach(d => {
           const data = d.data();
-          const sig = getCuttingSignature(data);
-          if (data.isDeleted || deletedIds.has(d.id) || deletedSigs.has(sig) || deletedOrderIdsRef.current.has(String(data.orderId || ''))) {
+          if (data.isDeleted || deletedIds.has(d.id) || deletedOrderIdsRef.current.has(String(data.orderId || ''))) {
             deletedIds.add(d.id);
             return;
           }
@@ -3927,8 +3870,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const orphanCuttingIds = new Set<string>(deletedIds);
         const isOrphanCuttingDoc = (docId: string, data: any): boolean => {
           if (orphanCuttingIds.has(docId) || data.isDeleted) return true;
-          const sig = getCuttingSignature(data);
-          if (deletedSigs.has(sig)) return true;
           if (!activeCuttingMap.has(docId)) {
             const ordId = String(data.orderId || '').trim();
             const activeCountForOrder = ordId ? (activeOrderCuttingCounts.get(ordId) || 0) : -1;
@@ -3946,9 +3887,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
 
-        // 1. Purge orphaned cuttingEntries, cutting_transactions, cuttings
+        // 1. Purge orphaned cuttingEntries, cutting_transactions, cuttings (strictly by doc ID / isDeleted)
         entriesSnap.docs.forEach(d => {
-          if (deletedIds.has(d.id) || d.data()?.isDeleted || deletedSigs.has(getCuttingSignature(d.data()))) {
+          if (deletedIds.has(d.id) || d.data()?.isDeleted) {
             orphanCuttingIds.add(d.id);
             ops.push(b => b.delete(doc(db!, 'cuttingEntries', d.id)));
           }
@@ -3961,7 +3902,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
         cutSnap.docs.forEach(d => {
           const data = d.data();
-          if (isOrphanCuttingDoc(d.id, { ...data, article: data.gloveType, pairs: data.qty, type: data.status === 'Received' ? 'RECEIVE' : 'GIVE' })) {
+          if (isOrphanCuttingDoc(d.id, data)) {
             orphanCuttingIds.add(d.id);
             ops.push(b => b.delete(doc(db!, 'cuttings', d.id)));
           }
@@ -5500,8 +5441,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const oldSourceTotal = Math.max(0, rawSourceTotalCutting - prevSourceTransferred);
     const newSourceTotal = Math.max(0, oldSourceTotal - qty);
 
-    const transferId = `xtra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const creditEntryId = `cut-xtra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const transferId = uniqueId('xtra');
+    const creditEntryId = uniqueId('cut-xtra');
     const creditLabel = `From Extra Cutting Transfer - ${cleanArticle} - ${qty} Pairs (Order ${sourceOrder.orderNo})`;
 
     const creditedCuttingEntry: CuttingEntry = {
@@ -12128,7 +12069,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
   }): Promise<CuttingTransaction> => {
     const now = new Date().toISOString();
-    const txId = 'CUT-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
+    const txId = `CUT-${Date.now()}-${++uniqueIdSeq}-${Math.random().toString(36).substring(2, 10)}`;
     const targetCutter = cutters.find(c => c.id === data.cutterId);
     const safeCutterName = String(data.cutterName || targetCutter?.name || targetCutter?.khataName || 'Cutting Master').trim() || 'Cutting Master';
     const safeCutterType: CutterCategory = data.cutterType || targetCutter?.cutterType || 'cutting_man';
@@ -14197,7 +14138,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if ((t as any).parentCuttingId === id || (t as any).returnReferenceId === id) allIdsToDelete.add(t.id);
     });
 
-    const targetSignature = current ? getCuttingSignature(current) : '';
     const articleName = (current?.articleTitle || current?.article || current?.gloveType || '').trim();
     const sizeName = (current?.sizeName || current?.size || 'Standard').trim() || 'Standard';
     const pairs = Math.abs(Number(current?.pairs ?? current?.totalQty ?? current?.quantity ?? current?.qty ?? 0));
@@ -14223,49 +14163,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     collectOrderIdFromDoc(current);
 
-    const resolveDocOrderId = (raw: any): string => {
-      const direct = String(raw?.orderId || '').trim();
-      if (direct) return direct;
-      const ordNoNorm = String(raw?.orderNo || '').trim().toLowerCase();
-      if (!ordNoNorm) return '';
-      const cNorm = String(raw?.customerName || '').trim().toLowerCase();
-      return orders.find(o => o.orderNo && o.orderNo.trim().toLowerCase() === ordNoNorm && (!cNorm || o.customerName.trim().toLowerCase() === cNorm))?.id || '';
-    };
-    const currentResolvedOrdId = resolveDocOrderId(current);
-
-    const matchesFlexibleSignature = (raw: any): boolean => {
-      if (!current) return false;
-      if (targetSignature && getCuttingSignature(raw) === targetSignature) return true;
-      const rArt = normArt(raw.articleTitle || raw.article || raw.gloveType || '');
-      const rSz = normSz(raw.sizeName || raw.size || 'Standard');
-      const rPairs = Math.abs(Number(raw.pairs ?? raw.totalQty ?? raw.quantity ?? raw.qty ?? 0));
-      const rDate = String(raw.date || '').slice(0, 10);
-      const rType = raw.type || (raw.status === 'Given' ? 'GIVE' : 'RECEIVE');
-      const rCutterId = String(raw.cutterId || raw.personId || '').trim();
-      const rCutterName = String(raw.cutterName || raw.personName || '').trim().toLowerCase();
-      if (
-        rArt === normArt(articleName) &&
-        rSz === normSz(sizeName) &&
-        rPairs === pairs &&
-        rDate === currentDate &&
-        rType === entryType &&
-        ((currentCutterId && rCutterId === currentCutterId) || (currentCutterNorm && rCutterName === currentCutterNorm))
-      ) {
-        const rOrd = resolveDocOrderId(raw);
-        const rOrdNo = String(raw.orderNo || '').trim().toLowerCase();
-        const cOrdNo = String(current.orderNo || '').trim().toLowerCase();
-        if (
-          (currentResolvedOrdId && rOrd && currentResolvedOrdId === rOrd) ||
-          (cOrdNo && rOrdNo && cOrdNo === rOrdNo) ||
-          (!currentResolvedOrdId && !rOrd && !cOrdNo && !rOrdNo)
-        ) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    // Scan cuttingEntries, cutting_transactions AND legacy cuttings so no duplicate/legacy doc survives to resurrect rows
+    // Scan cuttingEntries, cutting_transactions AND legacy cuttings strictly by doc ID / linked child refs (never delete confirmed duplicate entries!)
     const [allCuttingEntriesSnap, allCuttingTxSnap, allCuttingsSnap] = await Promise.all([
       getDocs(collection(db, 'cuttingEntries')),
       getDocs(collection(db, 'cutting_transactions')),
@@ -14282,7 +14180,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     allCuttingEntriesSnap.docs.forEach(d => {
       existingCuttingEntryDocIds.add(d.id);
       const data = d.data();
-      if (d.id === id || data.parentCuttingId === id || data.returnReferenceId === id || matchesFlexibleSignature(data)) {
+      if (d.id === id || data.parentCuttingId === id || data.returnReferenceId === id) {
         allIdsToDelete.add(d.id);
         collectOrderIdFromDoc(data);
         if (data.cutterId) affectedCutterIds.add(String(data.cutterId).trim());
@@ -14294,7 +14192,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     allCuttingTxSnap.docs.forEach(d => {
       existingCuttingTxDocIds.add(d.id);
       const data = d.data();
-      if (d.id === id || data.parentCuttingId === id || data.returnReferenceId === id || matchesFlexibleSignature(data)) {
+      if (d.id === id || data.parentCuttingId === id || data.returnReferenceId === id) {
         allIdsToDelete.add(d.id);
         collectOrderIdFromDoc(data);
         if (data.cutterId) affectedCutterIds.add(String(data.cutterId).trim());
@@ -14302,7 +14200,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     allCuttingsSnap.docs.forEach(d => {
       const data = d.data();
-      if (d.id === id || data.parentCuttingId === id || data.returnReferenceId === id || matchesFlexibleSignature(data)) {
+      if (d.id === id || data.parentCuttingId === id || data.returnReferenceId === id) {
         allIdsToDelete.add(d.id);
         collectOrderIdFromDoc(data);
         if (data.personId) affectedCutterIds.add(String(data.personId).trim());
@@ -14480,13 +14378,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // Compute remaining live RECEIVE - RETURN cutting totals per normalized article+size & article from Firestore docs
     const liveReceiveByArtSz = new Map<string, number>();
     const liveReceiveByArt = new Map<string, number>();
-    const seenLiveSigs = new Set<string>();
     remainingCuttingMap.forEach(data => {
       if (data.isExtraTransferCredit || data.hideInStock) return;
       if (data.type !== 'RECEIVE' && data.type !== 'RETURN') return;
-      const sig = `${data.type}|${getCuttingSignature(data)}`;
-      if (seenLiveSigs.has(sig)) return;
-      seenLiveSigs.add(sig);
       const q = Math.abs(Number(data.pairs ?? data.totalQty ?? data.qty ?? 0));
       if (q <= 0) return;
       const signedQ = data.type === 'RETURN' ? -q : q;
@@ -14652,18 +14546,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       article: string;
       pairs: number;
     }> = [];
-    const seenRemKeys = new Set<string>();
+    const seenRemDocIds = new Set<string>();
     const pushRem = (raw: any, docId: string, isLegacyCut = false) => {
       if (allIdsToDelete.has(docId) || deletedCuttingIdsRef.current.has(docId) || raw.isDeleted || raw.isDirectStock || raw.hideInOrder) return;
+      if (seenRemDocIds.has(docId)) return;
+      seenRemDocIds.add(docId);
       const t: 'GIVE' | 'RECEIVE' | 'RETURN' = isLegacyCut
         ? (raw.status === 'Received' ? 'RECEIVE' : 'GIVE')
         : (raw.type === 'GIVE' ? 'GIVE' : raw.type === 'RETURN' ? 'RETURN' : 'RECEIVE');
       const art = (isLegacyCut ? raw.gloveType : (raw.articleTitle || raw.article || '')).trim();
       const q = Math.abs(Number(isLegacyCut ? raw.qty : (raw.pairs ?? raw.totalQty ?? raw.quantity ?? raw.qty ?? 0)));
       if (!art || q <= 0) return;
-      const sig = `${t}|${getCuttingSignature({ ...raw, article: art, pairs: q, type: t })}`;
-      if (seenRemKeys.has(sig)) return;
-      seenRemKeys.add(sig);
       remainingLiveOrdersCutting.push({
         orderId: String(raw.orderId || '').trim(),
         orderNo: String(raw.orderNo || '').trim().toLowerCase(),
@@ -15120,6 +15013,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     notes?: string;
     isExtraDeliveryConfirmed?: boolean;
     extraDeliveredQty?: number;
+    allowDuplicate?: boolean;
   }): Promise<void> => {
     const order = data.orderId ? orders.find(item => item.id === data.orderId) : undefined;
     if (data.orderId && !order) throw new Error('The selected customer order no longer exists.');
@@ -15138,45 +15032,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (!sizeName) {
       throw new Error('Size is compulsory when recording a delivery.');
-    }
-
-    // Strict Duplicate Gate Pass check: block duplicate GP No on the same order
-    const normGp = (data.gatePassNo || '').trim().toLowerCase();
-    const gpAlreadyExists = normGp
-      ? (deliveryHistory || []).some(d =>
-          d.entryType !== 'return_inward' &&
-          !deletedDeliveryIdsRef.current.has(d.id) &&
-          (d.orderId || d.customerOrderId || '') === (data.orderId || '') &&
-          (d.gatePassNo || '').trim().toLowerCase() === normGp &&
-          (!data.deliveryGroupId || d.deliveryGroupId !== data.deliveryGroupId)
-        )
-      : false;
-    if (gpAlreadyExists) {
-      throw new Error('Gate Pass Already Exists - Duplicate Blocked');
-    }
-
-    const isDuplicate = (deliveryHistory || []).some(d => {
-      if (d.entryType === 'return_inward' || deletedDeliveryIdsRef.current.has(d.id)) return false;
-      const sameOrderOrCust =
-        (d.orderId || '') === (data.orderId || '') &&
-        (d.customerName || '').trim().toLowerCase() === data.customerName.trim().toLowerCase();
-      const sameItemSizeDate =
-        sameOrderOrCust &&
-        (d.article || '').trim().toLowerCase() === articleName.toLowerCase() &&
-        (d.size || '').trim().toLowerCase() === sizeName.toLowerCase() &&
-        (d.date || d.deliveryDate || '').slice(0, 10) === (data.date || '').slice(0, 10);
-      if (normGp && sameItemSizeDate && (d.gatePassNo || '').trim().toLowerCase() === normGp) {
-        return true;
-      }
-      return (
-        sameItemSizeDate &&
-        d.quantity === data.quantity &&
-        (d.billNo === data.billNo?.trim() || d.gatePassNo === data.gatePassNo?.trim()) &&
-        Date.now() - new Date(d.createdAt || 0).getTime() < 4000
-      );
-    });
-    if (isDuplicate) {
-      throw new Error('Gate Pass Already Exists - Duplicate Blocked');
     }
 
     let stockItem = data.stockId ? stockManagement.find(item => item.id === data.stockId) : undefined;
@@ -15223,9 +15078,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const stockItemId = stockItem?.id || toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current);
     const articleId = toStockArticleDocId(articleName, activeCompanyIdRef.current);
-    const deliveryId = data.deliveryId || `del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const dispatchHistoryId = order ? `disp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
-    const orderHistoryId = order ? `ordhist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
+    const deliveryId = data.deliveryId || uniqueId('del');
+    const dispatchHistoryId = order ? uniqueId('disp') : '';
+    const orderHistoryId = order ? uniqueId('ordhist') : '';
     const now = new Date().toISOString();
 
     const delivery: DeliveryHistoryEntry = {
@@ -15425,6 +15280,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     biltyNo?: string;
     isExtraDeliveryConfirmed?: boolean;
     totalExtraDeliveredQty?: number;
+    allowDuplicate?: boolean;
     items: Array<{
       article: string;
       size: string;
@@ -15462,18 +15318,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .filter(n => !isNaN(n) && n > 0);
     const maxNum = existingNums.length > 0 ? Math.max(...existingNums) : 0;
     const assignedGatePassNo = data.gatePassNo?.trim() || `GP-${String(maxNum + 1).padStart(3, '0')}`;
-    const normGp = assignedGatePassNo.trim().toLowerCase();
-
-    // Strict Gate Pass duplicate block on same order
-    const gpAlreadyExists = (deliveryHistory || []).some(d =>
-      d.entryType !== 'return_inward' &&
-      !deletedDeliveryIdsRef.current.has(d.id) &&
-      (d.orderId || d.customerOrderId || '') === order.id &&
-      (d.gatePassNo || '').trim().toLowerCase() === normGp
-    );
-    if (gpAlreadyExists) {
-      throw new Error('Gate Pass Already Exists - Duplicate Blocked');
-    }
 
     const dedupedItems = validItems;
 
@@ -19772,18 +19616,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const recentStitchingOpRef = useRef<Map<string, number>>(new Map());
-  const isRecentDuplicateStitchingOp = (fingerprint: string, windowMs = 4000): boolean => {
-    const nowMs = Date.now();
-    const prevMs = recentStitchingOpRef.current.get(fingerprint);
-    if (prevMs && nowMs - prevMs < windowMs) return true;
-    recentStitchingOpRef.current.set(fingerprint, nowMs);
-    if (recentStitchingOpRef.current.size > 100) {
-      for (const [k, ts] of recentStitchingOpRef.current.entries()) {
-        if (nowMs - ts > 10000) recentStitchingOpRef.current.delete(k);
-      }
-    }
-    return false;
-  };
   const withFirestoreTimeout = async <T,>(promise: Promise<T>, ms = 5000): Promise<T | undefined> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -19949,6 +19781,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     lossQuantity?: number;
     rate?: number;
     remarks?: string;
+    allowDuplicate?: boolean;
   }): Promise<StitchingHistoryEntry> => {
     const current = data.stitchingOrderId
       ? stitchingOrders.find(item => item.id === data.stitchingOrderId)
@@ -19963,8 +19796,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedArticle = (data.article || '').trim() || current?.article || 'General';
     const resolvedSize = (data.size || '').trim() || current?.size || '';
     const opKey = `REC|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${receivedQty}|${data.groupId || ''}`;
-    if (isRecentDuplicateStitchingOp(opKey)) {
-      throw new Error('Duplicate receive prevented. Entry already saved.');
+    if (!data.allowDuplicate) {
+      recentStitchingOpRef.current.set(opKey, Date.now());
     }
     const linkedCustomerOrder = data.orderId
       ? orders.find(o => o.id === data.orderId)
@@ -20046,6 +19879,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     size?: string;
     returnReason?: string;
     remarks?: string;
+    allowDuplicate?: boolean;
   }): Promise<StitchingHistoryEntry> => {
     const stitcher = stitchers.find(item => item.id === data.stitcherId);
     if (!stitcher) throw new Error('Select a valid stitcher.');
@@ -20059,8 +19893,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedArticle = (data.article || '').trim() || linkedReceive?.article || 'General';
     const resolvedSize = (data.size || '').trim() || linkedReceive?.size || '';
     const opKey = `RET|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${qty}|${linkedReceive?.id || ''}|${data.groupId || ''}`;
-    if (isRecentDuplicateStitchingOp(opKey)) {
-      throw new Error('Duplicate return prevented. Return already saved.');
+    if (!data.allowDuplicate) {
+      recentStitchingOpRef.current.set(opKey, Date.now());
     }
     if (linkedReceive) {
       const alreadyReturned = stitchingHistory
@@ -23088,10 +22922,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             if (!matchOrd) return;
             if (ordCustNorm && dCustNorm && ordCustNorm !== dCustNorm) return;
             const q = Math.abs(Number(d.quantity) || 0);
-            const sig = `${d.gatePassNo || d.billNo || d.id}_${d.article || ''}_${d.size || ''}_${q}_${d.date || d.deliveryDate || ''}`;
-            if (seenDel.has(d.id) || seenDel.has(sig)) return;
+            if (seenDel.has(d.id)) return;
             seenDel.add(d.id);
-            seenDel.add(sig);
             netDel += q;
           });
 
@@ -25240,6 +25072,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         billNo: (row.billNo || '').trim(),
         gatePassNo: (row.gatePassNo || '').trim(),
         rate: row.rate,
+        allowDuplicate: true,
         notes: row.notes || (pageTitle ? `Daily Register: ${pageTitle}` : undefined)
       });
       return {

@@ -39,7 +39,7 @@ import { useDragToScroll } from '../hooks/useDragToScroll';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
-import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
+import { buildSameEntryMessage, findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExport';
 import { openArticleCuttingPdfPreview } from '../utils/articlePdfHelper';
 
@@ -1260,22 +1260,40 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       }
     }
 
-    if (!options?.bypassDuplicateCheck) {
-      const firstRow = rowsToProcess[0];
-      const recentDupTx = findRecentDuplicateEntry(
-        cuttingEntries,
-        (ent) =>
-          ent.cutterId === activeCutter.id &&
-          ent.type === txModalType &&
-          ent.date === formDate &&
-          (ent.articleTitle || ent.article || '').trim().toLowerCase() === finalArticle.trim().toLowerCase() &&
-          Math.abs(Math.abs(Number(ent.pairs ?? (ent as any).totalQty ?? 0)) - (firstRow?.qty || 0)) < 0.01,
-        60000
+    if (!options?.bypassDuplicateCheck && !(txModalType === 'RECEIVE' && deliveryToNewOrder)) {
+      const targetDate = (formDate || '').slice(0, 10);
+      const targetArt = finalArticle.trim().toLowerCase();
+      const targetOrderNo = (existingOrder?.orderNo || '').trim().toLowerCase();
+      const matchedRow = rowsToProcess.find(r =>
+        cuttingEntries.some(ent => {
+          if (ent.isDeleted) return false;
+          if (ent.cutterId !== activeCutter.id || ent.type !== txModalType) return false;
+          if ((ent.date || '').slice(0, 10) !== targetDate) return false;
+          if ((ent.articleTitle || ent.article || '').trim().toLowerCase() !== targetArt) return false;
+          if ((ent.sizeName || ent.size || 'Standard').trim().toLowerCase() !== r.size.trim().toLowerCase()) return false;
+          if (Math.abs(Math.abs(Number(ent.pairs ?? (ent as any).totalQty ?? (ent as any).qty ?? 0)) - r.qty) >= 0.01) return false;
+          if (txModalType === 'RECEIVE' && deliveryToExistingOrder && existingOrder) {
+            return (
+              ent.orderId === existingOrder.id ||
+              (Boolean(targetOrderNo) && (ent.orderNo || '').trim().toLowerCase() === targetOrderNo)
+            );
+          }
+          if (txModalType === 'RECEIVE' && !deliveryToExistingOrder) {
+            return !ent.orderId && !(ent.orderNo || '').trim();
+          }
+          return !formOrderId || ent.orderId === formOrderId;
+        })
       );
-      if (recentDupTx) {
+      if (matchedRow) {
         setDuplicateConfirm({
           type: 'tx',
-          message: `This cutting entry (${finalArticle}, ${(firstRow?.qty || 0).toLocaleString()} Pairs) was just entered. Do you want to add it again?`,
+          message: buildSameEntryMessage({
+            date: formDate,
+            actor: activeCutter.name || activeCutter.khataName,
+            article: finalArticle,
+            size: matchedRow.size,
+            qty: matchedRow.qty
+          }),
           txOptions: { ...options, bypassDuplicateCheck: true }
         });
         return;
@@ -6354,7 +6372,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
       <DuplicateConfirmModal
         isOpen={Boolean(duplicateConfirm)}
+        title={duplicateConfirm?.type === 'payment' ? 'Duplicate Payment Warning' : 'Same Entry Dobara?'}
         message={duplicateConfirm?.message || ''}
+        confirmLabel={duplicateConfirm?.type === 'payment' ? 'YES' : 'YES - Add Karain'}
+        cancelLabel={duplicateConfirm?.type === 'payment' ? 'NO' : 'NO - Mat Karain'}
         isBusy={isSubmittingTx || isSavingPayment || isSaveLocked}
         onConfirmYes={() => {
           const pending = duplicateConfirm;

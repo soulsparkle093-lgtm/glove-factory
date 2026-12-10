@@ -127,3 +127,37 @@ export function findDuplicateOrderNo<T extends { id?: string; orderNo?: string; 
     return String(ord.orderNo ?? '').trim().toLowerCase() === normalized;
   });
 }
+
+const SHORT_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatShortDisplayDate(dateStr?: string | null): string {
+  const clean = String(dateStr || '').trim().slice(0, 10);
+  const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return clean || '-';
+  const day = parseInt(match[3], 10);
+  const monthIdx = parseInt(match[2], 10) - 1;
+  return `${day} ${SHORT_MONTH_NAMES[monthIdx] || match[2]}`;
+}
+
+export function buildSameEntryMessage(params: {
+  date?: string | null;
+  actor?: string | null;
+  article?: string | null;
+  size?: string | null;
+  qty?: number | null;
+  orderNo?: string | null;
+  unitLabel?: string;
+}): string {
+  const datePart = formatShortDisplayDate(params.date);
+  const actorPart = String(params.actor || '').trim();
+  const articlePart = String(params.article || '').trim();
+  const sizeRaw = String(params.size || '').trim();
+  const sizePart = sizeRaw ? (/^size\b/i.test(sizeRaw) ? sizeRaw : `Size ${sizeRaw}`) : '';
+  const qtyNum = Math.abs(Number(params.qty) || 0);
+  const unit = params.unitLabel || 'Pairs';
+  const qtyPart = qtyNum > 0 ? `${qtyNum.toLocaleString()} ${unit}` : '';
+  const summary = [datePart, actorPart, articlePart, sizePart, qtyPart].filter(Boolean).join(' - ');
+  const orderSuffix = params.orderNo && params.orderNo.trim() ? ` (Order ${params.orderNo.trim()})` : '';
+  return `Aap Same Entry kar rahi hain: ${summary}${orderSuffix}. Ye entry pehle se hai. Kya dobara Add karni hai?`;
+}
+

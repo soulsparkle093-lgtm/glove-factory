@@ -3,7 +3,8 @@ import { X, Scissors, User, Building, AlertCircle, CheckCircle2, ArrowLeft } fro
 import { useFactory } from '../../context/FactoryContext';
 import { CuttingType } from '../../types/factory';
 import { formatCurrency, getTodayKarachiDate } from '../../utils/factoryFormatters';
-import { useSubmitLock } from '../../utils/formHelpers';
+import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
+import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 
 interface CreateCuttingModalProps {
   isOpen: boolean;
@@ -18,8 +19,9 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
   preselectedOrderId,
   preselectedOrderItemId
 }) => {
-  const { orders, staff, parties, partyTransactions = [], createCutting, settings } = useFactory();
+  const { orders, staff, parties, cuttings = [], partyTransactions = [], createCutting, settings } = useFactory();
   const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{ message: string } | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -134,10 +136,7 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
   const numRate = parseFloat(rate) || 0;
   const totalAmount = numQty * numRate;
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSaveLocked || !orderId || !orderItemId || !personId || numQty <= 0) return;
-
+  const executeSaveCutting = () => {
     void runSaveWithLock(() => {
       createCutting({
         orderId,
@@ -152,6 +151,43 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
 
       onClose();
     });
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaveLocked || !orderId || !orderItemId || !personId || numQty <= 0) return;
+
+    const cleanDate = (date || '').slice(0, 10);
+    const targetArticle = (selectedItem?.title || selectedItem?.gloveType || '').trim().toLowerCase();
+    const isDuplicate = cuttings.some(c => {
+      if ((c as any).isDeleted) return false;
+      if ((c.date || '').slice(0, 10) !== cleanDate) return false;
+      if (c.personId !== personId) return false;
+      if (c.orderId !== orderId) return false;
+      if (Math.abs((Number(c.qty) || 0) - numQty) >= 0.01) return false;
+      if (!targetArticle) return c.orderItemId === orderItemId;
+      return (c.gloveType || '').trim().toLowerCase() === targetArticle;
+    });
+
+    if (isDuplicate) {
+      const personName =
+        cuttingType === 'cutting_man'
+          ? factoryCutters.find(s => s.id === personId)?.name
+          : outsideCutterMakers.find(p => p.id === personId)?.name;
+      setDuplicatePrompt({
+        message: buildSameEntryMessage({
+          date,
+          actor: personName || 'Cutter',
+          article: selectedItem?.title || selectedItem?.gloveType || 'Cutting',
+          size: selectedItem?.size || 'Standard',
+          qty: numQty,
+          orderNo: selectedOrder?.orderNo
+        })
+      });
+      return;
+    }
+
+    executeSaveCutting();
   };
 
   return (
@@ -452,6 +488,19 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
           </div>
         </form>
       </div>
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicatePrompt)}
+        title="Same Entry Dobara?"
+        message={duplicatePrompt?.message || ''}
+        confirmLabel="YES - Add Karain"
+        cancelLabel="NO - Mat Karain"
+        isBusy={isSaveLocked}
+        onConfirmYes={() => {
+          setDuplicatePrompt(null);
+          executeSaveCutting();
+        }}
+        onCancelNo={() => setDuplicatePrompt(null)}
+      />
     </div>
   );
 };

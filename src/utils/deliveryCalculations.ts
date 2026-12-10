@@ -65,33 +65,10 @@ export interface OrderDeliveryBreakdownResult {
   hasUnspecifiedSizeEntries: boolean;
 }
 
-const buildDeliverySignature = (d: {
-  orderId: string;
-  entryType: 'delivery' | 'return_inward';
-  gatePassNo: string;
-  returnNo?: string;
-  billNo: string;
-  article: string;
-  size: string;
-  qty: number;
-  date: string;
-}): string => {
-  const passToken = normalizeTextKey(d.returnNo || d.gatePassNo || d.billNo);
-  return [
-    d.orderId,
-    d.entryType,
-    passToken,
-    normalizeTextKey(d.article),
-    normalizeSizeKey(d.size) || '__unspecified__',
-    Math.round(Number(d.qty) || 0),
-    (d.date || '').slice(0, 10)
-  ].join('__');
-};
-
 /**
  * Single Source of Truth for an order's Delivery History + Return Inward calculation.
- * Never guesses Size 10 when size is blank/missing, never double-counts duplicate GPs,
- * and never reads cached `order.totalDelivered`.
+ * Never guesses Size 10 when size is blank/missing, deduplicates strictly by doc ID
+ * (so confirmed separate deliveries sum accurately), and never reads cached `order.totalDelivered`.
  */
 export function getOrderDeliveryBreakdown(params: {
   order: CustomerOrder;
@@ -110,7 +87,6 @@ export function getOrderDeliveryBreakdown(params: {
   const orderCustNorm = normalizeTextKey(order.customerName);
 
   const seenIds = new Set<string>();
-  const seenSignatures = new Set<string>();
   const entries: DeduplicatedOrderDeliveryEntry[] = [];
 
   const matchingStock = (deliveryHistory || []).filter(d => {
@@ -156,20 +132,7 @@ export function getOrderDeliveryBreakdown(params: {
       const billNo = (d.billNo || '').trim() || '-';
       const article = (d.article || order.items?.[0]?.title || order.items?.[0]?.article || 'Glove Article').trim();
 
-      const sig = buildDeliverySignature({
-        orderId,
-        entryType,
-        gatePassNo,
-        returnNo: d.returnNo,
-        billNo,
-        article,
-        size: cleanSize,
-        qty,
-        date: dateStr
-      });
-      if (seenSignatures.has(sig)) return;
       seenIds.add(d.id);
-      seenSignatures.add(sig);
 
       const matchingItem = (order.items || []).find(
         i => normalizeTextKey(i.title || i.gloveType || i.article) === normalizeTextKey(article)
@@ -221,19 +184,7 @@ export function getOrderDeliveryBreakdown(params: {
         const gatePassNo = (entry as any).gatePassNo || `GP-${String(idx + 1).padStart(3, '0')}`;
         const billNo = (entry as any).billNo || '-';
 
-        const sig = buildDeliverySignature({
-          orderId,
-          entryType: 'delivery',
-          gatePassNo,
-          billNo,
-          article,
-          size: sizeFromSizes,
-          qty,
-          date: dateStr
-        });
-        if (seenSignatures.has(sig)) return;
         seenIds.add(entry.id);
-        seenSignatures.add(sig);
 
         const rate = Number(order.items?.[0]?.rate) || 0;
         entries.push({

@@ -13,8 +13,9 @@ import { Stitcher, StitcherCategory, StitchingHistoryEntry, StitchingOrder, Stit
 import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
+import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
-import { useSubmitLock } from '../utils/formHelpers';
+import { buildSameEntryMessage, useSubmitLock } from '../utils/formHelpers';
 import { limit } from 'firebase/firestore';
 import { collection, db, deleteDoc, doc, onSnapshot, query, setDoc } from '../firebase';
 
@@ -244,6 +245,10 @@ export const StitchingPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const submitBusyRef = useRef(false);
   const { isLocked: isSaveLocked, runWithLock: runSaveWithLock } = useSubmitLock(2000);
+  const [duplicateReceiveConfirm, setDuplicateReceiveConfirm] = useState<{
+    message: string;
+    onConfirmAdd: () => Promise<void>;
+  } | null>(null);
 
   const [isDatePdfModalOpen, setIsDatePdfModalOpen] = useState(false);
   const [pdfFromDate, setPdfFromDate] = useState('');
@@ -1078,26 +1083,12 @@ export const StitchingPage: React.FC = () => {
     });
   };
 
-  const handleSaveReceiveStitching = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (submitBusyRef.current || saving || isSaveLocked) return;
-    if (!receiveForm.stitcherId) {
-      showToast('Select a stitcher.', 'error');
-      return;
-    }
-    if (!receiveForm.date) {
-      showToast('Select a receive date.', 'error');
-      return;
-    }
-    const validRows = receiveSizeRows.filter(r => numberValue(r.qty) > 0);
-    if (validRows.length === 0) {
-      showToast('Enter received quantity greater than zero in at least one size row.', 'error');
-      return;
-    }
-
-    const resolvedArticle = resolveArticleField(receiveForm.article, receiveForm.customArticle);
+  const executeReceiveStitching = async (
+    validRows: SizeTableRow[],
+    resolvedArticle: string,
+    allowDuplicate: boolean
+  ) => {
     const groupId = `sr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
     submitBusyRef.current = true;
     await runSaveWithLock(async () => {
       setSaving(true);
@@ -1117,7 +1108,8 @@ export const StitchingPage: React.FC = () => {
             receivedQuantity: qty,
             lossQuantity: idx === 0 ? numberValue(receiveForm.lossQuantity) : 0,
             rate,
-            remarks: receiveForm.remarks.trim()
+            remarks: receiveForm.remarks.trim(),
+            allowDuplicate
           });
           totalPairsReceived += qty;
         }
@@ -1131,6 +1123,62 @@ export const StitchingPage: React.FC = () => {
         submitBusyRef.current = false;
       }
     });
+  };
+
+  const handleSaveReceiveStitching = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (submitBusyRef.current || saving || isSaveLocked) return;
+    if (!receiveForm.stitcherId) {
+      showToast('Select a stitcher.', 'error');
+      return;
+    }
+    if (!receiveForm.date) {
+      showToast('Select a receive date.', 'error');
+      return;
+    }
+    const validRows = receiveSizeRows.filter(r => numberValue(r.qty) > 0);
+    if (validRows.length === 0) {
+      showToast('Enter received quantity greater than zero in at least one size row.', 'error');
+      return;
+    }
+
+    const resolvedArticle = resolveArticleField(receiveForm.article, receiveForm.customArticle);
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+    const normSz = (v?: string) => (v || '').trim().replace(/^size\s+/i, '').toLowerCase() || 'standard';
+    const cleanDate = (receiveForm.date || '').slice(0, 10);
+
+    const matchedDupRow = validRows.find(row => {
+      const qty = numberValue(row.qty);
+      const sz = normSz(row.size);
+      return (stitchingHistory || []).some(h =>
+        !(h as any).isDeleted &&
+        h.type === 'RECEIVE' &&
+        h.stitcherId === receiveForm.stitcherId &&
+        (h.date || '').slice(0, 10) === cleanDate &&
+        norm(h.article) === norm(resolvedArticle) &&
+        normSz(h.size) === sz &&
+        Math.abs(Math.abs(Number(h.quantity) || 0) - qty) < 0.01
+      );
+    });
+
+    if (matchedDupRow) {
+      const stitcherName = stitchers.find(s => s.id === receiveForm.stitcherId)?.name || 'Stitcher';
+      setDuplicateReceiveConfirm({
+        message: buildSameEntryMessage({
+          date: receiveForm.date,
+          actor: stitcherName,
+          article: resolvedArticle,
+          size: matchedDupRow.size.trim() || 'Standard',
+          qty: numberValue(matchedDupRow.qty)
+        }),
+        onConfirmAdd: async () => {
+          await executeReceiveStitching(validRows, resolvedArticle, true);
+        }
+      });
+      return;
+    }
+
+    await executeReceiveStitching(validRows, resolvedArticle, false);
   };
 
   const handleSaveReturnStitching = async (event: React.FormEvent) => {
@@ -4737,6 +4785,20 @@ export const StitchingPage: React.FC = () => {
           </div>
         </div>
       )}
+      <DuplicateConfirmModal
+        isOpen={Boolean(duplicateReceiveConfirm)}
+        title="Same Entry Dobara?"
+        message={duplicateReceiveConfirm?.message || ''}
+        confirmLabel="YES - Add Karain"
+        cancelLabel="NO - Mat Karain"
+        isBusy={saving || isSaveLocked}
+        onConfirmYes={async () => {
+          const pending = duplicateReceiveConfirm;
+          setDuplicateReceiveConfirm(null);
+          if (pending) await pending.onConfirmAdd();
+        }}
+        onCancelNo={() => setDuplicateReceiveConfirm(null)}
+      />
     </div>
   );
 };
