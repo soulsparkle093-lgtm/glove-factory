@@ -9,7 +9,8 @@ import {
   KeyRound,
   X,
   CheckCheck,
-  Shield
+  Shield,
+  Lock
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { PWAInstallButton } from '../common/PWAInstallButton';
@@ -20,12 +21,14 @@ interface FactoryHeaderProps {
   onOpenNewOrder: () => void;
   onOpenNewCutting: () => void;
   onOpenNewStitching: () => void;
+  onLockApp?: () => void;
 }
 
 export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   onOpenMobileMenu,
   onOpenNewOrder,
-  onOpenNewStitching
+  onOpenNewStitching,
+  onLockApp
 }) => {
   const {
     activeModule,
@@ -202,6 +205,18 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
               </button>
             )}
 
+            {onLockApp && (
+              <button
+                type="button"
+                onClick={onLockApp}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition active:scale-95 whitespace-nowrap cursor-pointer"
+                title="Lock App"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Lock App</span>
+              </button>
+            )}
+
             {/* Notification Bell */}
             {currentUser && (
               <div className="relative" ref={notifRef}>
@@ -330,6 +345,19 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                         >
                           <KeyRound className="w-3.5 h-3.5 text-blue-600" />
                           <span>Change Password</span>
+                        </button>
+                      )}
+                      {onLockApp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsProfileOpen(false);
+                            onLockApp();
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-slate-100 font-bold text-slate-800 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5 text-slate-700" />
+                          <span>Lock App</span>
                         </button>
                       )}
                       <button

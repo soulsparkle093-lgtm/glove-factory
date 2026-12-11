@@ -2646,120 +2646,201 @@ export const StitchingPage: React.FC = () => {
             deleteButtonLabel={`Bulk Delete (${activeSelected.length})`}
           />
         )}
-        <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-          <table className="w-full min-w-[950px] text-left text-sm">
-            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-              <tr>
-                {canDeleteRecords && (
-                  <th className="w-10 px-3 py-3 text-center">
-                    <input
-                      type="checkbox"
-                      checked={allOrdersSelected}
-                      onChange={() => setSelectedOrderIds(allOrdersSelected ? [] : visibleIds)}
-                      aria-label="Select all orders"
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                    />
-                  </th>
-                )}
-                <th className="px-4 py-3">Order / Article</th>
-                <th className="px-4 py-3">Stitcher</th>
-                <th className="px-4 py-3">Qty</th>
-                <th className="px-4 py-3">Rate / Total</th>
-                <th className="px-4 py-3">Issue / Due</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
+        <div className="erp-mobile-only space-y-2.5">
+          {rows.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-8 text-center text-sm text-slate-500">
+              No stitching orders match the current filters.
+            </div>
+          ) : (
+            <>
               {rows.map(order => {
                 const isSelected = selectedOrderIds.includes(order.id);
                 return (
-                  <tr key={order.id} className={`hover:bg-slate-50/80 ${isSelected ? 'bg-blue-50/40' : ''}`}>
-                    {canDeleteRecords && (
-                      <td className="px-3 py-3 text-center">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() =>
-                            setSelectedOrderIds(prev =>
-                              prev.includes(order.id) ? prev.filter(id => id !== order.id) : [...prev, order.id]
-                            )
-                          }
-                          aria-label={`Select order ${order.orderNo}`}
-                          className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                        />
-                      </td>
-                    )}
-                    <td className="px-4 py-3">
-                      <b className="block text-blue-700">{order.orderNo === 'Direct / Stock' ? 'Direct / Stock' : `#${order.orderNo}`}</b>
-                      <span className="text-xs text-slate-500">{order.article}{order.size ? ` (${order.size})` : ''}</span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <b>{order.stitcherName}</b>
-                      <span className="block text-xs text-slate-500">{order.customerName}</span>
-                    </td>
-                    <td className="px-4 py-3 font-bold">
-                      {order.qty.toLocaleString()}
-                      {order.size ? (
-                        <span className="block text-xs font-normal text-slate-500">Size: {order.size}</span>
-                      ) : (order.sizes.small || order.sizes.medium || order.sizes.large || order.sizes.xl) ? (
-                        <span className="block text-xs font-normal text-slate-500">
-                          S:{order.sizes.small} M:{order.sizes.medium} L:{order.sizes.large} XL:{order.sizes.xl}
-                        </span>
-                      ) : null}
-                    </td>
-                    <td className="px-4 py-3">
-                      {order.rate ? `${formatCurrency(order.rate)} / pc` : 'Optional'}
-                      <span className="block text-xs font-bold text-slate-700">{order.totalAmount ? formatCurrency(order.totalAmount) : '-'}</span>
-                    </td>
-                    <td className="px-4 py-3 text-xs">
-                      {formatDate(order.issueDate)}
-                      {order.dueDate && <span className="block text-slate-500">Due {formatDate(order.dueDate)}</span>}
-                    </td>
-                    <td className="px-4 py-3">
+                  <div
+                    key={`mobile-${order.id}`}
+                    className={`rounded-xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 ${isSelected ? 'bg-blue-50/40 border-blue-300' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        {canDeleteRecords && (
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() =>
+                              setSelectedOrderIds(prev =>
+                                prev.includes(order.id) ? prev.filter(id => id !== order.id) : [...prev, order.id]
+                              )
+                            }
+                            aria-label={`Select order ${order.orderNo}`}
+                            className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 cursor-pointer"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-bold text-blue-700 text-sm erp-wrap-text">
+                            {order.orderNo === 'Direct / Stock' ? 'Direct / Stock' : `#${order.orderNo}`}
+                          </div>
+                          <div className="text-xs font-semibold text-slate-800 erp-wrap-text">{order.stitcherName}</div>
+                          <div className="text-[11px] text-slate-500 erp-wrap-text">
+                            {order.customerName} &bull; {order.article}{order.size ? ` (${order.size})` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-black text-slate-900">{order.qty.toLocaleString()} Prs</div>
+                        <div className="text-[11px] font-bold text-slate-700">{order.totalAmount ? formatCurrency(order.totalAmount) : '-'}</div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 border-t border-slate-100 pt-2">
+                      <span>{formatDate(order.issueDate)}{order.dueDate ? ` · Due ${formatDate(order.dueDate)}` : ''}</span>
+                      <span>{order.rate ? `${formatCurrency(order.rate)} / pc` : 'Rate optional'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
                       <select
                         value={order.status}
                         onChange={event => void updateStatus(order.id, event.target.value as StitchingOrderStatus)}
-                        className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"
+                        className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"
                       >
                         {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
                           <option key={status}>{status}</option>
                         ))}
                       </select>
-                    </td>
-                    <td className="px-4 py-3">
                       <button
+                        type="button"
                         onClick={() => printChallan(order)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
                       >
                         <Printer className="h-3.5 w-3.5" />Challan
                       </button>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
                 );
               })}
-              {rows.length === 0 && (
-                <tr><td colSpan={canDeleteRecords ? 8 : 7} className="px-4 py-10 text-center text-slate-500">No stitching orders match the current filters.</td></tr>
-              )}
-            </tbody>
-            {rows.length > 0 && (
-              <tfoot>
-                <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900">
-                  <td colSpan={canDeleteRecords ? 3 : 2} className="px-4 py-3 uppercase">Total ({rows.length} Orders)</td>
-                  <td className="px-4 py-3 font-mono">{rows.reduce((s, r) => s + (Number(r.qty) || 0), 0).toLocaleString()} Pairs</td>
-                  <td className="px-4 py-3 font-mono">{formatCurrency(rows.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0))}</td>
-                  <td colSpan={3}></td>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 flex items-center justify-between text-xs font-black text-slate-900">
+                <span>TOTAL ({rows.length} Orders)</span>
+                <span className="font-mono">
+                  {rows.reduce((s, r) => s + (Number(r.qty) || 0), 0).toLocaleString()} Prs · {formatCurrency(rows.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0))}
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="erp-desktop-only">
+          <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full min-w-[950px] text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  {canDeleteRecords && (
+                    <th className="w-10 px-3 py-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allOrdersSelected}
+                        onChange={() => setSelectedOrderIds(allOrdersSelected ? [] : visibleIds)}
+                        aria-label="Select all orders"
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                      />
+                    </th>
+                  )}
+                  <th className="px-4 py-3">Order / Article</th>
+                  <th className="px-4 py-3">Stitcher</th>
+                  <th className="px-4 py-3">Qty</th>
+                  <th className="px-4 py-3">Rate / Total</th>
+                  <th className="px-4 py-3">Issue / Due</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Actions</th>
                 </tr>
-              </tfoot>
-            )}
-          </table>
-        </DragScrollDiv>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map(order => {
+                  const isSelected = selectedOrderIds.includes(order.id);
+                  return (
+                    <tr key={order.id} className={`hover:bg-slate-50/80 ${isSelected ? 'bg-blue-50/40' : ''}`}>
+                      {canDeleteRecords && (
+                        <td className="px-3 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() =>
+                              setSelectedOrderIds(prev =>
+                                prev.includes(order.id) ? prev.filter(id => id !== order.id) : [...prev, order.id]
+                              )
+                            }
+                            aria-label={`Select order ${order.orderNo}`}
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                          />
+                        </td>
+                      )}
+                      <td className="px-4 py-3">
+                        <b className="block text-blue-700">{order.orderNo === 'Direct / Stock' ? 'Direct / Stock' : `#${order.orderNo}`}</b>
+                        <span className="text-xs text-slate-500">{order.article}{order.size ? ` (${order.size})` : ''}</span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <b>{order.stitcherName}</b>
+                        <span className="block text-xs text-slate-500">{order.customerName}</span>
+                      </td>
+                      <td className="px-4 py-3 font-bold">
+                        {order.qty.toLocaleString()}
+                        {order.size ? (
+                          <span className="block text-xs font-normal text-slate-500">Size: {order.size}</span>
+                        ) : (order.sizes.small || order.sizes.medium || order.sizes.large || order.sizes.xl) ? (
+                          <span className="block text-xs font-normal text-slate-500">
+                            S:{order.sizes.small} M:{order.sizes.medium} L:{order.sizes.large} XL:{order.sizes.xl}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-3">
+                        {order.rate ? `${formatCurrency(order.rate)} / pc` : 'Optional'}
+                        <span className="block text-xs font-bold text-slate-700">{order.totalAmount ? formatCurrency(order.totalAmount) : '-'}</span>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        {formatDate(order.issueDate)}
+                        {order.dueDate && <span className="block text-slate-500">Due {formatDate(order.dueDate)}</span>}
+                      </td>
+                      <td className="px-4 py-3">
+                        <select
+                          value={order.status}
+                          onChange={event => void updateStatus(order.id, event.target.value as StitchingOrderStatus)}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold"
+                        >
+                          {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
+                            <option key={status}>{status}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-4 py-3">
+                        <button
+                          onClick={() => printChallan(order)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                        >
+                          <Printer className="h-3.5 w-3.5" />Challan
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {rows.length === 0 && (
+                  <tr><td colSpan={canDeleteRecords ? 8 : 7} className="px-4 py-10 text-center text-slate-500">No stitching orders match the current filters.</td></tr>
+                )}
+              </tbody>
+              {rows.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900">
+                    <td colSpan={canDeleteRecords ? 3 : 2} className="px-4 py-3 uppercase">Total ({rows.length} Orders)</td>
+                    <td className="px-4 py-3 font-mono">{rows.reduce((s, r) => s + (Number(r.qty) || 0), 0).toLocaleString()} Pairs</td>
+                    <td className="px-4 py-3 font-mono">{formatCurrency(rows.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0))}</td>
+                    <td colSpan={3}></td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </DragScrollDiv>
+        </div>
       </div>
     );
   };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 pb-12">
+    <div className="mx-auto max-w-7xl space-y-6 pb-12 w-full min-w-0 overflow-x-hidden">
       {/* PLACE A: Clean top of Stitching Management page (no action buttons on main page) */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
@@ -3332,66 +3413,31 @@ export const StitchingPage: React.FC = () => {
                 })()}
               </div>
 
-              <DragScrollDiv className="overflow-x-auto">
-                {filteredLedgerRows.length === 0 ? (
-                  <div className="p-12 text-center text-slate-400">
-                    <BookOpen className="mx-auto mb-2 h-8 w-8 opacity-40" />
-                    <p className="text-xs">No entries found for this view in {selectedStitcher.name}'s ledger.</p>
-                    <p className="mt-1 text-xs text-slate-500">Use Give Stitching, Receive Stitching, or Return Stitching above.</p>
-                  </div>
-                ) : (
-                  <table className="min-w-[1220px] w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                        {canDeleteRecords && (
-                          <th className="w-10 px-3 py-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={
-                                filteredLedgerRows.length > 0 &&
-                                filteredLedgerRows.every(r => selectedLedgerIds.includes(r.id))
-                              }
-                              onChange={() => {
-                                const visibleIds = filteredLedgerRows.map(r => r.id);
-                                const allSel = visibleIds.length > 0 && visibleIds.every(id => selectedLedgerIds.includes(id));
-                                setSelectedLedgerIds(allSel ? [] : visibleIds);
-                              }}
-                              aria-label="Select all ledger entries"
-                              className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                            />
-                          </th>
-                        )}
-                        <th className="px-4 py-3">Date</th>
-                        <th className="px-4 py-3">Stitcher Name</th>
-                        <th className="px-4 py-3">Customer / Order No.</th>
-                        <th className="px-4 py-3">Article / Style No.</th>
-                        <th className="px-4 py-3">Size</th>
-                        <th className="px-4 py-3 text-right">Quantity</th>
-                        <th className="px-4 py-3 text-right">Rate (Optional)</th>
-                        <th className="px-4 py-3 text-right">Amount</th>
-                        {historyViewMode !== 'RECEIVE' && (
-                          <th className="px-4 py-3 text-right">Balance (Article)</th>
-                        )}
-                        <th className="px-4 py-3 text-center">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium">
-                      {filteredLedgerRows.map((row, idx) => {
-                        const attachedReturns = returnsByParentReceiveId.get(row.id) || [];
-                        const historyEntry = stitchingHistory.find(entry => entry.id === row.id);
-                        const linkedOrderId = historyEntry?.stitchingOrderId;
-                        const linkedOrder = linkedOrderId ? stitchingOrders.find(order => order.id === linkedOrderId) : undefined;
-                        const canEdit = historyEntry?.type !== 'STATUS' && Boolean(historyEntry);
-                        const displayQty = row.type === 'issue' ? row.issueQty : row.receiveQty;
-                        const prevRow = idx > 0 ? filteredLedgerRows[idx - 1] : null;
-                        const isSameGroupAsPrev = Boolean(row.groupId && prevRow?.groupId === row.groupId);
+              {filteredLedgerRows.length === 0 ? (
+                <div className="p-12 text-center text-slate-400">
+                  <BookOpen className="mx-auto mb-2 h-8 w-8 opacity-40" />
+                  <p className="text-xs">No entries found for this view in {selectedStitcher.name}'s ledger.</p>
+                  <p className="mt-1 text-xs text-slate-500">Use Give Stitching, Receive Stitching, or Return Stitching above.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="erp-mobile-only divide-y divide-slate-100">
+                    {filteredLedgerRows.map((row, idx) => {
+                      const attachedReturns = returnsByParentReceiveId.get(row.id) || [];
+                      const historyEntry = stitchingHistory.find(entry => entry.id === row.id);
+                      const linkedOrderId = historyEntry?.stitchingOrderId;
+                      const linkedOrder = linkedOrderId ? stitchingOrders.find(order => order.id === linkedOrderId) : undefined;
+                      const canEdit = historyEntry?.type !== 'STATUS' && Boolean(historyEntry);
+                      const displayQty = row.type === 'issue' ? row.issueQty : row.receiveQty;
+                      const prevRow = idx > 0 ? filteredLedgerRows[idx - 1] : null;
+                      const isSameGroupAsPrev = Boolean(row.groupId && prevRow?.groupId === row.groupId);
+                      const isChecked = selectedLedgerIds.includes(row.id);
 
-                        const isChecked = selectedLedgerIds.includes(row.id);
-
-                        return (
-                          <tr key={row.id} className={`transition hover:bg-slate-50/70 ${isChecked ? 'bg-blue-50/60' : isSameGroupAsPrev ? 'bg-blue-50/20' : ''}`}>
-                            {canDeleteRecords && (
-                              <td className="px-3 py-3.5 text-center">
+                      return (
+                        <div key={`mobile-led-${row.id}`} className={`p-3 space-y-2 ${isChecked ? 'bg-blue-50/60' : isSameGroupAsPrev ? 'bg-blue-50/20' : 'bg-white'}`}>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2 min-w-0">
+                              {canDeleteRecords && (
                                 <input
                                   type="checkbox"
                                   checked={isChecked}
@@ -3401,141 +3447,334 @@ export const StitchingPage: React.FC = () => {
                                     )
                                   }
                                   aria-label={`Select entry ${row.article} on ${row.date}`}
-                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 cursor-pointer"
                                 />
-                              </td>
-                            )}
-                            <td className="px-4 py-3.5 font-mono whitespace-nowrap">
-                              {formatDate(row.date)}
-                              {isSameGroupAsPrev && (
-                                <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">Same Batch</span>
                               )}
-                            </td>
-                            <td className="px-4 py-3.5 font-bold text-slate-800">{row.stitcherName}</td>
-                            <td className="px-4 py-3.5">
-                              <span className="font-semibold text-slate-900">{row.customerName || 'Direct / Stock'}</span>
-                              {row.orderNo && row.orderNo !== 'Direct / Stock' && (
-                                <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">#{row.orderNo}</span>
-                              )}
-                              {row.type === 'receiving' && !row.articleHasIssue && (
-                                <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Extra Receive</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5 font-bold text-slate-900">{row.article || '-'}</td>
-                            <td className="px-4 py-3.5">{row.size || '-'}</td>
-                            <td className="px-4 py-3.5 text-right font-mono">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500">
+                                  <span>{formatDate(row.date)}</span>
+                                  {isSameGroupAsPrev && (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">Same Batch</span>
+                                  )}
+                                  {row.orderNo && row.orderNo !== 'Direct / Stock' && (
+                                    <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">#{row.orderNo}</span>
+                                  )}
+                                  {row.type === 'receiving' && !row.articleHasIssue && (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Extra Receive</span>
+                                  )}
+                                </div>
+                                <div className="text-xs font-bold text-slate-900 erp-wrap-text mt-0.5">
+                                  {row.article || '-'} {row.size ? `· Size ${row.size}` : ''}
+                                </div>
+                                <div className="text-[11px] text-slate-600 erp-wrap-text">
+                                  {row.stitcherName} · {row.customerName || 'Direct / Stock'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
                               {row.type === 'receiving' ? (
-                                <span className="font-bold text-emerald-700">+{displayQty.toLocaleString()} Rec</span>
+                                <div className="text-xs font-black font-mono text-emerald-700">+{displayQty.toLocaleString()} Rec</div>
                               ) : (
-                                <span className="font-bold text-orange-600">+{displayQty.toLocaleString()} Out</span>
+                                <div className="text-xs font-black font-mono text-orange-600">+{displayQty.toLocaleString()} Out</div>
                               )}
-                              {attachedReturns.length > 0 && (
-                                <div className="mt-1 space-y-0.5">
-                                  {attachedReturns.map(ret => (
-                                    <div key={ret.id} className="flex items-center justify-end gap-1 text-[11px] font-black text-rose-600">
-                                      <span>Return -{ret.returnQty.toLocaleString()} {ret.returnReason || 'Damage'}</span>
+                              {row.amount ? (
+                                <div className="text-[11px] font-bold font-mono text-slate-900">{formatCurrency(row.amount)}</div>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          {attachedReturns.length > 0 && (
+                            <div className="space-y-1 pl-1">
+                              {attachedReturns.map(ret => (
+                                <div key={ret.id} className="flex items-center justify-between gap-2 rounded bg-rose-50 px-2 py-1 text-[11px] font-black text-rose-600">
+                                  <span className="erp-wrap-text">Return -{ret.returnQty.toLocaleString()} {ret.returnReason || 'Damage'}</span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => openLedgerRowEditor(ret)}
+                                      className="rounded p-0.5 text-rose-500 hover:text-blue-600 cursor-pointer"
+                                      title="Edit return entry"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                    {canDeleteRecords && (
                                       <button
                                         type="button"
-                                        onClick={() => openLedgerRowEditor(ret)}
-                                        className="rounded p-0.5 text-rose-500 transition hover:text-blue-600 cursor-pointer"
-                                        title="Edit return entry"
+                                        onClick={() => setDeletingLedgerRow(ret)}
+                                        className="rounded p-0.5 text-rose-500 hover:text-rose-700 cursor-pointer"
+                                        title="Delete return entry"
                                       >
-                                        <Pencil className="h-3 w-3" />
+                                        <Trash2 className="h-3 w-3" />
                                       </button>
-                                      {canDeleteRecords && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setDeletingLedgerRow(ret)}
-                                          className="rounded p-0.5 text-rose-500 transition hover:text-rose-700 cursor-pointer"
-                                          title="Delete return entry"
-                                        >
-                                          <Trash2 className="h-3 w-3" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  ))}
+                                    )}
+                                  </div>
                                 </div>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5 text-[11px]">
+                            <div className="flex items-center gap-3 text-slate-600">
+                              <span>Rate: <strong className="font-mono">{row.rate ? formatCurrency(row.rate) : '-'}</strong></span>
+                              {historyViewMode !== 'RECEIVE' && (
+                                <span>Bal: <strong className="font-mono text-blue-800">{row.type === 'issue' ? `${row.articlePending.toLocaleString()} Prs` : '0'}</strong></span>
                               )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openLedgerRowEditor(row)}
+                                  className="rounded p-1 text-slate-400 hover:text-blue-600 cursor-pointer"
+                                  title="Edit entry"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {canEdit && canDeleteRecords && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeletingLedgerRow(row)}
+                                  className="rounded p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Delete entry"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {linkedOrder && (
+                                <select
+                                  aria-label={`Change stitching status for ${linkedOrder.orderNo}`}
+                                  value={linkedOrder.status}
+                                  onChange={event => void updateStatus(linkedOrder.id, event.target.value as StitchingOrderStatus)}
+                                  className="max-w-[125px] rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700"
+                                >
+                                  {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
+                                    <option key={status}>{status}</option>
+                                  ))}
+                                </select>
+                              )}
+                              {row.type === 'status' && !linkedOrder && <span className="text-[10px] text-slate-400">Audit</span>}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="bg-slate-50 px-3 py-2.5 text-[11px] font-black text-slate-900 flex flex-wrap items-center justify-between gap-2">
+                      <span>TOTALS</span>
+                      <span className="font-mono">
+                        {historyViewMode === 'ISSUE'
+                          ? `${filteredLedgerRows.reduce((s, r) => s + r.issueQty, 0).toLocaleString()} Prs`
+                          : historyViewMode === 'RECEIVE'
+                            ? `Rec: ${filteredLedgerRows.reduce((s, r) => s + r.receiveQty, 0).toLocaleString()} · Net: ${ledgerDisplayStats.netReceived.toLocaleString()}`
+                            : `Iss: ${ledgerDisplayStats.totalIssued.toLocaleString()} · Net: ${ledgerDisplayStats.netReceived.toLocaleString()}`}
+                      </span>
+                      <span className="font-mono text-blue-700">
+                        {formatCurrency(filteredLedgerRows.reduce((s, r) => s + r.amount, 0))}
+                        {historyViewMode !== 'RECEIVE' ? ` · Bal ${ledgerDisplayStats.pendingBalance.toLocaleString()}` : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="erp-desktop-only">
+                    <DragScrollDiv className="overflow-x-auto">
+                      <table className="min-w-[1220px] w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                            {canDeleteRecords && (
+                              <th className="w-10 px-3 py-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    filteredLedgerRows.length > 0 &&
+                                    filteredLedgerRows.every(r => selectedLedgerIds.includes(r.id))
+                                  }
+                                  onChange={() => {
+                                    const visibleIds = filteredLedgerRows.map(r => r.id);
+                                    const allSel = visibleIds.length > 0 && visibleIds.every(id => selectedLedgerIds.includes(id));
+                                    setSelectedLedgerIds(allSel ? [] : visibleIds);
+                                  }}
+                                  aria-label="Select all ledger entries"
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                                />
+                              </th>
+                            )}
+                            <th className="px-4 py-3">Date</th>
+                            <th className="px-4 py-3">Stitcher Name</th>
+                            <th className="px-4 py-3">Customer / Order No.</th>
+                            <th className="px-4 py-3">Article / Style No.</th>
+                            <th className="px-4 py-3">Size</th>
+                            <th className="px-4 py-3 text-right">Quantity</th>
+                            <th className="px-4 py-3 text-right">Rate (Optional)</th>
+                            <th className="px-4 py-3 text-right">Amount</th>
+                            {historyViewMode !== 'RECEIVE' && (
+                              <th className="px-4 py-3 text-right">Balance (Article)</th>
+                            )}
+                            <th className="px-4 py-3 text-center">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-medium">
+                          {filteredLedgerRows.map((row, idx) => {
+                            const attachedReturns = returnsByParentReceiveId.get(row.id) || [];
+                            const historyEntry = stitchingHistory.find(entry => entry.id === row.id);
+                            const linkedOrderId = historyEntry?.stitchingOrderId;
+                            const linkedOrder = linkedOrderId ? stitchingOrders.find(order => order.id === linkedOrderId) : undefined;
+                            const canEdit = historyEntry?.type !== 'STATUS' && Boolean(historyEntry);
+                            const displayQty = row.type === 'issue' ? row.issueQty : row.receiveQty;
+                            const prevRow = idx > 0 ? filteredLedgerRows[idx - 1] : null;
+                            const isSameGroupAsPrev = Boolean(row.groupId && prevRow?.groupId === row.groupId);
+
+                            const isChecked = selectedLedgerIds.includes(row.id);
+
+                            return (
+                              <tr key={row.id} className={`transition hover:bg-slate-50/70 ${isChecked ? 'bg-blue-50/60' : isSameGroupAsPrev ? 'bg-blue-50/20' : ''}`}>
+                                {canDeleteRecords && (
+                                  <td className="px-3 py-3.5 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() =>
+                                        setSelectedLedgerIds(prev =>
+                                          prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                        )
+                                      }
+                                      aria-label={`Select entry ${row.article} on ${row.date}`}
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                                    />
+                                  </td>
+                                )}
+                                <td className="px-4 py-3.5 font-mono whitespace-nowrap">
+                                  {formatDate(row.date)}
+                                  {isSameGroupAsPrev && (
+                                    <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">Same Batch</span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3.5 font-bold text-slate-800">{row.stitcherName}</td>
+                                <td className="px-4 py-3.5">
+                                  <span className="font-semibold text-slate-900">{row.customerName || 'Direct / Stock'}</span>
+                                  {row.orderNo && row.orderNo !== 'Direct / Stock' && (
+                                    <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">#{row.orderNo}</span>
+                                  )}
+                                  {row.type === 'receiving' && !row.articleHasIssue && (
+                                    <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Extra Receive</span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3.5 font-bold text-slate-900">{row.article || '-'}</td>
+                                <td className="px-4 py-3.5">{row.size || '-'}</td>
+                                <td className="px-4 py-3.5 text-right font-mono">
+                                  {row.type === 'receiving' ? (
+                                    <span className="font-bold text-emerald-700">+{displayQty.toLocaleString()} Rec</span>
+                                  ) : (
+                                    <span className="font-bold text-orange-600">+{displayQty.toLocaleString()} Out</span>
+                                  )}
+                                  {attachedReturns.length > 0 && (
+                                    <div className="mt-1 space-y-0.5">
+                                      {attachedReturns.map(ret => (
+                                        <div key={ret.id} className="flex items-center justify-end gap-1 text-[11px] font-black text-rose-600">
+                                          <span>Return -{ret.returnQty.toLocaleString()} {ret.returnReason || 'Damage'}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => openLedgerRowEditor(ret)}
+                                            className="rounded p-0.5 text-rose-500 transition hover:text-blue-600 cursor-pointer"
+                                            title="Edit return entry"
+                                          >
+                                            <Pencil className="h-3 w-3" />
+                                          </button>
+                                          {canDeleteRecords && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setDeletingLedgerRow(ret)}
+                                              className="rounded p-0.5 text-rose-500 transition hover:text-rose-700 cursor-pointer"
+                                              title="Delete return entry"
+                                            >
+                                              <Trash2 className="h-3 w-3" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3.5 text-right font-mono">{row.rate ? formatCurrency(row.rate) : '-'}</td>
+                                <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900">
+                                  {row.amount ? formatCurrency(row.amount) : '-'}
+                                </td>
+                                {historyViewMode !== 'RECEIVE' && (
+                                  <td className="px-4 py-3.5 text-right font-mono font-bold">
+                                    {row.type === 'issue' ? (
+                                      <span className="text-blue-800">{row.articlePending.toLocaleString()} Pairs</span>
+                                    ) : (
+                                      <span className="text-slate-400">0</span>
+                                    )}
+                                  </td>
+                                )}
+                                <td className="px-4 py-3.5 text-center">
+                                  <div className="flex items-center justify-center gap-1.5">
+                                    {canEdit && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openLedgerRowEditor(row)}
+                                        className="rounded p-1.5 text-slate-400 transition hover:text-blue-600 cursor-pointer"
+                                        title="Edit entry"
+                                      >
+                                        <Pencil className="h-4 w-4" />
+                                      </button>
+                                    )}
+                                    {canEdit && canDeleteRecords && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setDeletingLedgerRow(row)}
+                                        className="rounded p-1.5 text-slate-400 transition hover:text-rose-600 cursor-pointer"
+                                        title="Delete entry"
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </button>
+                                    )}
+                                    {linkedOrder && (
+                                      <select
+                                        aria-label={`Change stitching status for ${linkedOrder.orderNo}`}
+                                        value={linkedOrder.status}
+                                        onChange={event => void updateStatus(linkedOrder.id, event.target.value as StitchingOrderStatus)}
+                                        className="max-w-[130px] rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-700"
+                                      >
+                                        {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
+                                          <option key={status}>{status}</option>
+                                        ))}
+                                      </select>
+                                    )}
+                                    {row.type === 'status' && !linkedOrder && <span className="text-[10px] text-slate-400">Audit</span>}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot>
+                          <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900">
+                            <td className="px-4 py-3" colSpan={canDeleteRecords ? 6 : 5}>TOTALS (Current View)</td>
+                            <td className="px-4 py-3 text-right font-mono">
+                              {historyViewMode === 'ISSUE'
+                                ? `${filteredLedgerRows.reduce((s, r) => s + r.issueQty, 0).toLocaleString()} Pairs`
+                                : historyViewMode === 'RECEIVE'
+                                  ? `Rec: ${filteredLedgerRows.reduce((s, r) => s + r.receiveQty, 0).toLocaleString()} | Net: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`
+                                  : `Iss: ${ledgerDisplayStats.totalIssued.toLocaleString()} | Net Rec: ${ledgerDisplayStats.netReceived.toLocaleString()}`}
                             </td>
-                            <td className="px-4 py-3.5 text-right font-mono">{row.rate ? formatCurrency(row.rate) : '-'}</td>
-                            <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900">
-                              {row.amount ? formatCurrency(row.amount) : '-'}
+                            <td></td>
+                            <td className="px-4 py-3 text-right font-mono">
+                              {formatCurrency(filteredLedgerRows.reduce((s, r) => s + r.amount, 0))}
                             </td>
                             {historyViewMode !== 'RECEIVE' && (
-                              <td className="px-4 py-3.5 text-right font-mono font-bold">
-                                {row.type === 'issue' ? (
-                                  <span className="text-blue-800">{row.articlePending.toLocaleString()} Pairs</span>
-                                ) : (
-                                  <span className="text-slate-400">0</span>
-                                )}
+                              <td className="px-4 py-3 text-right font-mono text-blue-700">
+                                {`${ledgerDisplayStats.pendingBalance.toLocaleString()} Pairs`}
                               </td>
                             )}
-                            <td className="px-4 py-3.5 text-center">
-                              <div className="flex items-center justify-center gap-1.5">
-                                {canEdit && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openLedgerRowEditor(row)}
-                                    className="rounded p-1.5 text-slate-400 transition hover:text-blue-600 cursor-pointer"
-                                    title="Edit entry"
-                                  >
-                                    <Pencil className="h-4 w-4" />
-                                  </button>
-                                )}
-                                {canEdit && canDeleteRecords && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setDeletingLedgerRow(row)}
-                                    className="rounded p-1.5 text-slate-400 transition hover:text-rose-600 cursor-pointer"
-                                    title="Delete entry"
-                                  >
-                                    <Trash2 className="h-4 w-4" />
-                                  </button>
-                                )}
-                                {linkedOrder && (
-                                  <select
-                                    aria-label={`Change stitching status for ${linkedOrder.orderNo}`}
-                                    value={linkedOrder.status}
-                                    onChange={event => void updateStatus(linkedOrder.id, event.target.value as StitchingOrderStatus)}
-                                    className="max-w-[130px] rounded border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-700"
-                                  >
-                                    {['Pending', 'In Progress', 'Completed', 'Received', 'Returned', 'Cancelled', 'Customer Stock Created', 'Ready for Stitching', 'Packing'].map(status => (
-                                      <option key={status}>{status}</option>
-                                    ))}
-                                  </select>
-                                )}
-                                {row.type === 'status' && !linkedOrder && <span className="text-[10px] text-slate-400">Audit</span>}
-                              </div>
-                            </td>
+                            <td></td>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot>
-                      <tr className="border-t-2 border-slate-200 bg-slate-50 text-xs font-black text-slate-900">
-                        <td className="px-4 py-3" colSpan={canDeleteRecords ? 6 : 5}>TOTALS (Current View)</td>
-                        <td className="px-4 py-3 text-right font-mono">
-                          {historyViewMode === 'ISSUE'
-                            ? `${filteredLedgerRows.reduce((s, r) => s + r.issueQty, 0).toLocaleString()} Pairs`
-                            : historyViewMode === 'RECEIVE'
-                              ? `Rec: ${filteredLedgerRows.reduce((s, r) => s + r.receiveQty, 0).toLocaleString()} | Net: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`
-                              : `Iss: ${ledgerDisplayStats.totalIssued.toLocaleString()} | Net Rec: ${ledgerDisplayStats.netReceived.toLocaleString()}`}
-                        </td>
-                        <td></td>
-                        <td className="px-4 py-3 text-right font-mono">
-                          {formatCurrency(filteredLedgerRows.reduce((s, r) => s + r.amount, 0))}
-                        </td>
-                        {historyViewMode !== 'RECEIVE' && (
-                          <td className="px-4 py-3 text-right font-mono text-blue-700">
-                            {`${ledgerDisplayStats.pendingBalance.toLocaleString()} Pairs`}
-                          </td>
-                        )}
-                        <td></td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                )}
-              </DragScrollDiv>
+                        </tfoot>
+                      </table>
+                    </DragScrollDiv>
+                  </div>
+                </>
+              )}
             </section>
           </div>
         )

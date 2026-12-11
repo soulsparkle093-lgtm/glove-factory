@@ -128,11 +128,13 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
     });
   }, [allCompanyStats, filterTab, scopeFilterTab, search, parties]);
 
-  // Overall aggregate stats
+  // Overall aggregate stats (Active Orders Only)
   const totalCompaniesCount = allCompanyStats.length;
   const activeCompaniesCount = allCompanyStats.filter((c: CompanyOrderStats) => !c.isCompleted).length;
   const completedCompaniesCount = allCompanyStats.filter((c: CompanyOrderStats) => c.isCompleted).length;
-  const grandLifetimePairs = allCompanyStats.reduce((sum: number, c: CompanyOrderStats) => sum + c.totalPairsLifetime, 0);
+  const grandActiveOrderedPairs = allCompanyStats.reduce((sum: number, c: CompanyOrderStats) => sum + (c.activeOrderedPairs || 0), 0);
+  const grandActiveDeliveredPairs = allCompanyStats.reduce((sum: number, c: CompanyOrderStats) => sum + (c.activeDeliveredPairs || 0), 0);
+  const grandActivePendingPairs = Math.max(0, grandActiveOrderedPairs - grandActiveDeliveredPairs);
 
   // Handlers for Edit
   const handleOpenEdit = (comp: OrderCompany) => {
@@ -275,10 +277,10 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                 </span>
               </div>
               <h1 className="text-xl sm:text-2xl font-black text-slate-900 mt-0.5">
-                Customers
+                Customer Orders - By Companies
               </h1>
               <p className="text-xs text-slate-500">
-                Customer-wise order pipelines, lifetime pairs, and order histories
+                Company-wise active order pipelines, active ordered pairs, and pending balances
               </p>
             </div>
           </div>
@@ -290,53 +292,56 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Add New Customer</span>
+              <span>+ Add Company</span>
             </button>
           </div>
         </div>
 
-        {/* Aggregate KPI Stats Banner */}
+        {/* Aggregate KPI Stats Banner (Active Orders Only) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mt-6 pt-5 border-t border-slate-100">
           <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-              Total Customers
+              Total Companies
             </span>
             <div className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
               {totalCompaniesCount}
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">All registered buyers &amp; clients</p>
+            <p className="text-[11px] text-slate-500 mt-0.5">All registered buyer companies</p>
           </div>
 
           <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
-              Active Customers
+              Active Companies
             </span>
             <div className="text-xl sm:text-2xl font-black text-emerald-800 mt-1 flex items-center gap-2">
-              <span>{activeCompaniesCount}</span>
+              <span>{activeCompaniesCount} / {totalCompaniesCount}</span>
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             </div>
-            <p className="text-[11px] text-emerald-700 mt-0.5">With pending/in-work orders</p>
-          </div>
-
-          <div className="bg-slate-100/80 border border-slate-200 rounded-xl p-3.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block">
-              Completed Customers
-            </span>
-            <div className="text-xl sm:text-2xl font-black text-slate-700 mt-1">
-              {completedCompaniesCount}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">All orders 100% fulfilled</p>
+            <p className="text-[11px] text-emerald-700 mt-0.5">With active orders</p>
           </div>
 
           <div className="bg-blue-50/70 border border-blue-200/80 rounded-xl p-3.5">
             <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
-              Total Lifetime Pairs
+              Total Active Ordered
             </span>
             <div className="text-xl sm:text-2xl font-black text-blue-700 font-mono mt-1">
-              {grandLifetimePairs.toLocaleString()}{' '}
+              {grandActiveOrderedPairs.toLocaleString()}{' '}
               <span className="text-xs font-bold text-blue-600">Pairs</span>
             </div>
-            <p className="text-[11px] text-blue-600 mt-0.5">Across all client contracts</p>
+            <p className="text-[11px] text-blue-600 mt-0.5">Active orders only</p>
+          </div>
+
+          <div className="bg-orange-50/80 border border-orange-200 rounded-xl p-3.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-orange-700 block">
+              Fulfilled / Pending (Active)
+            </span>
+            <div className="text-xl sm:text-2xl font-black text-emerald-800 font-mono mt-1">
+              {grandActiveDeliveredPairs.toLocaleString()}{' '}
+              <span className="text-xs font-bold text-slate-500">Delivered</span>
+            </div>
+            <p className="text-[11px] font-black text-red-700 mt-0.5 font-mono">
+              Pending: {grandActivePendingPairs.toLocaleString()} Pairs
+            </p>
           </div>
         </div>
       </div>
@@ -435,25 +440,25 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
         <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
           <span>
             Showing <strong className="text-slate-700">{filteredCompanies.length}</strong> of{' '}
-            {allCompanyStats.length} customers
+            {allCompanyStats.length} companies
           </span>
           <span className="font-medium text-slate-400">
-            Rule: Customers with Active Orders stay on top &bull; Completed at bottom
+            Rule: Companies with Active Orders stay on top &bull; Completed at bottom
           </span>
         </div>
       </div>
 
-      {/* Grid of Customer Cards */}
+      {/* Grid of Company Cards */}
       {filteredCompanies.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center mb-3">
             <Building2 className="w-7 h-7" />
           </div>
-          <h3 className="font-bold text-slate-800 text-base">No customers found</h3>
+          <h3 className="font-bold text-slate-800 text-base">No companies found</h3>
           <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
             {search
-              ? `No customers matching "${search}". Try searching for another name like "traders" or "best way".`
-              : 'No customer records found. Click "+ Add New Customer" or create a customer order to get started.'}
+              ? `No companies matching "${search}". Try searching for another name like "traders" or "best way".`
+              : 'No company records found. Click "+ Add Company" or create a customer order to get started.'}
           </p>
           {search && (
             <button
@@ -486,12 +491,12 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                         {isCompleted ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700 border border-slate-300">
                             <CheckCircle2 className="w-3 h-3 text-slate-500" />
-                            <span>Completed Customer</span>
+                            <span>Completed Company</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                            <span>Active Customer</span>
+                            <span>Active Company</span>
                           </span>
                         )}
                         <span className="text-[11px] font-mono text-slate-400">
@@ -544,54 +549,41 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Stats Grid inside card */}
-                  <div className="mt-4 pt-3.5 border-t border-slate-100 grid grid-cols-3 gap-2 text-center">
-                    <div className="bg-slate-50/80 p-2 rounded-xl border border-slate-100">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                        Total Orders
-                      </span>
-                      <span className="text-sm font-black text-slate-800">
-                        {stat.totalOrdersCount}
-                      </span>
-                    </div>
-
-                    <div className="bg-emerald-50/60 p-2 rounded-xl border border-emerald-100">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
-                        Active
-                      </span>
-                      <span className="text-sm font-black text-emerald-800">
-                        {stat.activeOrdersCount}
-                      </span>
-                    </div>
-
-                    <div className="bg-slate-100/70 p-2 rounded-xl border border-slate-200">
+                  {/* 4 Boxes — ACTIVE ORDERS ONLY */}
+                  <div className="mt-4 pt-3.5 border-t border-slate-100 grid grid-cols-2 gap-2 text-left">
+                    <div className="bg-slate-50/90 p-2.5 rounded-xl border border-slate-200">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                        Completed
+                        Active Orders
                       </span>
-                      <span className="text-sm font-black text-slate-600">
-                        {stat.completedOrdersCount}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Lifetime Pairs & Last Order Date */}
-                  <div className="mt-3 bg-slate-50 rounded-xl p-3 border border-slate-200/70 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-                        Total Pairs (Lifetime)
-                      </span>
-                      <span className="font-mono font-black text-sm text-blue-700">
-                        {stat.totalPairsLifetime.toLocaleString()} Pairs
+                      <span className="text-sm font-black text-slate-900">
+                        {stat.activeOrdersCount} {stat.activeOrdersCount === 1 ? 'Active Order' : 'Active Orders'}
                       </span>
                     </div>
 
-                    <div className="text-right">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                        Last Order Date
+                    <div className="bg-blue-50/80 p-2.5 rounded-xl border border-blue-200">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
+                        Total Active Ordered
                       </span>
-                      <span className="text-[11px] font-medium text-slate-700 flex items-center justify-end gap-1 mt-0.5">
-                        <Calendar className="w-3 h-3 text-slate-400" />
-                        <span>{stat.lastOrderDate ? formatDate(stat.lastOrderDate) : 'No Orders'}</span>
+                      <span className="text-sm font-mono font-black text-blue-800">
+                        {stat.activeOrderedPairs.toLocaleString()} Pairs
+                      </span>
+                    </div>
+
+                    <div className="bg-emerald-50/80 p-2.5 rounded-xl border border-emerald-200">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                        Fulfilled / Delivered
+                      </span>
+                      <span className="text-sm font-mono font-black text-emerald-800">
+                        {stat.activeDeliveredPairs.toLocaleString()} Pairs
+                      </span>
+                    </div>
+
+                    <div className="bg-orange-50 p-2.5 rounded-xl border border-orange-300">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-orange-700 block">
+                        Pending
+                      </span>
+                      <span className="text-sm font-mono font-black text-red-700">
+                        Pending: {stat.activePendingPairs.toLocaleString()} Pairs
                       </span>
                     </div>
                   </div>

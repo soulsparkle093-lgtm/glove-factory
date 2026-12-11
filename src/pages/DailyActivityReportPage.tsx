@@ -1,18 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
   Calendar,
-  Check,
   ChevronRight,
   Download,
-  Edit3,
   FileText,
   Filter,
   Layers,
   PackageCheck,
   Plus,
-  Printer,
   Scissors,
   Search,
   Send,
@@ -23,26 +20,121 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { addDaysToYMD, formatDate, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { openArticleCuttingPdfPreview } from '../utils/articlePdfHelper';
-import {
-  DAILY_PAGE_TYPE_LABELS,
-  generateDailyActivityClosingPdfDocument,
-  generateDailyPagePdfDocument
-} from '../utils/orderPdfExport';
+import { generateDailyActivityClosingPdfDocument } from '../utils/orderPdfExport';
 import { openPdfInViewer } from '../utils/pdfViewerBus';
-import {
-  CustomerOrder,
-  DailyPage,
-  DailyPageRow,
-  DailyPageType
-} from '../types/factory';
-import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
-import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
+import { CustomerOrder } from '../types/factory';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
-import { buildSameEntryMessage } from '../utils/formHelpers';
 
 type ActivityFilterMode = 'all' | 'export' | 'cutting';
 type MainTabMode = 'register' | 'closing';
-type RegisterSubView = 'list' | 'entry' | 'detail';
+type DiaryDateRangeMode = 'all_time' | 'today' | 'yesterday' | 'custom_date' | 'last_week' | 'last_month';
+type BuiltInDiaryModuleKey =
+  | 'cutting_in'
+  | 'cutting_out'
+  | 'stitching_in'
+  | 'stitching_out'
+  | 'delivery'
+  | 'export';
+type DiaryModuleFilter =
+  | 'all'
+  | 'cutting_in'
+  | 'cutting_out'
+  | 'stitching_in'
+  | 'stitching_out'
+  | 'delivery'
+  | `custom:${string}`;
+
+interface CustomDiaryModule {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+interface CustomDiaryEntry {
+  id: string;
+  moduleId: string;
+  moduleName: string;
+  date: string;
+  actorName: string;
+  article: string;
+  orderId?: string;
+  orderNo: string;
+  customerName?: string;
+  size: string;
+  pairs: number;
+  note: string;
+  createdAt: string;
+}
+
+interface AutoDiaryItem {
+  id: string;
+  date: string;
+  module: BuiltInDiaryModuleKey | `custom:${string}`;
+  moduleLabel: string;
+  badgeClass: string;
+  isCustom?: boolean;
+  customEntryId?: string;
+  actorName: string;
+  article: string;
+  orderId?: string;
+  orderNo: string;
+  customerName?: string;
+  size: string;
+  pairs: number;
+  note: string;
+}
+
+const CUSTOM_MODULES_STORAGE_KEY = 'glove_factory_custom_diary_modules_v1';
+const CUSTOM_ENTRIES_STORAGE_KEY = 'glove_factory_custom_diary_entries_v1';
+
+const loadStoredJson = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed as T;
+  } catch {
+    return fallback;
+  }
+};
+
+const DIARY_MODULE_META: Record<
+  BuiltInDiaryModuleKey,
+  { label: string; badgeClass: string; order: number }
+> = {
+  cutting_in: {
+    label: 'Cutting In',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
+    order: 1
+  },
+  cutting_out: {
+    label: 'Cutting Out',
+    badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
+    order: 2
+  },
+  stitching_in: {
+    label: 'Stitching In',
+    badgeClass: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+    order: 3
+  },
+  stitching_out: {
+    label: 'Stitching Out',
+    badgeClass: 'bg-purple-100 text-purple-900 border-purple-300',
+    order: 4
+  },
+  delivery: {
+    label: 'Delivery',
+    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    order: 5
+  },
+  export: {
+    label: 'Export',
+    badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
+    order: 6
+  }
+};
+
+const CUSTOM_MODULE_BADGE_CLASS = 'bg-teal-100 text-teal-900 border-teal-300';
 
 interface CuttingDetailRow {
   key: string;
@@ -82,53 +174,6 @@ interface DeliveredDetailRow {
   pairs: number;
 }
 
-const DAILY_PAGE_TYPE_OPTIONS: Array<{
-  type: DailyPageType;
-  label: string;
-  shortLabel: string;
-  hint: string;
-  badgeClass: string;
-}> = [
-  {
-    type: 'cutting',
-    label: 'Cutting Detail',
-    shortLabel: 'Cutting Detail',
-    hint: 'Daily cutting receiving entries (Customer, Order, Article, Cutter, GP/Bill, Size, Pairs)',
-    badgeClass: 'bg-amber-100 text-amber-800 border-amber-300'
-  },
-  {
-    type: 'export',
-    label: 'Export / Out Detail',
-    shortLabel: 'Export / Out Detail',
-    hint: 'Daily outward export / dispatch bills (Customer, Order, Article, Bill No, Size, Pairs)',
-    badgeClass: 'bg-blue-100 text-blue-800 border-blue-300'
-  },
-  {
-    type: 'delivered',
-    label: 'Cut to Pack / Delivered Detail',
-    shortLabel: 'Cut to Pack / Delivered',
-    hint: 'Cut to pack / gate pass deliveries (Customer, Order, Article, Gate Pass No, Size, Pairs)',
-    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300'
-  },
-  {
-    type: 'receiving',
-    label: 'Receiving Detail',
-    shortLabel: 'Receiving Detail',
-    hint: 'Stock & party receiving detail (Party / Source, Order, Article, Bill / Ref No, Size, Pairs)',
-    badgeClass: 'bg-indigo-100 text-indigo-800 border-indigo-300'
-  },
-  {
-    type: 'other',
-    label: 'Other Detail',
-    shortLabel: 'Other Detail',
-    hint: 'Other daily factory log / notes (Description, Party / Ref, Article, Size, Qty)',
-    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300'
-  }
-];
-
-const getTypeMeta = (t: DailyPageType) =>
-  DAILY_PAGE_TYPE_OPTIONS.find(o => o.type === t) || DAILY_PAGE_TYPE_OPTIONS[0];
-
 const formatSizeMap = (map: Map<string, number>): string => {
   const entries = Array.from(map.entries()).filter(([, qty]) => qty !== 0);
   if (entries.length === 0) return '-';
@@ -141,31 +186,9 @@ const formatSizeMap = (map: Map<string, number>): string => {
   return entries.map(([sz, qty]) => `${sz}: ${qty.toLocaleString()}`).join(', ');
 };
 
-const createEmptyDailyRow = (): DailyPageRow => ({
-  id: `dprow-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-  customerName: '',
-  partyName: '',
-  orderId: '',
-  orderNo: '',
-  article: '',
-  cutterId: '',
-  cutterName: '',
-  billNo: '',
-  gatePassNo: '',
-  size: 'Standard',
-  pairs: 0,
-  rate: 0,
-  amount: 0,
-  description: '',
-  notes: ''
-});
-
 export const DailyActivityReportPage: React.FC = () => {
   const {
     orders = [],
-    parties = [],
-    cutters = [],
-    orderCompanies = [],
     cuttingEntries = [],
     cuttingTransactions = [],
     cuttings = [],
@@ -182,16 +205,11 @@ export const DailyActivityReportPage: React.FC = () => {
     receiveBills = [],
     stockLedger = [],
     dailyPages = [],
-    addDailyPage,
-    updateDailyPage,
-    deleteDailyPage,
-    canDeleteRecords,
     getOrderDerivedMetrics,
     settings,
     setSelectedOrderId,
     setSelectedCompanyName,
-    setActiveModule,
-    showToast
+    setActiveModule
   } = useFactory();
 
   const todayStr = getTodayKarachiDate();
@@ -200,36 +218,58 @@ export const DailyActivityReportPage: React.FC = () => {
   // Main View Toggle (Register Diary default, Closing Summary optional)
   const [mainTab, setMainTab] = useState<MainTabMode>('register');
 
-  // Register Diary States
-  const [registerSubView, setRegisterSubView] = useState<RegisterSubView>('list');
-  const [searchDate, setSearchDate] = useState<string>('');
+  // Auto Daily Register Filters (Default: All Time so oldest to newest history always shows)
+  const [diaryDateMode, setDiaryDateMode] = useState<DiaryDateRangeMode>('all_time');
+  const [diaryCustomDate, setDiaryCustomDate] = useState<string>('');
+  const [diaryModuleFilter, setDiaryModuleFilter] = useState<DiaryModuleFilter>('all');
   const [searchText, setSearchText] = useState<string>('');
+  const [selectedDiaryDate, setSelectedDiaryDate] = useState<string | null>(null);
 
-  // Step 1 Create Modal State
-  const [isStep1Open, setIsStep1Open] = useState(false);
-  const [step1Date, setStep1Date] = useState<string>(todayStr);
-  const [step1Type, setStep1Type] = useState<DailyPageType | null>(null);
-  const [step1Title, setStep1Title] = useState<string>('');
+  // Custom Modules & Custom Entries (persisted in localStorage — zero Firestore changes)
+  const [customModules, setCustomModules] = useState<CustomDiaryModule[]>(() =>
+    loadStoredJson<CustomDiaryModule[]>(CUSTOM_MODULES_STORAGE_KEY, [])
+  );
+  const [customEntries, setCustomEntries] = useState<CustomDiaryEntry[]>(() =>
+    loadStoredJson<CustomDiaryEntry[]>(CUSTOM_ENTRIES_STORAGE_KEY, [])
+  );
 
-  // Step 2 Entry / Edit Page State
-  const [editingPageId, setEditingPageId] = useState<string | null>(null);
-  const [draftDate, setDraftDate] = useState<string>(todayStr);
-  const [draftType, setDraftType] = useState<DailyPageType>('cutting');
-  const [draftTitle, setDraftTitle] = useState<string>('');
-  const [draftRows, setDraftRows] = useState<DailyPageRow[]>([createEmptyDailyRow()]);
-  const [isSavingPage, setIsSavingPage] = useState(false);
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_MODULES_STORAGE_KEY, JSON.stringify(customModules));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customModules]);
 
-  // Detail View + Delete Confirm State
-  const [viewingPageId, setViewingPageId] = useState<string | null>(null);
-  const [pageToDelete, setPageToDelete] = useState<DailyPage | null>(null);
-  const [isDeletingPage, setIsDeletingPage] = useState(false);
-  const [duplicateDailyConfirm, setDuplicateDailyConfirm] = useState<{
-    message: string;
-    onConfirmAdd: () => Promise<void>;
-  } | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_ENTRIES_STORAGE_KEY, JSON.stringify(customEntries));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customEntries]);
 
-  // Diary Filters + Closing Summary States
-  const [diaryTypeFilter, setDiaryTypeFilter] = useState<'all' | 'cutting' | 'export'>('all');
+  // Add Custom Module modal
+  const [isAddModuleModalOpen, setIsAddModuleModalOpen] = useState(false);
+  const [newModuleName, setNewModuleName] = useState('');
+  const [moduleFormError, setModuleFormError] = useState('');
+  const [moduleToDelete, setModuleToDelete] = useState<CustomDiaryModule | null>(null);
+
+  // Add Custom Module Entry modal
+  const [isAddEntryModalOpen, setIsAddEntryModalOpen] = useState(false);
+  const [entryForm, setEntryForm] = useState({
+    moduleId: '',
+    date: todayStr,
+    actorName: '',
+    article: '',
+    orderId: '',
+    size: '10',
+    pairs: '',
+    note: ''
+  });
+  const [entryFormError, setEntryFormError] = useState('');
+
+  // Closing Summary States
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [filterMode, setFilterMode] = useState<ActivityFilterMode>('all');
 
@@ -254,406 +294,643 @@ export const DailyActivityReportPage: React.FC = () => {
     return undefined;
   };
 
-  // Distinct customer/party suggestions for quick entry
-  const customerNameOptions = useMemo(() => {
-    const names = new Set<string>();
-    orders.forEach(o => {
-      if (o.customerName?.trim()) names.add(o.customerName.trim());
-    });
-    orderCompanies.forEach(c => {
-      if (c.name?.trim()) names.add(c.name.trim());
-    });
-    parties.forEach(p => {
-      if (p.name?.trim()) names.add(p.name.trim());
-    });
-    return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [orders, orderCompanies, parties]);
+  // =========================================================================
+  // AUTOMATIC DAILY DIARY AGGREGATION (CUTTING, STITCHING, TRANSFER, DELIVERY, EXPORT)
+  // =========================================================================
+  const autoDiaryItems = useMemo<AutoDiaryItem[]>(() => {
+    const items: AutoDiaryItem[] = [];
+    const seenCuttingIds = new Set<string>();
 
-  // Sequence badges (2), (3) for multiple pages on same Date + Type (never merge!)
-  const pageSequenceSuffixMap = useMemo(() => {
-    const grouped = new Map<string, DailyPage[]>();
-    dailyPages.forEach(p => {
-      const key = `${p.date}___${p.type}`;
-      const list = grouped.get(key) || [];
-      list.push(p);
-      grouped.set(key, list);
-    });
-    const suffixMap = new Map<string, number>();
-    grouped.forEach(list => {
-      if (list.length <= 1) return;
-      const asc = [...list].sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
-      asc.forEach((p, idx) => {
-        if (idx > 0) suffixMap.set(p.id, idx + 1);
+    // 1. Cutting In / Out from cuttingEntries -> cuttingTransactions -> cuttings
+    (cuttingEntries || []).forEach(entry => {
+      if (!entry || entry.isDeleted || deletedCuttingSet.has(entry.id) || seenCuttingIds.has(entry.id)) return;
+      seenCuttingIds.add(entry.id);
+      if (entry.isExtraTransferCredit) return; // transfers listed below to avoid double count
+      const dStr = toPlainDateYMD(entry.date || entry.createdAt);
+      if (!dStr) return;
+      const art = (entry.articleTitle || entry.article || '').trim() || '-';
+      const qty = Math.abs(Number(entry.pairs ?? entry.totalQty ?? entry.quantity ?? 0));
+      if (qty <= 0) return;
+      const linkedOrd = findLinkedOrder(entry.orderId || entry.customerOrder, entry.orderNo, entry.customerName);
+      const isIn = entry.type === 'RECEIVE';
+      const noteParts = [
+        entry.type === 'RETURN' ? `Return${entry.returnReason ? ` (${entry.returnReason})` : ''}` : '',
+        entry.billNo ? `Bill #${entry.billNo}` : '',
+        entry.remarks || (entry as any).notes || ''
+      ].filter(Boolean);
+      items.push({
+        id: `cut-${entry.id}`,
+        date: dStr,
+        module: isIn ? 'cutting_in' : 'cutting_out',
+        moduleLabel: DIARY_MODULE_META[isIn ? 'cutting_in' : 'cutting_out'].label,
+        badgeClass: DIARY_MODULE_META[isIn ? 'cutting_in' : 'cutting_out'].badgeClass,
+        actorName: (entry.cutterName || 'Cutting Master').trim(),
+        article: art,
+        orderId: linkedOrd?.id || entry.orderId || undefined,
+        orderNo: linkedOrd?.orderNo || entry.orderNo || 'Stock - No Order',
+        customerName: linkedOrd?.customerName || entry.customerName || '',
+        size: (entry.sizeName || entry.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: noteParts.join(' · ') || (isIn ? 'Cutting Received' : 'Cutting Issued')
       });
     });
-    return suffixMap;
-  }, [dailyPages]);
 
-  const filteredDailyPages = useMemo(() => {
+    (cuttingTransactions || []).forEach(tx => {
+      if (!tx || tx.isDeleted || deletedCuttingSet.has(tx.id) || seenCuttingIds.has(tx.id)) return;
+      seenCuttingIds.add(tx.id);
+      if (tx.isExtraTransferCredit) return;
+      const dStr = toPlainDateYMD(tx.date || tx.createdAt);
+      if (!dStr) return;
+      const art = (tx.articleTitle || tx.article || '').trim() || '-';
+      const qty = Math.abs(Number(tx.totalQty ?? tx.qty ?? 0));
+      if (qty <= 0) return;
+      const linkedOrd = findLinkedOrder(tx.orderId || tx.customerOrder, tx.orderNo, tx.customerName);
+      const isIn = tx.type === 'RECEIVE';
+      const noteParts = [
+        tx.type === 'RETURN' ? 'Return' : '',
+        tx.billNo ? `Bill #${tx.billNo}` : '',
+        tx.remarks || tx.notes || ''
+      ].filter(Boolean);
+      items.push({
+        id: `ctx-${tx.id}`,
+        date: dStr,
+        module: isIn ? 'cutting_in' : 'cutting_out',
+        moduleLabel: DIARY_MODULE_META[isIn ? 'cutting_in' : 'cutting_out'].label,
+        badgeClass: DIARY_MODULE_META[isIn ? 'cutting_in' : 'cutting_out'].badgeClass,
+        actorName: (tx.cutterName || 'Cutting Master').trim(),
+        article: art,
+        orderId: linkedOrd?.id || tx.orderId || undefined,
+        orderNo: linkedOrd?.orderNo || tx.orderNo || 'Stock - No Order',
+        customerName: linkedOrd?.customerName || tx.customerName || '',
+        size: (tx.sizeName || tx.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: noteParts.join(' · ') || (isIn ? 'Cutting Received' : 'Cutting Issued')
+      });
+    });
+
+    (cuttings || []).forEach(c => {
+      if (!c || (c as any).isDeleted || deletedCuttingSet.has(c.id) || seenCuttingIds.has(c.id)) return;
+      seenCuttingIds.add(c.id);
+      const isIn = c.status === 'Received';
+      const dStr = toPlainDateYMD(isIn ? (c.receivedDate || c.date || c.createdAt) : (c.date || c.createdAt));
+      if (!dStr) return;
+      const art = (c.gloveType || (c as any).article || '').trim() || '-';
+      const qty = Math.abs(Number(c.qty) || 0);
+      if (qty <= 0) return;
+      const linkedOrd = findLinkedOrder(c.orderId, c.orderNo);
+      items.push({
+        id: `legcut-${c.id}`,
+        date: dStr,
+        module: isIn ? 'cutting_in' : 'cutting_out',
+        moduleLabel: DIARY_MODULE_META[isIn ? 'cutting_in' : 'cutting_out'].label,
+        badgeClass: DIARY_MODULE_META[isIn ? 'cutting_in' : 'cutting_out'].badgeClass,
+        actorName: (c.personName || 'Cutting Master').trim(),
+        article: art,
+        orderId: linkedOrd?.id || c.orderId || undefined,
+        orderNo: linkedOrd?.orderNo || c.orderNo || 'Stock - No Order',
+        customerName: linkedOrd?.customerName || '',
+        size: (c.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: c.notes || (isIn ? 'Cutting Received' : 'Cutting Given')
+      });
+    });
+
+    // 2. Cutting / Stock Transfers -> Cutting Out
+    (cuttingStockTransfers || []).forEach(tr => {
+      const dStr = toPlainDateYMD(tr.date || tr.createdAt);
+      const qty = Math.abs(Number(tr.qty) || 0);
+      if (!dStr || qty <= 0) return;
+      items.push({
+        id: `cst-${tr.id}`,
+        date: dStr,
+        module: 'cutting_out',
+        moduleLabel: DIARY_MODULE_META.cutting_out.label,
+        badgeClass: DIARY_MODULE_META.cutting_out.badgeClass,
+        actorName: tr.createdBy || 'Transfer',
+        article: (tr.targetArticle || tr.sourceArticle || '-').trim(),
+        orderId: tr.targetOrderId || tr.sourceOrderId,
+        orderNo: `${tr.sourceOrderNo || '-'} -> ${tr.targetOrderNo || '-'}`,
+        customerName: tr.targetCustomerName || tr.sourceCustomerName || '',
+        size: (tr.targetSize || tr.sourceSize || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: tr.notes || tr.logMessage || 'Cutting Stock Transfer'
+      });
+    });
+
+    (extraCuttingTransfers || []).forEach(tr => {
+      const dStr = toPlainDateYMD(tr.date || tr.createdAt);
+      const qty = Math.abs(Number(tr.qty) || 0);
+      if (!dStr || qty <= 0) return;
+      items.push({
+        id: `ect-${tr.id}`,
+        date: dStr,
+        module: 'cutting_out',
+        moduleLabel: DIARY_MODULE_META.cutting_out.label,
+        badgeClass: DIARY_MODULE_META.cutting_out.badgeClass,
+        actorName: 'Transfer',
+        article: (tr.article || '-').trim(),
+        orderId: tr.targetOrderId || tr.sourceOrderId,
+        orderNo: `${tr.sourceOrderNo || '-'} -> ${tr.targetOrderNo || '-'}`,
+        customerName: tr.targetCustomerName || tr.sourceCustomerName || '',
+        size: (tr.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: tr.logMessage || 'Extra Cutting Transfer'
+      });
+    });
+
+    // 3. Stitching In / Out
+    (stitchingHistory || []).forEach(sh => {
+      if (!sh || (sh as any).isDeleted) return;
+      if (sh.type !== 'RECEIVE' && sh.type !== 'ISSUE' && sh.type !== 'RETURN') return;
+      const dStr = toPlainDateYMD(sh.date || sh.createdAt);
+      const qty = Math.abs(Number(sh.quantity) || 0);
+      if (!dStr || qty <= 0) return;
+      const linkedOrd = findLinkedOrder(sh.orderId, sh.orderNo, sh.customerName);
+      const isIn = sh.type === 'RECEIVE';
+      items.push({
+        id: `stitch-${sh.id}`,
+        date: dStr,
+        module: isIn ? 'stitching_in' : 'stitching_out',
+        moduleLabel: DIARY_MODULE_META[isIn ? 'stitching_in' : 'stitching_out'].label,
+        badgeClass: DIARY_MODULE_META[isIn ? 'stitching_in' : 'stitching_out'].badgeClass,
+        actorName: (sh.stitcherName || 'Stitcher').trim(),
+        article: (sh.article || '-').trim(),
+        orderId: linkedOrd?.id || sh.orderId || undefined,
+        orderNo: linkedOrd?.orderNo || sh.orderNo || '-',
+        customerName: linkedOrd?.customerName || sh.customerName || '',
+        size: (sh.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: sh.type === 'RETURN'
+          ? `Return${sh.returnReason ? `: ${sh.returnReason}` : ''}`
+          : (sh.remarks || (isIn ? 'Stitching Received' : 'Stitching Issued'))
+      });
+    });
+
+    // 4. Delivery (deliveryHistory -> fallback orderDispatchHistory)
+    const seenDeliveryIds = new Set<string>();
+    const deliveredOrdersByDate = new Set<string>();
+    (deliveryHistory || []).forEach(entry => {
+      if (!entry || (entry as any).isDeleted || deletedDeliverySet.has(entry.id) || seenDeliveryIds.has(entry.id)) return;
+      const dStr = toPlainDateYMD(entry.date || entry.deliveryDate || entry.createdAt);
+      const qty = Math.abs(Number(entry.quantity) || 0);
+      if (!dStr || qty <= 0) return;
+      seenDeliveryIds.add(entry.id);
+      const linkedOrd = findLinkedOrder(entry.orderId, entry.orderNo, entry.customerName);
+      const effOrdId = linkedOrd?.id || entry.orderId;
+      if (effOrdId) deliveredOrdersByDate.add(`${dStr}___${effOrdId}`);
+      const isReturn = entry.entryType === 'return_inward';
+      items.push({
+        id: `del-${entry.id}`,
+        date: dStr,
+        module: 'delivery',
+        moduleLabel: DIARY_MODULE_META.delivery.label,
+        badgeClass: DIARY_MODULE_META.delivery.badgeClass,
+        actorName: (linkedOrd?.customerName || entry.customerName || entry.partyName || 'Customer').trim(),
+        article: (entry.article || linkedOrd?.items?.[0]?.title || 'Article').trim(),
+        orderId: effOrdId,
+        orderNo: linkedOrd?.orderNo || entry.orderNo || '-',
+        customerName: linkedOrd?.customerName || entry.customerName || '',
+        size: (entry.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: isReturn
+          ? `Return Inward${entry.returnNo ? ` (${entry.returnNo})` : ''}`
+          : (entry.gatePassNo ? `GP #${entry.gatePassNo}` : (entry.notes || 'Delivered'))
+      });
+    });
+
+    (orderDispatchHistory || []).forEach(dh => {
+      if (!dh || dh.actionType !== 'dispatched_to_customer' || seenDeliveryIds.has(dh.id)) return;
+      const dStr = toPlainDateYMD(dh.date || dh.createdAt);
+      const qty = Math.abs(Number(dh.quantity) || 0);
+      if (!dStr || qty <= 0) return;
+      const linkedOrd = findLinkedOrder(dh.orderId, dh.orderNo, dh.personName);
+      const effOrdId = linkedOrd?.id || dh.orderId;
+      if (effOrdId && deliveredOrdersByDate.has(`${dStr}___${effOrdId}`)) return;
+      seenDeliveryIds.add(dh.id);
+      items.push({
+        id: `disp-${dh.id}`,
+        date: dStr,
+        module: 'delivery',
+        moduleLabel: DIARY_MODULE_META.delivery.label,
+        badgeClass: DIARY_MODULE_META.delivery.badgeClass,
+        actorName: (linkedOrd?.customerName || dh.personName || 'Customer').trim(),
+        article: (dh.article || linkedOrd?.items?.[0]?.title || 'Article').trim(),
+        orderId: effOrdId,
+        orderNo: linkedOrd?.orderNo || dh.orderNo || '-',
+        customerName: linkedOrd?.customerName || dh.personName || '',
+        size: (dh.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: dh.notes || 'Dispatched to Customer'
+      });
+    });
+
+    // 5. Export / Sale Invoices / Extra Cutting Sales (shown under All)
+    (exportBills || []).forEach(bill => {
+      if (!bill || bill.isCancelled || (bill as any).isDeleted || bill.entryType === 'give') return;
+      const dStr = toPlainDateYMD(bill.date || bill.createdAt);
+      if (!dStr) return;
+      const linkedOrd = findLinkedOrder(bill.orderId, bill.orderNo, bill.companyName);
+      const cust = (bill.companyName || linkedOrd?.customerName || 'Customer').trim();
+      const ordNo = bill.orderNo || linkedOrd?.orderNo || '-';
+      const billNote = bill.billNo ? `Bill #${bill.billNo}` : (bill.description || bill.advanceNote || 'Export Bill');
+      if (bill.items && bill.items.length > 0) {
+        bill.items.forEach((itm, idx) => {
+          if (itm.rowType === 'minus') return;
+          const qty = Math.abs(Number(itm.qty) || 0);
+          if (qty <= 0) return;
+          items.push({
+            id: `exp-${bill.id}-${idx}`,
+            date: dStr,
+            module: 'export',
+            moduleLabel: DIARY_MODULE_META.export.label,
+            badgeClass: DIARY_MODULE_META.export.badgeClass,
+            actorName: cust,
+            article: (itm.article || linkedOrd?.items?.[0]?.title || 'Article').trim(),
+            orderId: linkedOrd?.id || bill.orderId,
+            orderNo: ordNo,
+            customerName: cust,
+            size: (itm.size || 'Standard').trim() || 'Standard',
+            pairs: qty,
+            note: billNote
+          });
+        });
+      } else {
+        const qty = Math.abs(Number(bill.totalPairs) || 0);
+        if (qty > 0) {
+          items.push({
+            id: `exp-${bill.id}`,
+            date: dStr,
+            module: 'export',
+            moduleLabel: DIARY_MODULE_META.export.label,
+            badgeClass: DIARY_MODULE_META.export.badgeClass,
+            actorName: cust,
+            article: (linkedOrd?.items?.[0]?.title || 'Assorted').trim(),
+            orderId: linkedOrd?.id || bill.orderId,
+            orderNo: ordNo,
+            customerName: cust,
+            size: '-',
+            pairs: qty,
+            note: billNote
+          });
+        }
+      }
+    });
+
+    (invoices || []).forEach(inv => {
+      const dStr = toPlainDateYMD(inv.date || inv.createdAt);
+      if (!dStr) return;
+      const linkedOrd = findLinkedOrder(inv.orderId, inv.orderNo, inv.customerName);
+      (inv.items || []).forEach((itm, idx) => {
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty <= 0) return;
+        items.push({
+          id: `inv-${inv.id}-${idx}`,
+          date: dStr,
+          module: 'export',
+          moduleLabel: DIARY_MODULE_META.export.label,
+          badgeClass: DIARY_MODULE_META.export.badgeClass,
+          actorName: (inv.customerName || 'Customer').trim(),
+          article: (itm.gloveType || 'Article').trim(),
+          orderId: linkedOrd?.id || inv.orderId,
+          orderNo: inv.orderNo || linkedOrd?.orderNo || '-',
+          customerName: inv.customerName || '',
+          size: (itm.size || 'Standard').trim() || 'Standard',
+          pairs: qty,
+          note: inv.invoiceNo ? `Invoice ${inv.invoiceNo}` : 'Sale Invoice'
+        });
+      });
+    });
+
+    (extraCuttingSales || []).forEach(sale => {
+      const dStr = toPlainDateYMD(sale.date || sale.createdAt);
+      const qty = Math.abs(Number(sale.qty) || 0);
+      if (!dStr || qty <= 0) return;
+      const linkedOrd = findLinkedOrder(sale.sourceOrderId, sale.sourceOrderNo, sale.customerName);
+      items.push({
+        id: `exsale-${sale.id}`,
+        date: dStr,
+        module: 'export',
+        moduleLabel: DIARY_MODULE_META.export.label,
+        badgeClass: DIARY_MODULE_META.export.badgeClass,
+        actorName: (sale.customerName || 'Extra Cutting Sale').trim(),
+        article: (sale.article || 'Article').trim(),
+        orderId: linkedOrd?.id || sale.sourceOrderId,
+        orderNo: sale.sourceOrderNo || linkedOrd?.orderNo || '-',
+        customerName: sale.customerName || '',
+        size: (sale.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: 'Extra Cutting Sale'
+      });
+    });
+
+    // 6. Custom Module Entries (Checking, Packing, Press, etc.)
+    const modNameMap = new Map<string, string>(customModules.map(m => [m.id, m.name]));
+    (customEntries || []).forEach(ce => {
+      const dStr = toPlainDateYMD(ce.date || ce.createdAt);
+      const qty = Math.abs(Number(ce.pairs) || 0);
+      if (!dStr || qty <= 0) return;
+      const activeName = modNameMap.get(ce.moduleId);
+      if (!activeName) return; // skip orphaned entry if module was deleted
+      items.push({
+        id: `cust-${ce.id}`,
+        date: dStr,
+        module: `custom:${ce.moduleId}`,
+        moduleLabel: activeName,
+        badgeClass: CUSTOM_MODULE_BADGE_CLASS,
+        isCustom: true,
+        customEntryId: ce.id,
+        actorName: (ce.actorName || 'Staff').trim(),
+        article: (ce.article || '-').trim(),
+        orderId: ce.orderId,
+        orderNo: ce.orderNo || '-',
+        customerName: ce.customerName || '',
+        size: (ce.size || 'Standard').trim() || 'Standard',
+        pairs: qty,
+        note: ce.note || `${activeName} Entry`
+      });
+    });
+
+    // 7. Any unlinked legacy dailyPages rows (zero-skip backward compatibility)
+    (dailyPages || []).forEach(page => {
+      const pDate = toPlainDateYMD(page.date);
+      if (!pDate) return;
+      (page.rows || []).forEach(row => {
+        const qty = Math.abs(Number(row.pairs) || 0);
+        if (qty <= 0) return;
+        if (page.type === 'cutting') {
+          if (row.linkedRecordId && seenCuttingIds.has(row.linkedRecordId)) return;
+          const recId = row.linkedRecordId || `dp-cut-${page.id}-${row.id}`;
+          if (seenCuttingIds.has(recId)) return;
+          seenCuttingIds.add(recId);
+          const linkedOrd = findLinkedOrder(row.orderId, row.orderNo, row.customerName);
+          items.push({
+            id: `dp-c-${recId}`,
+            date: pDate,
+            module: 'cutting_in',
+            moduleLabel: DIARY_MODULE_META.cutting_in.label,
+            badgeClass: DIARY_MODULE_META.cutting_in.badgeClass,
+            actorName: (row.cutterName || row.partyName || row.customerName || 'Cutting Master').trim(),
+            article: (row.article || '-').trim(),
+            orderId: linkedOrd?.id || row.orderId,
+            orderNo: linkedOrd?.orderNo || row.orderNo || 'Stock - No Order',
+            customerName: linkedOrd?.customerName || row.customerName || '',
+            size: (row.size || 'Standard').trim() || 'Standard',
+            pairs: qty,
+            note: [row.billNo ? `Bill #${row.billNo}` : '', row.notes || row.description || ''].filter(Boolean).join(' · ') || 'Cutting Entry'
+          });
+        } else if (page.type === 'delivered') {
+          if (row.linkedRecordId && seenDeliveryIds.has(row.linkedRecordId)) return;
+          const recId = row.linkedRecordId || `dp-del-${page.id}-${row.id}`;
+          if (seenDeliveryIds.has(recId)) return;
+          seenDeliveryIds.add(recId);
+          const linkedOrd = findLinkedOrder(row.orderId, row.orderNo, row.customerName);
+          items.push({
+            id: `dp-d-${recId}`,
+            date: pDate,
+            module: 'delivery',
+            moduleLabel: DIARY_MODULE_META.delivery.label,
+            badgeClass: DIARY_MODULE_META.delivery.badgeClass,
+            actorName: (linkedOrd?.customerName || row.customerName || row.partyName || 'Customer').trim(),
+            article: (row.article || linkedOrd?.items?.[0]?.title || 'Article').trim(),
+            orderId: linkedOrd?.id || row.orderId,
+            orderNo: linkedOrd?.orderNo || row.orderNo || '-',
+            customerName: linkedOrd?.customerName || row.customerName || '',
+            size: (row.size || 'Standard').trim() || 'Standard',
+            pairs: qty,
+            note: row.gatePassNo ? `GP #${row.gatePassNo}` : (row.notes || row.description || 'Delivered')
+          });
+        }
+      });
+    });
+
+    return items.sort((a, b) => b.date.localeCompare(a.date));
+  }, [
+    cuttingEntries,
+    cuttingTransactions,
+    cuttings,
+    cuttingStockTransfers,
+    extraCuttingTransfers,
+    stitchingHistory,
+    deliveryHistory,
+    orderDispatchHistory,
+    exportBills,
+    invoices,
+    extraCuttingSales,
+    dailyPages,
+    customModules,
+    customEntries,
+    deletedCuttingSet,
+    deletedDeliverySet,
+    orders
+  ]);
+
+  // Top Summary Strip for Today (always reflects live today's figures)
+  const todayStripTotals = useMemo(() => {
+    let aajCutting = 0;
+    let aajDelivery = 0;
+    let aajStitching = 0;
+    for (const itm of autoDiaryItems) {
+      if (itm.date !== todayStr) continue;
+      if (itm.module === 'cutting_in') aajCutting += itm.pairs;
+      else if (itm.module === 'delivery') aajDelivery += itm.pairs;
+      else if (itm.module === 'stitching_in' || itm.module === 'stitching_out') aajStitching += itm.pairs;
+    }
+    return { aajCutting, aajDelivery, aajStitching };
+  }, [autoDiaryItems, todayStr]);
+
+  const filteredDiaryItems = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return dailyPages.filter(p => {
-      if (searchDate && p.date !== searchDate) return false;
-      if (diaryTypeFilter === 'cutting' && p.type !== 'cutting') return false;
-      if (diaryTypeFilter === 'export' && p.type !== 'export') return false;
+    const weekStart = addDaysToYMD(todayStr, -6);
+    const monthStart = addDaysToYMD(todayStr, -29);
+
+    return autoDiaryItems.filter(itm => {
+      if (diaryDateMode === 'today' && itm.date !== todayStr) return false;
+      if (diaryDateMode === 'yesterday' && itm.date !== yesterdayStr) return false;
+      if (diaryDateMode === 'custom_date' && diaryCustomDate && itm.date !== diaryCustomDate) return false;
+      if (diaryDateMode === 'last_week' && (itm.date < weekStart || itm.date > todayStr)) return false;
+      if (diaryDateMode === 'last_month' && (itm.date < monthStart || itm.date > todayStr)) return false;
+
+      if (diaryModuleFilter !== 'all' && itm.module !== diaryModuleFilter) return false;
+
       if (!q) return true;
-      const typeLabel = (DAILY_PAGE_TYPE_LABELS[p.type] || p.type).toLowerCase();
-      if (p.date.toLowerCase().includes(q)) return true;
-      if (formatDate(p.date).toLowerCase().includes(q)) return true;
-      if (typeLabel.includes(q)) return true;
-      if ((p.title || '').toLowerCase().includes(q)) return true;
-      return (p.rows || []).some(
-        r =>
-          (r.customerName || '').toLowerCase().includes(q) ||
-          (r.partyName || '').toLowerCase().includes(q) ||
-          (r.orderNo || '').toLowerCase().includes(q) ||
-          (r.article || '').toLowerCase().includes(q) ||
-          (r.billNo || '').toLowerCase().includes(q) ||
-          (r.gatePassNo || '').toLowerCase().includes(q) ||
-          (r.cutterName || '').toLowerCase().includes(q)
+      return (
+        itm.actorName.toLowerCase().includes(q) ||
+        itm.article.toLowerCase().includes(q) ||
+        itm.orderNo.toLowerCase().includes(q) ||
+        itm.size.toLowerCase().includes(q) ||
+        itm.note.toLowerCase().includes(q) ||
+        itm.moduleLabel.toLowerCase().includes(q) ||
+        formatDate(itm.date).toLowerCase().includes(q)
       );
     });
-  }, [dailyPages, searchDate, diaryTypeFilter, searchText]);
+  }, [
+    autoDiaryItems,
+    diaryDateMode,
+    diaryCustomDate,
+    diaryModuleFilter,
+    searchText,
+    todayStr,
+    yesterdayStr
+  ]);
 
-  const viewingPage = useMemo(
-    () => (viewingPageId ? dailyPages.find(p => p.id === viewingPageId) || null : null),
-    [dailyPages, viewingPageId]
-  );
-
-  // =========================================================================
-  // REGISTER DIARY HANDLERS
-  // =========================================================================
-  const handleOpenStep1Modal = () => {
-    setStep1Date(todayStr);
-    setStep1Type(null);
-    setStep1Title('');
-    setIsStep1Open(true);
-  };
-
-  const handleConfirmStep1 = () => {
-    if (!step1Type) {
-      showToast('Pehle Page Type select karein.', 'error');
-      return;
-    }
-    setIsStep1Open(false);
-    setEditingPageId(null);
-    setDraftDate(step1Date || todayStr);
-    setDraftType(step1Type);
-    setDraftTitle(step1Title.trim());
-    setDraftRows([
+  // STRICT RULE: ONE ROW PER DATE (Ek date = Ek row)
+  const diaryDateRows = useMemo(() => {
+    const map = new Map<
+      string,
       {
-        ...createEmptyDailyRow(),
-        cutterId: step1Type === 'cutting' && cutters[0] ? cutters[0].id : '',
-        cutterName: step1Type === 'cutting' && cutters[0] ? cutters[0].name : ''
+        date: string;
+        items: AutoDiaryItem[];
+        moduleSummaries: Array<{ module: string; label: string; badgeClass: string; pairs: number }>;
+        totalPairs: number;
       }
-    ]);
-    setRegisterSubView('entry');
-  };
+    >();
 
-  const handleStartEditPage = (page: DailyPage) => {
-    setEditingPageId(page.id);
-    setDraftDate(page.date);
-    setDraftType(page.type);
-    setDraftTitle(page.title || '');
-    setDraftRows(
-      page.rows && page.rows.length > 0
-        ? page.rows.map(r => ({ ...r }))
-        : [createEmptyDailyRow()]
-    );
-    setRegisterSubView('entry');
-  };
-
-  const handleAddDraftRow = () => {
-    setDraftRows(prev => [
-      ...prev,
-      {
-        ...createEmptyDailyRow(),
-        cutterId: draftType === 'cutting' && cutters[0] ? cutters[0].id : '',
-        cutterName: draftType === 'cutting' && cutters[0] ? cutters[0].name : ''
-      }
-    ]);
-  };
-
-  const handleRemoveDraftRow = (rowId: string) => {
-    setDraftRows(prev => {
-      if (prev.length <= 1) return [createEmptyDailyRow()];
-      return prev.filter(r => r.id !== rowId);
-    });
-  };
-
-  const updateDraftRow = (rowId: string, patch: Partial<DailyPageRow>) => {
-    setDraftRows(prev => prev.map(r => (r.id === rowId ? { ...r, ...patch } : r)));
-  };
-
-  const handleSelectOrderForRow = (rowId: string, orderId: string) => {
-    const ord = orders.find(o => o.id === orderId);
-    if (!ord) {
-      updateDraftRow(rowId, { orderId: '', orderNo: '' });
-      return;
-    }
-    const firstItem = ord.items?.[0];
-    const firstArt = firstItem?.title || firstItem?.gloveType || firstItem?.article || '';
-    const firstCustomSz = firstItem?.customSizes?.[0]?.size;
-    const defaultSize =
-      firstCustomSz ||
-      (firstItem?.sizes?.small ? 'Small' : firstItem?.sizes?.medium ? 'Medium' : firstItem?.sizes?.large ? 'Large' : firstItem?.sizes?.xl ? 'XL' : firstItem?.sizes?.xxl ? 'XXL' : 'Standard');
-    const rate = Number(firstItem?.manualUnitRate ?? firstItem?.rate) || 0;
-    updateDraftRow(rowId, {
-      orderId: ord.id,
-      orderNo: ord.orderNo,
-      customerName: ord.customerName,
-      article: firstArt || undefined,
-      size: defaultSize,
-      rate
-    });
-  };
-
-  const handleSelectArticleForRow = (rowId: string, row: DailyPageRow, articleName: string) => {
-    const ord = row.orderId ? orders.find(o => o.id === row.orderId) : undefined;
-    const matchedItem = ord?.items?.find(
-      i => (i.title || i.gloveType || i.article || '').trim().toLowerCase() === articleName.trim().toLowerCase()
-    );
-    const rate = matchedItem ? Number(matchedItem.manualUnitRate ?? matchedItem.rate) || row.rate || 0 : row.rate;
-    updateDraftRow(rowId, { article: articleName, rate });
-  };
-
-  const executeSaveDailyPage = async (validRows: DailyPageRow[]) => {
-    setIsSavingPage(true);
-    try {
-      const normalizedRows: DailyPageRow[] = validRows.map(r => {
-        const pairs = Math.max(0, Number(r.pairs) || 0);
-        const rate = Number(r.rate) || 0;
-        const amount = Number(r.amount) > 0 ? Number(r.amount) : pairs * rate;
-        return {
-          ...r,
-          pairs,
-          rate,
-          amount,
-          size: (r.size || 'Standard').trim() || 'Standard'
+    filteredDiaryItems.forEach(itm => {
+      let grp = map.get(itm.date);
+      if (!grp) {
+        grp = {
+          date: itm.date,
+          items: [],
+          moduleSummaries: [],
+          totalPairs: 0
         };
-      });
-
-      if (editingPageId) {
-        const saved = await updateDailyPage(editingPageId, {
-          date: draftDate,
-          type: draftType,
-          title: draftTitle,
-          rows: normalizedRows
-        });
-        showToast('Daily Page updated & synced successfully.', 'success');
-        setViewingPageId(saved.id);
-        setRegisterSubView('detail');
+        map.set(itm.date, grp);
+      }
+      grp.items.push(itm);
+      grp.totalPairs += itm.pairs;
+      const existingMod = grp.moduleSummaries.find(m => m.module === itm.module);
+      if (existingMod) {
+        existingMod.pairs += itm.pairs;
       } else {
-        await addDailyPage({
-          date: draftDate,
-          type: draftType,
-          title: draftTitle,
-          rows: normalizedRows
+        grp.moduleSummaries.push({
+          module: itm.module,
+          label: itm.moduleLabel,
+          badgeClass: itm.badgeClass,
+          pairs: itm.pairs
         });
-        showToast('Daily Page saved & synced to ERP records.', 'success');
-        setRegisterSubView('list');
       }
-    } catch (err: any) {
-      showToast(err?.message || 'Daily Page save karne mein error aya.', 'error');
-    } finally {
-      setIsSavingPage(false);
-    }
-  };
-
-  const handleSaveDailyPage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSavingPage) return;
-
-    const validRows = draftRows.filter(r => {
-      const pairs = Number(r.pairs) || 0;
-      const hasContent =
-        pairs > 0 ||
-        Boolean((r.article || '').trim()) ||
-        Boolean((r.description || '').trim());
-      return hasContent;
     });
 
-    if (validRows.length === 0) {
-      showToast('Kam se kam 1 row mein Article / Pairs enter karein.', 'error');
-      return;
-    }
+    return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date));
+  }, [filteredDiaryItems]);
 
-    if (draftType !== 'other') {
-      const missingPairs = validRows.some(r => (Number(r.pairs) || 0) <= 0);
-      if (missingPairs) {
-        showToast('Har row mein Pairs 0 se zyada honay chahiye.', 'error');
-        return;
-      }
-      if (draftType === 'cutting' || draftType === 'delivered' || draftType === 'export') {
-        const missingArt = validRows.some(r => !(r.article || '').trim());
-        if (missingArt) {
-          showToast('Har row mein Article select ya enter karein.', 'error');
-          return;
-        }
-      }
-      if (draftType === 'delivered' || draftType === 'export') {
-        const missingCust = validRows.some(r => !(r.customerName || '').trim());
-        if (missingCust) {
-          showToast('Har row mein Customer Name enter karein.', 'error');
-          return;
-        }
-      }
-    }
-
-    const norm = (v?: string) => (v || '').trim().toLowerCase();
-    const normSz = (v?: string) => (v || '').trim().replace(/^size\s+/i, '').toLowerCase() || 'standard';
-    const targetDate = (draftDate || '').slice(0, 10);
-
-    let matchedDupRow: DailyPageRow | undefined;
-    if (!editingPageId) {
-      matchedDupRow = validRows.find((r, idx) => {
-        const rPairs = Math.max(0, Number(r.pairs) || 0);
-        if (rPairs <= 0) return false;
-        const rArt = norm(r.article);
-        const rSz = normSz(r.size);
-        const rActor = norm(draftType === 'cutting' ? r.cutterName : (r.customerName || r.partyName));
-        const rOrdNo = norm(r.orderNo);
-        const rOrdId = r.orderId || '';
-
-        const dupInBatch = validRows.slice(0, idx).some(prev => {
-          if (Math.abs((Number(prev.pairs) || 0) - rPairs) >= 0.01) return false;
-          if (norm(prev.article) !== rArt || normSz(prev.size) !== rSz) return false;
-          const pActor = norm(draftType === 'cutting' ? prev.cutterName : (prev.customerName || prev.partyName));
-          return (!rActor && !pActor) || pActor === rActor;
-        });
-        if (dupInBatch) return true;
-
-        const dupInDailyPages = (dailyPages || []).some(p => {
-          if (p.id === editingPageId || p.type !== draftType) return false;
-          if ((p.date || '').slice(0, 10) !== targetDate) return false;
-          return (p.rows || []).some(pr => {
-            if (Math.abs((Number(pr.pairs) || 0) - rPairs) >= 0.01) return false;
-            if (norm(pr.article) !== rArt || normSz(pr.size) !== rSz) return false;
-            const prActor = norm(draftType === 'cutting' ? pr.cutterName : (pr.customerName || pr.partyName));
-            if (rActor && prActor !== rActor) return false;
-            if (rOrdId && pr.orderId && pr.orderId !== rOrdId) return false;
-            if (rOrdNo && pr.orderNo && norm(pr.orderNo) !== rOrdNo) return false;
-            return true;
-          });
-        });
-        if (dupInDailyPages) return true;
-
-        if (draftType === 'cutting') {
-          return (cuttingEntries || []).some(e => {
-            if (e.isDeleted || e.type !== 'RECEIVE') return false;
-            if ((e.date || '').slice(0, 10) !== targetDate) return false;
-            if (norm(e.articleTitle || e.article) !== rArt) return false;
-            if (normSz(e.sizeName || e.size) !== rSz) return false;
-            if (Math.abs(Math.abs(Number(e.pairs ?? (e as any).totalQty ?? 0)) - rPairs) >= 0.01) return false;
-            if (r.cutterId && e.cutterId !== r.cutterId) return false;
-            if (!r.cutterId && rActor && norm(e.cutterName) !== rActor) return false;
-            if (rOrdId && e.orderId !== rOrdId && (!rOrdNo || norm(e.orderNo) !== rOrdNo)) return false;
-            return true;
-          });
-        }
-
-        if (draftType === 'delivered') {
-          return (deliveryHistory || []).some(d => {
-            if ((d as any).isDeleted || d.entryType === 'return_inward') return false;
-            if ((d.date || d.deliveryDate || '').slice(0, 10) !== targetDate) return false;
-            if (norm(d.article) !== rArt) return false;
-            if (normSz(d.size) !== rSz) return false;
-            if (Math.abs(Math.abs(Number(d.quantity) || 0) - rPairs) >= 0.01) return false;
-            if (rActor && norm(d.customerName || d.partyName) !== rActor) return false;
-            if (rOrdId && d.orderId !== rOrdId && d.customerOrderId !== rOrdId) return false;
-            return true;
-          });
-        }
-
-        if (draftType === 'export') {
-          return (exportBills || []).some(b => {
-            if ((b as any).isCancelled || (b as any).isDeleted) return false;
-            if ((b.date || '').slice(0, 10) !== targetDate) return false;
-            if (rActor && norm(b.companyName) !== rActor) return false;
-            if (rOrdId && b.orderId !== rOrdId && (!rOrdNo || norm(b.orderNo) !== rOrdNo)) return false;
-            return (b.items || []).some(it =>
-              norm(it.article) === rArt &&
-              normSz(it.size) === rSz &&
-              Math.abs((Number(it.qty) || 0) - rPairs) < 0.01
-            );
-          });
-        }
-
-        if (draftType === 'receiving') {
-          return (receiveBills || []).some(rb => {
-            if ((rb as any).isDeleted) return false;
-            if ((rb.date || rb.receiveDate || '').slice(0, 10) !== targetDate) return false;
-            if (rActor && norm(rb.partyName) !== rActor) return false;
-            return (rb.items || []).some(it =>
-              norm(it.article) === rArt &&
-              normSz(it.size) === rSz &&
-              Math.abs((Number(it.qty) || 0) - rPairs) < 0.01
-            );
-          });
-        }
-
-        return false;
-      });
-    }
-
-    if (matchedDupRow) {
-      const actor =
-        draftType === 'cutting'
-          ? (matchedDupRow.cutterName || matchedDupRow.customerName || 'Cutter')
-          : (matchedDupRow.customerName || matchedDupRow.partyName || 'Party');
-      setDuplicateDailyConfirm({
-        message: buildSameEntryMessage({
-          date: draftDate,
-          actor,
-          article: matchedDupRow.article || matchedDupRow.description || getTypeMeta(draftType).shortLabel,
-          size: matchedDupRow.size,
-          qty: Number(matchedDupRow.pairs) || 0,
-          orderNo: matchedDupRow.orderNo
-        }),
-        onConfirmAdd: async () => {
-          await executeSaveDailyPage(validRows);
-        }
-      });
-      return;
-    }
-
-    await executeSaveDailyPage(validRows);
-  };
-
-  const handleConfirmDeleteDailyPage = async () => {
-    if (!pageToDelete || isDeletingPage) return;
-    setIsDeletingPage(true);
-    try {
-      await deleteDailyPage(pageToDelete.id);
-      showToast('Daily Page deleted.', 'info');
-      setPageToDelete(null);
-      if (viewingPageId === pageToDelete.id) {
-        setViewingPageId(null);
-        setRegisterSubView('list');
-      }
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to delete Daily Page.', 'error');
-    } finally {
-      setIsDeletingPage(false);
-    }
-  };
-
-  const handlePrintDailyPagePdf = (page: DailyPage) => {
-    const res = generateDailyPagePdfDocument(page, settings?.factoryName || 'Glove Factory ERP');
-    try {
-      URL.revokeObjectURL(res.blobUrl);
-    } catch {
-      // ignore cleanup errors
-    }
-    const typeLabel = DAILY_PAGE_TYPE_LABELS[page.type] || 'Daily Detail';
-    openPdfInViewer(res.doc, res.fileName, {
-      title: `Daily Activity - ${formatDate(page.date)} - ${typeLabel}`
-    });
-  };
-
-  const draftTotalPairs = useMemo(
-    () => draftRows.reduce((s, r) => s + (Math.max(0, Number(r.pairs) || 0)), 0),
-    [draftRows]
+  const activeDiaryDay = useMemo(
+    () => (selectedDiaryDate ? diaryDateRows.find(d => d.date === selectedDiaryDate) || null : null),
+    [diaryDateRows, selectedDiaryDate]
   );
+
+  const activeCustomModule = useMemo(() => {
+    if (!diaryModuleFilter.startsWith('custom:')) return null;
+    const id = diaryModuleFilter.slice(7);
+    return customModules.find(m => m.id === id) || null;
+  }, [diaryModuleFilter, customModules]);
+
+  const activeFilterDisplayLabel = useMemo(() => {
+    if (diaryModuleFilter === 'all') return 'All Activity';
+    if (diaryModuleFilter.startsWith('custom:')) {
+      const m = customModules.find(cm => cm.id === diaryModuleFilter.slice(7));
+      return m ? m.name : 'Custom Module';
+    }
+    return DIARY_MODULE_META[diaryModuleFilter as BuiltInDiaryModuleKey]?.label || 'Activity';
+  }, [diaryModuleFilter, customModules]);
+
+  const handleSaveCustomModule = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newModuleName.trim();
+    if (!trimmed) {
+      setModuleFormError('Module ka naam likhein.');
+      return;
+    }
+    const builtInConflict = Object.values(DIARY_MODULE_META).some(
+      m => m.label.toLowerCase() === trimmed.toLowerCase()
+    );
+    const customConflict = customModules.some(
+      m => m.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (builtInConflict || customConflict || trimmed.toLowerCase() === 'all') {
+      setModuleFormError('Ye module naam pehle se mojood hai.');
+      return;
+    }
+    const created: CustomDiaryModule = {
+      id: `mod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: trimmed,
+      createdAt: new Date().toISOString()
+    };
+    setCustomModules(prev => [...prev, created]);
+    setNewModuleName('');
+    setModuleFormError('');
+    setIsAddModuleModalOpen(false);
+    setDiaryModuleFilter(`custom:${created.id}`);
+    setSelectedDiaryDate(null);
+  };
+
+  const handleConfirmDeleteCustomModule = () => {
+    if (!moduleToDelete) return;
+    const targetId = moduleToDelete.id;
+    setCustomModules(prev => prev.filter(m => m.id !== targetId));
+    setCustomEntries(prev => prev.filter(e => e.moduleId !== targetId));
+    if (diaryModuleFilter === `custom:${targetId}`) {
+      setDiaryModuleFilter('all');
+    }
+    setModuleToDelete(null);
+  };
+
+  const openAddCustomEntryModal = (preselectedModuleId?: string, preselectedDate?: string) => {
+    const modId = preselectedModuleId || activeCustomModule?.id || customModules[0]?.id || '';
+    if (!modId) {
+      setIsAddModuleModalOpen(true);
+      return;
+    }
+    setEntryForm({
+      moduleId: modId,
+      date: preselectedDate || (diaryDateMode === 'yesterday' ? yesterdayStr : diaryDateMode === 'custom_date' && diaryCustomDate ? diaryCustomDate : todayStr),
+      actorName: '',
+      article: '',
+      orderId: '',
+      size: '10',
+      pairs: '',
+      note: ''
+    });
+    setEntryFormError('');
+    setIsAddEntryModalOpen(true);
+  };
+
+  const handleSaveCustomEntry = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetMod = customModules.find(m => m.id === entryForm.moduleId);
+    if (!targetMod) {
+      setEntryFormError('Custom module select karein.');
+      return;
+    }
+    const qty = Math.abs(Number(entryForm.pairs) || 0);
+    if (qty <= 0) {
+      setEntryFormError('Pairs 0 se zyada darj karein.');
+      return;
+    }
+    const linkedOrd = entryForm.orderId ? orders.find(o => o.id === entryForm.orderId) : undefined;
+    const newEntry: CustomDiaryEntry = {
+      id: `ce_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      moduleId: targetMod.id,
+      moduleName: targetMod.name,
+      date: entryForm.date || todayStr,
+      actorName: entryForm.actorName.trim() || 'Staff',
+      article: entryForm.article.trim() || linkedOrd?.items?.[0]?.title || '-',
+      orderId: linkedOrd?.id,
+      orderNo: linkedOrd?.orderNo || '-',
+      customerName: linkedOrd?.customerName || '',
+      size: entryForm.size.trim() || 'Standard',
+      pairs: qty,
+      note: entryForm.note.trim() || `${targetMod.name} Entry`,
+      createdAt: new Date().toISOString()
+    };
+    setCustomEntries(prev => [newEntry, ...prev]);
+    setIsAddEntryModalOpen(false);
+    setEntryFormError('');
+  };
+
+  const handleDeleteCustomEntry = (entryId: string) => {
+    setCustomEntries(prev => prev.filter(e => e.id !== entryId));
+  };
 
   // =========================================================================
   // CLOSING SUMMARY COMPUTATIONS (PRESERVED EXACTLY AS BEFORE)
@@ -1221,13 +1498,6 @@ export const DailyActivityReportPage: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Shared Datalists for fast row entry */}
-      <datalist id="daily-register-customers-list">
-        {customerNameOptions.map(name => (
-          <option key={name} value={name} />
-        ))}
-      </datalist>
-
       {/* TOP MODULE HEADER & VIEW MODE SWITCHER */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
@@ -1269,31 +1539,54 @@ export const DailyActivityReportPage: React.FC = () => {
       </div>
 
       {/* ===================================================================== */}
-      {/* TAB 1: DAILY REGISTER / DIARY (DEFAULT MAIN VIEW)                     */}
+      {/* TAB 1: DAILY REGISTER / DIARY (FULLY AUTOMATIC LIVE AGGREGATION)      */}
       {/* ===================================================================== */}
       {mainTab === 'register' && (
-        <>
-          {/* SUB-VIEW 1: MAIN REGISTER LIST */}
-          {registerSubView === 'list' && (
-            <div className="space-y-4">
-              {/* Big Red [+ Create Daily Page] + Search by Date / Text */}
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={handleOpenStep1Modal}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.99] px-5 py-3 text-sm font-black text-white shadow-sm transition cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 stroke-[3]" />
-                  <span>Create Daily Page</span>
-                </button>
+        <div className="space-y-4">
+          {/* Today Live Summary Strip */}
+          <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 px-4 sm:px-5 py-3 text-white shadow-xs flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm font-black">
+            <span className="text-amber-300">
+              Aaj ki Cutting: <span className="font-mono text-white">{todayStripTotals.aajCutting.toLocaleString()}</span>
+            </span>
+            <span className="text-slate-500">|</span>
+            <span className="text-emerald-300">
+              Aaj ki Delivery: <span className="font-mono text-white">{todayStripTotals.aajDelivery.toLocaleString()}</span>
+            </span>
+            <span className="text-slate-500">|</span>
+            <span className="text-indigo-300">
+              Aaj ki Stitching: <span className="font-mono text-white">{todayStripTotals.aajStitching.toLocaleString()}</span>
+            </span>
+          </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 flex-1 lg:justify-end">
+          {!activeDiaryDay ? (
+            <>
+              {/* Date & 1-Line Module Filter Controls */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                  {/* Date Filters: [ All Time ] [ Today ] [ Yesterday ] [ Date: __/__/____ ] [ Last Week ] [ Last Month ] */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setSearchDate(todayStr)}
+                      onClick={() => {
+                        setDiaryDateMode('all_time');
+                        setSelectedDiaryDate(null);
+                      }}
                       className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                        searchDate === todayStr
+                        diaryDateMode === 'all_time'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      All Time
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiaryDateMode('today');
+                        setSelectedDiaryDate(null);
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        diaryDateMode === 'today'
                           ? 'bg-blue-600 text-white border-blue-600'
                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                       }`}
@@ -1302,742 +1595,437 @@ export const DailyActivityReportPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSearchDate(yesterdayStr)}
+                      onClick={() => {
+                        setDiaryDateMode('yesterday');
+                        setSelectedDiaryDate(null);
+                      }}
                       className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                        searchDate === yesterdayStr
+                        diaryDateMode === 'yesterday'
                           ? 'bg-blue-600 text-white border-blue-600'
                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                       }`}
                     >
                       Yesterday
                     </button>
-                    {searchDate && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchDate('')}
-                        className="px-2.5 py-2 rounded-xl text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-                      >
-                        All Dates
-                      </button>
-                    )}
-                  </div>
 
-                  <div className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2">
-                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                    <span className="text-[11px] font-bold text-slate-600">Date:</span>
-                    <input
-                      type="date"
-                      value={searchDate}
-                      onChange={e => setSearchDate(e.target.value)}
-                      aria-label="Search Daily Pages by Date"
-                      className="bg-transparent text-xs font-mono font-bold text-slate-900 outline-none cursor-pointer"
-                    />
-                    {searchDate && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchDate('')}
-                        className="ml-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                        title="Clear Date Filter"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => setDiaryTypeFilter('all')}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer transition ${
-                        diaryTypeFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                    <div
+                      className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 ${
+                        diaryDateMode === 'custom_date'
+                          ? 'border-blue-600 bg-blue-50'
+                          : 'border-slate-300 bg-slate-50'
                       }`}
                     >
-                      All
+                      <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                      <span className="text-[11px] font-bold text-slate-700">Date:</span>
+                      <input
+                        type="date"
+                        value={diaryCustomDate}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setDiaryCustomDate(val);
+                          setDiaryDateMode(val ? 'custom_date' : 'all_time');
+                          setSelectedDiaryDate(null);
+                        }}
+                        aria-label="Filter Daily Register by Date"
+                        className="bg-transparent text-xs font-mono font-bold text-slate-900 outline-none cursor-pointer"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiaryDateMode('last_week');
+                        setSelectedDiaryDate(null);
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        diaryDateMode === 'last_week'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Last Week
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDiaryTypeFilter('export')}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer transition ${
-                        diaryTypeFilter === 'export' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'
+                      onClick={() => {
+                        setDiaryDateMode('last_month');
+                        setSelectedDiaryDate(null);
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        diaryDateMode === 'last_month'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                       }`}
                     >
-                      Only Export
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDiaryTypeFilter('cutting')}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black cursor-pointer transition ${
-                        diaryTypeFilter === 'cutting' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Only Cutting
+                      Last Month
                     </button>
                   </div>
 
-                  <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+                  <div className="relative min-w-[200px] lg:w-72">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={searchText}
                       onChange={e => setSearchText(e.target.value)}
-                      placeholder="Search type, customer, order, article..."
+                      placeholder="Search cutter, article, order, note..."
                       className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 outline-none"
                     />
                   </div>
                 </div>
+
+                {/* 1-line module filters + Custom Modules + [ + Add Module ] */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 whitespace-nowrap">
+                  {(
+                    [
+                      { key: 'all', label: 'All' },
+                      { key: 'cutting_in', label: 'Cutting In' },
+                      { key: 'cutting_out', label: 'Cutting Out' },
+                      { key: 'stitching_in', label: 'Stitching In' },
+                      { key: 'stitching_out', label: 'Stitching Out' },
+                      { key: 'delivery', label: 'Delivery' }
+                    ] as const
+                  ).map(opt => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => {
+                        setDiaryModuleFilter(opt.key);
+                        setSelectedDiaryDate(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-black border transition cursor-pointer shrink-0 ${
+                        diaryModuleFilter === opt.key
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+
+                  {customModules.map(mod => {
+                    const fKey: DiaryModuleFilter = `custom:${mod.id}`;
+                    const isActive = diaryModuleFilter === fKey;
+                    return (
+                      <div
+                        key={mod.id}
+                        className={`inline-flex items-center rounded-lg border text-[11px] font-black transition shrink-0 ${
+                          isActive
+                            ? 'bg-teal-700 text-white border-teal-700 shadow-2xs'
+                            : 'bg-teal-50 text-teal-900 border-teal-200 hover:bg-teal-100'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDiaryModuleFilter(fKey);
+                            setSelectedDiaryDate(null);
+                          }}
+                          className="pl-3 pr-1.5 py-1.5 cursor-pointer"
+                        >
+                          {mod.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setModuleToDelete(mod)}
+                          title={`Delete ${mod.name} Module`}
+                          aria-label={`Delete ${mod.name} Module`}
+                          className={`pr-2 pl-1 py-1.5 cursor-pointer transition ${
+                            isActive ? 'text-teal-200 hover:text-white' : 'text-teal-600 hover:text-rose-600'
+                          }`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewModuleName('');
+                      setModuleFormError('');
+                      setIsAddModuleModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-black border border-dashed border-blue-400 bg-blue-50 text-blue-700 hover:bg-blue-100 transition cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Module</span>
+                  </button>
+
+                  {activeCustomModule && (
+                    <button
+                      type="button"
+                      onClick={() => openAddCustomEntryModal(activeCustomModule.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-black bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer shrink-0 ml-auto"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add {activeCustomModule.name} Entry</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {/* Register Pages List: ONE-LINE per Daily Page */}
+              {/* STRICT 1-LINE PER DATE LIST */}
               <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-                <div className="px-4 sm:px-5 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <div className="px-4 sm:px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-black uppercase tracking-wider text-slate-600">
-                    Saved Daily Register Pages ({filteredDailyPages.length})
+                    Daily Activity Register ({diaryDateRows.length} {diaryDateRows.length === 1 ? 'Date' : 'Dates'})
                   </div>
-                  <div className="text-[11px] font-semibold text-slate-500">
-                    Newest Date on Top
+                  <div className="flex items-center gap-3">
+                    {customModules.length > 0 && !activeCustomModule && (
+                      <button
+                        type="button"
+                        onClick={() => openAddCustomEntryModal()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 px-2.5 py-1 text-[11px] font-bold text-teal-800 cursor-pointer transition"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add Custom Entry</span>
+                      </button>
+                    )}
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      Click any date row to open full detail
+                    </div>
                   </div>
                 </div>
 
-                {filteredDailyPages.length === 0 ? (
+                {diaryDateRows.length === 0 ? (
                   <div className="p-10 sm:p-14 text-center">
                     <BookOpen className="w-10 h-10 mx-auto mb-3 text-slate-300" />
                     <h3 className="text-sm sm:text-base font-black text-slate-700">
-                      {dailyPages.length === 0
-                        ? 'Abhi koi Daily Page nahi bana hai'
-                        : 'Is filter ke mutabiq koi Daily Page nahi mila'}
+                      Is date ya filter mein koi entry nahi mili
                     </h3>
                     <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                      Upar <strong className="text-rose-600">+ Create Daily Page</strong> button dabayein, Date aur Page Type select karein aur apni daily entries add karein.
+                      Cutting, Stitching, Delivery aur Custom Modules ki entries automatic date-wise yahan show hoti hain.
                     </p>
+                    {activeCustomModule && (
+                      <button
+                        type="button"
+                        onClick={() => openAddCustomEntryModal(activeCustomModule.id)}
+                        className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 px-4 py-2 text-xs font-black text-white shadow-xs cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add {activeCustomModule.name} Entry</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-200">
-                    {filteredDailyPages.map(page => {
-                      const meta = getTypeMeta(page.type);
-                      const seqNum = pageSequenceSuffixMap.get(page.id);
-                      const typeDisplay = seqNum ? `${meta.shortLabel} (${seqNum})` : meta.shortLabel;
-                      return (
-                        <div
-                          key={page.id}
-                          onClick={() => {
-                            setViewingPageId(page.id);
-                            setRegisterSubView('detail');
-                          }}
-                          className="group px-4 sm:px-5 py-3.5 hover:bg-blue-50/50 transition cursor-pointer flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-4"
-                        >
-                          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                            <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap shrink-0">
-                              {formatDate(page.date)}
-                            </span>
-                            <span
-                              className={`inline-flex items-center rounded-lg border px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap shrink-0 ${meta.badgeClass}`}
-                            >
-                              {typeDisplay}
-                            </span>
-                            {page.title ? (
-                              <span className="text-xs font-semibold text-slate-600 truncate">
-                                {page.title}
+                    {diaryDateRows.map(dayRow => (
+                      <div
+                        key={dayRow.date}
+                        onClick={() => setSelectedDiaryDate(dayRow.date)}
+                        className="group px-4 sm:px-5 py-3.5 hover:bg-blue-50/50 transition cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                          <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap shrink-0">
+                            {formatDate(dayRow.date)}
+                          </span>
+                          <span className="text-slate-300 shrink-0 hidden sm:inline">&mdash;</span>
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            {dayRow.moduleSummaries.map(ms => (
+                              <span
+                                key={ms.module}
+                                className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-black whitespace-nowrap shrink-0 ${ms.badgeClass}`}
+                              >
+                                {ms.label}
                               </span>
-                            ) : (
-                              <span className="text-[11px] text-slate-400 truncate hidden md:inline">
-                                {(page.rows || []).length} row(s)
-                              </span>
-                            )}
+                            ))}
                           </div>
-
-                          <div className="flex items-center gap-3 shrink-0 ml-auto">
-                            <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap">
-                              Total: {(Number(page.totalPairs) || 0).toLocaleString()} Pairs
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white group-hover:border-blue-400 group-hover:text-blue-700 px-2.5 py-1 text-xs font-bold text-slate-700 transition whitespace-nowrap">
-                              <span>View</span>
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </span>
-                          </div>
+                          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                            ({dayRow.items.length} {dayRow.items.length === 1 ? 'Entry' : 'Entries'})
+                          </span>
                         </div>
-                      );
-                    })}
+
+                        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-1 sm:pt-0 border-t border-slate-100 sm:border-t-0">
+                          <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap">
+                            Total Pairs: {dayRow.totalPairs.toLocaleString()}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white group-hover:border-blue-400 group-hover:text-blue-700 px-2.5 py-1 text-xs font-bold text-slate-700 transition whitespace-nowrap">
+                            <span>View</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
-            </div>
-          )}
-
-          {/* SUB-VIEW 2: STEP 2 ENTRY / EDIT FULL PAGE */}
-          {registerSubView === 'entry' && (
-            <form onSubmit={handleSaveDailyPage} className="space-y-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editingPageId) {
-                          setViewingPageId(editingPageId);
-                          setRegisterSubView('detail');
-                        } else {
-                          setRegisterSubView('list');
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>Cancel</span>
-                    </button>
-
-                    <span
-                      className={`inline-flex items-center rounded-lg border px-3 py-1 text-xs font-black ${getTypeMeta(draftType).badgeClass}`}
-                    >
-                      {DAILY_PAGE_TYPE_LABELS[draftType]}
-                    </span>
-
-                    <span className="text-xs font-bold text-slate-500">
-                      {editingPageId ? 'Editing Daily Page' : 'New Daily Page Entry'}
-                    </span>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSavingPage}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-900 hover:bg-blue-950 disabled:opacity-60 px-5 py-2.5 text-xs sm:text-sm font-black text-white shadow-sm transition cursor-pointer"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>{isSavingPage ? 'Saving...' : 'Save Daily Page'}</span>
-                  </button>
-                </div>
-
-                {/* Page Header Fields: Date + Optional Title */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Page Date
-                    </label>
-                    <input
-                      type="date"
-                      value={draftDate}
-                      onChange={e => setDraftDate(e.target.value || todayStr)}
-                      required
-                      className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm font-mono font-bold text-slate-900 outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Optional Note / Title (e.g. Aaj ki cutting - OSHAWA wali)
-                    </label>
-                    <input
-                      type="text"
-                      value={draftTitle}
-                      onChange={e => setDraftTitle(e.target.value)}
-                      placeholder="Optional note or heading for this daily page..."
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 outline-none focus:border-blue-500"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Multi-row Entry Form / Table */}
-              <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-                <div className="px-4 sm:px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-black text-slate-900">
-                      {DAILY_PAGE_TYPE_LABELS[draftType]} — Entry Rows
-                    </h3>
-                    <p className="text-[11px] text-slate-500">
-                      Saving also syncs linked Order / Stock / Cutter / Ledger entries automatically.
-                    </p>
-                  </div>
+            </>
+          ) : (
+            /* FULL DETAIL VIEW FOR SELECTED DATE (ALL MATCHING MODULES FOR THAT DATE) */
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={handleAddDraftRow}
-                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-black text-white shadow-2xs transition cursor-pointer"
+                    onClick={() => setSelectedDiaryDate(null)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>+ Add Row</span>
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back</span>
                   </button>
+                  <div className="text-xs sm:text-sm font-black text-slate-900 flex flex-wrap items-center gap-2">
+                    <span>Date: <span className="font-mono">{formatDate(activeDiaryDay.date)}</span></span>
+                    <span className="text-slate-300">|</span>
+                    <span className="inline-flex items-center rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-black text-slate-800">
+                      {activeFilterDisplayLabel}
+                    </span>
+                    <span className="text-slate-300">|</span>
+                    <span>Total Pairs: <span className="font-mono text-blue-800">{activeDiaryDay.totalPairs.toLocaleString()}</span></span>
+                  </div>
                 </div>
 
-                <DragScrollDiv className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse min-w-[920px]">
+                {customModules.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openAddCustomEntryModal(activeCustomModule?.id, activeDiaryDay.date)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 px-3.5 py-1.5 text-xs font-black text-white shadow-xs cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add {activeCustomModule ? activeCustomModule.name : 'Custom'} Entry</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+                {/* Mobile Stacked Cards (< 768px) */}
+                <div className="erp-mobile-only divide-y divide-slate-200">
+                  {activeDiaryDay.items.map(row => (
+                    <div key={`m-${row.id}`} className="p-3.5 space-y-2 bg-white">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono font-bold text-slate-500">
+                          {formatDate(row.date)}
+                        </span>
+                        <span className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-black ${row.badgeClass}`}>
+                          {row.moduleLabel}
+                        </span>
+                      </div>
+
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-sm font-black text-slate-900 erp-wrap-text">{row.article}</div>
+                          <div className="text-xs font-bold text-slate-700 erp-wrap-text">
+                            {row.actorName} &bull; Size: {row.size}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-base font-mono font-black text-blue-700">
+                            {row.pairs.toLocaleString()} Pairs
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                        <div>
+                          <span className="text-slate-500 font-bold mr-1">Order:</span>
+                          {row.orderId ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenOrder(row.orderId, row.orderNo, row.customerName)}
+                              className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono font-bold text-[11px] cursor-pointer"
+                            >
+                              {row.orderNo}
+                            </button>
+                          ) : (
+                            <span className="font-mono text-slate-600">{row.orderNo}</span>
+                          )}
+                        </div>
+                        {row.isCustom && row.customEntryId && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomEntry(row.customEntryId!)}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {row.note && (
+                        <div className="text-xs text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200 erp-wrap-text">
+                          Note: {row.note}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  <div className="px-4 py-3 bg-blue-50 border-t border-blue-200 flex items-center justify-between text-xs font-black text-blue-950">
+                    <span>TOTAL ({activeDiaryDay.items.length} Row(s))</span>
+                    <span className="font-mono">{activeDiaryDay.totalPairs.toLocaleString()} Pairs</span>
+                  </div>
+                </div>
+
+                {/* Desktop Table (>= 769px) */}
+                <DragScrollDiv className="erp-desktop-only overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-left text-xs border-collapse">
                     <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                       <tr>
-                        <th className="py-2.5 px-2.5 w-[44px] min-w-[44px] text-center sticky left-0 z-10 bg-slate-100">#</th>
-                        {draftType === 'other' ? (
-                          <>
-                            <th className="py-2.5 px-2.5 sticky left-[44px] z-10 bg-slate-100 min-w-[180px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Description / Item</th>
-                            <th className="py-2.5 px-2.5">Party / Reference</th>
-                            <th className="py-2.5 px-2.5">Article</th>
-                            <th className="py-2.5 px-2.5">Size</th>
-                            <th className="py-2.5 px-2.5 w-28">Pairs / Qty</th>
-                            <th className="py-2.5 px-2.5">Note</th>
-                          </>
-                        ) : (
-                          <>
-                            <th className="py-2.5 px-2.5 sticky left-[44px] z-10 bg-slate-100 min-w-[170px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
-                              {draftType === 'receiving' ? 'Party / Source' : 'Customer'}
-                            </th>
-                            <th className="py-2.5 px-2.5">Order No</th>
-                            <th className="py-2.5 px-2.5">Article</th>
-                            {draftType === 'cutting' && (
-                              <th className="py-2.5 px-2.5">Cutter</th>
-                            )}
-                            <th className="py-2.5 px-2.5">
-                              {draftType === 'delivered'
-                                ? 'Gate Pass No'
-                                : draftType === 'export'
-                                  ? 'Bill No'
-                                  : draftType === 'receiving'
-                                    ? 'Bill / Ref No'
-                                    : 'Bill / Gate Pass No'}
-                            </th>
-                            <th className="py-2.5 px-2.5 w-28">Size</th>
-                            <th className="py-2.5 px-2.5 w-24">Pairs</th>
-                            {(draftType === 'export' || draftType === 'receiving' || draftType === 'cutting') && (
-                              <th className="py-2.5 px-2.5 w-24">Rate</th>
-                            )}
-                          </>
-                        )}
-                        <th className="py-2.5 px-2.5 w-12 text-center">Del</th>
+                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4">Module</th>
+                        <th className="py-3 px-4">Cutter / Worker / Party</th>
+                        <th className="py-3 px-4">Article</th>
+                        <th className="py-3 px-4">Order</th>
+                        <th className="py-3 px-4">Size</th>
+                        <th className="py-3 px-4 text-right">Pairs</th>
+                        <th className="py-3 px-4">Note</th>
+                        <th className="py-3 px-3 text-center w-14">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {draftRows.map((row, idx) => {
-                        const custOrders = (row.customerName || '').trim()
-                          ? orders.filter(
-                              o =>
-                                o.customerName.trim().toLowerCase() === row.customerName!.trim().toLowerCase() &&
-                                o.status !== 'Closed' &&
-                                o.status !== 'Closed - Force Closed'
-                            )
-                          : orders.filter(o => o.status !== 'Closed' && o.status !== 'Closed - Force Closed');
-                        const selectedOrd = row.orderId ? orders.find(o => o.id === row.orderId) : undefined;
-                        const ordArticles = selectedOrd
-                          ? Array.from(
-                              new Set(
-                                (selectedOrd.items || [])
-                                  .map(i => (i.title || i.gloveType || i.article || '').trim())
-                                  .filter(Boolean)
-                              )
-                            )
-                          : [];
-
-                        return (
-                          <tr key={row.id} className="group bg-white hover:bg-slate-50/70 align-top">
-                            <td className="py-2.5 px-2.5 text-center font-mono font-bold text-slate-500 pt-4 sticky left-0 z-10 bg-white group-hover:bg-slate-50">
-                              {idx + 1}
-                            </td>
-
-                            {draftType === 'other' ? (
-                              <>
-                                <td className="py-2 px-2 sticky left-[44px] z-10 bg-white group-hover:bg-slate-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
-                                  <input
-                                    type="text"
-                                    value={row.description || ''}
-                                    onChange={e => updateDraftRow(row.id, { description: e.target.value })}
-                                    placeholder="Description / Work item..."
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                  />
-                                </td>
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="text"
-                                    list="daily-register-customers-list"
-                                    value={row.partyName || ''}
-                                    onChange={e => updateDraftRow(row.id, { partyName: e.target.value })}
-                                    placeholder="Party / Ref"
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                  />
-                                </td>
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="text"
-                                    value={row.article || ''}
-                                    onChange={e => updateDraftRow(row.id, { article: e.target.value })}
-                                    placeholder="Article (optional)"
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                  />
-                                </td>
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="text"
-                                    value={row.size || ''}
-                                    onChange={e => updateDraftRow(row.id, { size: e.target.value })}
-                                    placeholder="Size"
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                  />
-                                </td>
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    value={row.pairs || ''}
-                                    onChange={e => updateDraftRow(row.id, { pairs: Number(e.target.value) || 0 })}
-                                    placeholder="0"
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono font-bold text-right outline-none focus:border-blue-500"
-                                  />
-                                </td>
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="text"
-                                    value={row.notes || ''}
-                                    onChange={e => updateDraftRow(row.id, { notes: e.target.value })}
-                                    placeholder="Note"
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                  />
-                                </td>
-                              </>
-                            ) : (
-                              <>
-                                <td className="py-2 px-2 sticky left-[44px] z-10 bg-white group-hover:bg-slate-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
-                                  <input
-                                    type="text"
-                                    list="daily-register-customers-list"
-                                    value={draftType === 'receiving' ? row.partyName || row.customerName || '' : row.customerName || ''}
-                                    onChange={e =>
-                                      updateDraftRow(
-                                        row.id,
-                                        draftType === 'receiving'
-                                          ? { partyName: e.target.value, customerName: e.target.value }
-                                          : { customerName: e.target.value }
-                                      )
-                                    }
-                                    placeholder={draftType === 'receiving' ? 'Party / Source' : 'Customer Name'}
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                  />
-                                </td>
-
-                                <td className="py-2 px-2">
-                                  <select
-                                    value={row.orderId || ''}
-                                    onChange={e => handleSelectOrderForRow(row.id, e.target.value)}
-                                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono outline-none focus:border-blue-500"
-                                  >
-                                    <option value="">Direct / No Order</option>
-                                    {custOrders.map(o => (
-                                      <option key={o.id} value={o.id}>
-                                        {o.orderNo} ({o.customerName})
-                                      </option>
-                                    ))}
-                                  </select>
-                                </td>
-
-                                <td className="py-2 px-2">
-                                  {ordArticles.length > 0 ? (
-                                    <select
-                                      value={row.article || ''}
-                                      onChange={e => handleSelectArticleForRow(row.id, row, e.target.value)}
-                                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-bold outline-none focus:border-blue-500"
-                                    >
-                                      <option value="">Select Article</option>
-                                      {ordArticles.map(art => (
-                                        <option key={art} value={art}>
-                                          {art}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : (
-                                    <input
-                                      type="text"
-                                      value={row.article || ''}
-                                      onChange={e => updateDraftRow(row.id, { article: e.target.value })}
-                                      placeholder="Article e.g. HA-1282"
-                                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold outline-none focus:border-blue-500"
-                                    />
-                                  )}
-                                </td>
-
-                                {draftType === 'cutting' && (
-                                  <td className="py-2 px-2">
-                                    <select
-                                      value={row.cutterId || ''}
-                                      onChange={e => {
-                                        const c = cutters.find(ct => ct.id === e.target.value);
-                                        updateDraftRow(row.id, {
-                                          cutterId: e.target.value,
-                                          cutterName: c?.name || 'Direct Cutter'
-                                        });
-                                      }}
-                                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs outline-none focus:border-blue-500"
-                                    >
-                                      <option value="">Direct Cutter</option>
-                                      {cutters.map(c => (
-                                        <option key={c.id} value={c.id}>
-                                          {c.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </td>
-                                )}
-
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="text"
-                                    value={draftType === 'delivered' ? row.gatePassNo || '' : row.billNo || ''}
-                                    onChange={e =>
-                                      updateDraftRow(
-                                        row.id,
-                                        draftType === 'delivered'
-                                          ? { gatePassNo: e.target.value }
-                                          : { billNo: e.target.value }
-                                      )
-                                    }
-                                    placeholder={draftType === 'delivered' ? 'GP-001' : 'Bill / GP No'}
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono outline-none focus:border-blue-500"
-                                  />
-                                </td>
-
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="text"
-                                    value={row.size || ''}
-                                    onChange={e => updateDraftRow(row.id, { size: e.target.value })}
-                                    placeholder="Size e.g. 9 / L"
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                  />
-                                </td>
-
-                                <td className="py-2 px-2">
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    value={row.pairs || ''}
-                                    onChange={e => updateDraftRow(row.id, { pairs: Number(e.target.value) || 0 })}
-                                    placeholder="0"
-                                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono font-bold text-right outline-none focus:border-blue-500"
-                                  />
-                                </td>
-
-                                {(draftType === 'export' || draftType === 'receiving' || draftType === 'cutting') && (
-                                  <td className="py-2 px-2">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="any"
-                                      value={row.rate || ''}
-                                      onChange={e => updateDraftRow(row.id, { rate: Number(e.target.value) || 0 })}
-                                      placeholder="0"
-                                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-right outline-none focus:border-blue-500"
-                                    />
-                                  </td>
-                                )}
-                              </>
-                            )}
-
-                            <td className="py-2 px-2 text-center pt-2.5">
+                      {activeDiaryDay.items.map(row => (
+                        <tr key={row.id} className="bg-white hover:bg-slate-50 transition">
+                          <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">{formatDate(row.date)}</td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-black ${row.badgeClass}`}>
+                              {row.moduleLabel}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-bold text-slate-900">{row.actorName}</td>
+                          <td className="py-3 px-4 font-black text-slate-900">{row.article}</td>
+                          <td className="py-3 px-4">
+                            {row.orderId ? (
                               <button
                                 type="button"
-                                onClick={() => handleRemoveDraftRow(row.id)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                title="Remove Row"
+                                onClick={() => handleOpenOrder(row.orderId, row.orderNo, row.customerName)}
+                                className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono font-bold text-[11px] hover:bg-blue-100 cursor-pointer"
+                              >
+                                {row.orderNo}
+                              </button>
+                            ) : (
+                              <span className="font-mono text-slate-600">{row.orderNo}</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-slate-700">{row.size}</td>
+                          <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
+                            {row.pairs.toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">{row.note || '-'}</td>
+                          <td className="py-3 px-3 text-center">
+                            {row.isCustom && row.customEntryId ? (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCustomEntry(row.customEntryId!)}
+                                className="inline-flex items-center justify-center rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 p-1 text-rose-700 cursor-pointer"
+                                title="Delete Custom Entry"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </DragScrollDiv>
-
-                <div className="px-4 sm:px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs sm:text-sm font-black text-slate-800">
-                    Total Pairs on This Page:{' '}
-                    <span className="font-mono text-blue-800">{draftTotalPairs.toLocaleString()} Pairs</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editingPageId) {
-                          setViewingPageId(editingPageId);
-                          setRegisterSubView('detail');
-                        } else {
-                          setRegisterSubView('list');
-                        }
-                      }}
-                      className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={isSavingPage}
-                      className="rounded-xl bg-blue-900 hover:bg-blue-950 disabled:opacity-60 px-5 py-2 text-xs font-black text-white shadow-xs cursor-pointer"
-                    >
-                      {isSavingPage ? 'Saving...' : 'Save Daily Page'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </form>
-          )}
-
-          {/* SUB-VIEW 3: DETAIL VIEW OF A SAVED DAILY PAGE */}
-          {registerSubView === 'detail' && viewingPage && (
-            <div className="space-y-4">
-              {/* Top Action Header */}
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setViewingPageId(null);
-                        setRegisterSubView('list');
-                      }}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>Back</span>
-                    </button>
-                    <span className="font-mono text-sm sm:text-base font-black text-slate-900">
-                      {formatDate(viewingPage.date)}
-                    </span>
-                    <span
-                      className={`inline-flex items-center rounded-lg border px-2.5 py-0.5 text-xs font-black ${getTypeMeta(viewingPage.type).badgeClass}`}
-                    >
-                      {DAILY_PAGE_TYPE_LABELS[viewingPage.type]}
-                      {pageSequenceSuffixMap.get(viewingPage.id)
-                        ? ` (${pageSequenceSuffixMap.get(viewingPage.id)})`
-                        : ''}
-                    </span>
-                  </div>
-                  {viewingPage.title && (
-                    <p className="text-xs sm:text-sm font-semibold text-slate-700">
-                      {viewingPage.title}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleStartEditPage(viewingPage)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3.5 py-2 text-xs font-bold text-blue-800 cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Edit</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handlePrintDailyPagePdf(viewingPage)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white shadow-xs cursor-pointer"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>Print / PDF</span>
-                  </button>
-
-                  {canDeleteRecords && (
-                    <button
-                      type="button"
-                      onClick={() => setPageToDelete(viewingPage)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Daily Page</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Detail Table */}
-              <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-                <DragScrollDiv className="overflow-x-auto">
-                  <table className="w-full min-w-[820px] text-left text-xs border-collapse">
-                    <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
-                      <tr>
-                        <th className="py-3 px-3 w-[56px] min-w-[56px] text-center sticky left-0 z-10 bg-slate-100">Sr No</th>
-                        <th className="py-3 px-4 sticky left-[56px] z-10 bg-slate-100 min-w-[160px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">Customer / Party</th>
-                        <th className="py-3 px-4">Order No</th>
-                        <th className="py-3 px-4">Article</th>
-                        <th className="py-3 px-4">Size</th>
-                        <th className="py-3 px-4 text-right">Pairs</th>
-                        <th className="py-3 px-4">Bill / Gate Pass</th>
-                        <th className="py-3 px-4">Cutter / Note</th>
-                        <th className="py-3 px-3 text-center">PDF</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {(viewingPage.rows || []).map((row, idx) => {
-                        const partyOrCust =
-                          viewingPage.type === 'receiving' || viewingPage.type === 'other'
-                            ? row.partyName || row.customerName || '-'
-                            : row.customerName || row.partyName || '-';
-                        const gpBill =
-                          [
-                            row.billNo ? `Bill: ${row.billNo}` : '',
-                            row.gatePassNo ? `GP: ${row.gatePassNo}` : ''
-                          ]
-                            .filter(Boolean)
-                            .join(' / ') || '-';
-                        const canOpenArticlePdf = Boolean((row.article || '').trim());
-                        return (
-                          <tr key={row.id || idx} className="group bg-white hover:bg-slate-50 transition">
-                            <td className="py-3 px-3 text-center font-mono text-slate-500 sticky left-0 z-10 bg-white group-hover:bg-slate-50">{idx + 1}</td>
-                            <td className="py-3 px-4 font-bold text-slate-900 sticky left-[56px] z-10 bg-white group-hover:bg-slate-50 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">{partyOrCust}</td>
-                            <td className="py-3 px-4">
-                              {row.orderId ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenOrder(row.orderId, row.orderNo, row.customerName)}
-                                  className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono font-bold text-[11px] hover:bg-blue-100 cursor-pointer"
-                                >
-                                  {row.orderNo || 'Order'}
-                                </button>
-                              ) : (
-                                <span className="font-mono text-slate-600">{row.orderNo || '-'}</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 font-black text-slate-900">
-                              {row.article || row.description || '-'}
-                            </td>
-                            <td className="py-3 px-4 text-slate-700">{row.size || '-'}</td>
-                            <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
-                              {(Number(row.pairs) || 0).toLocaleString()}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-slate-600">{gpBill}</td>
-                            <td className="py-3 px-4 text-slate-700">
-                              {viewingPage.type === 'cutting'
-                                ? row.cutterName || row.notes || '-'
-                                : row.description || row.notes || '-'}
-                            </td>
-                            <td className="py-3 px-3 text-center">
-                              {canOpenArticlePdf ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleOpenArticlePdf({
-                                      article: row.article!,
-                                      orderId: row.orderId,
-                                      orderNo: row.orderNo || '-',
-                                      customerName: partyOrCust,
-                                      fallbackDate: viewingPage.date
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-1 text-[10px] font-bold text-rose-700 cursor-pointer"
-                                  title={`Per-Article PDF for ${row.article}`}
-                                >
-                                  <FileText className="w-3 h-3 text-rose-600" />
-                                  <span>PDF</span>
-                                </button>
-                              ) : (
-                                <span className="text-slate-300">-</span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                            ) : (
+                              <span className="text-slate-300">-</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                     <tfoot className="bg-blue-50 font-black text-xs border-t border-blue-200 text-blue-950">
                       <tr>
-                        <td className="py-3 px-4" colSpan={5}>
-                          TOTAL ({(viewingPage.rows || []).length} Row(s))
+                        <td className="py-3 px-4" colSpan={6}>
+                          TOTAL ({activeDiaryDay.items.length} Row(s))
                         </td>
                         <td className="py-3 px-4 text-right font-mono">
-                          {(Number(viewingPage.totalPairs) || 0).toLocaleString()} Pairs
+                          {activeDiaryDay.totalPairs.toLocaleString()} Pairs
                         </td>
-                        <td colSpan={3} />
+                        <td colSpan={2} />
                       </tr>
                     </tfoot>
                   </table>
@@ -2045,7 +2033,7 @@ export const DailyActivityReportPage: React.FC = () => {
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
 
       {/* ===================================================================== */}
@@ -2513,7 +2501,43 @@ export const DailyActivityReportPage: React.FC = () => {
                       </p>
                     </div>
                   </div>
-                  <DragScrollDiv className="overflow-x-auto">
+                  <div className="erp-mobile-only divide-y divide-slate-200">
+                    {deliveredRows.map(row => (
+                      <div key={`m-del-${row.id}`} className="p-3.5 space-y-2 bg-white">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-sm font-black text-slate-900 erp-wrap-text">{row.customerName}</div>
+                            <div className="text-xs font-bold text-slate-700 erp-wrap-text">
+                              {row.article} &bull; {row.orderNo} &bull; Size: {row.size}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                              {formatDate(row.date)} &bull; GP: {row.gatePassNo}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className={`text-sm font-mono font-black ${row.pairs < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                              {row.pairs.toLocaleString()} Pairs
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenArticlePdf({
+                                article: row.article,
+                                orderId: row.orderId,
+                                orderNo: row.orderNo,
+                                customerName: row.customerName
+                              })}
+                              className="mt-1 inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700 cursor-pointer"
+                            >
+                              <FileText className="w-3 h-3 text-rose-600" />
+                              <span>PDF</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <DragScrollDiv className="erp-desktop-only overflow-x-auto">
                     <table className="w-full min-w-[820px] text-left text-xs border-collapse">
                       <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
                         <tr>
@@ -2591,174 +2615,256 @@ export const DailyActivityReportPage: React.FC = () => {
         </>
       )}
 
-      {/* ===================================================================== */}
-      {/* STEP 1 POPUP: CREATE DAILY PAGE (DATE + TYPE CHECKBOX + NOTE)         */}
-      {/* ===================================================================== */}
-      {isStep1Open && (
+      {/* ADD CUSTOM MODULE MODAL */}
+      {isAddModuleModalOpen && (
         <div
-          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]"
-          onClick={() => setIsStep1Open(false)}
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => setIsAddModuleModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200"
             onClick={e => e.stopPropagation()}
           >
-            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <BookOpen className="w-5 h-5 text-rose-400" />
-                <div>
-                  <h3 className="text-sm sm:text-base font-black">Create Daily Page</h3>
-                  <p className="text-[11px] text-slate-300">
-                    Date aur Page Type choose karein (1 page = 1 type)
-                  </p>
-                </div>
-              </div>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="text-base font-black text-slate-900">Naya Module Add Karein</h3>
               <button
                 type="button"
-                onClick={() => setIsStep1Open(false)}
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                onClick={() => setIsAddModuleModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-
-            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-              {/* Date Picker */}
+            <form onSubmit={handleSaveCustomModule} className="space-y-4 pt-4">
               <div>
-                <label className="block text-xs font-black text-slate-700 mb-1.5">
-                  1. Date Select Karein
-                </label>
-                <input
-                  type="date"
-                  value={step1Date}
-                  onChange={e => setStep1Date(e.target.value || todayStr)}
-                  className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-mono font-bold text-slate-900 outline-none focus:border-blue-500"
-                />
-              </div>
-
-              {/* Type Selector (whole-row clickable >= 24x24px checkbox cards) */}
-              <div>
-                <label className="block text-xs font-black text-slate-700 mb-1.5">
-                  2. Page Type Select Karein (Compulsory)
-                </label>
-                <div className="space-y-2">
-                  {DAILY_PAGE_TYPE_OPTIONS.map(opt => {
-                    const checked = step1Type === opt.type;
-                    return (
-                      <div
-                        key={opt.type}
-                        role="checkbox"
-                        aria-checked={checked}
-                        tabIndex={0}
-                        onClick={() => setStep1Type(checked ? null : opt.type)}
-                        onKeyDown={e => {
-                          if (e.key === ' ' || e.key === 'Enter') {
-                            e.preventDefault();
-                            setStep1Type(checked ? null : opt.type);
-                          }
-                        }}
-                        className={`flex items-start gap-3 rounded-xl border-2 p-3 transition cursor-pointer select-none ${
-                          checked
-                            ? 'border-blue-600 bg-blue-50 shadow-2xs'
-                            : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-blue-50/40'
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`mt-0.5 w-6 h-6 min-w-[24px] min-h-[24px] rounded-md border-2 flex items-center justify-center transition ${
-                            checked
-                              ? 'bg-blue-600 border-blue-600 text-white'
-                              : 'bg-white border-slate-400 text-transparent'
-                          }`}
-                        >
-                          <Check className="w-4 h-4 stroke-[3]" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs sm:text-sm font-black text-slate-900">
-                            {opt.label}
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            {opt.hint}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Note / Title */}
-              <div>
-                <label className="block text-xs font-black text-slate-700 mb-1.5">
-                  3. Note / Title (Optional)
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Module ka Naam likhein:
                 </label>
                 <input
                   type="text"
-                  value={step1Title}
-                  onChange={e => setStep1Title(e.target.value)}
-                  placeholder="e.g. Aaj ki cutting - OSHAWA wali"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs sm:text-sm text-slate-900 outline-none focus:border-blue-500"
+                  autoFocus
+                  value={newModuleName}
+                  onChange={e => {
+                    setNewModuleName(e.target.value);
+                    setModuleFormError('');
+                  }}
+                  placeholder="e.g. Checking, Packing, Press"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-blue-500 outline-none"
                 />
+                {moduleFormError && (
+                  <p className="text-xs font-bold text-rose-600 mt-1.5">{moduleFormError}</p>
+                )}
               </div>
-            </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddModuleModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2 text-xs font-black text-white cursor-pointer"
+                >
+                  Save Module
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+      {/* DELETE CUSTOM MODULE CONFIRM MODAL */}
+      {moduleToDelete && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => setModuleToDelete(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200"
+            onClick={e => e.stopPropagation()}
+          >
+            <h3 className="text-base font-black text-slate-900">Module Delete Karein?</h3>
+            <p className="text-xs text-slate-600 mt-2">
+              Kya aap custom module <strong className="text-slate-900">"{moduleToDelete.name}"</strong> aur iske local entries delete karna chahte hain?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-4">
               <button
                 type="button"
-                onClick={() => setIsStep1Open(false)}
-                className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                onClick={() => setModuleToDelete(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={!step1Type}
-                onClick={handleConfirmStep1}
-                className={`rounded-xl px-5 py-2 text-xs sm:text-sm font-black transition ${
-                  step1Type
-                    ? 'bg-blue-900 hover:bg-blue-950 text-white shadow-sm cursor-pointer'
-                    : 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                }`}
+                onClick={handleConfirmDeleteCustomModule}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-black text-white cursor-pointer"
               >
-                OK - Open Page
+                Delete Module
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* DUPLICATE ENTRY CONFIRM MODAL */}
-      <DuplicateConfirmModal
-        isOpen={Boolean(duplicateDailyConfirm)}
-        title="Same Entry Dobara?"
-        message={duplicateDailyConfirm?.message || ''}
-        confirmLabel="YES - Add Karain"
-        cancelLabel="NO - Mat Karain"
-        isBusy={isSavingPage}
-        onConfirmYes={async () => {
-          const pending = duplicateDailyConfirm;
-          setDuplicateDailyConfirm(null);
-          if (pending) await pending.onConfirmAdd();
-        }}
-        onCancelNo={() => setDuplicateDailyConfirm(null)}
-      />
+      {/* ADD CUSTOM MODULE ENTRY MODAL */}
+      {isAddEntryModalOpen && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+          onClick={() => setIsAddEntryModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 my-auto"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="text-base font-black text-slate-900">Custom Module Entry</h3>
+              <button
+                type="button"
+                onClick={() => setIsAddEntryModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCustomEntry} className="space-y-3.5 pt-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Module *</label>
+                  <select
+                    value={entryForm.moduleId}
+                    onChange={e => setEntryForm(f => ({ ...f, moduleId: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-900 bg-white outline-none focus:border-blue-500"
+                  >
+                    {customModules.map(m => (
+                      <option key={m.id} value={m.id}>{m.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={entryForm.date}
+                    onChange={e => setEntryForm(f => ({ ...f, date: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold text-slate-900 outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
 
-      {/* DELETE DAILY PAGE CONFIRM MODAL */}
-      <ActionConfirmModal
-        isOpen={Boolean(pageToDelete)}
-        mode="confirm"
-        title="Delete Daily Page?"
-        message={
-          pageToDelete
-            ? `Kya aap ${formatDate(pageToDelete.date)} (${DAILY_PAGE_TYPE_LABELS[pageToDelete.type]}) ka Daily Page delete karna chahte hain? Is ke linked records bhi clean honge.`
-            : ''
-        }
-        confirmText={isDeletingPage ? 'Deleting...' : 'Delete Daily Page'}
-        onConfirm={handleConfirmDeleteDailyPage}
-        onClose={() => {
-          if (!isDeletingPage) setPageToDelete(null);
-        }}
-      />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Worker / Party Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={entryForm.actorName}
+                    onChange={e => setEntryForm(f => ({ ...f, actorName: e.target.value }))}
+                    placeholder="Worker / Master name"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Order (Optional)</label>
+                  <select
+                    value={entryForm.orderId}
+                    onChange={e => {
+                      const ordId = e.target.value;
+                      const ord = orders.find(o => o.id === ordId);
+                      setEntryForm(f => ({
+                        ...f,
+                        orderId: ordId,
+                        article: f.article || ord?.items?.[0]?.title || ''
+                      }));
+                    }}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 bg-white outline-none focus:border-blue-500"
+                  >
+                    <option value="">-- Direct / No Order --</option>
+                    {orders.map(o => (
+                      <option key={o.id} value={o.id}>
+                        {o.orderNo} — {o.customerName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Article *</label>
+                  <input
+                    type="text"
+                    required
+                    value={entryForm.article}
+                    onChange={e => setEntryForm(f => ({ ...f, article: e.target.value }))}
+                    placeholder="e.g. PRIDE"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Size</label>
+                  <input
+                    type="text"
+                    value={entryForm.size}
+                    onChange={e => setEntryForm(f => ({ ...f, size: e.target.value }))}
+                    placeholder="10"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Pairs *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={entryForm.pairs}
+                    onChange={e => {
+                      setEntryForm(f => ({ ...f, pairs: e.target.value }));
+                      setEntryFormError('');
+                    }}
+                    placeholder="0"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold text-slate-900 outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Note</label>
+                <input
+                  type="text"
+                  value={entryForm.note}
+                  onChange={e => setEntryForm(f => ({ ...f, note: e.target.value }))}
+                  placeholder="Optional remark..."
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-blue-500"
+                />
+              </div>
+
+              {entryFormError && (
+                <p className="text-xs font-bold text-rose-600">{entryFormError}</p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddEntryModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-teal-700 hover:bg-teal-800 px-4 py-2 text-xs font-black text-white cursor-pointer"
+                >
+                  Save Entry
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

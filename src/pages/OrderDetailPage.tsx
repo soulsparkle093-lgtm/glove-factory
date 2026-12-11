@@ -6300,6 +6300,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         e.stopPropagation();
                         openArticleCuttingPdfPreview({
                           articleName: group.article,
+                          size: group.size,
                           order,
                           derivedMetrics: orderDerivedMetrics,
                           cuttingEntries,
@@ -6405,7 +6406,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 onMouseDown={e => e.stopPropagation()}
                                 onClick={handleOpenSingleArticlePdf}
                                 className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-1 text-[11px] font-bold text-rose-700 cursor-pointer transition"
-                                title={`PDF Preview for Article ${group.article}`}
+                                title={`PDF Preview for ${group.article} (Size ${group.size})`}
                               >
                                 <FileText className="w-3.5 h-3.5 text-rose-600" />
                                 <span>PDF</span>

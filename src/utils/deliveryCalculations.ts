@@ -22,6 +22,25 @@ export const normalizeSizeKey = (value?: string | null): string => {
   return raw;
 };
 
+export const normalizeStrictSize = (value?: string | null): string => {
+  const cleaned = (value || '')
+    .trim()
+    .replace(/^size\s*/i, '')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  if (!cleaned || cleaned === '-' || cleaned === 'n/a' || cleaned === 'none') return '';
+  const digitsMatch = cleaned.match(/^(\d+)(?:\"|in|inch|inches)?$/i);
+  if (digitsMatch) return String(Number(digitsMatch[1]));
+  return cleaned;
+};
+
+export const isStrictSizeMatch = (a?: string | null, b?: string | null): boolean => {
+  const na = normalizeStrictSize(a);
+  const nb = normalizeStrictSize(b);
+  if (!na || !nb) return false;
+  return na === nb;
+};
+
 export interface DeduplicatedOrderDeliveryEntry {
   id: string;
   deliveryGroupId?: string;

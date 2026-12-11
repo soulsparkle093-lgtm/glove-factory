@@ -25,6 +25,7 @@ interface GloveFormRow {
   id?: string;
   title: string; // 100% BLANK by default
   color: string; // BLANK by default
+  rate: number | string;
   sizesList: SizeQtyRow[];
 }
 
@@ -37,6 +38,7 @@ const createEmptySizeRow = (): SizeQtyRow => ({
 const createEmptyRow = (): GloveFormRow => ({
   title: '',
   color: '',
+  rate: '',
   sizesList: [createEmptySizeRow()]
 });
 
@@ -167,6 +169,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               id: item.id,
               title: item.title || item.gloveType || '',
               color: item.color || '',
+              rate: item.rate ?? item.manualUnitRate ?? orderToEdit.rate ?? orderToEdit.articleRate ?? '',
               sizesList
             };
           });
@@ -176,6 +179,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             orderToEdit.cuttingArticleSizes.map(cas => ({
               title: cas.article || '',
               color: '',
+              rate: orderToEdit.rate ?? orderToEdit.articleRate ?? '',
               sizesList: [
                 {
                   id: 'sz-' + Math.random().toString(36).slice(2, 6),
@@ -308,12 +312,15 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
             else if (norm === '2xl' || norm === 'xxl') legacySizes.xxl += cs.quantity;
           });
 
+          const parsedRate = r.rate === '' || r.rate === null || r.rate === undefined ? 0 : Math.max(0, Number(r.rate) || 0);
           return {
             id: r.id,
             title: r.title.trim(),
             gloveType: r.title.trim(),
             article: r.title.trim(),
             color: r.color.trim(),
+            rate: parsedRate,
+            manualUnitRate: parsedRate > 0 ? parsedRate : null,
             sizes: legacySizes,
             size: customSizesList[0]?.size || '',
             customSizes: customSizesList,
@@ -651,8 +658,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Title & Color Boxes */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Title, Color & Rate Boxes */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {/* A. Glove Item / Title Box: 100% BLANK by default */}
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -689,6 +696,23 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         value={row.color}
                         onChange={e => handleUpdateRow(idx, { color: e.target.value })}
                         className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
+                      />
+                    </div>
+
+                    {/* C. Rate Box: Optional */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Rate <span className="text-slate-400 font-normal">(Optional)</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        placeholder="0"
+                        value={row.rate}
+                        onFocus={e => e.target.select()}
+                        onChange={e => handleUpdateRow(idx, { rate: e.target.value })}
+                        className="w-full px-3 py-2 text-xs sm:text-sm font-mono font-bold rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
                       />
                     </div>
                   </div>

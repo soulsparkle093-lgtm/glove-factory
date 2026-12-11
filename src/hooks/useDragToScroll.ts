@@ -212,7 +212,7 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
 
   return React.createElement(
     'div',
-    { className: `relative ${wrapperVisibilityClass}`.trim() },
+    { className: `relative w-full max-w-full min-w-0 ${wrapperVisibilityClass}`.trim() },
     !hideTopScrollbar
       ? React.createElement(
           'div',

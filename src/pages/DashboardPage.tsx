@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   FileText,
   ArrowDownLeft,
@@ -13,11 +13,8 @@ import {
   Clock,
   Lock,
   Unlock,
-  Eye,
-  EyeOff,
   Globe2,
-  Building2,
-  ShieldAlert
+  Building2
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import {
@@ -35,10 +32,16 @@ interface DashboardPageProps {
   onOpenNewOrder: () => void;
   onOpenNewCutting: () => void;
   onOpenSaleModal: () => void;
+  onLockApp?: () => void;
+  userLockMode?: 'lock' | 'unlock';
+  onOpenModCircle?: () => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
-  onOpenNewOrder
+  onOpenNewOrder,
+  onLockApp,
+  userLockMode = 'lock',
+  onOpenModCircle
 }) => {
   const {
     orders,
@@ -62,90 +65,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     currentUser,
     erpUsers = [],
     approveManagerUser,
-    rejectManagerUser,
-    verifySecurityKey
+    rejectManagerUser
   } = useFactory();
 
   const todayStr = getTodayKarachiDate();
   const isAdmin = !currentUser || currentUser.role === 'admin';
   const perms = React.useMemo(() => resolveUserPermissions(currentUser), [currentUser]);
-
-  // Dashboard Lock state (session-persisted, cleared on logout)
-  const isDashboardLockEnabled = settings.dashboardLockEnabled !== false;
-  const unlockStorageKey = React.useMemo(
-    () => `dashboard_admin_unlocked_${currentUser?.companyId || 'default'}_${currentUser?.id || 'guest'}`,
-    [currentUser?.companyId, currentUser?.id]
-  );
-
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
-    if (!isDashboardLockEnabled) return true;
-    try {
-      return sessionStorage.getItem(unlockStorageKey) === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [adminKeyInput, setAdminKeyInput] = useState('');
-  const [showKeyInput, setShowKeyInput] = useState(false);
-  const [lockError, setLockError] = useState('');
-  const [isVerifyingKey, setIsVerifyingKey] = useState(false);
-
-  useEffect(() => {
-    if (!isDashboardLockEnabled) {
-      setIsUnlocked(true);
-      setLockError('');
-      return;
-    }
-    try {
-      setIsUnlocked(sessionStorage.getItem(unlockStorageKey) === 'true');
-    } catch {
-      setIsUnlocked(false);
-    }
-  }, [isDashboardLockEnabled, unlockStorageKey]);
-
-  const handleUnlockDashboard = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isVerifyingKey) return;
-    const trimmed = adminKeyInput.trim();
-    if (!trimmed) {
-      setLockError('Please enter the Dashboard Admin Key.');
-      return;
-    }
-    setIsVerifyingKey(true);
-    setLockError('');
-    try {
-      const check = await verifySecurityKey('dashboardAdminKey', trimmed);
-      const fallbackAdminMatch =
-        trimmed === (settings.adminAccessKey || '').trim() ||
-        trimmed === (settings.settingsAdminKey || '').trim();
-      if (check.ok || fallbackAdminMatch) {
-        try {
-          sessionStorage.setItem(unlockStorageKey, 'true');
-        } catch {
-          // ignore storage failures
-        }
-        setIsUnlocked(true);
-        setAdminKeyInput('');
-        setShowKeyInput(false);
-        setLockError('');
-      } else {
-        setLockError('Wrong Admin Key');
-      }
-    } finally {
-      setIsVerifyingKey(false);
-    }
-  };
-
-  const handleLockDashboard = () => {
-    try {
-      sessionStorage.removeItem(unlockStorageKey);
-    } catch {
-      // ignore storage failures
-    }
-    setAdminKeyInput('');
-    setLockError('');
-    setIsUnlocked(false);
-  };
 
   // 1. Today Orders & Active Orders (exclude Closed / Force Closed / Completed)
   const todayOrders = orders.filter(o => toPlainDateYMD(o.orderDate) === todayStr);
@@ -226,81 +151,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const canViewAnyLedger = perms.canViewExportLedger || perms.canViewLocalLedger || perms.canViewBills;
   const canViewFinance = perms.canViewBills || perms.canViewExpenses || perms.canViewExportLedger || perms.canViewLocalLedger;
 
-  // Dashboard Locked View
-  if (isDashboardLockEnabled && !isUnlocked) {
-    return (
-      <div className="max-w-lg mx-auto mt-8 sm:mt-14 space-y-4">
-        <div className="bg-white rounded-2xl border-2 border-blue-200 shadow-lg overflow-hidden">
-          <div className="bg-gradient-to-r from-blue-700 via-blue-800 to-indigo-900 px-6 py-5 text-white flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-              <Lock className="w-5 h-5 text-blue-100" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-black tracking-tight">
-                Enter Admin Key To Open Dashboard
-              </h2>
-              <p className="text-xs text-blue-100 mt-0.5">
-                Factory totals, receivables, payables, and production KPIs are protected.
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleUnlockDashboard} className="p-5 sm:p-6 space-y-4">
-            <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
-              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>
-                Enter the Dashboard Admin Key configured in System Settings to reveal financial summaries and order overview.
-              </span>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Dashboard Admin Key *
-              </label>
-              <div className="relative">
-                <input
-                  type={showKeyInput ? 'text' : 'password'}
-                  autoFocus
-                  required
-                  autoComplete="off"
-                  value={adminKeyInput}
-                  onChange={e => {
-                    setAdminKeyInput(e.target.value);
-                    if (lockError) setLockError('');
-                  }}
-                  placeholder="Enter Admin Key..."
-                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowKeyInput(prev => !prev)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  aria-label={showKeyInput ? 'Hide Key' : 'Show Key'}
-                >
-                  {showKeyInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {lockError && (
-                <p className="mt-1.5 text-xs font-black text-rose-600">{lockError}</p>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="submit"
-                disabled={isVerifyingKey}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-black shadow-sm cursor-pointer disabled:opacity-50"
-              >
-                <Unlock className="w-4 h-4" />
-                <span>{isVerifyingKey ? 'Verifying...' : 'Unlock Dashboard'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
       {/* Top Banner */}
@@ -324,16 +174,40 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isDashboardLockEnabled && (
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 shrink-0">
+            {onOpenModCircle && (
               <button
                 type="button"
-                onClick={handleLockDashboard}
+                onClick={onOpenModCircle}
+                title="Click to switch Lock Mood / Unlock Mood"
+                className={`w-[74px] h-[74px] sm:w-20 sm:h-20 rounded-full shadow-xl border-2 flex flex-col items-center justify-center text-center leading-tight transition active:scale-95 cursor-pointer shrink-0 ${
+                  userLockMode === 'lock'
+                    ? 'bg-slate-900 hover:bg-slate-800 text-white border-amber-400'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white border-white'
+                }`}
+              >
+                <span className="text-[9px] font-black uppercase tracking-widest opacity-85">MOD</span>
+                <span className="my-0.5">
+                  {userLockMode === 'lock' ? (
+                    <Lock className="w-4 h-4 text-amber-300" />
+                  ) : (
+                    <Unlock className="w-4 h-4 text-white" />
+                  )}
+                </span>
+                <span className="text-[9px] font-black px-1">
+                  {userLockMode === 'lock' ? '🔒 Lock Mood' : '🔓 Unlock Mood'}
+                </span>
+              </button>
+            )}
+            {onLockApp && (
+              <button
+                type="button"
+                onClick={onLockApp}
                 className="px-3.5 py-2.5 rounded-xl font-bold text-xs bg-white/15 hover:bg-white/25 text-white border border-white/25 transition flex items-center justify-center gap-1.5 cursor-pointer"
-                title="Lock Dashboard with Admin Key"
+                title="Lock App"
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span>Lock Dashboard</span>
+                <span>Lock App</span>
               </button>
             )}
             {canEditOrders && (

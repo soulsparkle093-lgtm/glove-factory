@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { 
   Building2, 
   ArrowLeft, 
@@ -23,6 +23,7 @@ import { useFactory } from '../context/FactoryContext';
 import { CustomerOrder, CompanyOrderStats } from '../types/factory';
 import { formatDate, getOrderStatusBadge } from '../utils/factoryFormatters';
 import { getOrderDeliveryBreakdown, normalizeSizeKey, normalizeTextKey } from '../utils/deliveryCalculations';
+import { CompanyActiveOrdersPreviewModal } from '../components/orders/CompanyActiveOrdersPreviewModal';
 
 interface CompanyDetailPageProps {
   companyName: string;
@@ -41,7 +42,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   onOpenCuttingForOrder,
   onOpenInvoiceForOrder
 }) => {
-  const { getCompanyStats, deliveryHistory, orderDispatchHistory = [], deletedDeliveryIdsList = [] } = useFactory();
+  const { getCompanyStats, deliveryHistory, orderDispatchHistory = [], deletedDeliveryIdsList = [], settings, showToast } = useFactory();
+  const [isActivePreviewOpen, setIsActivePreviewOpen] = useState(false);
   const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
 
   // Find this company's aggregated stats
@@ -64,6 +66,9 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
       totalOrdersCount: 0,
       activeOrdersCount: 0,
       completedOrdersCount: 0,
+      activeOrderedPairs: 0,
+      activeDeliveredPairs: 0,
+      activePendingPairs: 0,
       totalPairsLifetime: 0,
       totalDeliveredPairs: 0,
       totalRemainingPairs: 0,
@@ -413,8 +418,16 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
             </div>
           </div>
 
-          {/* Quick Action: Add New Order for THIS Company */}
-          <div className="flex items-center gap-2.5">
+          {/* Quick Actions: Preview Active Orders & Add New Order for THIS Company */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setIsActivePreviewOpen(true)}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition active:scale-95 cursor-pointer"
+            >
+              <Eye className="w-4 h-4" />
+              <span>Preview Active Orders</span>
+            </button>
             <button
               onClick={() => onOpenCreateOrder(companyStats.name)}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
@@ -595,6 +608,17 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
           </div>
         </div>
       </section>
+      <CompanyActiveOrdersPreviewModal
+        isOpen={isActivePreviewOpen}
+        onClose={() => setIsActivePreviewOpen(false)}
+        companyName={companyStats.name}
+        factoryName={settings.factoryName}
+        orders={companyStats.allOrders}
+        deliveryHistory={deliveryHistory}
+        orderDispatchHistory={orderDispatchHistory}
+        deletedDeliveryIds={deletedDeliveryIdSet}
+        onDownloaded={() => showToast('Active Orders PDF downloaded!')}
+      />
     </div>
   );
 };

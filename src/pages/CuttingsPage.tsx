@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { addDaysToYMD, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../utils/factoryFormatters';
-import { CustomerOrder, Cutter, CutterCategory, CuttingEntry, CuttingTransaction } from '../types/factory';
+import { AdvanceEntry, CustomerOrder, Cutter, CutterCategory, CuttingEntry, CuttingTransaction } from '../types/factory';
 import { collection, db, deleteDoc, doc, getDoc, onSnapshot, runTransaction, serverTimestamp, updateDoc } from '../firebase';
 import { useDragToScroll } from '../hooks/useDragToScroll';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
@@ -42,6 +42,7 @@ import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModa
 import { buildSameEntryMessage, findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExport';
 import { openArticleCuttingPdfPreview } from '../utils/articlePdfHelper';
+import { findAdvancePartiesForCutter, getCutterAdvanceSummary } from '../utils/advanceLedger';
 
 const formatConfirmationDate = (value: string): string => {
   const clean = toPlainDateYMD(value);
@@ -176,7 +177,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setSelectedCompanyName,
     setActiveModule,
     activeCompanyId,
-    canDeleteRecords
+    canDeleteRecords,
+    advanceParties = [],
+    advanceEntries = [],
+    addAdvanceEntry,
+    deleteAdvanceEntry
   } = useFactory();
 
   // Selected Option at top level: Cutting Man | Cutting Maker | Product
@@ -239,6 +244,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [formBillNo, setFormBillNo] = useState('');
   // 7. Factory / Notes (e.g. "Shoaib Factory")
   const [formFactoryNotes, setFormFactoryNotes] = useState('');
+  const [deductFromAdvance, setDeductFromAdvance] = useState(false);
+  const [advanceDeductAmount, setAdvanceDeductAmount] = useState('');
   
   // Delivery choice for Receive Cutting: Independent Checkboxes (Both can be ticked!)
   // [✓] 1. Add to Stock - Stock Management
@@ -359,6 +366,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   });
   const [isSavingEditPayment, setIsSavingEditPayment] = useState(false);
   const [paymentToDelete, setPaymentToDelete] = useState<NasimLedgerPayment | null>(null);
+  const [isAdvanceDeductOpen, setIsAdvanceDeductOpen] = useState(false);
+  const [advanceDeductForm, setAdvanceDeductForm] = useState({
+    date: getTodayKarachiDate(),
+    amount: '',
+    note: 'Advance Cutting Deduct'
+  });
+  const [isSavingAdvanceDeduct, setIsSavingAdvanceDeduct] = useState(false);
+  const [advanceEntryToDelete, setAdvanceEntryToDelete] = useState<AdvanceEntry | null>(null);
   const [articleSearch, setArticleSearch] = useState('');
   const [isArticlePickerOpen, setIsArticlePickerOpen] = useState(false);
   const articlePickerRef = useRef<HTMLDivElement>(null);
@@ -390,6 +405,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         else if (wrongArticleConfirm) setWrongArticleConfirm(null);
         else if (completedOrderAlert) setCompletedOrderAlert(null);
         else if (isCutterDeleteKeyModalOpen) setIsCutterDeleteKeyModalOpen(false);
+        else if (advanceEntryToDelete) setAdvanceEntryToDelete(null);
+        else if (isAdvanceDeductOpen) setIsAdvanceDeductOpen(false);
         else if (paymentToDelete) setPaymentToDelete(null);
         else if (paymentModalType) setPaymentModalType(null);
         else if (editingPayment) setEditingPayment(null);
@@ -412,6 +429,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     wrongArticleConfirm,
     completedOrderAlert,
     isCutterDeleteKeyModalOpen,
+    advanceEntryToDelete,
+    isAdvanceDeductOpen,
     paymentToDelete,
     paymentModalType,
     editingPayment,
@@ -687,9 +706,55 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       : dateFilteredEntries;
   }, [dateFilteredEntries, ledgerSearch]);
 
-  // Unified ledger rows matching the on-screen table: combines cutting and cashbook rows
+  const activeCutterAdvanceSummary = useMemo(
+    () => getCutterAdvanceSummary(activeCutter, advanceParties, advanceEntries),
+    [activeCutter, advanceParties, advanceEntries]
+  );
+
+  // Chronological Advance Deduct lines with exact running Advance Balance after each deduct
+  const dateFilteredAdvanceDeducts = useMemo(() => {
+    if (!activeCutter) return [] as Array<{ entry: AdvanceEntry; advRunningBal: number }>;
+    const matchedParties = findAdvancePartiesForCutter(activeCutter, advanceParties);
+    if (matchedParties.length === 0) return [];
+    const partyIdSet = new Set(matchedParties.map(p => p.id));
+
+    const allPartyEntries = advanceEntries
+      .filter(e => partyIdSet.has(e.partyId))
+      .slice()
+      .sort((a, b) => {
+        const cmpDate = safeStringCompare(a.date || '', b.date || '');
+        if (cmpDate !== 0) return cmpDate;
+        const cmpCreated = safeStringCompare(a.createdAt || '', b.createdAt || '');
+        if (cmpCreated !== 0) return cmpCreated;
+        return safeStringCompare(a.id, b.id);
+      });
+
+    let runningAdv = 0;
+    const deductsWithBalance: Array<{ entry: AdvanceEntry; advRunningBal: number }> = [];
+    for (const entry of allPartyEntries) {
+      const amt = Number(entry.amount) || 0;
+      runningAdv = Number((runningAdv + amt).toFixed(2));
+      if (amt < 0) {
+        deductsWithBalance.push({ entry, advRunningBal: runningAdv });
+      }
+    }
+
+    const range = getLedgerDateRange(ledgerDateFilter, filterFromDate, filterToDate);
+    const query = ledgerSearch.trim().toLowerCase();
+    return deductsWithBalance.filter(({ entry }) => {
+      if (!isDateInRange(entry.date || '', range)) return false;
+      if (!query) return true;
+      return (
+        'advance cutting deduct'.includes(query) ||
+        (entry.detail || '').toLowerCase().includes(query) ||
+        (entry.note || '').toLowerCase().includes(query) ||
+        (entry.refNo || '').toLowerCase().includes(query)
+      );
+    });
+  }, [activeCutter, advanceParties, advanceEntries, ledgerDateFilter, filterFromDate, filterToDate, ledgerSearch]);
+
+  // Unified ledger rows matching the on-screen table: combines cutting, cashbook, and advance deduct rows
   // Strictly sorted chronologically: date ASC, createdAt ASC, id ASC
-  // Newly added cuttings or payments always append at the bottom
   const unifiedLedgerRows = useMemo(() => {
     const cuttingRows = visibleLedgerEntries.map(entry => {
       const isReturn = entry.type === 'RETURN';
@@ -745,8 +810,31 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       };
     });
 
+    const advanceDeductRows = dateFilteredAdvanceDeducts.map(({ entry, advRunningBal }) => {
+      const absAmt = Math.abs(Number(entry.amount) || 0);
+      return {
+        id: entry.id,
+        kind: 'advance_deduct' as const,
+        date: entry.date,
+        createdAt: entry.createdAt,
+        billNo: entry.refNo || entry.billNo || 'ADV-DEDUCT',
+        customer: 'Advance Deduct',
+        orderNo: '—' as string | undefined,
+        article: entry.detail || 'Advance Cutting Deduct',
+        size: '—',
+        pairs: '—' as string | number,
+        average: '—',
+        rate: '—' as string | number,
+        amount: -absAmt,
+        type: entry.type,
+        advRunningBal,
+        note: entry.note,
+        rawAdvanceEntry: entry
+      };
+    });
+
     // Chronological sorting: date ASC, createdAt ASC, id ASC
-    const combined = [...cuttingRows, ...paymentRows];
+    const combined = [...cuttingRows, ...paymentRows, ...advanceDeductRows];
     combined.sort((a, b) => {
       const cmpDate = safeStringCompare(a.date, b.date);
       if (cmpDate !== 0) return cmpDate;
@@ -757,7 +845,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
     let runningBalance = 0;
     const computed = combined.map(row => {
-      runningBalance += row.amount;
+      if (row.kind !== 'advance_deduct') {
+        runningBalance += row.amount;
+      }
       return {
         ...row,
         runningBal: runningBalance
@@ -767,7 +857,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     // Requirement: Newest entry on top, oldest at bottom (reverse chronological display)
     // Running balance was computed chronologically from oldest to newest, so row[0] (newest) has the final balance!
     return [...computed].reverse();
-  }, [visibleLedgerEntries, dateFilteredPayments, activeCutter?.name, orders]);
+  }, [visibleLedgerEntries, dateFilteredPayments, dateFilteredAdvanceDeducts, activeCutter?.name, orders]);
 
   // Prioritize customer orders matching the selected Article, while keeping all other orders selectable
   const filteredOrdersForArticle = useMemo(() => {
@@ -1044,6 +1134,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setNewArticleForm({ articleName: '', sizeName: '', pairs: '' });
     setArticleSearch('');
     setIsArticlePickerOpen(false);
+    setDeductFromAdvance(false);
+    setAdvanceDeductAmount('');
   };
 
   const applyArticleSelectionToForm = (articleName: string) => {
@@ -1131,6 +1223,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setWrongArticleConfirm(null);
     setConfirmedWrongArticle(null);
     setLiveOrderStatusOverride(null);
+    setDeductFromAdvance(false);
+    setAdvanceDeductAmount('');
     setTxModalType(null);
   };
 
@@ -1209,6 +1303,22 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     if (!collected) return;
 
     const { finalArticle, rowsToProcess } = collected;
+    const cutterAdv = getCutterAdvanceSummary(activeCutter, advanceParties, advanceEntries);
+    const parsedAdvDeduct = deductFromAdvance ? Math.max(0, Number(advanceDeductAmount) || 0) : 0;
+    if (deductFromAdvance) {
+      if (!cutterAdv.party || cutterAdv.balance <= 0) {
+        showToast('Is cutter ka Advance Balance Rs. 0 hai — deduct nahi ho sakta.', 'error');
+        return;
+      }
+      if (parsedAdvDeduct <= 0) {
+        showToast('Deduct Amount enter karein.', 'error');
+        return;
+      }
+      if (parsedAdvDeduct > cutterAdv.balance + 0.01) {
+        showToast(`Advance balance Rs. ${cutterAdv.balance.toLocaleString()} hai — is se zyada deduct nahi ho sakta.`, 'error');
+        return;
+      }
+    }
     const existingOrder = deliveryToExistingOrder ? orders.find(o => o.id === formOrderId) : undefined;
     const isDirectStockEntry =
       (txModalType === 'RECEIVE' && !deliveryToExistingOrder && !deliveryToNewOrder) ||
@@ -1360,7 +1470,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         (allowExtraCuttingForCompleted || options?.bypassCompletedCheck)
       );
 
-      for (const r of rowsToProcess) {
+      for (let rIdx = 0; rIdx < rowsToProcess.length; rIdx++) {
+        const r = rowsToProcess[rIdx];
         const totalBalance = r.qty * r.rate;
 
         let effectiveCustomerName = 'Direct Stock (No Order)';
@@ -1411,7 +1522,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           mismatchNote: isMismatchArticle
             ? `User ne Order ${targetOrder?.orderNo || ''} me ${finalArticle} ${r.qty} Pairs Mismatch Cutting Add ki - OK kiya`
             : '',
-          notes: formFactoryNotes.trim() || ''
+          notes: formFactoryNotes.trim() || '',
+          ...(rIdx === 0 && parsedAdvDeduct > 0 && cutterAdv.party
+            ? { advanceDeductAmount: parsedAdvDeduct, advancePartyId: cutterAdv.party.id }
+            : {})
         });
       }
 
@@ -1425,6 +1539,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       setFormOrderId('');
       setFormBillNo('');
       setFormFactoryNotes('');
+      setDeductFromAdvance(false);
+      setAdvanceDeductAmount('');
       setArticleSearch('');
       setNewOrderCustomerName('');
       setCompletedOrderAlert(null);
@@ -1925,7 +2041,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const exportLedgerPdf = (
     rows: Array<{
       id: string;
-      kind: 'cutting' | 'payment';
+      kind: 'cutting' | 'payment' | 'advance_deduct';
       date: string;
       billNo?: string;
       customer: string;
@@ -1937,6 +2053,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       rate: string | number;
       amount: number;
       runningBal: number;
+      advRunningBal?: number;
       type?: string;
       paymentType?: string;
     }>,
@@ -1944,12 +2061,16 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     rangeLabel: string
   ) => {
     let totalPairsCount = 0;
+    const advDeductRowIndices = new Set<number>();
 
-    const tableRows = rows.map(row => {
+    const tableRows = rows.map((row, idx) => {
       const isCutting = row.kind === 'cutting';
       const isReturn = isCutting && row.type === 'RETURN';
       const isPayment = row.kind === 'payment';
       const isCashOut = isPayment && row.paymentType === 'cash_out';
+      const isAdvDeduct = row.kind === 'advance_deduct';
+
+      if (isAdvDeduct) advDeductRowIndices.add(idx);
 
       if (isCutting) {
         const pairs = Number(row.pairs) || 0;
@@ -1957,7 +2078,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       }
 
       let amountStr = '';
-      if (isPayment) {
+      if (isAdvDeduct) {
+        amountStr = `Deduct: Rs. ${Math.abs(row.amount).toLocaleString()}`;
+      } else if (isPayment) {
         amountStr = isCashOut ? `-Rs. ${Math.abs(row.amount).toLocaleString()}` : `+Rs. ${row.amount.toLocaleString()}`;
       } else if (isReturn) {
         amountStr = `-Rs. ${Math.abs(row.amount).toLocaleString()}`;
@@ -1973,29 +2096,50 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         ? `Rs. ${row.rate}`
         : (isCutting ? 'Rs. 0' : '—');
 
-      const billDisplay = row.billNo && row.billNo.trim() ? `Bill: ${row.billNo.trim()}` : '-';
+      const billDisplay = isAdvDeduct
+        ? (row.billNo && row.billNo.trim() ? row.billNo.trim() : 'ADV-DEDUCT')
+        : (row.billNo && row.billNo.trim() ? `Bill: ${row.billNo.trim()}` : '-');
+
+      const balanceStr = isAdvDeduct
+        ? `Adv Bal: Rs. ${(row.advRunningBal ?? 0).toLocaleString()}`
+        : `Rs. ${row.runningBal.toLocaleString()}`;
 
       return [
         formatDate(row.date),
         billDisplay,
         row.customer || '-',
-        row.orderNo || (row.kind === 'payment' ? '—' : 'Stock - No Order'),
+        row.orderNo || (isCutting ? 'Stock - No Order' : '—'),
         row.article || '-',
         row.size || '-',
         pairsStr,
         row.average || '-',
         rateStr,
         amountStr,
-        `Rs. ${row.runningBal.toLocaleString()}`
+        balanceStr
       ];
     });
 
     const doc = new jsPDF({ orientation: 'landscape' });
+    const pageWidth = doc.internal.pageSize.getWidth();
     doc.setFontSize(14);
-    // Header: "Cutting Ledger - All" + Date Range
-    doc.text('Cutting Ledger - All', 14, 15);
+    doc.text(`Cutting Ledger - ${activeCutter?.name || 'All'}`, 14, 14);
     doc.setFontSize(9);
-    doc.text(`${rangeLabel} | Total Entries: ${rows.length}`, 14, 22);
+    doc.text(`${rangeLabel} | Total Entries: ${rows.length}`, 14, 20);
+
+    // Advance Cutting Summary Box at top of Full Ledger PDF
+    doc.setDrawColor(234, 88, 12);
+    doc.setFillColor(255, 247, 237);
+    doc.roundedRect(14, 23.5, pageWidth - 28, 9, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(124, 45, 18);
+    doc.text(
+      `Advance Cutting: Rs. ${activeCutterAdvanceSummary.totalAdvance.toLocaleString()}   |   Used: Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}   |   Balance: Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
+      18,
+      29.3
+    );
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'normal');
 
     autoTable(doc, {
       head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'AMOUNT', 'BALANCE']],
@@ -2013,10 +2157,17 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         `Rs. ${cuttingEntriesBillsTotal.toLocaleString()}`,
         `Pending: Rs. ${remainingBalance.toLocaleString()}`
       ]],
-      startY: 27,
+      startY: 36,
       styles: { fontSize: 8 },
       headStyles: { fillColor: [30, 64, 175] },
-      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
+      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+      didParseCell: data => {
+        if (data.section === 'body' && advDeductRowIndices.has(data.row.index)) {
+          data.cell.styles.fillColor = [245, 243, 255];
+          data.cell.styles.textColor = [91, 33, 182];
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
     });
 
     openPdfInViewer(doc, fileName, {
@@ -2058,6 +2209,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       const isReturn = isCutting && row.type === 'RETURN';
       const isPayment = row.kind === 'payment';
       const isCashOut = isPayment && row.paymentType === 'cash_out';
+      const isAdvDeduct = row.kind === 'advance_deduct';
 
       if (isCutting) {
         const pairs = Number(row.pairs) || 0;
@@ -2072,36 +2224,47 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         ? `Rs. ${row.rate}`
         : (isCutting ? 'Rs. 0' : '-');
 
-      const amountStr = isPayment
-        ? (isCashOut ? `-Rs. ${Math.abs(row.amount).toLocaleString()}` : `+Rs. ${row.amount.toLocaleString()}`)
-        : isReturn
-          ? `-Rs. ${Math.abs(row.amount).toLocaleString()}`
-          : `Rs. ${row.amount.toLocaleString()}`;
+      const amountStr = isAdvDeduct
+        ? `-Rs. ${Math.abs(row.amount).toLocaleString()}`
+        : isPayment
+          ? (isCashOut ? `-Rs. ${Math.abs(row.amount).toLocaleString()}` : `+Rs. ${row.amount.toLocaleString()}`)
+          : isReturn
+            ? `-Rs. ${Math.abs(row.amount).toLocaleString()}`
+            : `Rs. ${row.amount.toLocaleString()}`;
 
       const cellStyles: StyledExcelRow['cellStyles'] = {
         4: { bold: true, align: 'left' },
         10: { bold: true, align: 'center' }
       };
-      if (isReturn || isCashOut) {
+      if (isAdvDeduct) {
+        cellStyles[2] = { bold: true, color: 'FF6D28D9', align: 'left' };
+        cellStyles[4] = { bold: true, color: 'FF6D28D9', align: 'left' };
+        cellStyles[9] = { bold: true, color: 'FF6D28D9', align: 'center' };
+        cellStyles[10] = { bold: true, color: 'FF6D28D9', align: 'center' };
+      } else if (isReturn || isCashOut) {
         cellStyles[6] = { bold: true, color: 'FFDC2626', align: 'center' };
         cellStyles[9] = { bold: true, color: 'FFDC2626', align: 'center' };
       }
 
-      const billDisplay = row.billNo && row.billNo.trim() ? `Bill: ${row.billNo.trim()}` : '-';
+      const billDisplay = isAdvDeduct
+        ? (row.billNo && row.billNo.trim() ? row.billNo.trim() : 'ADV-DEDUCT')
+        : (row.billNo && row.billNo.trim() ? `Bill: ${row.billNo.trim()}` : '-');
 
       return {
         values: [
           formatDate(row.date),
           billDisplay,
           row.customer || '-',
-          row.orderNo || (row.kind === 'payment' ? '-' : 'Stock - No Order'),
+          row.orderNo || (isCutting ? 'Stock - No Order' : '-'),
           row.article || '-',
           row.size || '-',
           pairsStr,
           row.average || '-',
           rateStr,
           amountStr,
-          `Rs. ${row.runningBal.toLocaleString()}`
+          isAdvDeduct
+            ? `Adv Bal: Rs. ${(row.advRunningBal ?? 0).toLocaleString()}`
+            : `Rs. ${row.runningBal.toLocaleString()}`
         ],
         cellStyles
       };
@@ -2151,31 +2314,103 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       : ledgerDateFilter.replace(/\s+/g, '_');
     const dateSuffix = getTodayKarachiDate();
     const rangeLabel = formatLedgerRange(ledgerDateFilter, filterFromDate, filterToDate);
+
+    const combinedCashRows: Array<{
+      date: string;
+      createdAt: string;
+      id: string;
+      isAdvDeduct: boolean;
+      typeLabel: string;
+      amountLabel: string;
+      methodOrBal: string;
+      billNo: string;
+    }> = [
+      ...dateFilteredPayments.map(payment => ({
+        date: payment.date,
+        createdAt: payment.createdAt,
+        id: payment.id,
+        isAdvDeduct: false,
+        typeLabel: payment.type === 'cash_in' ? 'Cash In (Adjustment)' : 'Cash Out (Payment)',
+        amountLabel: `Rs. ${payment.amount.toLocaleString()}`,
+        methodOrBal: payment.paymentMethod,
+        billNo: payment.billNo || '-'
+      })),
+      ...dateFilteredAdvanceDeducts.map(({ entry, advRunningBal }) => ({
+        date: entry.date,
+        createdAt: entry.createdAt,
+        id: entry.id,
+        isAdvDeduct: true,
+        typeLabel: entry.detail || 'Advance Cutting Deduct',
+        amountLabel: `-Rs. ${Math.abs(Number(entry.amount) || 0).toLocaleString()}`,
+        methodOrBal: `Adv Bal: Rs. ${advRunningBal.toLocaleString()}`,
+        billNo: entry.refNo || entry.billNo || 'ADV-DEDUCT'
+      }))
+    ].sort((a, b) => {
+      const cmpD = safeStringCompare(b.date, a.date);
+      if (cmpD !== 0) return cmpD;
+      const cmpC = safeStringCompare(b.createdAt, a.createdAt);
+      if (cmpC !== 0) return cmpC;
+      return safeStringCompare(b.id, a.id);
+    });
+
+    const totalAdvDeductInRange = dateFilteredAdvanceDeducts.reduce(
+      (s, x) => s + Math.abs(Number(x.entry.amount) || 0),
+      0
+    );
+    const advRowIndices = new Set<number>();
+    combinedCashRows.forEach((r, idx) => {
+      if (r.isAdvDeduct) advRowIndices.add(idx);
+    });
+
     const doc = new jsPDF({ orientation: 'landscape' });
+    const pageWidth = doc.internal.pageSize.getWidth();
     doc.setFontSize(14);
-    doc.text(`Cutting Cashbook - All`, 14, 15);
+    doc.text(`Cutting Cashbook - ${activeCutter?.name || 'All'}`, 14, 14);
     doc.setFontSize(9);
-    doc.text(`${rangeLabel} | Total Transactions: ${dateFilteredPayments.length}`, 14, 22);
+    doc.text(`${rangeLabel} | Total Transactions: ${combinedCashRows.length}`, 14, 20);
+
+    // Advance Cutting Summary Box at top of Cashbook PDF
+    doc.setDrawColor(234, 88, 12);
+    doc.setFillColor(255, 247, 237);
+    doc.roundedRect(14, 23.5, pageWidth - 28, 9, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(124, 45, 18);
+    doc.text(
+      `Advance Cutting: Rs. ${activeCutterAdvanceSummary.totalAdvance.toLocaleString()}   |   Used: Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}   |   Balance: Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
+      18,
+      29.3
+    );
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'normal');
+
     autoTable(doc, {
-      head: [['DATE', 'TYPE', 'AMOUNT', 'PAYMENT METHOD', 'BILL NO']],
-      body: dateFilteredPayments.map(payment => [
-        formatDate(payment.date),
-        payment.type === 'cash_in' ? 'Cash In (Adjustment)' : 'Cash Out (Payment)',
-        `Rs. ${payment.amount.toLocaleString()}`,
-        payment.paymentMethod,
-        payment.billNo || '-'
+      head: [['DATE', 'TYPE / DESCRIPTION', 'AMOUNT / DEDUCT', 'METHOD / ADV BALANCE', 'BILL / REF NO']],
+      body: combinedCashRows.map(r => [
+        formatDate(r.date),
+        r.typeLabel,
+        r.amountLabel,
+        r.methodOrBal,
+        r.billNo
       ]),
       foot: [[
         'TOTAL',
         `Net Paid: Rs. ${totalPaid.toLocaleString()}`,
         `In: Rs. ${totalCashIn.toLocaleString()} | Out: Rs. ${totalCashOut.toLocaleString()}`,
-        '',
-        ''
+        `Adv Deduct: Rs. ${totalAdvDeductInRange.toLocaleString()}`,
+        `Adv Bal: Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`
       ]],
-      startY: 27,
+      startY: 36,
       styles: { fontSize: 8 },
       headStyles: { fillColor: [30, 64, 175] },
-      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
+      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+      didParseCell: data => {
+        if (data.section === 'body' && advRowIndices.has(data.row.index)) {
+          data.cell.styles.fillColor = [245, 243, 255];
+          data.cell.styles.textColor = [91, 33, 182];
+          data.cell.styles.fontStyle = 'bold';
+        }
+      }
     });
     openPdfInViewer(doc, `Cutting_Cashbook_${filterName}_${dateSuffix}.pdf`, {
       title: `Cutting Cashbook — ${rangeLabel}`
@@ -2433,6 +2668,63 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     setLedgerPayments(previous => previous.filter(p => p.id !== payment.id));
     setPaymentToDelete(null);
     showToast('Payment moved to Recycle Bin. Balance recalculated.');
+  };
+
+  const openAdvanceDeductModal = () => {
+    setAdvanceDeductForm({
+      date: getTodayKarachiDate(),
+      amount: '',
+      note: 'Advance Cutting Deduct'
+    });
+    setIsAdvanceDeductOpen(true);
+  };
+
+  const handleSaveAdvanceDeduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCutter || isSavingAdvanceDeduct || isSaveLocked) return;
+    if (!activeCutterAdvanceSummary.party) {
+      showToast('Is cutter ka Advance Ledger account nahi mila.', 'error');
+      return;
+    }
+    const amt = Number(advanceDeductForm.amount);
+    if (!advanceDeductForm.date || !Number.isFinite(amt) || amt <= 0) {
+      showToast('Valid date aur deduct amount darj karein.', 'error');
+      return;
+    }
+    if (amt - activeCutterAdvanceSummary.balance > 0.01) {
+      showToast(`Advance Balance sirf Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()} hai.`, 'error');
+      return;
+    }
+    await runSaveWithLock(async () => {
+      setIsSavingAdvanceDeduct(true);
+      try {
+        await addAdvanceEntry({
+          partyId: activeCutterAdvanceSummary.party!.id,
+          type: 'advance_recovered',
+          amount: amt,
+          date: advanceDeductForm.date,
+          refNo: 'CUT-ADV-DEDUCT',
+          detail: advanceDeductForm.note.trim() || 'Advance Cutting Deduct',
+          note: advanceDeductForm.note.trim() || undefined
+        });
+        setIsAdvanceDeductOpen(false);
+      } catch (err) {
+        console.error('Advance deduct save error:', err);
+        showToast(err instanceof Error ? err.message : 'Advance deduct save nahi ho saka.', 'error');
+      } finally {
+        setIsSavingAdvanceDeduct(false);
+      }
+    });
+  };
+
+  const handleDeleteAdvanceDeductEntry = async (entry: AdvanceEntry, reason?: string) => {
+    try {
+      await deleteAdvanceEntry(entry.id, { reason });
+      setAdvanceEntryToDelete(null);
+    } catch (err) {
+      console.error('Advance deduct delete error:', err);
+      showToast(err instanceof Error ? err.message : 'Advance entry delete nahi ho saki.', 'error');
+    }
   };
 
   const handleOpenEditPayment = (p: NasimLedgerPayment) => {
@@ -3068,6 +3360,20 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 )}
               </div>
             </div>
+
+            <div className="mt-4 rounded-xl border border-orange-200 bg-orange-50/80 px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-black">
+              <span className="text-orange-900">
+                Advance Cutting: <span className="font-mono text-slate-900">Rs. {activeCutterAdvanceSummary.totalAdvance.toLocaleString()}</span>
+              </span>
+              <span className="text-orange-300">|</span>
+              <span className="text-orange-900">
+                Used: <span className="font-mono text-emerald-700">Rs. {activeCutterAdvanceSummary.used.toLocaleString()}</span>
+              </span>
+              <span className="text-orange-300">|</span>
+              <span className="text-orange-900">
+                Balance: <span className={`font-mono ${activeCutterAdvanceSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {activeCutterAdvanceSummary.balance.toLocaleString()}</span>
+              </span>
+            </div>
           </div>
 
           {/* History Table like manual notebook */}
@@ -3094,6 +3400,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <button onClick={() => openPaymentModal('cash_in')} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition shadow-xs cursor-pointer">
                   <Plus className="w-3.5 h-3.5" />
                   <span>Cash In</span>
+                </button>
+                <button onClick={openAdvanceDeductModal} className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-2 text-xs font-bold text-white hover:bg-violet-700 transition shadow-xs cursor-pointer">
+                  <Minus className="w-3.5 h-3.5" />
+                  <span>Advance Deduct</span>
                 </button>
               </div>
               </div>
@@ -3156,6 +3466,43 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <div className="erp-mobile-only divide-y divide-slate-200 bg-white">
                   {unifiedLedgerRows.map(row => {
                     const rowKey = `${row.kind}:${row.id}`;
+                    if (row.kind === 'advance_deduct') {
+                      return (
+                        <div key={`${row.id}-mob`} className="p-3.5 space-y-1.5 bg-violet-50/75 border-l-4 border-l-violet-500">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-black text-violet-950">
+                                {row.article}
+                              </div>
+                              <div className="text-[11px] font-mono text-violet-700 mt-0.5">
+                                {formatDate(row.date)} &bull; {row.billNo}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-[14px] font-mono font-black text-violet-800">
+                                Deduct: Rs. {Math.abs(row.amount).toLocaleString()}
+                              </div>
+                              <div className="text-[11px] font-mono font-bold text-violet-900">
+                                Adv Bal: Rs. {(row.advRunningBal ?? 0).toLocaleString()}
+                              </div>
+                            </div>
+                          </div>
+                          {canDeleteRecords && (
+                            <div className="flex items-center justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setAdvanceEntryToDelete(row.rawAdvanceEntry)}
+                                className="p-1.5 rounded bg-rose-50 border border-rose-200 text-rose-600 cursor-pointer"
+                                title="Delete Advance Deduct"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
                     if (row.kind === 'payment') {
                       const isCashOut = row.paymentType === 'cash_out';
                       const billLabel = row.billNo && row.billNo.trim() ? `Bill: ${row.billNo.trim()}` : '-';
@@ -3358,6 +3705,66 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     <tbody className="divide-y divide-slate-100 font-medium">
                       {unifiedLedgerRows.map((row) => {
                         const rowKey = `${row.kind}:${row.id}`;
+                        if (row.kind === 'advance_deduct') {
+                          return (
+                            <tr key={row.id} className="bg-violet-50/75 hover:bg-violet-100/70 transition border-l-4 border-l-violet-500">
+                              <td className="py-3 px-2.5 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedLedgerKeys.includes(rowKey)}
+                                  onChange={() =>
+                                    setSelectedLedgerKeys(prev =>
+                                      prev.includes(rowKey) ? prev.filter(k => k !== rowKey) : [...prev, rowKey]
+                                    )
+                                  }
+                                  className="h-4 w-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer"
+                                  aria-label={`Select advance deduct ${row.date}`}
+                                />
+                              </td>
+                              <td className="py-3 px-3.5 font-mono bg-violet-50/60 border-r border-slate-200 font-bold text-violet-950 whitespace-nowrap">
+                                {formatDate(row.date)}
+                              </td>
+                              <td className="py-3 px-3 font-mono text-[11px] text-violet-700 bg-violet-50/60 border-r border-slate-200 whitespace-nowrap">
+                                {row.billNo || 'ADV-DEDUCT'}
+                              </td>
+                              <td className="py-3 px-3 font-bold">
+                                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-bold bg-violet-100 text-violet-900 border border-violet-200">
+                                  Advance Deduct
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 font-mono text-slate-400 text-xs">—</td>
+                              <td className="py-3 px-3 font-black text-violet-950">
+                                {row.article}
+                              </td>
+                              <td className="py-3 px-2 text-center text-slate-400">—</td>
+                              <td className="py-3 px-3 text-right text-slate-400">—</td>
+                              <td className="py-3 px-2 text-center text-slate-400">—</td>
+                              <td className="py-3 px-3 text-right text-slate-400">—</td>
+                              <td className="py-3 px-3 text-right font-mono font-black text-violet-800 whitespace-nowrap">
+                                Deduct: Rs. {Math.abs(row.amount).toLocaleString()}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono font-black border-l border-violet-200 text-violet-900 bg-violet-100/60 whitespace-nowrap">
+                                Adv Bal: Rs. {(row.advRunningBal ?? 0).toLocaleString()}
+                              </td>
+                              <td className="py-3 px-3 text-center">
+                                {canDeleteRecords ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setAdvanceEntryToDelete(row.rawAdvanceEntry)}
+                                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                    title="Delete Advance Deduct"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <span className="text-slate-300">—</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-2.5 text-center text-slate-300">—</td>
+                            </tr>
+                          );
+                        }
+
                         if (row.kind === 'payment') {
                           const isCashOut = row.paymentType === 'cash_out';
                           const billDisplay = row.billNo && row.billNo.trim() ? `Bill: ${row.billNo.trim()}` : '-';
@@ -4586,6 +4993,61 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                 />
               </div>
+
+              {/* Advance Ledger Deduction (Strictly for this Cutter) */}
+              {(() => {
+                const cutterAdv = getCutterAdvanceSummary(activeCutter, advanceParties, advanceEntries);
+                const maxDeduct = Math.max(0, cutterAdv.balance);
+                return (
+                  <div className="rounded-xl border border-orange-200 bg-orange-50/70 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black text-orange-950">
+                        Advance Balance: <span className={`font-mono ${maxDeduct > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {maxDeduct.toLocaleString()}</span>
+                      </span>
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={deductFromAdvance}
+                          disabled={maxDeduct <= 0}
+                          onChange={e => {
+                            const checked = e.target.checked;
+                            setDeductFromAdvance(checked);
+                            if (checked && !advanceDeductAmount && maxDeduct > 0) {
+                              const lotTotalPreview = cuttingSizeRows.reduce(
+                                (sum, r) => sum + ((Number(r.qty) || 0) * (Number(r.rate) || 0)),
+                                0
+                              ) || ((Number(formQty) || 0) * (Number(formRate) || 0));
+                              const suggested = lotTotalPreview > 0 ? Math.min(maxDeduct, lotTotalPreview) : maxDeduct;
+                              setAdvanceDeductAmount(String(suggested));
+                            }
+                            if (!checked) setAdvanceDeductAmount('');
+                          }}
+                          className="h-4 w-4 rounded border-orange-400 text-orange-600 focus:ring-orange-500 cursor-pointer disabled:opacity-50"
+                        />
+                        <span>Deduct from Advance</span>
+                      </label>
+                    </div>
+                    {deductFromAdvance && (
+                      <div>
+                        <label className="block text-[11px] font-bold text-orange-900 mb-1">
+                          Deduct Amount (Max Rs. {maxDeduct.toLocaleString()})
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={maxDeduct}
+                          step="any"
+                          placeholder="Enter deduct amount"
+                          value={advanceDeductAmount}
+                          onFocus={e => e.target.select()}
+                          onChange={e => setAdvanceDeductAmount(e.target.value)}
+                          className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-orange-300 bg-white font-mono font-bold text-rose-700 focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Receipts always update article stock */}
               {txModalType === 'RECEIVE' && (
@@ -5838,6 +6300,131 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       />
 
       <PrivateKeyDeleteModal
+        isOpen={Boolean(advanceEntryToDelete)}
+        title="Delete Advance Deduct Entry?"
+        itemLabel={
+          advanceEntryToDelete
+            ? `${advanceEntryToDelete.detail || 'Advance Cutting Deduct'} · Rs. ${Math.abs(Number(advanceEntryToDelete.amount) || 0).toLocaleString()} (${formatDate(advanceEntryToDelete.date)})`
+            : undefined
+        }
+        description="Advance deduct entry will be moved to Recycle Bin and cutter Advance Used & Balance will recalculate immediately."
+        confirmButtonLabel="Delete Advance Deduct"
+        onClose={() => setAdvanceEntryToDelete(null)}
+        onConfirm={reason => (advanceEntryToDelete ? handleDeleteAdvanceDeductEntry(advanceEntryToDelete, reason) : undefined)}
+      />
+
+      {isAdvanceDeductOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
+          onClick={e => {
+            if (e.target === e.currentTarget && !isSavingAdvanceDeduct) setIsAdvanceDeductOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleSaveAdvanceDeduct}
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 sm:p-6 shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-black text-violet-800 flex items-center gap-2">
+                  <Minus className="w-5 h-5 stroke-[3]" />
+                  <span>Advance Deduct &bull; {activeCutter?.name}</span>
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Cutter ke Advance Balance mein se amount deduct karein.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAdvanceDeductOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-orange-200 bg-orange-50/90 px-3.5 py-2.5 text-xs space-y-1">
+              <div className="flex justify-between font-bold text-orange-900">
+                <span>Advance Cutting Total:</span>
+                <span className="font-mono">Rs. {activeCutterAdvanceSummary.totalAdvance.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between font-bold text-emerald-800">
+                <span>Already Used:</span>
+                <span className="font-mono">Rs. {activeCutterAdvanceSummary.used.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between font-black text-rose-700 pt-1 border-t border-orange-200">
+                <span>Available Advance Balance:</span>
+                <span className="font-mono">Rs. {activeCutterAdvanceSummary.balance.toLocaleString()}</span>
+              </div>
+            </div>
+
+            {!activeCutterAdvanceSummary.party && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                Is cutter ka koi Advance Ledger account link nahi hai. Pehle Advance Ledger mein Cutter category party banayen.
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
+              <input
+                type="date"
+                required
+                value={advanceDeductForm.date}
+                onChange={e => setAdvanceDeductForm(f => ({ ...f, date: e.target.value }))}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:border-violet-500 outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Amount to Deduct (Rs.) *</label>
+              <input
+                type="number"
+                required
+                min="1"
+                step="any"
+                placeholder="e.g. 1000"
+                value={advanceDeductForm.amount}
+                onChange={e => setAdvanceDeductForm(f => ({ ...f, amount: e.target.value }))}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-black text-slate-900 focus:border-violet-500 outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Note / Description</label>
+              <input
+                type="text"
+                value={advanceDeductForm.note}
+                onChange={e => setAdvanceDeductForm(f => ({ ...f, note: e.target.value }))}
+                placeholder="Advance Cutting Deduct"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-900 focus:border-violet-500 outline-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsAdvanceDeductOpen(false)}
+                disabled={isSavingAdvanceDeduct || isSaveLocked}
+                className="rounded-xl px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 border border-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingAdvanceDeduct || isSaveLocked || !activeCutterAdvanceSummary.party}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-4 py-2 text-xs font-black text-white disabled:opacity-50 cursor-pointer"
+              >
+                {(isSavingAdvanceDeduct || isSaveLocked) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{(isSavingAdvanceDeduct || isSaveLocked) ? 'Saving...' : 'Save Deduct'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <PrivateKeyDeleteModal
         isOpen={isBulkCutterDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedCutterIds.length} Cutter Profile(s)`}
@@ -5867,7 +6454,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         isOpen={isBulkLedgerDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedLedgerKeys.length} Cutting / Payment Entries`}
-        description="Selected cutting and payment entries will be moved to the Recycle Bin and Stock, Orders & Khata balances will update automatically."
+        description="Selected cutting, payment, and advance deduct entries will be moved to the Recycle Bin and Stock, Orders, Advance & Khata balances will update automatically."
         confirmButtonLabel={`Delete Selected (${selectedLedgerKeys.length})`}
         wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkLedgerDeleteOpen(false)}
@@ -5875,7 +6462,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           const targets = unifiedLedgerRows.filter(r => selectedLedgerKeys.includes(`${r.kind}:${r.id}`));
           let count = 0;
           for (const row of targets) {
-            if (row.kind === 'payment') {
+            if (row.kind === 'advance_deduct') {
+              await deleteAdvanceEntry(row.rawAdvanceEntry.id, { reason });
+            } else if (row.kind === 'payment') {
               const payment = row.rawPayment;
               if (db) {
                 await archiveToRecycleBin({

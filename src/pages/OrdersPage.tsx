@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useFactory } from '../context/FactoryContext';
-import { formatDate, getOrderStatusBadge, isOrderClosedStatus, safeStringCompare } from '../utils/factoryFormatters';
+import { formatDate, getOrderStatusBadge, isOrderClosedStatus, isOrderInactiveStatus, safeStringCompare } from '../utils/factoryFormatters';
 import { CustomerOrder, CompanyOrderStats, OrderCompany, CuttingEntry } from '../types/factory';
 import { OrderDetailPage } from './OrderDetailPage';
 import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
@@ -37,6 +37,7 @@ import { ForceCloseOrderModal } from '../components/orders/ForceCloseOrderModal'
 import { useSubmitLock } from '../utils/formHelpers';
 import { getOrderDeliveryBreakdown, normalizeSizeKey } from '../utils/deliveryCalculations';
 import { computeOrderBillSummary, doesBillBelongToOrder } from '../utils/orderBillCalculations';
+import { CompanyActiveOrdersPreviewModal } from '../components/orders/CompanyActiveOrdersPreviewModal';
 
 interface OrdersPageProps {
   initialCompanyName?: string;
@@ -140,7 +141,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     setActiveModule,
     showToast,
     currentUser,
-    canDeleteRecords
+    canDeleteRecords,
+    settings,
+    orderDispatchHistory = []
   } = useFactory();
 
   const canReopenClosedOrder = !currentUser || currentUser.role === 'admin';
@@ -188,6 +191,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   // Add / Edit Company Modals
   const [isAddCompanyOpen, setIsAddCompanyOpen] = useState(false);
+  const [isCompanyActivePreviewOpen, setIsCompanyActivePreviewOpen] = useState(false);
   const [addCompanyForm, setAddCompanyForm] = useState({
     name: '',
     contactPerson: '',
@@ -667,7 +671,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // Order Completion Helper: Closed / Completed / Delivered orders go to bottom; Active/Cutting-Done/Pending stay on top
   const isOrderDone = (ord: CustomerOrder, live?: ReturnType<typeof getOrderLiveMetrics>) => {
     const metrics = live || getOrderLiveMetrics(ord);
-    return isOrderClosedStatus(ord.status) || metrics.rowStage === 'closed' || metrics.rowStage === 'completed';
+    return isOrderInactiveStatus(ord.status) || metrics.rowStage === 'closed' || metrics.rowStage === 'completed';
   };
 
   // Mixed All Orders sorted: Active on TOP, Completed next, Closed strictly at VERY BOTTOM
@@ -716,11 +720,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     });
   }, [sortedAllOrders, allOrdersSearch, allOrdersFilterTab]);
 
-  // Aggregate KPI totals
+  // Aggregate KPI totals (ACTIVE ONLY — Closed and Completed orders automatically excluded)
   const totalCompaniesCount = allCompanyStats.length;
   const activeCompaniesCount = allCompanyStats.filter(c => !c.isCompleted).length;
-  const grandTotalPairs = allCompanyStats.reduce((s, c) => s + c.totalPairsLifetime, 0);
-  const grandDispatchedPairs = allCompanyStats.reduce((s, c) => s + c.totalDeliveredPairs, 0);
+  const grandTotalPairs = allCompanyStats.reduce((s, c) => s + (c.activeOrderedPairs || 0), 0);
+  const grandDispatchedPairs = allCompanyStats.reduce((s, c) => s + (c.activeDeliveredPairs || 0), 0);
+  const grandPendingPairs = Math.max(0, grandTotalPairs - grandDispatchedPairs);
 
   // Handlers for navigation
   const handleSelectCompany = (name: string) => {
@@ -1026,7 +1031,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 transition cursor-pointer"
             >
               <Building2 className="w-3.5 h-3.5 text-blue-600" />
-              <span>By Customers</span>
+              <span>By Companies</span>
             </button>
             <ChevronRight className="w-4 h-4 text-slate-300" />
             <button
@@ -1102,14 +1107,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       return true;
     });
 
-    const compTotalOrders = companyOrdersRaw.length;
-    const compTotalPairs = compStats?.totalPairsLifetime || companyOrdersRaw.reduce(
-      (sum, o) => sum + (Number(o.originalTotalPairs) || Number(o.totalPairs) || Number(o.totalQty) || 0),
-      0
-    );
-    const compInStock = compStats?.companyInStock || 0;
-    const compFulfilled = compStats?.totalDeliveredPairs || 0;
-
     return (
       <div className="space-y-5 max-w-7xl mx-auto pb-16">
         {/* Step 2 Header Bar */}
@@ -1123,7 +1120,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs sm:text-sm font-bold text-slate-800 transition cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>Back to Customers</span>
+                  <span>Back to Companies</span>
                 </button>
                 <button
                   type="button"
@@ -1145,27 +1142,35 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   </span>
                 ) : (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    Active Customer
+                    Active Company
                   </span>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-600 font-mono tabular-nums">
-                <span><strong className="text-slate-900">{compTotalOrders}</strong> Orders</span>
+                <span><strong className="text-slate-900">{compStats?.activeOrdersCount ?? 0}</strong> Active Orders</span>
                 <span className="text-slate-300">&middot;</span>
                 <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                  Active: {companyOrdersRaw.filter(o => !isOrderClosedStatus(o.status)).length} - Closed: {companyOrdersRaw.filter(o => isOrderClosedStatus(o.status)).length}
+                  Active: {compStats?.activeOrdersCount ?? 0} - Closed/Completed: {compStats?.completedOrdersCount ?? 0}
                 </span>
                 <span className="text-slate-300">&middot;</span>
-                <span><strong className="text-blue-700">{compTotalPairs.toLocaleString()}</strong> Total Pairs</span>
+                <span><strong className="text-blue-700">{(compStats?.activeOrderedPairs ?? 0).toLocaleString()}</strong> Active Pairs</span>
                 <span className="text-slate-300">&middot;</span>
-                <span><strong className="text-emerald-700">{compInStock.toLocaleString()}</strong> In Stock</span>
+                <span><strong className="text-emerald-700">{(compStats?.activeDeliveredPairs ?? 0).toLocaleString()}</strong> Fulfilled</span>
                 <span className="text-slate-300">&middot;</span>
-                <span><strong className="text-slate-900">{compFulfilled.toLocaleString()}</strong> Fulfilled</span>
+                <span><strong className="text-orange-700">{(compStats?.activePendingPairs ?? 0).toLocaleString()}</strong> Pending</span>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCompanyActivePreviewOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Preview Active Orders</span>
+              </button>
               {compStats && (
                 <>
                   <button
@@ -1174,7 +1179,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    <span>Edit Customer</span>
+                    <span>Edit Company</span>
                   </button>
                   {canDeleteRecords && (
                     <button
@@ -1198,6 +1203,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </button>
             </div>
           </div>
+
+          <CompanyActiveOrdersPreviewModal
+            isOpen={isCompanyActivePreviewOpen}
+            onClose={() => setIsCompanyActivePreviewOpen(false)}
+            companyName={compStats?.name || selectedCompanyName}
+            factoryName={settings.factoryName}
+            orders={companyOrdersRaw}
+            deliveryHistory={deliveryHistory}
+            orderDispatchHistory={orderDispatchHistory}
+            deletedDeliveryIds={deletedDeliveryIdSet}
+            onDownloaded={() => showToast('Active Orders PDF downloaded!')}
+          />
 
           {/* Search & Stage Filter inside Company */}
           <div className="mt-5 pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-center gap-3">
@@ -1918,7 +1935,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         </div>
         <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-emerald-200 shadow-xs min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 block erp-wrap-text">
-            Active Customers
+            Active Companies
           </span>
           <div className="text-lg sm:text-2xl font-black text-emerald-700 mt-1 font-mono tabular-nums">
             {activeCompaniesCount} <span className="text-xs sm:text-sm font-bold text-slate-500">/ {totalCompaniesCount}</span>
@@ -1931,14 +1948,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           <div className="text-lg sm:text-2xl font-black text-blue-800 mt-1 font-mono tabular-nums">
             {grandTotalPairs.toLocaleString()}
           </div>
+          <span className="text-[10px] font-semibold text-blue-600 block mt-0.5">Active Orders Only</span>
         </div>
         <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 block erp-wrap-text">
-            Fulfilled / Dispatched
+            Fulfilled / Pending
           </span>
           <div className="text-lg sm:text-2xl font-black text-slate-900 mt-1 font-mono tabular-nums">
             {grandDispatchedPairs.toLocaleString()}
           </div>
+          <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[11px] font-black text-orange-700 font-mono">
+            Pending: {grandPendingPairs.toLocaleString()} Pairs
+          </span>
         </div>
       </div>
 
@@ -1951,12 +1972,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               <h1 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight erp-wrap-text">
                 {ordersViewMode === 'all_orders'
                   ? 'Customer Orders — All Orders'
-                  : 'Customer Orders — By Customers'}
+                  : 'Customer Orders - By Companies'}
               </h1>
               <p className="text-xs text-slate-500 mt-0.5 erp-wrap-text">
                 {ordersViewMode === 'all_orders'
                   ? 'Active orders appear at the top (newest first); completed & closed orders appear at the bottom. Click any order for full details.'
-                  : 'Click any customer card to open its dedicated orders list.'}
+                  : 'Click any company card to open its dedicated orders list. Totals show Active Orders only.'}
               </p>
             </div>
             <span className="rounded-xl bg-slate-100 border border-slate-200 px-3 py-1.5 text-xs font-black font-mono text-slate-800">
@@ -2009,7 +2030,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 }`}
               >
                 <Building2 className="w-4 h-4 shrink-0" />
-                <span>By Customers</span>
+                <span>By Companies</span>
                 <span
                   className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
                     ordersViewMode === 'by_companies'
@@ -2022,7 +2043,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </button>
             </div>
 
-            {/* Line 2: [ + Add Customer ] [ + PO Order ] [ + New Order ] */}
+            {/* Line 2: [ + Add Company ] [ + PO Order ] [ + New Order ] */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -2030,7 +2051,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 className="inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 transition cursor-pointer"
               >
                 <Building2 className="w-4 h-4 text-blue-600 shrink-0" />
-                <span>+ Add Customer</span>
+                <span>+ Add Company</span>
               </button>
               <button
                 type="button"
@@ -2620,7 +2641,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                 <input
                   type="text"
-                  placeholder="Search Customer or Search by Order No e.g. BESTWAY ORD-006"
+                  placeholder="Search Company or Search by Order No e.g. BESTWAY ORD-006"
                   value={companySearch}
                   onChange={e => setCompanySearch(e.target.value)}
                   className="w-full pl-10 pr-4 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-white"
@@ -2680,7 +2701,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             {filteredCompanies.length === 0 ? (
               <div className="py-16 text-center text-slate-400 text-sm">
                 <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                <p>No customers found matching your search.</p>
+                <p>No companies found matching your search.</p>
                 <button
                   type="button"
                   onClick={() => onOpenCreateOrder()}
@@ -2725,18 +2746,30 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
                         <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Orders</span>
-                          <span className="font-mono font-black text-sm text-slate-900">{comp.totalOrdersCount}</span>
+                          <span className="text-[10px] font-bold uppercase text-slate-500 block">Active Orders</span>
+                          <span className="font-mono font-black text-sm text-slate-900">
+                            {comp.activeOrdersCount} {comp.activeOrdersCount === 1 ? 'Active Order' : 'Active Orders'}
+                          </span>
                         </div>
                         <div className="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-blue-700 block">Total Pairs</span>
-                          <span className="font-mono font-black text-sm text-blue-800">{comp.totalPairsLifetime.toLocaleString()}</span>
+                          <span className="text-[10px] font-bold uppercase text-blue-700 block">Total Active Ordered</span>
+                          <span className="font-mono font-black text-sm text-blue-800">
+                            {comp.activeOrderedPairs.toLocaleString()} Pairs
+                          </span>
                         </div>
                         <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-emerald-700 block">In Stock</span>
-                          <span className="font-mono font-black text-sm text-emerald-800">{comp.companyInStock.toLocaleString()}</span>
+                          <span className="text-[10px] font-bold uppercase text-emerald-700 block">Fulfilled / Delivered</span>
+                          <span className="font-mono font-black text-sm text-emerald-800">
+                            {comp.activeDeliveredPairs.toLocaleString()} Pairs
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-orange-50 border border-orange-300 px-3 py-2">
+                          <span className="text-[10px] font-bold uppercase text-orange-700 block">Pending</span>
+                          <span className="font-mono font-black text-sm text-red-700">
+                            Pending: {comp.activePendingPairs.toLocaleString()} Pairs
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -2823,14 +2856,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         >
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
             <div className="px-5 py-4 bg-blue-700 text-white flex items-center justify-between">
-              <h3 className="font-bold text-sm">Add New Customer</h3>
+              <h3 className="font-bold text-sm">Add New Company</h3>
               <button type="button" onClick={() => setIsAddCompanyOpen(false)} className="p-1 rounded-lg hover:bg-white/10">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSaveAddCompany} className="p-5 space-y-3 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Customer Name *</label>
+                <label className="block font-bold text-slate-700 mb-1">Company Name *</label>
                 <input
                   type="text"
                   required

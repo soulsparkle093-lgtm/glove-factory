@@ -3748,7 +3748,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   return (
     <>
       {/* Screen Container (hidden during print) */}
-      <div className="no-print space-y-6 max-w-7xl mx-auto">
+      <div className="no-print space-y-6 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden">
         {/* =====================================================================
             HOME SCREEN: 2 CENTERED BIG CARDS ONLY (NO PARTY LIST ON FIRST SCREEN)
             ===================================================================== */}
@@ -3962,24 +3962,24 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         {ledgerMode === 'local' && (
           <div className="space-y-4">
             {/* Persistent Top Ready Buttons Bar */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3 w-full min-w-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedLocalPartyId(null);
                     setLedgerMode('home');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
                 >
-                  <ArrowLeft className="w-4 h-4" />
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
                   <span>Back to Choose Ledger Workspace</span>
                 </button>
-                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+                <div className="flex flex-wrap sm:inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 gap-0.5 max-w-full">
                   <button
                     type="button"
                     onClick={handleOpenLocalLedger}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
                   >
                     <Building2 className="w-3.5 h-3.5" />
                     <span>Local Ledger</span>
@@ -3987,7 +3987,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   <button
                     type="button"
                     onClick={handleOpenExportLedger}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
                   >
                     <Globe2 className="w-3.5 h-3.5" />
                     <span>Export Ledger</span>
@@ -3995,7 +3995,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   <button
                     type="button"
                     onClick={handleOpenAdvanceLedger}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-orange-700 hover:text-orange-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-orange-700 hover:text-orange-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
                   >
                     <Coins className="w-3.5 h-3.5" />
                     <span>Advance Ledger</span>
@@ -4314,181 +4314,322 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     ) : null;
                   })()}
-                  <DragScrollDiv className="overflow-x-auto">
+                  {/* Mobile Card View (< 768px) */}
+                  <div className="erp-mobile-only">
                     {filteredLocalRows.length === 0 ? (
-                      <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
+                      <div className="py-12 px-4 text-center text-slate-400 text-xs">
                         <FileText className="w-9 h-9 text-slate-300 mx-auto mb-2" />
                         <p>No entries recorded for this party yet.</p>
                       </div>
                     ) : (
-                      <table className="w-full text-left text-xs sm:text-sm">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
-                          <tr>
-                            <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
-                              {(() => {
-                                const selectableIds = filteredLocalRows
-                                  .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
-                                  .map(r => r.id);
-                                const allSel = selectableIds.length > 0 && selectableIds.every(id => selectedLocalLedgerRowIds.includes(id));
-                                return (
-                                  <input
-                                    type="checkbox"
-                                    checked={allSel}
-                                    disabled={selectableIds.length === 0}
-                                    onChange={() => setSelectedLocalLedgerRowIds(allSel ? [] : selectableIds)}
-                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                    aria-label="Select all local ledger entries"
-                                  />
-                                );
-                              })()}
-                            </th>
-                            <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">DATE</th>
-                            <th className="py-3 px-4">BILL NO.</th>
-                            <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
-                            <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
-                            <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>YOU GOT</th>
-                            <th className="py-3 px-4 text-right">BALANCE</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {filteredLocalRows.map(row => {
-                            const clickable = Boolean(row.linkedBill || row.rawTx);
-                            const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
-                            const stickyBg = row.isCancelled
-                              ? 'bg-rose-50'
-                              : row.isReceiveBill
-                                ? 'bg-orange-50 group-hover:bg-orange-100'
-                                : row.isOpening
-                                  ? 'bg-slate-50'
-                                  : clickable
-                                    ? 'bg-white group-hover:bg-blue-50'
-                                    : 'bg-white';
-                            return (
-                              <tr
-                                key={row.id}
-                                onClick={() => {
-                                  if (row.linkedBill) {
-                                    setSelectedLocalBillDetail(row.linkedBill);
-                                  } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
-                                    const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
-                                    if (rb) setSelectedReceiveBillDetail(rb);
-                                  } else if (row.rawTx && !row.isReceiveBill) {
-                                    handleOpenEditKhataTx(row.rawTx);
-                                  }
-                                }}
-                                className={`group ${
-                                  row.isCancelled
-                                    ? 'bg-rose-50/50 border-l-4 border-l-rose-400 hover:bg-rose-50/80'
-                                    : row.isReceiveBill
-                                      ? 'bg-orange-50/75 border-l-4 border-l-orange-500 hover:bg-orange-100/60'
-                                      : row.isOpening
-                                        ? 'bg-slate-50/70'
-                                        : clickable
-                                          ? 'hover:bg-blue-50/50'
-                                          : ''
-                                } ${clickable ? 'cursor-pointer' : ''} transition`}
-                              >
-                                <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                      <div className="p-3 space-y-2.5 bg-slate-50/50">
+                        {filteredLocalRows.map(row => {
+                          const clickable = Boolean(row.linkedBill || row.rawTx);
+                          const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
+                          const rowColor = getBalanceColor(row.balance);
+                          return (
+                            <div
+                              key={`mob-loc-row-${row.id}`}
+                              onClick={() => {
+                                if (row.linkedBill) {
+                                  setSelectedLocalBillDetail(row.linkedBill);
+                                } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
+                                  const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
+                                  if (rb) setSelectedReceiveBillDetail(rb);
+                                } else if (row.rawTx && !row.isReceiveBill) {
+                                  handleOpenEditKhataTx(row.rawTx);
+                                }
+                              }}
+                              className={`rounded-xl border p-3.5 shadow-2xs space-y-2.5 ${
+                                row.isCancelled
+                                  ? 'bg-rose-50/70 border-rose-300 border-l-4 border-l-rose-500'
+                                  : row.isReceiveBill
+                                    ? 'bg-orange-50/80 border-orange-300 border-l-4 border-l-orange-500'
+                                    : row.isOpening
+                                      ? 'bg-slate-50 border-slate-200'
+                                      : 'bg-white border-slate-200'
+                              } ${clickable ? 'cursor-pointer active:bg-blue-50/40' : ''}`}
+                            >
+                              <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                                <div className="flex items-start gap-2 min-w-0">
                                   {isSelectable && (
                                     <input
                                       type="checkbox"
                                       checked={selectedLocalLedgerRowIds.includes(row.id)}
+                                      onClick={e => e.stopPropagation()}
                                       onChange={() =>
                                         setSelectedLocalLedgerRowIds(prev =>
                                           prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
                                         )
                                       }
-                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
                                       aria-label={`Select entry ${row.billNo || row.date}`}
                                     />
                                   )}
-                                </td>
-                                <td className={`py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap sticky left-[44px] z-10 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
-                                  {row.date && row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening'}
-                                </td>
-                                <td className="py-3.5 px-4 font-mono font-bold whitespace-nowrap">
-                                  <span className={row.isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
-                                    {row.billNo || '-'}
-                                  </span>
-                                </td>
-                                <td className="py-3.5 px-4 font-semibold text-slate-900">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {row.isCancelled && (
-                                      <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white uppercase">
-                                        DELIVERY CANCELLED
-                                      </span>
-                                    )}
-                                    {row.linkedBill && !row.isCancelled && (
-                                      <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
-                                        Bill
-                                      </span>
-                                    )}
-                                    {row.isReceiveBill && (
-                                      <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
-                                        Receive Bill
-                                      </span>
-                                    )}
-                                    <span className={row.isCancelled ? 'text-rose-700 font-bold' : ''}>
-                                      {row.description}
+                                  <div className="min-w-0">
+                                    <span className="text-[10px] font-bold uppercase text-slate-400 block">DATE</span>
+                                    <span className="font-mono text-xs font-bold text-slate-700 block">
+                                      {row.date && row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening'}
                                     </span>
                                   </div>
-                                </td>
-                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
-                                  {row.isCancelled ? (
-                                    <div>
-                                      <span>{formatCurrency(0, settings.currency)}</span>
-                                      {(row.originalAmount || 0) > 0 && (
-                                        <span className="block text-[10px] font-normal line-through text-slate-400">
-                                          {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <span className="text-[10px] font-bold uppercase text-slate-400 block">BILL NO.</span>
+                                  <span className={`font-mono text-xs font-black ${row.isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}`}>
+                                    {row.billNo || '-'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div>
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">DESCRIPTION</span>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs font-semibold text-slate-900 erp-wrap-text">
+                                  {row.isCancelled && (
+                                    <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white uppercase">
+                                      DELIVERY CANCELLED
+                                    </span>
+                                  )}
+                                  {row.linkedBill && !row.isCancelled && (
+                                    <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                                      Bill
+                                    </span>
+                                  )}
+                                  {row.isReceiveBill && (
+                                    <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
+                                      Receive Bill
+                                    </span>
+                                  )}
+                                  <span className={row.isCancelled ? 'text-rose-700 font-bold' : ''}>
+                                    {row.description}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <div className="rounded-lg bg-red-50/70 border border-red-100 px-2.5 py-1.5">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">YOU GAVE</span>
+                                  <span className={`font-mono tabular-nums text-xs font-black ${YOU_GAVE_TEXT_CLASS}`}>
+                                    {row.isCancelled ? (
+                                      <>
+                                        {formatCurrency(0, settings.currency)}
+                                        {(row.originalAmount || 0) > 0 && (
+                                          <span className="block text-[10px] font-normal line-through text-slate-400">
+                                            {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                          </span>
+                                        )}
+                                      </>
+                                    ) : row.youGave > 0 ? (
+                                      formatCurrency(row.youGave, settings.currency)
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="rounded-lg bg-green-50/70 border border-green-100 px-2.5 py-1.5">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">YOU GOT</span>
+                                  <span className={`font-mono tabular-nums text-xs font-black ${YOU_GOT_TEXT_CLASS}`}>
+                                    {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className={`rounded-lg border px-3 py-2 flex items-center justify-between ${rowColor.boxClass}`}>
+                                <span className="text-[10px] font-black uppercase text-slate-600">BALANCE</span>
+                                <div className="text-right">
+                                  <span className={`text-sm font-black font-mono tabular-nums ${rowColor.textClass}`}>
+                                    {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                    {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
+                                  </span>
+                                  <span className={`block text-[9px] font-black uppercase ${rowColor.textClass}`}>
+                                    {rowColor.shortHint}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Desktop Table View (>= 768px): DATE | BILL NO. | DESCRIPTION / COMMENT | YOU GAVE | YOU GOT | BALANCE */}
+                  <div className="erp-desktop-only">
+                    <DragScrollDiv className="overflow-x-auto">
+                      {filteredLocalRows.length === 0 ? (
+                        <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
+                          <FileText className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+                          <p>No entries recorded for this party yet.</p>
+                        </div>
+                      ) : (
+                        <table className="w-full text-left text-xs sm:text-sm">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
+                            <tr>
+                              <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
+                                {(() => {
+                                  const selectableIds = filteredLocalRows
+                                    .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
+                                    .map(r => r.id);
+                                  const allSel = selectableIds.length > 0 && selectableIds.every(id => selectedLocalLedgerRowIds.includes(id));
+                                  return (
+                                    <input
+                                      type="checkbox"
+                                      checked={allSel}
+                                      disabled={selectableIds.length === 0}
+                                      onChange={() => setSelectedLocalLedgerRowIds(allSel ? [] : selectableIds)}
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label="Select all local ledger entries"
+                                    />
+                                  );
+                                })()}
+                              </th>
+                              <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">DATE</th>
+                              <th className="py-3 px-4">BILL NO.</th>
+                              <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
+                              <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
+                              <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>YOU GOT</th>
+                              <th className="py-3 px-4 text-right">BALANCE</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredLocalRows.map(row => {
+                              const clickable = Boolean(row.linkedBill || row.rawTx);
+                              const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
+                              const stickyBg = row.isCancelled
+                                ? 'bg-rose-50'
+                                : row.isReceiveBill
+                                  ? 'bg-orange-50 group-hover:bg-orange-100'
+                                  : row.isOpening
+                                    ? 'bg-slate-50'
+                                    : clickable
+                                      ? 'bg-white group-hover:bg-blue-50'
+                                      : 'bg-white';
+                              return (
+                                <tr
+                                  key={row.id}
+                                  onClick={() => {
+                                    if (row.linkedBill) {
+                                      setSelectedLocalBillDetail(row.linkedBill);
+                                    } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
+                                      const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
+                                      if (rb) setSelectedReceiveBillDetail(rb);
+                                    } else if (row.rawTx && !row.isReceiveBill) {
+                                      handleOpenEditKhataTx(row.rawTx);
+                                    }
+                                  }}
+                                  className={`group ${
+                                    row.isCancelled
+                                      ? 'bg-rose-50/50 border-l-4 border-l-rose-400 hover:bg-rose-50/80'
+                                      : row.isReceiveBill
+                                        ? 'bg-orange-50/75 border-l-4 border-l-orange-500 hover:bg-orange-100/60'
+                                        : row.isOpening
+                                          ? 'bg-slate-50/70'
+                                          : clickable
+                                            ? 'hover:bg-blue-50/50'
+                                            : ''
+                                  } ${clickable ? 'cursor-pointer' : ''} transition`}
+                                >
+                                  <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                                    {isSelectable && (
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedLocalLedgerRowIds.includes(row.id)}
+                                        onChange={() =>
+                                          setSelectedLocalLedgerRowIds(prev =>
+                                            prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                          )
+                                        }
+                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        aria-label={`Select entry ${row.billNo || row.date}`}
+                                      />
+                                    )}
+                                  </td>
+                                  <td className={`py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap sticky left-[44px] z-10 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
+                                    {row.date && row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening'}
+                                  </td>
+                                  <td className="py-3.5 px-4 font-mono font-bold whitespace-nowrap">
+                                    <span className={row.isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
+                                      {row.billNo || '-'}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-4 font-semibold text-slate-900">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {row.isCancelled && (
+                                        <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white uppercase">
+                                          DELIVERY CANCELLED
                                         </span>
                                       )}
+                                      {row.linkedBill && !row.isCancelled && (
+                                        <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                                          Bill
+                                        </span>
+                                      )}
+                                      {row.isReceiveBill && (
+                                        <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
+                                          Receive Bill
+                                        </span>
+                                      )}
+                                      <span className={row.isCancelled ? 'text-rose-700 font-bold' : ''}>
+                                        {row.description}
+                                      </span>
                                     </div>
-                                  ) : row.youGave > 0 ? (
-                                    formatCurrency(row.youGave, settings.currency)
-                                  ) : (
-                                    '-'
-                                  )}
-                                </td>
-                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
-                                  {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
-                                </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
-                                  {(() => {
-                                    const rowColor = getBalanceColor(row.balance);
-                                    return (
-                                      <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
-                                        <span className={`text-[11px] font-mono tabular-nums font-black ${rowColor.textClass}`}>
-                                          {formatCurrency(Math.abs(row.balance), settings.currency)}
-                                          {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
-                                        </span>
-                                        <span className={`text-[9px] font-black uppercase ${rowColor.textClass}`}>
-                                          {rowColor.shortHint}
-                                        </span>
+                                  </td>
+                                  <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
+                                    {row.isCancelled ? (
+                                      <div>
+                                        <span>{formatCurrency(0, settings.currency)}</span>
+                                        {(row.originalAmount || 0) > 0 && (
+                                          <span className="block text-[10px] font-normal line-through text-slate-400">
+                                            {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                          </span>
+                                        )}
                                       </div>
-                                    );
-                                  })()}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    )}
-                  </DragScrollDiv>
+                                    ) : row.youGave > 0 ? (
+                                      formatCurrency(row.youGave, settings.currency)
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </td>
+                                  <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
+                                    {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
+                                    {(() => {
+                                      const rowColor = getBalanceColor(row.balance);
+                                      return (
+                                        <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
+                                          <span className={`text-[11px] font-mono tabular-nums font-black ${rowColor.textClass}`}>
+                                            {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                            {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
+                                          </span>
+                                          <span className={`text-[9px] font-black uppercase ${rowColor.textClass}`}>
+                                            {rowColor.shortHint}
+                                          </span>
+                                        </div>
+                                      );
+                                    })()}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </DragScrollDiv>
+                  </div>
 
                   {/* Pinned Bottom 3 Large Buttons: [ YOU GAVE Rs ] | [ YOU GOT Rs ] | [ + Create Bill ] */}
-                  <div className="p-4 sm:px-6 bg-slate-50 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 sticky bottom-0">
+                  <div className="p-3 sm:px-6 bg-slate-50 border-t border-slate-200 grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 sticky bottom-0">
                     <button
                       type="button"
                       onClick={() => handleOpenLocalEntryModal('you_gave')}
-                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GAVE_BTN_CLASS}`}
+                      className={`w-full py-3 sm:py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GAVE_BTN_CLASS}`}
                     >
                       YOU GAVE {settings.currency}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleOpenLocalEntryModal('you_got')}
-                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GOT_BTN_CLASS}`}
+                      className={`w-full py-3 sm:py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GOT_BTN_CLASS}`}
                     >
                       YOU GOT {settings.currency}
                     </button>
@@ -4498,7 +4639,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         setEditingLocalPaperBill(null);
                         setIsLocalPaperBillModalOpen(true);
                       }}
-                      className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition inline-flex items-center justify-center gap-1.5"
+                      className="col-span-2 sm:col-span-1 w-full py-3 sm:py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs sm:text-sm shadow-sm cursor-pointer transition inline-flex items-center justify-center gap-1.5"
                     >
                       <Plus className="w-4 h-4" />
                       <span>Create Bill</span>
@@ -4757,7 +4898,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 </div>
                               </div>
                             ) : (
-                              <div className="grid grid-cols-2 gap-3 sm:min-w-[280px]">
+                              <div className="grid grid-cols-2 gap-3 w-full sm:w-auto sm:min-w-[280px] min-w-0">
                                 <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
                                   <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Gave</span>
                                   <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
@@ -5049,9 +5190,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     );
                   })()}
-                  <DragScrollDiv className="overflow-x-auto">
+                  {/* Mobile Card View (< 768px) */}
+                  <div className="erp-mobile-only">
                     {filteredLocalBills.length === 0 ? (
-                      <div className="py-14 text-center text-slate-400 text-sm">
+                      <div className="py-12 px-4 text-center text-slate-400 text-sm">
                         <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                         <p>No local bills found matching filters.</p>
                         <button
@@ -5063,175 +5205,310 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </button>
                       </div>
                     ) : (
-                      <table className="w-full text-left text-xs sm:text-sm">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                          <tr>
-                            <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
-                              <input
-                                type="checkbox"
-                                checked={
-                                  filteredLocalBills.length > 0 &&
-                                  filteredLocalBills.every(b => selectedLocalBillIds.includes(b.id))
-                                }
-                                onChange={() => {
-                                  const allIds = filteredLocalBills.map(b => b.id);
-                                  const allSel = allIds.length > 0 && allIds.every(id => selectedLocalBillIds.includes(id));
-                                  setSelectedLocalBillIds(allSel ? [] : allIds);
-                                }}
-                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                aria-label="Select all local bills"
-                              />
-                            </th>
-                            <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No</th>
-                            <th className="py-3 px-4">Date</th>
-                            <th className="py-3 px-4">Party</th>
-                            <th className="py-3 px-4 text-right">Qty</th>
-                            <th className="py-3 px-4 text-right">Amount</th>
-                            <th className="py-3 px-4 text-right">Paid</th>
-                            <th className="py-3 px-4 text-right">Balance</th>
-                            <th className="py-3 px-4">Method</th>
-                            <th className="py-3 px-4 text-center">Status / Type</th>
-                            <th className="py-3 px-4 text-center">Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {filteredLocalBills.map(bill => {
-                            const isCancelled = Boolean(bill.isCancelled);
-                            const effAmt = isCancelled ? 0 : (Number(bill.billAmount) || 0);
-                            const paid = isCancelled ? 0 : (Number(bill.paidAmount) || 0);
-                            const bal = Math.max(0, effAmt - paid);
-                            const isGive = bill.entryType === 'give';
-                            const stickyBg = isCancelled ? 'bg-rose-50' : 'bg-white group-hover:bg-blue-50';
-                            return (
-                              <tr
-                                key={bill.id}
-                                onClick={() => setSelectedLocalBillDetail(bill)}
-                                className={`group ${
-                                  isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
-                                } transition cursor-pointer`}
-                              >
-                                <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                      <div className="p-3 space-y-2.5 bg-slate-50/40">
+                        {filteredLocalBills.map(bill => {
+                          const isCancelled = Boolean(bill.isCancelled);
+                          const effAmt = isCancelled ? 0 : (Number(bill.billAmount) || 0);
+                          const paid = isCancelled ? 0 : (Number(bill.paidAmount) || 0);
+                          const bal = Math.max(0, effAmt - paid);
+                          const isGive = bill.entryType === 'give';
+                          return (
+                            <div
+                              key={`mob-loc-bill-${bill.id}`}
+                              onClick={() => setSelectedLocalBillDetail(bill)}
+                              className={`rounded-xl border p-3.5 shadow-2xs space-y-2.5 cursor-pointer ${
+                                isCancelled ? 'bg-rose-50/60 border-rose-300' : 'bg-white border-slate-200 active:bg-blue-50/40'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                                <div className="flex items-start gap-2 min-w-0">
                                   <input
                                     type="checkbox"
                                     checked={selectedLocalBillIds.includes(bill.id)}
+                                    onClick={e => e.stopPropagation()}
                                     onChange={() =>
                                       setSelectedLocalBillIds(prev =>
                                         prev.includes(bill.id) ? prev.filter(id => id !== bill.id) : [...prev, bill.id]
                                       )
                                     }
-                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
                                     aria-label={`Select local bill ${bill.billNo}`}
                                   />
-                                </td>
-                                <td className={`py-3.5 px-4 font-mono font-black sticky left-[44px] z-10 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
-                                  <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
-                                    {bill.billNo}
+                                  <div className="min-w-0">
+                                    <span className={`font-mono text-sm font-black block ${isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}`}>
+                                      {bill.billNo}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-slate-500">{formatDDMMYYYY(bill.date)}</span>
+                                  </div>
+                                </div>
+                                {isCancelled ? (
+                                  <span className="inline-flex items-center rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black uppercase text-white shrink-0">
+                                    CANCELLED
                                   </span>
-                                </td>
-                                <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
-                                <td className="py-3.5 px-4 font-bold text-slate-900">
-                                  <div>
-                                    {bill.companyName || 'Unassigned'}
-                                    {(!bill.partyId || bill.companyName === 'Unassigned') && (
-                                      <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
-                                        Unassigned
-                                      </span>
-                                    )}
-                                  </div>
-                                  {isCancelled && (
-                                    <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
-                                      Goods for this bill were not delivered. Delivery was deleted.
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700">
-                                  {isCancelled ? (
-                                    <div>
-                                      <span>0</span>
-                                      <span className="block text-[10px] line-through text-slate-400">
-                                        {(Number(bill.originalTotalPairs ?? bill.totalPairs) || 0).toLocaleString()}
-                                      </span>
-                                    </div>
-                                  ) : (
-                                    (Number(bill.totalPairs) || 0).toLocaleString()
-                                  )}
-                                </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
-                                  {isCancelled ? (
-                                    <div>
-                                      <span className="text-rose-700">{formatCurrency(0, settings.currency)}</span>
-                                      <span className="block text-[10px] font-normal line-through text-slate-400">
-                                        {formatCurrency(bill.originalBillAmount ?? bill.billAmount, settings.currency)}
-                                      </span>
-                                    </div>
-                                  ) : (
-                                    formatCurrency(bill.billAmount, settings.currency)
-                                  )}
-                                </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-bold">
-                                  {formatCurrency(paid, settings.currency)}
-                                </td>
-                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-bold ${getBalanceColor(isGive ? -bal : bal).textClass}`}>
-                                  {formatCurrency(bal, settings.currency)}
-                                </td>
-                                <td className="py-3.5 px-4 text-xs text-slate-600">
-                                  {isCancelled ? 'Cancelled' : bill.status === 'paid' ? 'Paid / Cash' : 'Credit / Ledger'}
-                                </td>
-                                <td className="py-3.5 px-4 text-center">
-                                  {isCancelled ? (
-                                    <span className="inline-flex items-center rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-black uppercase text-white">
-                                      DELIVERY CANCELLED
-                                    </span>
-                                  ) : (
-                                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
-                                      isGive
-                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    }`}>
-                                      {isGive ? 'Given (Purchase)' : 'Taken (Sale)'}
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
-                                  <div className="flex items-center justify-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedLocalBillDetail(bill)}
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
-                                      title="View Bill"
-                                    >
-                                      <Eye className="w-3.5 h-3.5" />
-                                      <span>View</span>
-                                    </button>
-                                    {!isCancelled && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenEditExportBill(bill)}
-                                        className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
-                                        title="Edit Bill"
-                                      >
-                                        <Pencil className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                    {canDeleteRecords && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setBillToDelete(bill)}
-                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                        title="Delete Bill"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                                ) : (
+                                  <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase shrink-0 ${
+                                    isGive
+                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  }`}>
+                                    {isGive ? 'Given (Purchase)' : 'Taken (Sale)'}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div>
+                                <div className="font-bold text-sm text-slate-900 erp-wrap-text">{bill.companyName || 'Unassigned'}</div>
+                                {isCancelled && (
+                                  <p className="text-[10px] font-bold text-rose-700 mt-0.5">
+                                    Goods for this bill were not delivered. Delivery was deleted.
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-2 text-xs">
+                                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                  <span className="text-[9px] font-bold uppercase text-slate-500 block">QTY</span>
+                                  <span className="font-mono font-bold text-slate-800">
+                                    {isCancelled ? '0' : (Number(bill.totalPairs) || 0).toLocaleString()}
+                                  </span>
+                                </div>
+                                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                  <span className="text-[9px] font-bold uppercase text-slate-500 block">AMOUNT</span>
+                                  <span className="font-mono font-black text-slate-900">
+                                    {formatCurrency(effAmt, settings.currency)}
+                                  </span>
+                                </div>
+                                <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                  <span className="text-[9px] font-bold uppercase text-slate-500 block">BALANCE</span>
+                                  <span className={`font-mono font-black ${getBalanceColor(isGive ? -bal : bal).textClass}`}>
+                                    {formatCurrency(bal, settings.currency)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-end gap-1.5 pt-1" onClick={e => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedLocalBillDetail(bill)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View</span>
+                                </button>
+                                {!isCancelled && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditExportBill(bill)}
+                                    className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                    title="Edit Bill"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setBillToDelete(bill)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    title="Delete Bill"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
-                  </DragScrollDiv>
+                  </div>
+
+                  {/* Desktop Table View (>= 768px) */}
+                  <div className="erp-desktop-only">
+                    <DragScrollDiv className="overflow-x-auto">
+                      {filteredLocalBills.length === 0 ? (
+                        <div className="py-14 text-center text-slate-400 text-sm">
+                          <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                          <p>No local bills found matching filters.</p>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAddExportBill(localBillFilterPartyId !== 'all' ? localBillFilterPartyId : undefined, false, 'local')}
+                            className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                          >
+                            + Add Local Bill
+                          </button>
+                        </div>
+                      ) : (
+                        <table className="w-full text-left text-xs sm:text-sm">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                            <tr>
+                              <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    filteredLocalBills.length > 0 &&
+                                    filteredLocalBills.every(b => selectedLocalBillIds.includes(b.id))
+                                  }
+                                  onChange={() => {
+                                    const allIds = filteredLocalBills.map(b => b.id);
+                                    const allSel = allIds.length > 0 && allIds.every(id => selectedLocalBillIds.includes(id));
+                                    setSelectedLocalBillIds(allSel ? [] : allIds);
+                                  }}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                  aria-label="Select all local bills"
+                                />
+                              </th>
+                              <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No</th>
+                              <th className="py-3 px-4">Date</th>
+                              <th className="py-3 px-4">Party</th>
+                              <th className="py-3 px-4 text-right">Qty</th>
+                              <th className="py-3 px-4 text-right">Amount</th>
+                              <th className="py-3 px-4 text-right">Paid</th>
+                              <th className="py-3 px-4 text-right">Balance</th>
+                              <th className="py-3 px-4">Method</th>
+                              <th className="py-3 px-4 text-center">Status / Type</th>
+                              <th className="py-3 px-4 text-center">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredLocalBills.map(bill => {
+                              const isCancelled = Boolean(bill.isCancelled);
+                              const effAmt = isCancelled ? 0 : (Number(bill.billAmount) || 0);
+                              const paid = isCancelled ? 0 : (Number(bill.paidAmount) || 0);
+                              const bal = Math.max(0, effAmt - paid);
+                              const isGive = bill.entryType === 'give';
+                              const stickyBg = isCancelled ? 'bg-rose-50' : 'bg-white group-hover:bg-blue-50';
+                              return (
+                                <tr
+                                  key={bill.id}
+                                  onClick={() => setSelectedLocalBillDetail(bill)}
+                                  className={`group ${
+                                    isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
+                                  } transition cursor-pointer`}
+                                >
+                                  <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedLocalBillIds.includes(bill.id)}
+                                      onChange={() =>
+                                        setSelectedLocalBillIds(prev =>
+                                          prev.includes(bill.id) ? prev.filter(id => id !== bill.id) : [...prev, bill.id]
+                                        )
+                                      }
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label={`Select local bill ${bill.billNo}`}
+                                    />
+                                  </td>
+                                  <td className={`py-3.5 px-4 font-mono font-black sticky left-[44px] z-10 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
+                                    <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
+                                      {bill.billNo}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
+                                  <td className="py-3.5 px-4 font-bold text-slate-900">
+                                    <div>
+                                      {bill.companyName || 'Unassigned'}
+                                      {(!bill.partyId || bill.companyName === 'Unassigned') && (
+                                        <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                          Unassigned
+                                        </span>
+                                      )}
+                                    </div>
+                                    {isCancelled && (
+                                      <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
+                                        Goods for this bill were not delivered. Delivery was deleted.
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                                    {isCancelled ? (
+                                      <div>
+                                        <span>0</span>
+                                        <span className="block text-[10px] line-through text-slate-400">
+                                          {(Number(bill.originalTotalPairs ?? bill.totalPairs) || 0).toLocaleString()}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      (Number(bill.totalPairs) || 0).toLocaleString()
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
+                                    {isCancelled ? (
+                                      <div>
+                                        <span className="text-rose-700">{formatCurrency(0, settings.currency)}</span>
+                                        <span className="block text-[10px] font-normal line-through text-slate-400">
+                                          {formatCurrency(bill.originalBillAmount ?? bill.billAmount, settings.currency)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      formatCurrency(bill.billAmount, settings.currency)
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-bold">
+                                    {formatCurrency(paid, settings.currency)}
+                                  </td>
+                                  <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-bold ${getBalanceColor(isGive ? -bal : bal).textClass}`}>
+                                    {formatCurrency(bal, settings.currency)}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-xs text-slate-600">
+                                    {isCancelled ? 'Cancelled' : bill.status === 'paid' ? 'Paid / Cash' : 'Credit / Ledger'}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-center">
+                                    {isCancelled ? (
+                                      <span className="inline-flex items-center rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-black uppercase text-white">
+                                        DELIVERY CANCELLED
+                                      </span>
+                                    ) : (
+                                      <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                                        isGive
+                                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      }`}>
+                                        {isGive ? 'Given (Purchase)' : 'Taken (Sale)'}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
+                                    <div className="flex items-center justify-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedLocalBillDetail(bill)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                        title="View Bill"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                        <span>View</span>
+                                      </button>
+                                      {!isCancelled && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenEditExportBill(bill)}
+                                          className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                          title="Edit Bill"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                      {canDeleteRecords && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setBillToDelete(bill)}
+                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                          title="Delete Bill"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </DragScrollDiv>
+                  </div>
 
                   {/* Local Receive Bills Strip */}
                   {(() => {
@@ -5283,115 +5560,204 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             />
                           );
                         })()}
-                        <DragScrollDiv className="overflow-x-auto">
-                          <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
-                            <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
-                              <tr>
-                                <th className="py-2.5 px-3 text-center w-9">
-                                  <input
-                                    type="checkbox"
-                                    checked={
-                                      filteredRcv.length > 0 &&
-                                      filteredRcv.every(r => selectedLocalReceiveBillIds.includes(r.id))
-                                    }
-                                    onChange={() => {
-                                      const allIds = filteredRcv.map(r => r.id);
-                                      const allSel = allIds.length > 0 && allIds.every(id => selectedLocalReceiveBillIds.includes(id));
-                                      setSelectedLocalReceiveBillIds(allSel ? [] : allIds);
-                                    }}
-                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                    aria-label="Select all local receive bills"
-                                  />
-                                </th>
-                                <th className="py-2.5 px-3">Bill No.</th>
-                                <th className="py-2.5 px-3">Date</th>
-                                <th className="py-2.5 px-3">Party</th>
-                                <th className="py-2.5 px-3">Order No.</th>
-                                <th className="py-2.5 px-3 text-right">Total Pairs</th>
-                                <th className="py-2.5 px-3 text-right">Bill Amount</th>
-                                <th className="py-2.5 px-3 text-center">Status</th>
-                                <th className="py-2.5 px-3 text-center">Actions</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-orange-100">
-                              {filteredRcv.map(rb => {
-                                const pairs = rb.totalPairs ?? rb.qty ?? 0;
-                                const isPaid = rb.status === 'paid';
-                                return (
-                                  <tr
-                                    key={rb.id}
+                        {/* Mobile Card View (< 768px) */}
+                        <div className="erp-mobile-only space-y-2.5">
+                          {filteredRcv.map(rb => {
+                            const pairs = rb.totalPairs ?? rb.qty ?? 0;
+                            const isPaid = rb.status === 'paid';
+                            return (
+                              <div
+                                key={`mob-loc-rcv-${rb.id}`}
+                                onClick={() => setSelectedReceiveBillDetail(rb)}
+                                className="rounded-xl border border-orange-200 bg-white p-3.5 shadow-2xs space-y-2 cursor-pointer active:bg-orange-50/40"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedLocalReceiveBillIds.includes(rb.id)}
+                                      onClick={e => e.stopPropagation()}
+                                      onChange={() =>
+                                        setSelectedLocalReceiveBillIds(prev =>
+                                          prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
+                                        )
+                                      }
+                                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                      aria-label={`Select receive bill ${rb.billNo}`}
+                                    />
+                                    <div className="min-w-0">
+                                      <span className="font-mono text-sm font-black text-orange-700 block">{rb.billNo}</span>
+                                      <span className="font-mono text-[11px] text-slate-500">{formatDDMMYYYY(rb.date || rb.receiveDate)}</span>
+                                    </div>
+                                  </div>
+                                  <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase shrink-0 ${
+                                    isPaid
+                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                      : 'bg-orange-100 text-orange-800 border-orange-300'
+                                  }`}>
+                                    {isPaid ? 'Paid' : 'Unpaid'}
+                                  </span>
+                                </div>
+                                <div className="font-bold text-sm text-slate-900 erp-wrap-text">{rb.partyName || 'Unassigned'}</div>
+                                <div className="grid grid-cols-3 gap-2 text-xs">
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-slate-500 block">ORDER</span>
+                                    <span className="font-mono font-bold text-slate-700">{rb.orderNo || '-'}</span>
+                                  </div>
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-slate-500 block">PAIRS</span>
+                                    <span className="font-mono font-bold text-slate-700">{pairs > 0 ? pairs.toLocaleString() : '-'}</span>
+                                  </div>
+                                  <div className="rounded-lg bg-orange-50 border border-orange-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-orange-700 block">AMOUNT</span>
+                                    <span className="font-mono font-black text-orange-800">{formatCurrency(rb.amount, settings.currency)}</span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center justify-end gap-1.5 pt-1" onClick={e => e.stopPropagation()}>
+                                  <button
+                                    type="button"
                                     onClick={() => setSelectedReceiveBillDetail(rb)}
-                                    className="hover:bg-orange-50/50 cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
                                   >
-                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
-                                      <input
-                                        type="checkbox"
-                                        checked={selectedLocalReceiveBillIds.includes(rb.id)}
-                                        onChange={() =>
-                                          setSelectedLocalReceiveBillIds(prev =>
-                                            prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
-                                          )
-                                        }
-                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                        aria-label={`Select receive bill ${rb.billNo}`}
-                                      />
-                                    </td>
-                                    <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
-                                    <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.date || rb.receiveDate)}</td>
-                                    <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName || 'Unassigned'}</td>
-                                    <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo || '-'}</td>
-                                    <td className="py-2.5 px-3 text-right font-mono text-slate-700">
-                                      {pairs > 0 ? pairs.toLocaleString() : '-'}
-                                    </td>
-                                    <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
-                                      {formatCurrency(rb.amount, settings.currency)}
-                                    </td>
-                                    <td className="py-2.5 px-3 text-center">
-                                      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                        isPaid
-                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                          : 'bg-orange-100 text-orange-800 border-orange-300'
-                                      }`}>
-                                        {isPaid ? 'Paid' : 'Unpaid'}
-                                      </span>
-                                    </td>
-                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
-                                      <div className="flex items-center justify-center gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => setSelectedReceiveBillDetail(rb)}
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
-                                          title="View Bill"
-                                        >
-                                          <Eye className="w-3.5 h-3.5" />
-                                          <span>View</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleOpenEditReceiveBill(rb)}
-                                          className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
-                                          title="Edit Bill"
-                                        >
-                                          <Pencil className="w-3.5 h-3.5" />
-                                        </button>
-                                        {canDeleteRecords && (
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>View</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditReceiveBill(rb)}
+                                    className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                    title="Edit Bill"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setReceiveBillToDelete(rb)}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      title="Delete Bill"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Desktop Table View (>= 768px) */}
+                        <div className="erp-desktop-only">
+                          <DragScrollDiv className="overflow-x-auto">
+                            <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
+                              <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
+                                <tr>
+                                  <th className="py-2.5 px-3 text-center w-9">
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        filteredRcv.length > 0 &&
+                                        filteredRcv.every(r => selectedLocalReceiveBillIds.includes(r.id))
+                                      }
+                                      onChange={() => {
+                                        const allIds = filteredRcv.map(r => r.id);
+                                        const allSel = allIds.length > 0 && allIds.every(id => selectedLocalReceiveBillIds.includes(id));
+                                        setSelectedLocalReceiveBillIds(allSel ? [] : allIds);
+                                      }}
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label="Select all local receive bills"
+                                    />
+                                  </th>
+                                  <th className="py-2.5 px-3">Bill No.</th>
+                                  <th className="py-2.5 px-3">Date</th>
+                                  <th className="py-2.5 px-3">Party</th>
+                                  <th className="py-2.5 px-3">Order No.</th>
+                                  <th className="py-2.5 px-3 text-right">Total Pairs</th>
+                                  <th className="py-2.5 px-3 text-right">Bill Amount</th>
+                                  <th className="py-2.5 px-3 text-center">Status</th>
+                                  <th className="py-2.5 px-3 text-center">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-orange-100">
+                                {filteredRcv.map(rb => {
+                                  const pairs = rb.totalPairs ?? rb.qty ?? 0;
+                                  const isPaid = rb.status === 'paid';
+                                  return (
+                                    <tr
+                                      key={rb.id}
+                                      onClick={() => setSelectedReceiveBillDetail(rb)}
+                                      className="hover:bg-orange-50/50 cursor-pointer"
+                                    >
+                                      <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                        <input
+                                          type="checkbox"
+                                          checked={selectedLocalReceiveBillIds.includes(rb.id)}
+                                          onChange={() =>
+                                            setSelectedLocalReceiveBillIds(prev =>
+                                              prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
+                                            )
+                                          }
+                                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                          aria-label={`Select receive bill ${rb.billNo}`}
+                                        />
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
+                                      <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.date || rb.receiveDate)}</td>
+                                      <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName || 'Unassigned'}</td>
+                                      <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo || '-'}</td>
+                                      <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                                        {pairs > 0 ? pairs.toLocaleString() : '-'}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
+                                        {formatCurrency(rb.amount, settings.currency)}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-center">
+                                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                          isPaid
+                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                            : 'bg-orange-100 text-orange-800 border-orange-300'
+                                        }`}>
+                                          {isPaid ? 'Paid' : 'Unpaid'}
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                        <div className="flex items-center justify-center gap-1.5">
                                           <button
                                             type="button"
-                                            onClick={() => setReceiveBillToDelete(rb)}
-                                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                            title="Delete Bill"
+                                            onClick={() => setSelectedReceiveBillDetail(rb)}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
+                                            title="View Bill"
                                           >
-                                            <Trash2 className="w-3.5 h-3.5" />
+                                            <Eye className="w-3.5 h-3.5" />
+                                            <span>View</span>
                                           </button>
-                                        )}
-                                      </div>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </DragScrollDiv>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenEditReceiveBill(rb)}
+                                            className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                            title="Edit Bill"
+                                          >
+                                            <Pencil className="w-3.5 h-3.5" />
+                                          </button>
+                                          {canDeleteRecords && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setReceiveBillToDelete(rb)}
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                              title="Delete Bill"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </DragScrollDiv>
+                        </div>
                       </div>
                     );
                   })()}
@@ -5408,24 +5774,24 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         {ledgerMode === 'export' && isExportUnlocked && (
           <div className="space-y-4">
             {/* Persistent Top Ready Buttons Bar */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3 w-full min-w-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => {
                     setLedgerMode('home');
                     setIsExportUnlocked(false);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
                 >
-                  <ArrowLeft className="w-4 h-4" />
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
                   <span>Back to Choose Ledger Workspace</span>
                 </button>
-                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+                <div className="flex flex-wrap sm:inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 gap-0.5 max-w-full">
                   <button
                     type="button"
                     onClick={handleOpenLocalLedger}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
                   >
                     <Building2 className="w-3.5 h-3.5" />
                     <span>Local Ledger</span>
@@ -5433,7 +5799,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   <button
                     type="button"
                     onClick={handleOpenExportLedger}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
                   >
                     <Globe2 className="w-3.5 h-3.5" />
                     <span>Export Ledger</span>
@@ -5441,7 +5807,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   <button
                     type="button"
                     onClick={handleOpenAdvanceLedger}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-orange-700 hover:text-orange-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-orange-700 hover:text-orange-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
                   >
                     <Coins className="w-3.5 h-3.5" />
                     <span>Advance Ledger</span>
@@ -5740,7 +6106,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             </div>
 
                             {isExportCombineActive ? (
-                              <div className="grid grid-cols-3 gap-2.5 sm:min-w-[380px]">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 w-full sm:w-auto sm:min-w-[360px] min-w-0">
                                 <div className="bg-red-50 rounded-xl border border-red-200 px-3 py-2">
                                   <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Get</span>
                                   <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
@@ -5766,7 +6132,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 </div>
                               </div>
                             ) : (
-                              <div className="grid grid-cols-2 gap-3 sm:min-w-[280px]">
+                              <div className="grid grid-cols-2 gap-3 w-full sm:w-auto sm:min-w-[280px] min-w-0">
                                 <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
                                   <span className="text-[10px] font-bold uppercase text-slate-500 block">Total You Gave</span>
                                   <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
@@ -6093,9 +6459,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
                       );
                     })()}
-                    <DragScrollDiv className="overflow-x-auto">
+                    {/* Mobile Card View (< 768px) */}
+                    <div className="erp-mobile-only">
                       {filteredExportBills.length === 0 ? (
-                        <div className="py-16 text-center text-slate-400 text-sm">
+                        <div className="py-12 px-4 text-center text-slate-400 text-sm">
                           <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                           <p>No export bills found matching filters.</p>
                           <button
@@ -6107,176 +6474,320 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </button>
                         </div>
                       ) : (
-                        <table className="w-full text-left text-xs sm:text-sm">
-                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                            <tr>
-                              <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
-                                <input
-                                  type="checkbox"
-                                  checked={
-                                    filteredExportBills.length > 0 &&
-                                    filteredExportBills.every(b => selectedExportBillIds.includes(b.id))
-                                  }
-                                  onChange={() => {
-                                    const allIds = filteredExportBills.map(b => b.id);
-                                    const allSel = allIds.length > 0 && allIds.every(id => selectedExportBillIds.includes(id));
-                                    setSelectedExportBillIds(allSel ? [] : allIds);
-                                  }}
-                                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                  aria-label="Select all export bills"
-                                />
-                              </th>
-                              <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No.</th>
-                              <th className="py-3 px-4">Date</th>
-                              <th className="py-3 px-4">Party</th>
-                              <th className="py-3 px-4">Order No.</th>
-                              <th className="py-3 px-4 text-right">Total Pairs</th>
-                              <th className="py-3 px-4 text-right">Bill Amount</th>
-                              <th className="py-3 px-4 text-center">Status</th>
-                              <th className="py-3 px-4 text-center">Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {filteredExportBills.map(bill => {
-                              const isCancelled = Boolean(bill.isCancelled);
-                              const isPaid = !isCancelled && bill.status === 'paid';
-                              const stickyBg = isCancelled ? 'bg-rose-50' : 'bg-white group-hover:bg-blue-50';
-                              return (
-                                <tr
-                                  key={bill.id}
-                                  onClick={() => {
-                                    requestBillUnlock(() => {
-                                      setSelectedBillDetail(bill);
-                                      setSelectedExportPartyId(bill.partyId);
-                                      setBillBackTarget('all_bills');
-                                      setIsAddingBillAddress(false);
-                                      setExportView('bill_detail');
-                                    });
-                                  }}
-                                  className={`group ${
-                                    isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
-                                  } transition cursor-pointer`}
-                                >
-                                  <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                        <div className="p-3 space-y-2.5 bg-slate-50/40">
+                          {filteredExportBills.map(bill => {
+                            const isCancelled = Boolean(bill.isCancelled);
+                            const isPaid = !isCancelled && bill.status === 'paid';
+                            return (
+                              <div
+                                key={`mob-exp-bill-${bill.id}`}
+                                onClick={() => {
+                                  requestBillUnlock(() => {
+                                    setSelectedBillDetail(bill);
+                                    setSelectedExportPartyId(bill.partyId);
+                                    setBillBackTarget('all_bills');
+                                    setIsAddingBillAddress(false);
+                                    setExportView('bill_detail');
+                                  });
+                                }}
+                                className={`rounded-xl border p-3.5 shadow-2xs space-y-2.5 cursor-pointer ${
+                                  isCancelled ? 'bg-rose-50/60 border-rose-300' : 'bg-white border-slate-200 active:bg-blue-50/40'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                                  <div className="flex items-start gap-2 min-w-0">
                                     <input
                                       type="checkbox"
                                       checked={selectedExportBillIds.includes(bill.id)}
+                                      onClick={e => e.stopPropagation()}
                                       onChange={() =>
                                         setSelectedExportBillIds(prev =>
                                           prev.includes(bill.id) ? prev.filter(id => id !== bill.id) : [...prev, bill.id]
                                         )
                                       }
-                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
                                       aria-label={`Select export bill ${bill.billNo}`}
                                     />
-                                  </td>
-                                  <td className={`py-3.5 px-4 font-mono font-black sticky left-[44px] z-10 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
-                                    <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
-                                      {bill.billNo}
+                                    <div className="min-w-0">
+                                      <span className={`font-mono text-sm font-black block ${isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}`}>
+                                        {bill.billNo}
+                                      </span>
+                                      <span className="font-mono text-[11px] text-slate-500">{formatDDMMYYYY(bill.date)}</span>
+                                    </div>
+                                  </div>
+                                  {isCancelled ? (
+                                    <span className="inline-flex items-center rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black uppercase text-white shrink-0">
+                                      CANCELLED
                                     </span>
-                                  </td>
-                                  <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
-                                  <td className="py-3.5 px-4 font-bold text-slate-900">
-                                    <div>
-                                      {bill.companyName || 'Unassigned'}
-                                      {(!bill.partyId || bill.companyName === 'Unassigned') && (
-                                        <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
-                                          Unassigned
+                                  ) : (
+                                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase shrink-0 ${
+                                      isPaid
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        : 'bg-rose-100 text-rose-800 border-rose-300'
+                                    }`}>
+                                      {isPaid ? 'Paid' : 'Unpaid'}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div>
+                                  <div className="font-bold text-sm text-slate-900 erp-wrap-text">{bill.companyName || 'Unassigned'}</div>
+                                  {isCancelled && (
+                                    <p className="text-[10px] font-bold text-rose-700 mt-0.5">
+                                      Goods for this bill were not delivered. Delivery was deleted.
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-2 text-xs">
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-slate-500 block">ORDER</span>
+                                    <span className="font-mono font-bold text-slate-700">{bill.orderNo || '-'}</span>
+                                  </div>
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-slate-500 block">PAIRS</span>
+                                    <span className="font-mono font-bold text-slate-800">
+                                      {isCancelled ? '0' : (Number(bill.totalPairs) || 0).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-blue-700 block">AMOUNT</span>
+                                    <span className="font-mono font-black text-slate-900">
+                                      {isCancelled ? formatCurrency(0, settings.currency) : formatCurrency(bill.billAmount, settings.currency)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-end gap-1.5 pt-1" onClick={e => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      requestBillUnlock(() => {
+                                        setSelectedBillDetail(bill);
+                                        setSelectedExportPartyId(bill.partyId);
+                                        setBillBackTarget('all_bills');
+                                        setIsAddingBillAddress(false);
+                                        setExportView('bill_detail');
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>View</span>
+                                  </button>
+                                  {!isCancelled && (
+                                    <button
+                                      type="button"
+                                      onClick={() => requestBillUnlock(() => handleOpenEditExportBill(bill))}
+                                      className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                      title="Edit Bill"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setBillToDelete(bill)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    title="Delete Bill"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Desktop Table View (>= 768px) */}
+                    <div className="erp-desktop-only">
+                      <DragScrollDiv className="overflow-x-auto">
+                        {filteredExportBills.length === 0 ? (
+                          <div className="py-16 text-center text-slate-400 text-sm">
+                            <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                            <p>No export bills found matching filters.</p>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAddExportBill()}
+                              className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
+                            >
+                              + Add Export Bill
+                            </button>
+                          </div>
+                        ) : (
+                          <table className="w-full text-left text-xs sm:text-sm">
+                            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                              <tr>
+                                <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
+                                  <input
+                                    type="checkbox"
+                                    checked={
+                                      filteredExportBills.length > 0 &&
+                                      filteredExportBills.every(b => selectedExportBillIds.includes(b.id))
+                                    }
+                                    onChange={() => {
+                                      const allIds = filteredExportBills.map(b => b.id);
+                                      const allSel = allIds.length > 0 && allIds.every(id => selectedExportBillIds.includes(id));
+                                      setSelectedExportBillIds(allSel ? [] : allIds);
+                                    }}
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    aria-label="Select all export bills"
+                                  />
+                                </th>
+                                <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No.</th>
+                                <th className="py-3 px-4">Date</th>
+                                <th className="py-3 px-4">Party</th>
+                                <th className="py-3 px-4">Order No.</th>
+                                <th className="py-3 px-4 text-right">Total Pairs</th>
+                                <th className="py-3 px-4 text-right">Bill Amount</th>
+                                <th className="py-3 px-4 text-center">Status</th>
+                                <th className="py-3 px-4 text-center">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {filteredExportBills.map(bill => {
+                                const isCancelled = Boolean(bill.isCancelled);
+                                const isPaid = !isCancelled && bill.status === 'paid';
+                                const stickyBg = isCancelled ? 'bg-rose-50' : 'bg-white group-hover:bg-blue-50';
+                                return (
+                                  <tr
+                                    key={bill.id}
+                                    onClick={() => {
+                                      requestBillUnlock(() => {
+                                        setSelectedBillDetail(bill);
+                                        setSelectedExportPartyId(bill.partyId);
+                                        setBillBackTarget('all_bills');
+                                        setIsAddingBillAddress(false);
+                                        setExportView('bill_detail');
+                                      });
+                                    }}
+                                    className={`group ${
+                                      isCancelled ? 'bg-rose-50/50 hover:bg-rose-50/80' : 'hover:bg-blue-50/40'
+                                    } transition cursor-pointer`}
+                                  >
+                                    <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedExportBillIds.includes(bill.id)}
+                                        onChange={() =>
+                                          setSelectedExportBillIds(prev =>
+                                            prev.includes(bill.id) ? prev.filter(id => id !== bill.id) : [...prev, bill.id]
+                                          )
+                                        }
+                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        aria-label={`Select export bill ${bill.billNo}`}
+                                      />
+                                    </td>
+                                    <td className={`py-3.5 px-4 font-mono font-black sticky left-[44px] z-10 min-w-[115px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
+                                      <span className={isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
+                                        {bill.billNo}
+                                      </span>
+                                    </td>
+                                    <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600">{formatDDMMYYYY(bill.date)}</td>
+                                    <td className="py-3.5 px-4 font-bold text-slate-900">
+                                      <div>
+                                        {bill.companyName || 'Unassigned'}
+                                        {(!bill.partyId || bill.companyName === 'Unassigned') && (
+                                          <span className="ml-1.5 inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                            Unassigned
+                                          </span>
+                                        )}
+                                      </div>
+                                      {isCancelled && (
+                                        <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
+                                          Goods for this bill were not delivered. Delivery was deleted.
                                         </span>
                                       )}
-                                    </div>
-                                    {isCancelled && (
-                                      <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
-                                        Goods for this bill were not delivered. Delivery was deleted.
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="py-3.5 px-4 font-mono text-slate-600">{bill.orderNo || '-'}</td>
-                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-700">
-                                    {isCancelled ? (
-                                      <div>
-                                        <span>0</span>
-                                        <span className="block text-[10px] line-through text-slate-400">
-                                          {(Number(bill.originalTotalPairs ?? bill.totalPairs) || 0).toLocaleString()}
+                                    </td>
+                                    <td className="py-3.5 px-4 font-mono text-slate-600">{bill.orderNo || '-'}</td>
+                                    <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-700">
+                                      {isCancelled ? (
+                                        <div>
+                                          <span>0</span>
+                                          <span className="block text-[10px] line-through text-slate-400">
+                                            {(Number(bill.originalTotalPairs ?? bill.totalPairs) || 0).toLocaleString()}
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        (Number(bill.totalPairs) || 0).toLocaleString()
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
+                                      {isCancelled ? (
+                                        <div>
+                                          <span className="text-rose-700">{formatCurrency(0, settings.currency)}</span>
+                                          <span className="block text-[10px] font-normal line-through text-slate-400">
+                                            {formatCurrency(bill.originalBillAmount ?? bill.billAmount, settings.currency)}
+                                          </span>
+                                        </div>
+                                      ) : (
+                                        formatCurrency(bill.billAmount, settings.currency)
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 px-4 text-center">
+                                      {isCancelled ? (
+                                        <span className="inline-flex items-center rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-black uppercase text-white">
+                                          DELIVERY CANCELLED
                                         </span>
-                                      </div>
-                                    ) : (
-                                      (Number(bill.totalPairs) || 0).toLocaleString()
-                                    )}
-                                  </td>
-                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black text-slate-900">
-                                    {isCancelled ? (
-                                      <div>
-                                        <span className="text-rose-700">{formatCurrency(0, settings.currency)}</span>
-                                        <span className="block text-[10px] font-normal line-through text-slate-400">
-                                          {formatCurrency(bill.originalBillAmount ?? bill.billAmount, settings.currency)}
+                                      ) : (
+                                        <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${
+                                          isPaid
+                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                            : 'bg-rose-100 text-rose-800 border-rose-300'
+                                        }`}>
+                                          {isPaid ? 'Paid' : 'Unpaid'}
                                         </span>
-                                      </div>
-                                    ) : (
-                                      formatCurrency(bill.billAmount, settings.currency)
-                                    )}
-                                  </td>
-                                  <td className="py-3.5 px-4 text-center">
-                                    {isCancelled ? (
-                                      <span className="inline-flex items-center rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-black uppercase text-white">
-                                        DELIVERY CANCELLED
-                                      </span>
-                                    ) : (
-                                      <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${
-                                        isPaid
-                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                          : 'bg-rose-100 text-rose-800 border-rose-300'
-                                      }`}>
-                                        {isPaid ? 'Paid' : 'Unpaid'}
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
-                                    <div className="flex items-center justify-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          requestBillUnlock(() => {
-                                            setSelectedBillDetail(bill);
-                                            setSelectedExportPartyId(bill.partyId);
-                                            setBillBackTarget('all_bills');
-                                            setIsAddingBillAddress(false);
-                                            setExportView('bill_detail');
-                                          });
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
-                                        title="View Bill"
-                                      >
-                                        <Eye className="w-3.5 h-3.5" />
-                                        <span>View</span>
-                                      </button>
-                                      {!isCancelled && (
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 px-4 text-center" onClick={e => e.stopPropagation()}>
+                                      <div className="flex items-center justify-center gap-1.5">
                                         <button
                                           type="button"
-                                          onClick={() => requestBillUnlock(() => handleOpenEditExportBill(bill))}
-                                          className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
-                                          title="Edit Bill"
+                                          onClick={() => {
+                                            requestBillUnlock(() => {
+                                              setSelectedBillDetail(bill);
+                                              setSelectedExportPartyId(bill.partyId);
+                                              setBillBackTarget('all_bills');
+                                              setIsAddingBillAddress(false);
+                                              setExportView('bill_detail');
+                                            });
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                                          title="View Bill"
                                         >
-                                          <Pencil className="w-3.5 h-3.5" />
+                                          <Eye className="w-3.5 h-3.5" />
+                                          <span>View</span>
                                         </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() => setBillToDelete(bill)}
-                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                        title="Delete Bill"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      )}
-                    </DragScrollDiv>
+                                        {!isCancelled && (
+                                          <button
+                                            type="button"
+                                            onClick={() => requestBillUnlock(() => handleOpenEditExportBill(bill))}
+                                            className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                            title="Edit Bill"
+                                          >
+                                            <Pencil className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => setBillToDelete(bill)}
+                                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                          title="Delete Bill"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+                      </DragScrollDiv>
+                    </div>
 
                     {/* Export Receive Bills Strip (Saved in Receive Khata / All Bills — separate from Export Bills) */}
                     {filteredExportReceiveBills.length > 0 && (
@@ -6304,115 +6815,204 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             />
                           );
                         })()}
-                        <DragScrollDiv className="overflow-x-auto">
-                          <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
-                            <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
-                              <tr>
-                                <th className="py-2.5 px-3 text-center w-9">
-                                  <input
-                                    type="checkbox"
-                                    checked={
-                                      filteredExportReceiveBills.length > 0 &&
-                                      filteredExportReceiveBills.every(r => selectedExportReceiveBillIds.includes(r.id))
-                                    }
-                                    onChange={() => {
-                                      const allIds = filteredExportReceiveBills.map(r => r.id);
-                                      const allSel = allIds.length > 0 && allIds.every(id => selectedExportReceiveBillIds.includes(id));
-                                      setSelectedExportReceiveBillIds(allSel ? [] : allIds);
-                                    }}
-                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                    aria-label="Select all export receive bills"
-                                  />
-                                </th>
-                                <th className="py-2.5 px-3">Bill No.</th>
-                                <th className="py-2.5 px-3">Date</th>
-                                <th className="py-2.5 px-3">Party</th>
-                                <th className="py-2.5 px-3">Order No.</th>
-                                <th className="py-2.5 px-3 text-right">Total Pairs</th>
-                                <th className="py-2.5 px-3 text-right">Bill Amount</th>
-                                <th className="py-2.5 px-3 text-center">Status</th>
-                                <th className="py-2.5 px-3 text-center">Actions</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-orange-100">
-                              {filteredExportReceiveBills.map(rb => {
-                                const pairs = rb.totalPairs ?? rb.qty ?? 0;
-                                const isPaid = rb.status === 'paid';
-                                return (
-                                  <tr
-                                    key={rb.id}
+                        {/* Mobile Card View (< 768px) */}
+                        <div className="erp-mobile-only space-y-2.5">
+                          {filteredExportReceiveBills.map(rb => {
+                            const pairs = rb.totalPairs ?? rb.qty ?? 0;
+                            const isPaid = rb.status === 'paid';
+                            return (
+                              <div
+                                key={`mob-exp-rcv-${rb.id}`}
+                                onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
+                                className="rounded-xl border border-orange-200 bg-white p-3.5 shadow-2xs space-y-2 cursor-pointer active:bg-orange-50/40"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedExportReceiveBillIds.includes(rb.id)}
+                                      onClick={e => e.stopPropagation()}
+                                      onChange={() =>
+                                        setSelectedExportReceiveBillIds(prev =>
+                                          prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
+                                        )
+                                      }
+                                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                      aria-label={`Select export receive bill ${rb.billNo}`}
+                                    />
+                                    <div className="min-w-0">
+                                      <span className="font-mono text-sm font-black text-orange-700 block">{rb.billNo}</span>
+                                      <span className="font-mono text-[11px] text-slate-500">{formatDDMMYYYY(rb.date || rb.receiveDate)}</span>
+                                    </div>
+                                  </div>
+                                  <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase shrink-0 ${
+                                    isPaid
+                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                      : 'bg-orange-100 text-orange-800 border-orange-300'
+                                  }`}>
+                                    {isPaid ? 'Paid' : 'Unpaid'}
+                                  </span>
+                                </div>
+                                <div className="font-bold text-sm text-slate-900 erp-wrap-text">{rb.partyName || 'Unassigned'}</div>
+                                <div className="grid grid-cols-3 gap-2 text-xs">
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-slate-500 block">ORDER</span>
+                                    <span className="font-mono font-bold text-slate-700">{rb.orderNo || '-'}</span>
+                                  </div>
+                                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-slate-500 block">PAIRS</span>
+                                    <span className="font-mono font-bold text-slate-700">{pairs > 0 ? pairs.toLocaleString() : '-'}</span>
+                                  </div>
+                                  <div className="rounded-lg bg-orange-50 border border-orange-200 px-2 py-1.5">
+                                    <span className="text-[9px] font-bold uppercase text-orange-700 block">AMOUNT</span>
+                                    <span className="font-mono font-black text-orange-800">{formatCurrency(rb.amount, settings.currency)}</span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center justify-end gap-1.5 pt-1" onClick={e => e.stopPropagation()}>
+                                  <button
+                                    type="button"
                                     onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
-                                    className="hover:bg-orange-50/50 cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
                                   >
-                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
-                                      <input
-                                        type="checkbox"
-                                        checked={selectedExportReceiveBillIds.includes(rb.id)}
-                                        onChange={() =>
-                                          setSelectedExportReceiveBillIds(prev =>
-                                            prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
-                                          )
-                                        }
-                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                        aria-label={`Select export receive bill ${rb.billNo}`}
-                                      />
-                                    </td>
-                                    <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
-                                    <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.date || rb.receiveDate)}</td>
-                                    <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName || 'Unassigned'}</td>
-                                    <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo || '-'}</td>
-                                    <td className="py-2.5 px-3 text-right font-mono text-slate-700">
-                                      {pairs > 0 ? pairs.toLocaleString() : '-'}
-                                    </td>
-                                    <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
-                                      {formatCurrency(rb.amount, settings.currency)}
-                                    </td>
-                                    <td className="py-2.5 px-3 text-center">
-                                      <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                        isPaid
-                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                                          : 'bg-orange-100 text-orange-800 border-orange-300'
-                                      }`}>
-                                        {isPaid ? 'Paid' : 'Unpaid'}
-                                      </span>
-                                    </td>
-                                    <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
-                                      <div className="flex items-center justify-center gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
-                                          title="View Bill"
-                                        >
-                                          <Eye className="w-3.5 h-3.5" />
-                                          <span>View</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => requestBillUnlock(() => handleOpenEditReceiveBill(rb))}
-                                          className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
-                                          title="Edit Bill"
-                                        >
-                                          <Pencil className="w-3.5 h-3.5" />
-                                        </button>
-                                        {canDeleteRecords && (
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>View</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => requestBillUnlock(() => handleOpenEditReceiveBill(rb))}
+                                    className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                    title="Edit Bill"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setReceiveBillToDelete(rb)}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      title="Delete Bill"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Desktop Table View (>= 768px) */}
+                        <div className="erp-desktop-only">
+                          <DragScrollDiv className="overflow-x-auto">
+                            <table className="w-full text-left text-xs bg-white rounded-xl border border-orange-200 overflow-hidden">
+                              <thead className="bg-orange-50 border-b border-orange-200 text-orange-900 font-bold">
+                                <tr>
+                                  <th className="py-2.5 px-3 text-center w-9">
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        filteredExportReceiveBills.length > 0 &&
+                                        filteredExportReceiveBills.every(r => selectedExportReceiveBillIds.includes(r.id))
+                                      }
+                                      onChange={() => {
+                                        const allIds = filteredExportReceiveBills.map(r => r.id);
+                                        const allSel = allIds.length > 0 && allIds.every(id => selectedExportReceiveBillIds.includes(id));
+                                        setSelectedExportReceiveBillIds(allSel ? [] : allIds);
+                                      }}
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label="Select all export receive bills"
+                                    />
+                                  </th>
+                                  <th className="py-2.5 px-3">Bill No.</th>
+                                  <th className="py-2.5 px-3">Date</th>
+                                  <th className="py-2.5 px-3">Party</th>
+                                  <th className="py-2.5 px-3">Order No.</th>
+                                  <th className="py-2.5 px-3 text-right">Total Pairs</th>
+                                  <th className="py-2.5 px-3 text-right">Bill Amount</th>
+                                  <th className="py-2.5 px-3 text-center">Status</th>
+                                  <th className="py-2.5 px-3 text-center">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-orange-100">
+                                {filteredExportReceiveBills.map(rb => {
+                                  const pairs = rb.totalPairs ?? rb.qty ?? 0;
+                                  const isPaid = rb.status === 'paid';
+                                  return (
+                                    <tr
+                                      key={rb.id}
+                                      onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
+                                      className="hover:bg-orange-50/50 cursor-pointer"
+                                    >
+                                      <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                        <input
+                                          type="checkbox"
+                                          checked={selectedExportReceiveBillIds.includes(rb.id)}
+                                          onChange={() =>
+                                            setSelectedExportReceiveBillIds(prev =>
+                                              prev.includes(rb.id) ? prev.filter(id => id !== rb.id) : [...prev, rb.id]
+                                            )
+                                          }
+                                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                          aria-label={`Select export receive bill ${rb.billNo}`}
+                                        />
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono font-black text-orange-700">{rb.billNo}</td>
+                                      <td className="py-2.5 px-3 font-mono text-slate-600">{formatDDMMYYYY(rb.date || rb.receiveDate)}</td>
+                                      <td className="py-2.5 px-3 font-bold text-slate-900">{rb.partyName || 'Unassigned'}</td>
+                                      <td className="py-2.5 px-3 font-mono text-slate-600">{rb.orderNo || '-'}</td>
+                                      <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                                        {pairs > 0 ? pairs.toLocaleString() : '-'}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-right font-mono font-black text-orange-700">
+                                        {formatCurrency(rb.amount, settings.currency)}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-center">
+                                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                          isPaid
+                                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                            : 'bg-orange-100 text-orange-800 border-orange-300'
+                                        }`}>
+                                          {isPaid ? 'Paid' : 'Unpaid'}
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3 text-center" onClick={e => e.stopPropagation()}>
+                                        <div className="flex items-center justify-center gap-1.5">
                                           <button
                                             type="button"
-                                            onClick={() => setReceiveBillToDelete(rb)}
-                                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                            title="Delete Bill"
+                                            onClick={() => requestBillUnlock(() => setSelectedReceiveBillDetail(rb))}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold bg-orange-50 text-orange-700 hover:bg-orange-100 cursor-pointer"
+                                            title="View Bill"
                                           >
-                                            <Trash2 className="w-3.5 h-3.5" />
+                                            <Eye className="w-3.5 h-3.5" />
+                                            <span>View</span>
                                           </button>
-                                        )}
-                                      </div>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </DragScrollDiv>
+                                          <button
+                                            type="button"
+                                            onClick={() => requestBillUnlock(() => handleOpenEditReceiveBill(rb))}
+                                            className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                                            title="Edit Bill"
+                                          >
+                                            <Pencil className="w-3.5 h-3.5" />
+                                          </button>
+                                          {canDeleteRecords && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setReceiveBillToDelete(rb)}
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                              title="Delete Bill"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </DragScrollDiv>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -6681,187 +7281,334 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     ) : null;
                   })()}
-                  <DragScrollDiv className="overflow-x-auto">
+                  {/* Mobile Card View (< 768px) */}
+                  <div className="erp-mobile-only">
                     {filteredLedgerRows.length === 0 ? (
-                      <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
+                      <div className="py-12 px-4 text-center text-slate-400 text-xs">
                         <FileText className="w-9 h-9 text-slate-300 mx-auto mb-2" />
                         <p>No entries recorded for this party yet.</p>
                       </div>
                     ) : (
-                      <table className="w-full text-left text-xs sm:text-sm">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
-                          <tr>
-                            <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
-                              {(() => {
-                                const selectableIds = filteredLedgerRows
-                                  .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
-                                  .map(r => r.id);
-                                const allSel = selectableIds.length > 0 && selectableIds.every(id => selectedExportLedgerRowIds.includes(id));
-                                return (
-                                  <input
-                                    type="checkbox"
-                                    checked={allSel}
-                                    disabled={selectableIds.length === 0}
-                                    onChange={() => setSelectedExportLedgerRowIds(allSel ? [] : selectableIds)}
-                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                                    aria-label="Select all export ledger entries"
-                                  />
-                                );
-                              })()}
-                            </th>
-                            <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">DATE</th>
-                            <th className="py-3 px-4">BILL NO.</th>
-                            <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
-                            <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
-                            <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>YOU GOT</th>
-                            <th className="py-3 px-4 text-right">BALANCE</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {filteredLedgerRows.map(row => {
-                            const isClickable = Boolean(row.linkedBill || row.rawTx);
-                            const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
-                            const stickyBg = row.isCancelled
-                              ? 'bg-rose-50'
-                              : row.isReceiveBill
-                                ? 'bg-orange-50 group-hover:bg-orange-100'
-                                : row.isOpening
-                                  ? 'bg-slate-50'
-                                  : isClickable
-                                    ? 'bg-white group-hover:bg-blue-50'
-                                    : 'bg-white';
-                            return (
-                              <tr
-                                key={row.id}
-                                onClick={() => {
-                                  if (row.linkedBill) {
-                                    const linked = row.linkedBill;
-                                    requestBillUnlock(() => {
-                                      setSelectedBillDetail(linked);
-                                      setBillBackTarget('party_khata');
-                                      setIsAddingBillAddress(false);
-                                      setExportView('bill_detail');
-                                    });
-                                  } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
-                                    const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
-                                    if (rb) requestBillUnlock(() => setSelectedReceiveBillDetail(rb));
-                                  } else if (row.rawTx && !row.isReceiveBill) {
-                                    handleOpenEditKhataTx(row.rawTx);
-                                  }
-                                }}
-                                className={`group ${
-                                  row.isCancelled
-                                    ? 'bg-rose-50/50 border-l-4 border-l-rose-400 hover:bg-rose-50/80 cursor-pointer'
-                                    : row.isReceiveBill
-                                      ? 'bg-orange-50/75 border-l-4 border-l-orange-500 hover:bg-orange-100/60 cursor-pointer'
-                                      : row.isOpening
-                                        ? 'bg-slate-50/70'
-                                        : isClickable
-                                          ? 'hover:bg-blue-50/50 cursor-pointer'
-                                          : ''
-                                } transition`}
-                              >
-                                <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                      <div className="p-3 space-y-2.5 bg-slate-50/50">
+                        {filteredLedgerRows.map(row => {
+                          const isClickable = Boolean(row.linkedBill || row.rawTx);
+                          const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
+                          const rowColor = getBalanceColor(row.balance);
+                          return (
+                            <div
+                              key={`mob-exp-row-${row.id}`}
+                              onClick={() => {
+                                if (row.linkedBill) {
+                                  const linked = row.linkedBill;
+                                  requestBillUnlock(() => {
+                                    setSelectedBillDetail(linked);
+                                    setBillBackTarget('party_khata');
+                                    setIsAddingBillAddress(false);
+                                    setExportView('bill_detail');
+                                  });
+                                } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
+                                  const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
+                                  if (rb) requestBillUnlock(() => setSelectedReceiveBillDetail(rb));
+                                } else if (row.rawTx && !row.isReceiveBill) {
+                                  handleOpenEditKhataTx(row.rawTx);
+                                }
+                              }}
+                              className={`rounded-xl border p-3.5 shadow-2xs space-y-2.5 ${
+                                row.isCancelled
+                                  ? 'bg-rose-50/70 border-rose-300 border-l-4 border-l-rose-500'
+                                  : row.isReceiveBill
+                                    ? 'bg-orange-50/80 border-orange-300 border-l-4 border-l-orange-500'
+                                    : row.isOpening
+                                      ? 'bg-slate-50 border-slate-200'
+                                      : 'bg-white border-slate-200'
+                              } ${isClickable ? 'cursor-pointer active:bg-blue-50/40' : ''}`}
+                            >
+                              <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                                <div className="flex items-start gap-2 min-w-0">
                                   {isSelectable && (
                                     <input
                                       type="checkbox"
                                       checked={selectedExportLedgerRowIds.includes(row.id)}
+                                      onClick={e => e.stopPropagation()}
                                       onChange={() =>
                                         setSelectedExportLedgerRowIds(prev =>
                                           prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
                                         )
                                       }
-                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
                                       aria-label={`Select entry ${row.billNo || row.date}`}
                                     />
                                   )}
-                                </td>
-                                <td className={`py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap sticky left-[44px] z-10 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
-                                  {row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening Entry'}
-                                </td>
-                                <td className="py-3.5 px-4 font-mono font-bold whitespace-nowrap">
-                                  <span className={row.isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
-                                    {row.billNo || '-'}
-                                  </span>
-                                </td>
-                                <td className="py-3.5 px-4 font-semibold text-slate-900">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {row.isCancelled && (
-                                      <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white uppercase">
-                                        DELIVERY CANCELLED
-                                      </span>
-                                    )}
-                                    {row.linkedBill && !row.isCancelled && (
-                                      <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
-                                        Bill
-                                      </span>
-                                    )}
-                                    {row.isReceiveBill && (
-                                      <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
-                                        Receive Bill
-                                      </span>
-                                    )}
-                                    <span className={row.isCancelled ? 'text-rose-700 font-bold' : ''}>
-                                      {row.description}
+                                  <div className="min-w-0">
+                                    <span className="text-[10px] font-bold uppercase text-slate-400 block">DATE</span>
+                                    <span className="font-mono text-xs font-bold text-slate-700 block">
+                                      {row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening Entry'}
                                     </span>
                                   </div>
-                                </td>
-                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
-                                  {row.isCancelled ? (
-                                    <div>
-                                      <span>{formatCurrency(0, settings.currency)}</span>
-                                      {(row.originalAmount || 0) > 0 && (
-                                        <span className="block text-[10px] font-normal line-through text-slate-400">
-                                          {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <span className="text-[10px] font-bold uppercase text-slate-400 block">BILL NO.</span>
+                                  <span className={`font-mono text-xs font-black ${row.isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}`}>
+                                    {row.billNo || '-'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div>
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">DESCRIPTION</span>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs font-semibold text-slate-900 erp-wrap-text">
+                                  {row.isCancelled && (
+                                    <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white uppercase">
+                                      DELIVERY CANCELLED
+                                    </span>
+                                  )}
+                                  {row.linkedBill && !row.isCancelled && (
+                                    <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                                      Bill
+                                    </span>
+                                  )}
+                                  {row.isReceiveBill && (
+                                    <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
+                                      Receive Bill
+                                    </span>
+                                  )}
+                                  <span className={row.isCancelled ? 'text-rose-700 font-bold' : ''}>
+                                    {row.description}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <div className="rounded-lg bg-red-50/70 border border-red-100 px-2.5 py-1.5">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">YOU GAVE</span>
+                                  <span className={`font-mono tabular-nums text-xs font-black ${YOU_GAVE_TEXT_CLASS}`}>
+                                    {row.isCancelled ? (
+                                      <>
+                                        {formatCurrency(0, settings.currency)}
+                                        {(row.originalAmount || 0) > 0 && (
+                                          <span className="block text-[10px] font-normal line-through text-slate-400">
+                                            {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                          </span>
+                                        )}
+                                      </>
+                                    ) : row.billAmount > 0 ? (
+                                      formatCurrency(row.billAmount, settings.currency)
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="rounded-lg bg-green-50/70 border border-green-100 px-2.5 py-1.5">
+                                  <span className="text-[10px] font-bold uppercase text-slate-500 block">YOU GOT</span>
+                                  <span className={`font-mono tabular-nums text-xs font-black ${YOU_GOT_TEXT_CLASS}`}>
+                                    {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className={`rounded-lg border px-3 py-2 flex items-center justify-between ${rowColor.boxClass}`}>
+                                <span className="text-[10px] font-black uppercase text-slate-600">BALANCE</span>
+                                <div className="text-right">
+                                  <span className={`text-sm font-black font-mono tabular-nums ${rowColor.textClass}`}>
+                                    {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                    {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
+                                  </span>
+                                  <span className={`block text-[9px] font-black uppercase ${rowColor.textClass}`}>
+                                    {rowColor.shortHint}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Desktop 6-Column Table (>= 768px): DATE | BILL NO. | DESCRIPTION / COMMENT | YOU GAVE | YOU GOT | BALANCE */}
+                  <div className="erp-desktop-only">
+                    <DragScrollDiv className="overflow-x-auto">
+                      {filteredLedgerRows.length === 0 ? (
+                        <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
+                          <FileText className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+                          <p>No entries recorded for this party yet.</p>
+                        </div>
+                      ) : (
+                        <table className="w-full text-left text-xs sm:text-sm">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
+                            <tr>
+                              <th className="py-3 px-3 text-center w-11 min-w-[44px] sticky left-0 z-20 bg-slate-50">
+                                {(() => {
+                                  const selectableIds = filteredLedgerRows
+                                    .filter(r => !r.isOpening && (r.linkedBill || r.rawTx))
+                                    .map(r => r.id);
+                                  const allSel = selectableIds.length > 0 && selectableIds.every(id => selectedExportLedgerRowIds.includes(id));
+                                  return (
+                                    <input
+                                      type="checkbox"
+                                      checked={allSel}
+                                      disabled={selectableIds.length === 0}
+                                      onChange={() => setSelectedExportLedgerRowIds(allSel ? [] : selectableIds)}
+                                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      aria-label="Select all export ledger entries"
+                                    />
+                                  );
+                                })()}
+                              </th>
+                              <th className="py-3 px-4 sticky left-[44px] z-20 bg-slate-50 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">DATE</th>
+                              <th className="py-3 px-4">BILL NO.</th>
+                              <th className="py-3 px-4">DESCRIPTION / COMMENT</th>
+                              <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>YOU GAVE</th>
+                              <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>YOU GOT</th>
+                              <th className="py-3 px-4 text-right">BALANCE</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredLedgerRows.map(row => {
+                              const isClickable = Boolean(row.linkedBill || row.rawTx);
+                              const isSelectable = !row.isOpening && Boolean(row.linkedBill || row.rawTx);
+                              const stickyBg = row.isCancelled
+                                ? 'bg-rose-50'
+                                : row.isReceiveBill
+                                  ? 'bg-orange-50 group-hover:bg-orange-100'
+                                  : row.isOpening
+                                    ? 'bg-slate-50'
+                                    : isClickable
+                                      ? 'bg-white group-hover:bg-blue-50'
+                                      : 'bg-white';
+                              return (
+                                <tr
+                                  key={row.id}
+                                  onClick={() => {
+                                    if (row.linkedBill) {
+                                      const linked = row.linkedBill;
+                                      requestBillUnlock(() => {
+                                        setSelectedBillDetail(linked);
+                                        setBillBackTarget('party_khata');
+                                        setIsAddingBillAddress(false);
+                                        setExportView('bill_detail');
+                                      });
+                                    } else if (row.isReceiveBill && row.rawTx?.receiveBillId) {
+                                      const rb = receiveBills.find(r => r.id === row.rawTx!.receiveBillId);
+                                      if (rb) requestBillUnlock(() => setSelectedReceiveBillDetail(rb));
+                                    } else if (row.rawTx && !row.isReceiveBill) {
+                                      handleOpenEditKhataTx(row.rawTx);
+                                    }
+                                  }}
+                                  className={`group ${
+                                    row.isCancelled
+                                      ? 'bg-rose-50/50 border-l-4 border-l-rose-400 hover:bg-rose-50/80 cursor-pointer'
+                                      : row.isReceiveBill
+                                        ? 'bg-orange-50/75 border-l-4 border-l-orange-500 hover:bg-orange-100/60 cursor-pointer'
+                                        : row.isOpening
+                                          ? 'bg-slate-50/70'
+                                          : isClickable
+                                            ? 'hover:bg-blue-50/50 cursor-pointer'
+                                            : ''
+                                  } transition`}
+                                >
+                                  <td className={`py-3.5 px-3 text-center w-11 min-w-[44px] sticky left-0 z-10 ${stickyBg}`} onClick={e => e.stopPropagation()}>
+                                    {isSelectable && (
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedExportLedgerRowIds.includes(row.id)}
+                                        onChange={() =>
+                                          setSelectedExportLedgerRowIds(prev =>
+                                            prev.includes(row.id) ? prev.filter(id => id !== row.id) : [...prev, row.id]
+                                          )
+                                        }
+                                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        aria-label={`Select entry ${row.billNo || row.date}`}
+                                      />
+                                    )}
+                                  </td>
+                                  <td className={`py-3.5 px-4 font-mono tabular-nums text-slate-500 text-xs whitespace-nowrap sticky left-[44px] z-10 min-w-[130px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] ${stickyBg}`}>
+                                    {row.date !== '-' ? formatKhataDateTime(row.date, row.createdAt) : 'Opening Entry'}
+                                  </td>
+                                  <td className="py-3.5 px-4 font-mono font-bold whitespace-nowrap">
+                                    <span className={row.isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}>
+                                      {row.billNo || '-'}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-4 font-semibold text-slate-900">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {row.isCancelled && (
+                                        <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white uppercase">
+                                          DELIVERY CANCELLED
                                         </span>
                                       )}
+                                      {row.linkedBill && !row.isCancelled && (
+                                        <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                                          Bill
+                                        </span>
+                                      )}
+                                      {row.isReceiveBill && (
+                                        <span className="rounded bg-orange-100 border border-orange-300 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
+                                          Receive Bill
+                                        </span>
+                                      )}
+                                      <span className={row.isCancelled ? 'text-rose-700 font-bold' : ''}>
+                                        {row.description}
+                                      </span>
                                     </div>
-                                  ) : row.billAmount > 0 ? (
-                                    formatCurrency(row.billAmount, settings.currency)
-                                  ) : (
-                                    '-'
-                                  )}
-                                </td>
-                                <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
-                                  {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
-                                </td>
-                                <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
-                                  {(() => {
-                                    const rowColor = getBalanceColor(row.balance);
-                                    return (
-                                      <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
-                                        <span className={`text-[11px] font-mono tabular-nums font-black ${rowColor.textClass}`}>
-                                          {formatCurrency(Math.abs(row.balance), settings.currency)}
-                                          {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
-                                        </span>
-                                        <span className={`text-[9px] font-black uppercase ${rowColor.textClass}`}>
-                                          {rowColor.shortHint}
-                                        </span>
+                                  </td>
+                                  <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
+                                    {row.isCancelled ? (
+                                      <div>
+                                        <span>{formatCurrency(0, settings.currency)}</span>
+                                        {(row.originalAmount || 0) > 0 && (
+                                          <span className="block text-[10px] font-normal line-through text-slate-400">
+                                            {formatCurrency(row.originalAmount || 0, settings.currency)}
+                                          </span>
+                                        )}
                                       </div>
-                                    );
-                                  })()}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    )}
-                  </DragScrollDiv>
+                                    ) : row.billAmount > 0 ? (
+                                      formatCurrency(row.billAmount, settings.currency)
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </td>
+                                  <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
+                                    {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
+                                    {(() => {
+                                      const rowColor = getBalanceColor(row.balance);
+                                      return (
+                                        <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
+                                          <span className={`text-[11px] font-mono tabular-nums font-black ${rowColor.textClass}`}>
+                                            {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                            {row.balance < 0 ? ' (Give)' : row.balance > 0 ? ' (Get)' : ''}
+                                          </span>
+                                          <span className={`text-[9px] font-black uppercase ${rowColor.textClass}`}>
+                                            {rowColor.shortHint}
+                                          </span>
+                                        </div>
+                                      );
+                                    })()}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </DragScrollDiv>
+                  </div>
 
                   {/* Pinned Bottom 2 Large Buttons: [ YOU GAVE Rs ] | [ YOU GOT Rs ] */}
-                  <div className="p-4 sm:px-6 bg-slate-50 border-t border-slate-200 grid grid-cols-2 gap-3 sticky bottom-0">
+                  <div className="p-3 sm:px-6 bg-slate-50 border-t border-slate-200 grid grid-cols-2 gap-2.5 sm:gap-3 sticky bottom-0">
                     <button
                       type="button"
                       onClick={() => handleOpenAddExportBill(selectedExportParty.id, true)}
-                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GAVE_BTN_CLASS}`}
+                      className={`w-full py-3 sm:py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GAVE_BTN_CLASS}`}
                     >
                       YOU GAVE {settings.currency}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleOpenAddExportPayment(selectedExportParty.id)}
-                      className={`w-full py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GOT_BTN_CLASS}`}
+                      className={`w-full py-3 sm:py-3.5 rounded-xl font-black text-xs sm:text-sm shadow-sm cursor-pointer transition ${YOU_GOT_BTN_CLASS}`}
                     >
                       YOU GOT {settings.currency}
                     </button>

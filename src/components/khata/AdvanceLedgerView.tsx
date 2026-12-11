@@ -779,24 +779,24 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       </div>
 
       {/* PERSISTENT TOP READY BUTTONS BAR (100% Clone of Local Ledger) */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3 print:hidden w-full min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => {
               setSelectedPartyId(null);
               onBackHome();
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>Back to Choose Ledger Workspace</span>
           </button>
-          <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+          <div className="flex flex-wrap sm:inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 gap-0.5 max-w-full">
             <button
               type="button"
               onClick={onSwitchLocal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
             >
               <Building2 className="w-3.5 h-3.5" />
               <span>Local Ledger</span>
@@ -804,7 +804,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <button
               type="button"
               onClick={onSwitchExport}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
             >
               <Globe2 className="w-3.5 h-3.5" />
               <span>Export Ledger</span>
@@ -812,7 +812,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <button
               type="button"
               onClick={() => setSelectedPartyId(null)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-orange-500 to-purple-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-gradient-to-r from-orange-500 to-purple-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
             >
               <Coins className="w-3.5 h-3.5" />
               <span>Advance Ledger</span>
@@ -1064,39 +1064,40 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             </span>
           </div>
 
-          {/* Table: Date | Bill No / Ref No | Detail | Advance Given (Debit) | Advance Recovered / Cut (Credit) | Balance */}
-          <DragScrollDiv className="overflow-x-auto">
+          {/* Mobile Card View (< 768px) */}
+          <div className="erp-mobile-only">
             {selectedPartyKhataRows.length === 0 ? (
-              <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
-                <Coins className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+              <div className="py-12 px-4 text-center text-slate-400 text-xs">
+                <Coins className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                 <p>No advance entries recorded for {selectedParty.name} yet.</p>
               </div>
             ) : (
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
-                  <tr>
-                    <th className="py-3 px-4 sticky left-0 z-20 bg-slate-50 w-[132px] min-w-[132px]">Date</th>
-                    <th className="py-3 px-4 sticky left-[132px] z-20 bg-slate-50 min-w-[140px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No / Ref No</th>
-                    <th className="py-3 px-4">Detail</th>
-                    <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Advance Given (Debit)</th>
-                    <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Advance Recovered / Cut (Credit)</th>
-                    <th className="py-3 px-4 text-right">Balance</th>
-                    <th className="py-3 px-4 text-right print:hidden">Correction</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {selectedPartyKhataRows.map(row => {
-                    const rowColor = getBalanceColor(row.balance);
-                    return (
-                    <tr key={row.entry.id} className="group hover:bg-orange-50/40 transition">
-                      <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600 text-xs whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-orange-50 w-[132px] min-w-[132px]">
-                        {formatKhataDateTime(row.date, row.createdAt)}
-                      </td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-orange-700 whitespace-nowrap sticky left-[132px] z-10 bg-white group-hover:bg-orange-50 min-w-[140px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
-                        {row.refNo}
-                      </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-900">
-                        <div className="flex flex-wrap items-center gap-1.5">
+              <div className="divide-y divide-slate-200 bg-slate-50/40 p-3 space-y-2.5">
+                {selectedPartyKhataRows.map(row => {
+                  const rowColor = getBalanceColor(row.balance);
+                  return (
+                    <div
+                      key={`mob-${row.entry.id}`}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">DATE</span>
+                          <span className="font-mono text-xs font-bold text-slate-700">
+                            {formatKhataDateTime(row.date, row.createdAt)}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] font-bold uppercase text-slate-400 block">BILL / REF NO.</span>
+                          <span className="font-mono text-xs font-black text-orange-700">
+                            {row.refNo || '-'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">DETAIL</span>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs font-semibold text-slate-900 erp-wrap-text">
                           <span>{row.detail}</span>
                           {row.entry.type === 'correction' && (
                             <span className="px-1.5 py-0.5 rounded bg-purple-100 border border-purple-200 text-[10px] font-black text-purple-800">
@@ -1114,24 +1115,35 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             By {row.entry.createdBy}{row.entry.computer ? ` • ${row.entry.computer}` : ''}
                           </div>
                         )}
-                      </td>
-                      <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
-                        {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
-                      </td>
-                      <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
-                        {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
-                        <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
-                          <span className="text-[11px] font-bold">
-                            {formatCurrency(Math.abs(row.balance), settings.currency)}
-                          </span>
-                          <span className="text-[9px] font-black uppercase leading-tight">
-                            {rowColor.shortHint}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <div className="rounded-lg bg-red-50/70 border border-red-100 px-2.5 py-1.5">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 block">YOU GAVE</span>
+                          <span className={`font-mono text-xs font-black ${YOU_GAVE_TEXT_CLASS}`}>
+                            {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
                           </span>
                         </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-right print:hidden">
+                        <div className="rounded-lg bg-green-50/70 border border-green-100 px-2.5 py-1.5">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 block">YOU GOT</span>
+                          <span className={`font-mono text-xs font-black ${YOU_GOT_TEXT_CLASS}`}>
+                            {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className={`flex-1 rounded-lg border px-3 py-1.5 flex items-center justify-between ${rowColor.boxClass}`}>
+                          <span className="text-[10px] font-black uppercase text-slate-600">BALANCE</span>
+                          <div className="text-right">
+                            <span className={`text-sm font-black font-mono tabular-nums ${rowColor.textClass}`}>
+                              {formatCurrency(Math.abs(row.balance), settings.currency)}
+                            </span>
+                            <span className={`ml-1.5 text-[9px] font-black uppercase ${rowColor.textClass}`}>
+                              {rowColor.shortHint}
+                            </span>
+                          </div>
+                        </div>
                         <button
                           type="button"
                           disabled={!isOnline}
@@ -1142,18 +1154,110 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             setCorrectionReason('');
                             setCorrectionDate(getTodayKarachiDate());
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 border border-purple-200 text-[11px] font-bold text-purple-800 cursor-pointer disabled:opacity-50"
+                          className="print:hidden px-3 py-2 rounded-lg bg-purple-50 hover:bg-purple-100 border border-purple-200 text-[11px] font-bold text-purple-800 cursor-pointer disabled:opacity-50"
                         >
-                          Correction Entry
+                          Correction
                         </button>
-                      </td>
-                    </tr>
+                      </div>
+                    </div>
                   );
-                  })}
-                </tbody>
-              </table>
+                })}
+              </div>
             )}
-          </DragScrollDiv>
+          </div>
+
+          {/* Desktop Table View (>= 768px): Date | Bill No / Ref No | Detail | Advance Given (Debit) | Advance Recovered / Cut (Credit) | Balance */}
+          <div className="erp-desktop-only">
+            <DragScrollDiv className="overflow-x-auto">
+              {selectedPartyKhataRows.length === 0 ? (
+                <div className="py-16 text-center text-slate-400 text-xs sm:text-sm">
+                  <Coins className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+                  <p>No advance entries recorded for {selectedParty.name} yet.</p>
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
+                    <tr>
+                      <th className="py-3 px-4 sticky left-0 z-20 bg-slate-50 w-[132px] min-w-[132px]">Date</th>
+                      <th className="py-3 px-4 sticky left-[132px] z-20 bg-slate-50 min-w-[140px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Bill No / Ref No</th>
+                      <th className="py-3 px-4">Detail</th>
+                      <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Advance Given (Debit)</th>
+                      <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Advance Recovered / Cut (Credit)</th>
+                      <th className="py-3 px-4 text-right">Balance</th>
+                      <th className="py-3 px-4 text-right print:hidden">Correction</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {selectedPartyKhataRows.map(row => {
+                      const rowColor = getBalanceColor(row.balance);
+                      return (
+                      <tr key={row.entry.id} className="group hover:bg-orange-50/40 transition">
+                        <td className="py-3.5 px-4 font-mono tabular-nums text-slate-600 text-xs whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-orange-50 w-[132px] min-w-[132px]">
+                          {formatKhataDateTime(row.date, row.createdAt)}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono font-bold text-orange-700 whitespace-nowrap sticky left-[132px] z-10 bg-white group-hover:bg-orange-50 min-w-[140px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
+                          {row.refNo}
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{row.detail}</span>
+                            {row.entry.type === 'correction' && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-100 border border-purple-200 text-[10px] font-black text-purple-800">
+                                Correction
+                              </span>
+                            )}
+                            {row.entry.isPossibleDuplicate && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-800">
+                                Confirmed Entry
+                              </span>
+                            )}
+                          </div>
+                          {row.entry.createdBy && (
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              By {row.entry.createdBy}{row.entry.computer ? ` • ${row.entry.computer}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
+                          {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
+                        </td>
+                        <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-black ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
+                          {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono tabular-nums font-black whitespace-nowrap">
+                          <div className={`inline-flex flex-col items-end rounded-md px-2 py-0.5 ${rowColor.badgeClass}`}>
+                            <span className="text-[11px] font-bold">
+                              {formatCurrency(Math.abs(row.balance), settings.currency)}
+                            </span>
+                            <span className="text-[9px] font-black uppercase leading-tight">
+                              {rowColor.shortHint}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-right print:hidden">
+                          <button
+                            type="button"
+                            disabled={!isOnline}
+                            onClick={() => {
+                              setCorrectionTarget(row.entry);
+                              setCorrectionDirection(row.entry.amount >= 0 ? 'reduce' : 'add');
+                              setCorrectionAmount('');
+                              setCorrectionReason('');
+                              setCorrectionDate(getTodayKarachiDate());
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 border border-purple-200 text-[11px] font-bold text-purple-800 cursor-pointer disabled:opacity-50"
+                          >
+                            Correction Entry
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </DragScrollDiv>
+          </div>
         </div>
       ) : (
         /* ===================================================================
@@ -1331,7 +1435,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </div>
 
                   {isCombineActive ? (
-                    <div className="grid grid-cols-3 gap-2.5 sm:min-w-[380px]">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 w-full sm:w-auto sm:min-w-[360px] min-w-0">
                       <div className="bg-red-50 rounded-xl border border-red-200 px-3 py-2">
                         <span className="text-[10px] font-bold uppercase text-slate-600 block">Total You Will Get</span>
                         <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
@@ -1357,7 +1461,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 gap-3 sm:min-w-[300px]">
+                    <div className="grid grid-cols-2 gap-3 w-full sm:w-auto sm:min-w-[280px] min-w-0">
                       <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2">
                         <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Advance Given</span>
                         <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
@@ -1389,10 +1493,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             </div>
           </div>
 
-          {/* Party Table: Party Name | Category | Total Advance Given | Total Advance Recovered / Cut | Advance Balance Remaining | Status | Action */}
-          <DragScrollDiv className="overflow-x-auto">
+          {/* Mobile Card View (< 768px) */}
+          <div className="erp-mobile-only">
             {filteredPartyRows.length === 0 ? (
-              <div className="py-16 text-center text-slate-400 text-sm">
+              <div className="py-12 px-4 text-center text-slate-400 text-sm">
                 <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                 <p>No advance parties found in this section</p>
                 <button
@@ -1406,90 +1510,180 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </button>
               </div>
             ) : (
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
-                  <tr>
-                    <th className="py-3 px-4 sticky left-0 z-20 bg-slate-50 w-[195px] min-w-[195px]">Party Name</th>
-                    <th className="py-3 px-4 sticky left-[195px] z-20 bg-slate-50 min-w-[125px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Category</th>
-                    <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Total Advance Given</th>
-                    <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Total Advance Recovered / Cut</th>
-                    <th className="py-3 px-4 text-right">Advance Balance Remaining</th>
-                    <th className="py-3 px-4 text-center">Status</th>
-                    <th className="py-3 px-4 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredPartyRows.map(row => {
-                    const rowBalColor = getBalanceColor(row.balance);
-                    const isPending = row.balance > 0;
-                    const isPayable = row.balance < 0;
-                    return (
-                      <tr
-                        key={row.party.id}
-                        onClick={() => {
-                          setSelectedPartyId(row.party.id);
-                          setKhataSearch('');
-                        }}
-                        className="group hover:bg-orange-50/40 transition cursor-pointer"
-                      >
-                        <td className="py-4 px-4 sticky left-0 z-10 bg-white group-hover:bg-orange-50 w-[195px] min-w-[195px]">
-                          <div className="font-black text-sm text-slate-900">{row.party.name}</div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2 font-mono">
-                            {row.party.phone && <span>{row.party.phone}</span>}
-                            <span>{formatKhataDateTime(row.lastActivityDate, row.lastActivityTs)}</span>
+              <div className="p-3 space-y-2.5 bg-slate-50/40">
+                {filteredPartyRows.map(row => {
+                  const rowBalColor = getBalanceColor(row.balance);
+                  const isPending = row.balance > 0;
+                  const isPayable = row.balance < 0;
+                  return (
+                    <div
+                      key={`mob-party-${row.party.id}`}
+                      onClick={() => {
+                        setSelectedPartyId(row.party.id);
+                        setKhataSearch('');
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs space-y-2.5 cursor-pointer active:bg-orange-50/40"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-black text-sm text-slate-900 erp-wrap-text">{row.party.name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            <span className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[10px] font-bold uppercase text-orange-800">
+                              {row.categoryLabel}
+                            </span>
+                            {row.party.phone && <span className="text-[11px] font-mono text-slate-500">{row.party.phone}</span>}
                           </div>
-                        </td>
-                        <td className="py-4 px-4 sticky left-[195px] z-10 bg-white group-hover:bg-orange-50 min-w-[125px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
-                          <span className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[10px] font-bold uppercase text-orange-800">
-                            {row.categoryLabel}
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase shrink-0 ${rowBalColor.pillClass}`}>
+                          {isPending ? 'Lena Hai' : isPayable ? 'Dena Hai' : 'Cleared'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-lg bg-red-50/60 border border-red-100 px-2.5 py-1.5">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 block">GIVEN</span>
+                          <span className={`font-mono text-xs font-black ${YOU_GAVE_TEXT_CLASS}`}>
+                            {formatCurrency(row.totalGiven, settings.currency)}
                           </span>
-                        </td>
-                        <td className={`py-4 px-4 text-right font-mono tabular-nums font-bold ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
-                          {formatCurrency(row.totalGiven, settings.currency)}
-                        </td>
-                        <td className={`py-4 px-4 text-right font-mono tabular-nums font-bold ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
-                          {formatCurrency(row.totalRecovered, settings.currency)}
-                        </td>
-                        <td className="py-4 px-4 text-right whitespace-nowrap">
-                          <div className={`inline-flex flex-col items-end rounded-lg px-2.5 py-1 ${rowBalColor.badgeClass}`}>
-                            <div className={`text-base font-black font-mono tabular-nums ${rowBalColor.textClass}`}>
-                              {formatCurrency(Math.abs(row.balance), settings.currency)}
-                            </div>
-                            <div className={`text-[10px] font-black ${rowBalColor.textClass}`}>
-                              {isPending
-                                ? 'You Will Get • Lena Hai'
-                                : isPayable
-                                  ? 'You Will Give • Dena Hai'
-                                  : 'Cleared'}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-4 px-4 text-center">
-                          <span className={`inline-block px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${rowBalColor.pillClass}`}>
-                            {isPending ? 'Lena Hai' : isPayable ? 'Dena Hai' : 'Cleared'}
+                        </div>
+                        <div className="rounded-lg bg-green-50/60 border border-green-100 px-2.5 py-1.5">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 block">RECOVERED</span>
+                          <span className={`font-mono text-xs font-black ${YOU_GOT_TEXT_CLASS}`}>
+                            {formatCurrency(row.totalRecovered, settings.currency)}
                           </span>
-                        </td>
-                        <td className="py-4 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setSelectedPartyId(row.party.id);
-                              setKhataSearch('');
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-xs font-bold text-orange-800 cursor-pointer"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>View Khata</span>
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <div className={`flex-1 rounded-lg border px-3 py-1.5 flex items-center justify-between ${rowBalColor.boxClass}`}>
+                          <span className="text-[10px] font-black uppercase text-slate-600">BALANCE</span>
+                          <span className={`text-sm font-black font-mono tabular-nums ${rowBalColor.textClass}`}>
+                            {formatCurrency(Math.abs(row.balance), settings.currency)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setSelectedPartyId(row.party.id);
+                            setKhataSearch('');
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-xs font-bold text-orange-800 cursor-pointer shrink-0"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>View</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
-          </DragScrollDiv>
+          </div>
+
+          {/* Desktop Party Table (>= 768px): Party Name | Category | Total Advance Given | Total Advance Recovered / Cut | Advance Balance Remaining | Status | Action */}
+          <div className="erp-desktop-only">
+            <DragScrollDiv className="overflow-x-auto">
+              {filteredPartyRows.length === 0 ? (
+                <div className="py-16 text-center text-slate-400 text-sm">
+                  <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                  <p>No advance parties found in this section</p>
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => openAddPartyModal()}
+                    className="mt-3 inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-xs font-bold text-orange-700 cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Advance Party</span>
+                  </button>
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px]">
+                    <tr>
+                      <th className="py-3 px-4 sticky left-0 z-20 bg-slate-50 w-[195px] min-w-[195px]">Party Name</th>
+                      <th className="py-3 px-4 sticky left-[195px] z-20 bg-slate-50 min-w-[125px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">Category</th>
+                      <th className={`py-3 px-4 text-right ${YOU_GAVE_TEXT_CLASS}`}>Total Advance Given</th>
+                      <th className={`py-3 px-4 text-right ${YOU_GOT_TEXT_CLASS}`}>Total Advance Recovered / Cut</th>
+                      <th className="py-3 px-4 text-right">Advance Balance Remaining</th>
+                      <th className="py-3 px-4 text-center">Status</th>
+                      <th className="py-3 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredPartyRows.map(row => {
+                      const rowBalColor = getBalanceColor(row.balance);
+                      const isPending = row.balance > 0;
+                      const isPayable = row.balance < 0;
+                      return (
+                        <tr
+                          key={row.party.id}
+                          onClick={() => {
+                            setSelectedPartyId(row.party.id);
+                            setKhataSearch('');
+                          }}
+                          className="group hover:bg-orange-50/40 transition cursor-pointer"
+                        >
+                          <td className="py-4 px-4 sticky left-0 z-10 bg-white group-hover:bg-orange-50 w-[195px] min-w-[195px]">
+                            <div className="font-black text-sm text-slate-900">{row.party.name}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2 font-mono">
+                              {row.party.phone && <span>{row.party.phone}</span>}
+                              <span>{formatKhataDateTime(row.lastActivityDate, row.lastActivityTs)}</span>
+                            </div>
+                          </td>
+                          <td className="py-4 px-4 sticky left-[195px] z-10 bg-white group-hover:bg-orange-50 min-w-[125px] shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)]">
+                            <span className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[10px] font-bold uppercase text-orange-800">
+                              {row.categoryLabel}
+                            </span>
+                          </td>
+                          <td className={`py-4 px-4 text-right font-mono tabular-nums font-bold ${YOU_GAVE_TEXT_CLASS} whitespace-nowrap`}>
+                            {formatCurrency(row.totalGiven, settings.currency)}
+                          </td>
+                          <td className={`py-4 px-4 text-right font-mono tabular-nums font-bold ${YOU_GOT_TEXT_CLASS} whitespace-nowrap`}>
+                            {formatCurrency(row.totalRecovered, settings.currency)}
+                          </td>
+                          <td className="py-4 px-4 text-right whitespace-nowrap">
+                            <div className={`inline-flex flex-col items-end rounded-lg px-2.5 py-1 ${rowBalColor.badgeClass}`}>
+                              <div className={`text-base font-black font-mono tabular-nums ${rowBalColor.textClass}`}>
+                                {formatCurrency(Math.abs(row.balance), settings.currency)}
+                              </div>
+                              <div className={`text-[10px] font-black ${rowBalColor.textClass}`}>
+                                {isPending
+                                  ? 'You Will Get • Lena Hai'
+                                  : isPayable
+                                    ? 'You Will Give • Dena Hai'
+                                    : 'Cleared'}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-4 px-4 text-center">
+                            <span className={`inline-block px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${rowBalColor.pillClass}`}>
+                              {isPending ? 'Lena Hai' : isPayable ? 'Dena Hai' : 'Cleared'}
+                            </span>
+                          </td>
+                          <td className="py-4 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setSelectedPartyId(row.party.id);
+                                setKhataSearch('');
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-xs font-bold text-orange-800 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>View Khata</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </DragScrollDiv>
+          </div>
         </div>
       )}
 

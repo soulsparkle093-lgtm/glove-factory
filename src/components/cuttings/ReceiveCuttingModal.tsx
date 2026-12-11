@@ -15,6 +15,7 @@ import { CustomerOrder } from '../../types/factory';
 import { formatDate, getTodayKarachiDate } from '../../utils/factoryFormatters';
 import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
+import { getCutterAdvanceSummary } from '../../utils/advanceLedger';
 
 interface ReceiveCuttingModalProps {
   isOpen: boolean;
@@ -106,7 +107,9 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     createArticleMaster,
     addCutter,
     saveCuttingTransaction,
-    showToast
+    showToast,
+    advanceParties = [],
+    advanceEntries = []
   } = useFactory();
 
   const activeCutters = useMemo(
@@ -122,6 +125,8 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
   const [isArticlePickerOpen, setIsArticlePickerOpen] = useState(false);
   const [formBillNo, setFormBillNo] = useState('');
   const [formFactoryNotes, setFormFactoryNotes] = useState('');
+  const [deductFromAdvance, setDeductFromAdvance] = useState(false);
+  const [advanceDeductAmount, setAdvanceDeductAmount] = useState('');
   const [sizeRows, setSizeRows] = useState<Array<{ id: string; size: string; qty: string; average: string; rate: string }>>([
     { id: '1', size: '', qty: '', average: '', rate: '' }
   ]);
@@ -464,6 +469,23 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       return;
     }
 
+    const cutterAdv = getCutterAdvanceSummary(selectedCutter, advanceParties, advanceEntries);
+    const parsedAdvDeduct = deductFromAdvance ? Math.max(0, Number(advanceDeductAmount) || 0) : 0;
+    if (deductFromAdvance) {
+      if (!cutterAdv.party || cutterAdv.balance <= 0) {
+        showToast('Is cutter ka Advance Balance Rs. 0 hai — deduct nahi ho sakta.', 'error');
+        return;
+      }
+      if (parsedAdvDeduct <= 0) {
+        showToast('Deduct Amount enter karein.', 'error');
+        return;
+      }
+      if (parsedAdvDeduct > cutterAdv.balance + 0.01) {
+        showToast(`Advance balance Rs. ${cutterAdv.balance.toLocaleString()} hai — is se zyada deduct nahi ho sakta.`, 'error');
+        return;
+      }
+    }
+
     if (isOrderCompletedCheck && !allowExtraCuttingForCompleted && !options?.bypassCompletedCheck) {
       setCompletedOrderAlert({ order: selectedOrder, triggeredOnSubmit: true });
       return;
@@ -547,7 +569,8 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
 
       const useExtra = Boolean(isOrderCompletedCheck && (allowExtraCuttingForCompleted || options?.bypassCompletedCheck));
 
-      for (const r of rowsToSave) {
+      for (let rIdx = 0; rIdx < rowsToSave.length; rIdx++) {
+        const r = rowsToSave[rIdx];
         const totalBalance = r.qty * r.rate;
         await saveCuttingTransaction({
           cutterId: selectedCutter.id,
@@ -580,10 +603,15 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
           mismatchNote: isMismatch
             ? `User confirmed adding mismatch cutting (${finalArticle}, ${r.qty} Pairs) to Order ${selectedOrder.orderNo}`
             : '',
-          notes: formFactoryNotes.trim()
+          notes: formFactoryNotes.trim(),
+          ...(rIdx === 0 && parsedAdvDeduct > 0 && cutterAdv.party
+            ? { advanceDeductAmount: parsedAdvDeduct, advancePartyId: cutterAdv.party.id }
+            : {})
         });
       }
 
+      setDeductFromAdvance(false);
+      setAdvanceDeductAmount('');
       showToast(
         isMismatch
           ? `Mismatch Cutting (${finalArticle}) added to Order ${selectedOrder.orderNo} & Stock.`
@@ -671,6 +699,8 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                         return;
                       }
                       setSelectedCutterId(nextId);
+                      setDeductFromAdvance(false);
+                      setAdvanceDeductAmount('');
                       const c = activeCutters.find(item => item.id === nextId);
                       if (c) {
                         setFormFactoryNotes(`${c.name} Unit`);
@@ -937,6 +967,61 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Advance Ledger Deduction (Strictly for selected Cutter) */}
+              {selectedCutter && (() => {
+                const cutterAdv = getCutterAdvanceSummary(selectedCutter, advanceParties, advanceEntries);
+                const maxDeduct = Math.max(0, cutterAdv.balance);
+                return (
+                  <div className="rounded-xl border border-orange-200 bg-orange-50/70 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black text-orange-950">
+                        Advance Balance: <span className={`font-mono ${maxDeduct > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {maxDeduct.toLocaleString()}</span>
+                      </span>
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={deductFromAdvance}
+                          disabled={maxDeduct <= 0}
+                          onChange={e => {
+                            const checked = e.target.checked;
+                            setDeductFromAdvance(checked);
+                            if (checked && !advanceDeductAmount && maxDeduct > 0) {
+                              const lotTotalPreview = sizeRows.reduce(
+                                (sum, r) => sum + ((Number(r.qty) || 0) * (Number(r.rate) || (selectedCutter.perPairRate || 0))),
+                                0
+                              );
+                              const suggested = lotTotalPreview > 0 ? Math.min(maxDeduct, lotTotalPreview) : maxDeduct;
+                              setAdvanceDeductAmount(String(suggested));
+                            }
+                            if (!checked) setAdvanceDeductAmount('');
+                          }}
+                          className="h-4 w-4 rounded border-orange-400 text-orange-600 focus:ring-orange-500 cursor-pointer disabled:opacity-50"
+                        />
+                        <span>Deduct from Advance</span>
+                      </label>
+                    </div>
+                    {deductFromAdvance && (
+                      <div>
+                        <label className="block text-[11px] font-bold text-orange-900 mb-1">
+                          Deduct Amount (Max Rs. {maxDeduct.toLocaleString()})
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={maxDeduct}
+                          step="any"
+                          placeholder="Enter deduct amount"
+                          value={advanceDeductAmount}
+                          onFocus={e => e.target.select()}
+                          onChange={e => setAdvanceDeductAmount(e.target.value)}
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-orange-300 bg-white font-mono font-bold text-rose-700"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex items-center gap-2 p-2.5 bg-emerald-50 rounded-xl text-xs border border-emerald-200 text-emerald-800 font-bold">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />

@@ -121,6 +121,76 @@ export const getAdvanceStatsForParty = (
   };
 };
 
+export interface CutterAdvanceSummary {
+  party: AdvanceParty | null;
+  totalAdvance: number;
+  used: number;
+  balance: number;
+}
+
+/**
+ * Strictly filters Advance Ledger parties to the "Cutter" category ONLY
+ * so stitching/maker/material advances are never mixed into Cutter Ledger.
+ */
+export const findAdvancePartiesForCutter = (
+  cutter: { name?: string; khataName?: string } | null | undefined,
+  advanceParties: AdvanceParty[]
+): AdvanceParty[] => {
+  if (!cutter || !Array.isArray(advanceParties) || advanceParties.length === 0) return [];
+  const cutterOnly = advanceParties.filter(p => normalizeAdvanceCategoryKey(p.category) === 'cutter');
+  if (cutterOnly.length === 0) return [];
+
+  const norm = (raw?: string) => (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const stripSuffix = (raw: string) =>
+    raw
+      .replace(/\b(ledger|khata|cutting master|cutter)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const cName = norm(cutter.name);
+  const cKhata = norm(cutter.khataName);
+  const cNameBase = stripSuffix(cName);
+  const cKhataBase = stripSuffix(cKhata);
+
+  const exact = cutterOnly.filter(p => {
+    const pName = norm(p.name);
+    return (cName && pName === cName) || (cKhata && pName === cKhata);
+  });
+  if (exact.length > 0) return exact;
+
+  return cutterOnly.filter(p => {
+    const pBase = stripSuffix(norm(p.name));
+    if (!pBase) return false;
+    return (cNameBase && pBase === cNameBase) || (cKhataBase && pBase === cKhataBase);
+  });
+};
+
+export const getCutterAdvanceSummary = (
+  cutter: { name?: string; khataName?: string } | null | undefined,
+  advanceParties: AdvanceParty[],
+  advanceEntries: AdvanceEntry[]
+): CutterAdvanceSummary => {
+  const matchedParties = findAdvancePartiesForCutter(cutter, advanceParties);
+  if (matchedParties.length === 0) {
+    return { party: null, totalAdvance: 0, used: 0, balance: 0 };
+  }
+  let totalAdvance = 0;
+  let used = 0;
+  let balance = 0;
+  for (const p of matchedParties) {
+    const stats = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt);
+    totalAdvance += stats.totalGiven;
+    used += stats.totalRecovered;
+    balance += stats.balance;
+  }
+  return {
+    party: matchedParties[0],
+    totalAdvance: Number(totalAdvance.toFixed(2)),
+    used: Number(used.toFixed(2)),
+    balance: Number(balance.toFixed(2))
+  };
+};
+
 /**
  * Checks if an entry with the same partyId, same absolute amount, and same date
  * (or created within the last 24 hours) already exists in advance_entries.

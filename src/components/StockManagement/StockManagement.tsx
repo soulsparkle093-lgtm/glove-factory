@@ -3105,129 +3105,212 @@ export const StockManagement: React.FC = () => {
               );
             })()}
           </div>
-          <DragScrollDiv className="overflow-x-auto">
-            <table className="w-full min-w-[840px] text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                <tr>
-                  <th className="px-3 py-3 text-center w-9">
-                    <input
-                      type="checkbox"
-                      checked={
-                        sizeDetailData.inEntries.length > 0 &&
-                        sizeDetailData.inEntries.every(e => selectedSizeInIds.includes(e.id))
-                      }
-                      onChange={() => {
-                        const allIds = sizeDetailData.inEntries.map(e => e.id);
-                        const allSel = allIds.length > 0 && allIds.every(id => selectedSizeInIds.includes(id));
-                        setSelectedSizeInIds(allSel ? [] : allIds);
-                      }}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                      aria-label="Select all Stock IN entries"
-                    />
-                  </th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3">Type IN</th>
-                  <th className="px-4 py-3">Order No.</th>
-                  <th className="px-4 py-3">Customer</th>
-                  <th className="px-4 py-3">Cutter / Sender</th>
-                  <th className="px-4 py-3 text-right">Qty</th>
-                  <th className="px-4 py-3 text-right">Balance After Entry</th>
-                  <th className="px-4 py-3 text-center">Act</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sizeDetailData.inEntries.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-400">No Stock IN entries for Size {selectedSizeName} yet.</td>
-                  </tr>
-                ) : (
-                  sizeDetailData.inEntries.map(entry => (
-                    <tr key={entry.id} className="hover:bg-emerald-50/30">
-                      <td className="px-3 py-3 text-center">
-                        <input
-                          type="checkbox"
-                          checked={selectedSizeInIds.includes(entry.id)}
-                          onChange={() =>
-                            setSelectedSizeInIds(prev =>
-                              prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
-                            )
+          <div className="erp-mobile-only divide-y divide-slate-100">
+            {sizeDetailData.inEntries.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">No Stock IN entries for Size {selectedSizeName} yet.</div>
+            ) : (
+              sizeDetailData.inEntries.map(entry => (
+                <div key={`mobile-in-${entry.id}`} className="p-3 space-y-1.5 bg-white">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selectedSizeInIds.includes(entry.id)}
+                        onChange={() =>
+                          setSelectedSizeInIds(prev =>
+                            prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
+                          )
+                        }
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        aria-label={`Select IN entry ${entry.date}`}
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-mono font-semibold text-slate-800">{formatDate(entry.date)}</span>
+                          <span className="inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                            {entry.typeLabel}
+                          </span>
+                        </div>
+                        <div className="text-xs font-semibold text-slate-800 erp-wrap-text">
+                          {entry.isCompanyStockFromCutterDelete ? (
+                            <span className="text-rose-700 font-bold">Factory Stock - Not Linked to Any Customer Order</span>
+                          ) : entry.isDirectNoOrder ? (
+                            <span className="text-slate-600">Direct Stock IN - No Order</span>
+                          ) : (
+                            <>
+                              <span className="mr-1.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-800">
+                                {entry.orderNo}
+                              </span>
+                              <span>{entry.customerName}</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="text-[11px] erp-wrap-text">
+                          {entry.deletedCutterDisplay ? (
+                            <span className="font-black text-amber-600">{entry.deletedCutterDisplay}</span>
+                          ) : (
+                            <span className="text-slate-600">{entry.cutterOrSender}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 space-y-1">
+                      <div className="font-mono text-xs font-bold text-emerald-700">+{entry.qty.toLocaleString()}</div>
+                      <div className={`font-mono text-[11px] font-black ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                        Bal: {entry.balanceAfter.toLocaleString()}
+                      </div>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeletingItem({
+                              type: 'IN',
+                              id: entry.id,
+                              quantity: entry.qty,
+                              label: `IN (${entry.qty} pairs · Size ${selectedSizeName})`,
+                              date: entry.date,
+                              customerName: entry.customerName,
+                              article: selectedArticleName,
+                              size: selectedSizeName
+                            })
                           }
-                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                          aria-label={`Select IN entry ${entry.date}`}
-                        />
-                      </td>
-                      <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span className="inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
-                          {entry.typeLabel}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono whitespace-nowrap">
-                        {entry.isCompanyStockFromCutterDelete ? (
-                          <span className="inline-flex rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                            Factory Stock - Not Linked to Any Customer Order
-                          </span>
-                        ) : entry.isDirectNoOrder ? (
-                          <span className="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                            Direct Stock IN - No Order
-                          </span>
-                        ) : (
-                          <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
-                            {entry.orderNo}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-slate-800">
-                        {entry.isCompanyStockFromCutterDelete ? (
-                          <span className="text-rose-700 font-bold">Factory Stock - Not Linked to Any Customer Order</span>
-                        ) : entry.isDirectNoOrder ? (
-                          <span className="text-slate-500">Direct Stock IN - No Order</span>
-                        ) : (
-                          entry.customerName
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-semibold whitespace-nowrap">
-                        {entry.deletedCutterDisplay ? (
-                          <span className="font-black text-amber-600">{entry.deletedCutterDisplay}</span>
-                        ) : (
-                          <span className="text-slate-800">{entry.cutterOrSender}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
-                        +{entry.qty.toLocaleString()}
-                      </td>
-                      <td className={`px-4 py-3 text-right font-mono font-black whitespace-nowrap ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
-                        {entry.balanceAfter.toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        {canDeleteRecords && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeletingItem({
-                                type: 'IN',
-                                id: entry.id,
-                                quantity: entry.qty,
-                                label: `IN (${entry.qty} pairs · Size ${selectedSizeName})`,
-                                date: entry.date,
-                                customerName: entry.customerName,
-                                article: selectedArticleName,
-                                size: selectedSizeName
-                              })
-                            }
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                            title="Delete Stock IN entry"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </td>
+                          className="inline-flex p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                          title="Delete Stock IN entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="erp-desktop-only">
+            <DragScrollDiv className="overflow-x-auto">
+              <table className="w-full min-w-[840px] text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="px-3 py-3 text-center w-9">
+                      <input
+                        type="checkbox"
+                        checked={
+                          sizeDetailData.inEntries.length > 0 &&
+                          sizeDetailData.inEntries.every(e => selectedSizeInIds.includes(e.id))
+                        }
+                        onChange={() => {
+                          const allIds = sizeDetailData.inEntries.map(e => e.id);
+                          const allSel = allIds.length > 0 && allIds.every(id => selectedSizeInIds.includes(id));
+                          setSelectedSizeInIds(allSel ? [] : allIds);
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        aria-label="Select all Stock IN entries"
+                      />
+                    </th>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Type IN</th>
+                    <th className="px-4 py-3">Order No.</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Cutter / Sender</th>
+                    <th className="px-4 py-3 text-right">Qty</th>
+                    <th className="px-4 py-3 text-right">Balance After Entry</th>
+                    <th className="px-4 py-3 text-center">Act</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sizeDetailData.inEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400">No Stock IN entries for Size {selectedSizeName} yet.</td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </DragScrollDiv>
+                  ) : (
+                    sizeDetailData.inEntries.map(entry => (
+                      <tr key={entry.id} className="hover:bg-emerald-50/30">
+                        <td className="px-3 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={selectedSizeInIds.includes(entry.id)}
+                            onChange={() =>
+                              setSelectedSizeInIds(prev =>
+                                prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
+                              )
+                            }
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            aria-label={`Select IN entry ${entry.date}`}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="inline-flex rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                            {entry.typeLabel}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono whitespace-nowrap">
+                          {entry.isCompanyStockFromCutterDelete ? (
+                            <span className="inline-flex rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                              Factory Stock - Not Linked to Any Customer Order
+                            </span>
+                          ) : entry.isDirectNoOrder ? (
+                            <span className="inline-flex rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                              Direct Stock IN - No Order
+                            </span>
+                          ) : (
+                            <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                              {entry.orderNo}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-800">
+                          {entry.isCompanyStockFromCutterDelete ? (
+                            <span className="text-rose-700 font-bold">Factory Stock - Not Linked to Any Customer Order</span>
+                          ) : entry.isDirectNoOrder ? (
+                            <span className="text-slate-500">Direct Stock IN - No Order</span>
+                          ) : (
+                            entry.customerName
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-semibold whitespace-nowrap">
+                          {entry.deletedCutterDisplay ? (
+                            <span className="font-black text-amber-600">{entry.deletedCutterDisplay}</span>
+                          ) : (
+                            <span className="text-slate-800">{entry.cutterOrSender}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                          +{entry.qty.toLocaleString()}
+                        </td>
+                        <td className={`px-4 py-3 text-right font-mono font-black whitespace-nowrap ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                          {entry.balanceAfter.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeletingItem({
+                                  type: 'IN',
+                                  id: entry.id,
+                                  quantity: entry.qty,
+                                  label: `IN (${entry.qty} pairs · Size ${selectedSizeName})`,
+                                  date: entry.date,
+                                  customerName: entry.customerName,
+                                  article: selectedArticleName,
+                                  size: selectedSizeName
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                              title="Delete Stock IN entry"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </DragScrollDiv>
+          </div>
         </div>
 
         {/* SECTION OUT */}
@@ -3261,109 +3344,182 @@ export const StockManagement: React.FC = () => {
               );
             })()}
           </div>
-          <DragScrollDiv className="overflow-x-auto">
-            <table className="w-full min-w-[840px] text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                <tr>
-                  <th className="px-3 py-3 text-center w-9">
-                    <input
-                      type="checkbox"
-                      checked={
-                        sizeDetailData.outEntries.length > 0 &&
-                        sizeDetailData.outEntries.every(e => selectedSizeOutIds.includes(e.id))
-                      }
-                      onChange={() => {
-                        const allIds = sizeDetailData.outEntries.map(e => e.id);
-                        const allSel = allIds.length > 0 && allIds.every(id => selectedSizeOutIds.includes(id));
-                        setSelectedSizeOutIds(allSel ? [] : allIds);
-                      }}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                      aria-label="Select all Stock OUT entries"
-                    />
-                  </th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3">Type OUT</th>
-                  <th className="px-4 py-3">Order No.</th>
-                  <th className="px-4 py-3">Customer</th>
-                  <th className="px-4 py-3">Gate Pass / Ref</th>
-                  <th className="px-4 py-3 text-right">Qty</th>
-                  <th className="px-4 py-3 text-right">Balance After Entry</th>
-                  <th className="px-4 py-3 text-center">Act</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sizeDetailData.outEntries.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-400">No Stock OUT entries for Size {selectedSizeName} yet.</td>
-                  </tr>
-                ) : (
-                  sizeDetailData.outEntries.map(entry => (
-                    <tr key={entry.id} className="hover:bg-purple-50/30">
-                      <td className="px-3 py-3 text-center">
-                        <input
-                          type="checkbox"
-                          checked={selectedSizeOutIds.includes(entry.id)}
-                          onChange={() =>
-                            setSelectedSizeOutIds(prev =>
-                              prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
-                            )
-                          }
-                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                          aria-label={`Select OUT entry ${entry.date}`}
-                        />
-                      </td>
-                      <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span className="inline-flex rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
-                          {entry.typeLabel}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono whitespace-nowrap">
-                        {entry.orderNo && entry.orderNo !== '-' ? (
-                          <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
-                            {entry.orderNo}
+          <div className="erp-mobile-only divide-y divide-slate-100">
+            {sizeDetailData.outEntries.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">No Stock OUT entries for Size {selectedSizeName} yet.</div>
+            ) : (
+              sizeDetailData.outEntries.map(entry => (
+                <div key={`mobile-out-${entry.id}`} className="p-3 space-y-1.5 bg-white">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selectedSizeOutIds.includes(entry.id)}
+                        onChange={() =>
+                          setSelectedSizeOutIds(prev =>
+                            prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
+                          )
+                        }
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        aria-label={`Select OUT entry ${entry.date}`}
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-mono font-semibold text-slate-800">{formatDate(entry.date)}</span>
+                          <span className="inline-flex rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                            {entry.typeLabel}
                           </span>
-                        ) : (
-                          <span className="text-slate-500">Direct Dispatch</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-slate-800">{entry.customerName}</td>
-                      <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">{entry.cutterOrSender}</td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
-                        -{entry.qty.toLocaleString()}
-                      </td>
-                      <td className={`px-4 py-3 text-right font-mono font-black whitespace-nowrap ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
-                        {entry.balanceAfter.toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        {canDeleteRecords && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeletingItem({
-                                type: 'OUT',
-                                id: entry.id,
-                                quantity: entry.qty,
-                                label: `OUT (${entry.qty} pairs · Size ${selectedSizeName})`,
-                                date: entry.date,
-                                customerName: entry.customerName,
-                                article: selectedArticleName,
-                                size: selectedSizeName
-                              })
-                            }
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
-                            title="Delete Stock OUT entry"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </td>
+                        </div>
+                        <div className="text-xs font-semibold text-slate-800 erp-wrap-text">
+                          {entry.orderNo && entry.orderNo !== '-' ? (
+                            <span className="mr-1.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-800">
+                              {entry.orderNo}
+                            </span>
+                          ) : (
+                            <span className="mr-1.5 text-slate-500">Direct Dispatch ·</span>
+                          )}
+                          <span>{entry.customerName}</span>
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-600 erp-wrap-text">{entry.cutterOrSender}</div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 space-y-1">
+                      <div className="font-mono text-xs font-bold text-rose-700">-{entry.qty.toLocaleString()}</div>
+                      <div className={`font-mono text-[11px] font-black ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                        Bal: {entry.balanceAfter.toLocaleString()}
+                      </div>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeletingItem({
+                              type: 'OUT',
+                              id: entry.id,
+                              quantity: entry.qty,
+                              label: `OUT (${entry.qty} pairs · Size ${selectedSizeName})`,
+                              date: entry.date,
+                              customerName: entry.customerName,
+                              article: selectedArticleName,
+                              size: selectedSizeName
+                            })
+                          }
+                          className="inline-flex p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                          title="Delete Stock OUT entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="erp-desktop-only">
+            <DragScrollDiv className="overflow-x-auto">
+              <table className="w-full min-w-[840px] text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="px-3 py-3 text-center w-9">
+                      <input
+                        type="checkbox"
+                        checked={
+                          sizeDetailData.outEntries.length > 0 &&
+                          sizeDetailData.outEntries.every(e => selectedSizeOutIds.includes(e.id))
+                        }
+                        onChange={() => {
+                          const allIds = sizeDetailData.outEntries.map(e => e.id);
+                          const allSel = allIds.length > 0 && allIds.every(id => selectedSizeOutIds.includes(id));
+                          setSelectedSizeOutIds(allSel ? [] : allIds);
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        aria-label="Select all Stock OUT entries"
+                      />
+                    </th>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Type OUT</th>
+                    <th className="px-4 py-3">Order No.</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Gate Pass / Ref</th>
+                    <th className="px-4 py-3 text-right">Qty</th>
+                    <th className="px-4 py-3 text-right">Balance After Entry</th>
+                    <th className="px-4 py-3 text-center">Act</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sizeDetailData.outEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400">No Stock OUT entries for Size {selectedSizeName} yet.</td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </DragScrollDiv>
+                  ) : (
+                    sizeDetailData.outEntries.map(entry => (
+                      <tr key={entry.id} className="hover:bg-purple-50/30">
+                        <td className="px-3 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={selectedSizeOutIds.includes(entry.id)}
+                            onChange={() =>
+                              setSelectedSizeOutIds(prev =>
+                                prev.includes(entry.id) ? prev.filter(id => id !== entry.id) : [...prev, entry.id]
+                              )
+                            }
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            aria-label={`Select OUT entry ${entry.date}`}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{formatDate(entry.date)}</td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="inline-flex rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                            {entry.typeLabel}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono whitespace-nowrap">
+                          {entry.orderNo && entry.orderNo !== '-' ? (
+                            <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                              {entry.orderNo}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">Direct Dispatch</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-800">{entry.customerName}</td>
+                        <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">{entry.cutterOrSender}</td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
+                          -{entry.qty.toLocaleString()}
+                        </td>
+                        <td className={`px-4 py-3 text-right font-mono font-black whitespace-nowrap ${entry.balanceAfter < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                          {entry.balanceAfter.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeletingItem({
+                                  type: 'OUT',
+                                  id: entry.id,
+                                  quantity: entry.qty,
+                                  label: `OUT (${entry.qty} pairs · Size ${selectedSizeName})`,
+                                  date: entry.date,
+                                  customerName: entry.customerName,
+                                  article: selectedArticleName,
+                                  size: selectedSizeName
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                              title="Delete Stock OUT entry"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </DragScrollDiv>
+          </div>
         </div>
 
         {sharedModalsJSX}

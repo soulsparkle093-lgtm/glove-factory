@@ -4,7 +4,7 @@
  * React + Vite + Firebase Firestore + Tailwind CSS
  */
 import React, { useEffect, useState } from 'react';
-import { Download, Eye, EyeOff, Lock, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { Download, Eye, EyeOff, Lock, RefreshCw, ShieldAlert, Unlock, X } from 'lucide-react';
 import { FactoryProvider, useFactory } from './context/FactoryContext';
 import { FactorySidebar } from './components/layout/FactorySidebar';
 import { FactoryHeader } from './components/layout/FactoryHeader';
@@ -14,12 +14,20 @@ import { GlobalPdfViewerModal } from './components/common/GlobalPdfViewerModal';
 import { BillUnlockModal } from './components/common/BillUnlockModal';
 import { SplashScreen } from './components/common/SplashScreen';
 import { AuthFlow } from './components/auth/AuthFlow';
+import { AppLockSetupModal } from './components/auth/AppLockSetupModal';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 import {
   canAccessModule,
   getFirstAllowedModule,
   resolveUserPermissions
 } from './utils/permissions';
+import {
+  AppLockMode,
+  getUserAppLockState,
+  isUserPendingAppLockSetup,
+  toggleUserAppLockModeWithPassword,
+  verifyUserAppPassword
+} from './utils/appLock';
 
 // Active Pages
 import { DashboardPage } from './pages/DashboardPage';
@@ -110,20 +118,46 @@ const FactoryAppContent: React.FC = () => {
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
 
-  // System Settings Admin Key Lock (always re-locks whenever leaving Settings)
-  const [isSettingsUnlocked, setIsSettingsUnlocked] = useState(false);
-  const [settingsKeyInput, setSettingsKeyInput] = useState('');
-  const [showSettingsKey, setShowSettingsKey] = useState(false);
-  const [settingsKeyError, setSettingsKeyError] = useState('');
+  // Per-User App Password Lock & MOD Mode
+  const [isAppUnlocked, setIsAppUnlocked] = useState(false);
+  const [pendingLockSetupUserId, setPendingLockSetupUserId] = useState<string | null>(null);
+  const [userLockMode, setUserLockMode] = useState<AppLockMode>('lock');
+  const [appPwdInput, setAppPwdInput] = useState('');
+  const [showAppPwd, setShowAppPwd] = useState(false);
+  const [appPwdError, setAppPwdError] = useState('');
+  const [isUnlockingApp, setIsUnlockingApp] = useState(false);
+
+  // Floating MOD Circle Button + Privacy Key Modal state
+  const [isModModalOpen, setIsModModalOpen] = useState(false);
+  const [isCreatingLockFromMod, setIsCreatingLockFromMod] = useState(false);
+  const [modPwdInput, setModPwdInput] = useState('');
+  const [showModPwd, setShowModPwd] = useState(false);
+  const [modPwdError, setModPwdError] = useState('');
+  const [isTogglingMod, setIsTogglingMod] = useState(false);
 
   useEffect(() => {
-    if (activeModule !== 'settings' && activeModule !== 'users') {
-      setIsSettingsUnlocked(false);
-      setSettingsKeyInput('');
-      setShowSettingsKey(false);
-      setSettingsKeyError('');
+    setAppPwdInput('');
+    setShowAppPwd(false);
+    setAppPwdError('');
+    setIsModModalOpen(false);
+    setIsCreatingLockFromMod(false);
+    setModPwdInput('');
+    setModPwdError('');
+    if (!currentUser) {
+      setIsAppUnlocked(false);
+      setPendingLockSetupUserId(null);
+      return;
     }
-  }, [activeModule]);
+    if (isUserPendingAppLockSetup(currentUser.id)) {
+      setPendingLockSetupUserId(currentUser.id);
+      setIsAppUnlocked(false);
+      return;
+    }
+    setPendingLockSetupUserId(null);
+    const lockState = getUserAppLockState(currentUser);
+    setUserLockMode(lockState.lockMode);
+    setIsAppUnlocked(lockState.lockMode === 'unlock');
+  }, [currentUser?.id]);
 
   // Redirect away from hidden legacy routes cleanly
   useEffect(() => {
@@ -206,6 +240,148 @@ const FactoryAppContent: React.FC = () => {
     );
   }
 
+  const handleUnlockApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isUnlockingApp) return;
+    setIsUnlockingApp(true);
+    setAppPwdError('');
+    try {
+      const ok = await verifyUserAppPassword(currentUser, appPwdInput);
+      if (ok) {
+        setIsAppUnlocked(true);
+        setAppPwdInput('');
+        setShowAppPwd(false);
+        setAppPwdError('');
+      } else {
+        setAppPwdError('Wrong Password');
+      }
+    } finally {
+      setIsUnlockingApp(false);
+    }
+  };
+
+  const handleLockApp = () => {
+    setIsAppUnlocked(false);
+    setAppPwdInput('');
+    setShowAppPwd(false);
+    setAppPwdError('');
+  };
+
+  const handleOpenModCircle = () => {
+    const latest = getUserAppLockState(currentUser);
+    if (!latest.hasPassword) {
+      setIsCreatingLockFromMod(true);
+      return;
+    }
+    setModPwdInput('');
+    setShowModPwd(false);
+    setModPwdError('');
+    setIsModModalOpen(true);
+  };
+
+  const handleConfirmModToggle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isTogglingMod) return;
+    setIsTogglingMod(true);
+    setModPwdError('');
+    try {
+      const res = await toggleUserAppLockModeWithPassword(currentUser, modPwdInput);
+      if (!res.ok || !res.lockMode) {
+        setModPwdError(res.message || 'Wrong Password');
+        return;
+      }
+      setUserLockMode(res.lockMode);
+      setIsModModalOpen(false);
+      setModPwdInput('');
+      setModPwdError('');
+      showToast(res.lockMode === 'lock' ? '🔒 Lock Mood Active' : '🔓 Unlock Mood Active', 'success');
+    } finally {
+      setIsTogglingMod(false);
+    }
+  };
+
+  if (pendingLockSetupUserId && currentUser && pendingLockSetupUserId === currentUser.id) {
+    return (
+      <div className="min-h-screen bg-slate-900">
+        <AppLockSetupModal
+          isOpen={true}
+          userId={currentUser.id}
+          userLabel={currentUser.username || currentUser.name || currentUser.email}
+          onComplete={mode => {
+            setPendingLockSetupUserId(null);
+            setUserLockMode(mode);
+            setIsAppUnlocked(true);
+          }}
+        />
+        <ToastContainer />
+      </div>
+    );
+  }
+
+  if (!isAppUnlocked) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+          <div className="bg-gradient-to-r from-blue-700 via-blue-800 to-indigo-900 px-6 py-5 text-white flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <Lock className="w-5 h-5 text-blue-100" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg font-black tracking-tight">Gloves Factory ERP</h1>
+              <p className="text-xs text-blue-100 mt-0.5 truncate">
+                Enter Password To Open App ({currentUser.username || currentUser.name || currentUser.email})
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleUnlockApp} className="p-6 space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                App Password *
+              </label>
+              <div className="relative">
+                <input
+                  type={showAppPwd ? 'text' : 'password'}
+                  autoFocus
+                  required
+                  autoComplete="off"
+                  value={appPwdInput}
+                  onChange={e => {
+                    setAppPwdInput(e.target.value);
+                    if (appPwdError) setAppPwdError('');
+                  }}
+                  placeholder="Enter Password"
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAppPwd(prev => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label={showAppPwd ? 'Hide Password' : 'Show Password'}
+                >
+                  {showAppPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {appPwdError && (
+                <p className="mt-1.5 text-xs font-black text-rose-600">{appPwdError}</p>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={isUnlockingApp}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-black shadow-sm cursor-pointer disabled:opacity-50"
+            >
+              <Lock className="w-4 h-4" />
+              <span>{isUnlockingApp ? 'Checking...' : 'Unlock App'}</span>
+            </button>
+          </form>
+        </div>
+        <ToastContainer />
+      </div>
+    );
+  }
+
   const isManager = currentUser.role !== 'admin';
   const isOrdersRoute =
     activeModule === 'orders' ||
@@ -215,22 +391,10 @@ const FactoryAppContent: React.FC = () => {
   const firstAllowedModule = getFirstAllowedModule(currentUser, settings);
   const isCurrentModuleAllowed = canAccessModule(currentUser, activeModule, settings);
 
-  const handleUnlockSettings = (e: React.FormEvent) => {
-    e.preventDefault();
-    const expected = (settings.settingsAdminKey || '1234').trim();
-    if (settingsKeyInput.trim() === expected) {
-      setIsSettingsUnlocked(true);
-      setSettingsKeyInput('');
-      setSettingsKeyError('');
-    } else {
-      setSettingsKeyError('Incorrect Key. Access Denied.');
-    }
-  };
-
   const addPartyTargetModule = 'khata' as const;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-hidden max-w-full">
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-hidden w-full max-w-full">
       {/* Cloud Restore Overlay */}
       {isRestoringCloudBackup && (
         <div className="fixed inset-0 z-[200] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -248,15 +412,16 @@ const FactoryAppContent: React.FC = () => {
       />
 
       {/* Main Content Area */}
-      <div className="lg:pl-72 flex flex-col flex-1 min-w-0 pb-16 lg:pb-0">
+      <div className="lg:pl-72 flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 lg:pb-0">
         <FactoryHeader
           onOpenMobileMenu={() => setIsSidebarOpen(true)}
           onOpenNewOrder={handleOpenNewOrder}
           onOpenNewCutting={() => handleOpenCutting()}
           onOpenNewStitching={() => window.dispatchEvent(new Event('factory:open-stitching-order'))}
+          onLockApp={handleLockApp}
         />
 
-        <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0 w-full max-w-full overflow-x-hidden">
           {activeModule === 'settings' && isManager ? (
             <AccessDeniedView
               title="Access Denied - Admin Only"
@@ -290,6 +455,9 @@ const FactoryAppContent: React.FC = () => {
                   onOpenNewOrder={handleOpenNewOrder}
                   onOpenNewCutting={() => handleOpenCutting()}
                   onOpenSaleModal={() => handleOpenSaleInvoice()}
+                  onLockApp={handleLockApp}
+                  userLockMode={userLockMode}
+                  onOpenModCircle={handleOpenModCircle}
                 />
               )}
 
@@ -333,65 +501,7 @@ const FactoryAppContent: React.FC = () => {
 
               {activeModule === 'users' && <AdminUsersPage />}
 
-              {activeModule === 'settings' && (
-                !isSettingsUnlocked ? (
-                  <div className="max-w-md mx-auto mt-10 rounded-2xl border-2 border-blue-200 bg-white p-6 shadow-md space-y-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center shrink-0">
-                        <Lock className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h2 className="text-base font-black text-slate-900">Enter Admin Key To Open System Settings</h2>
-                        <p className="text-xs text-slate-500">Protected system controls require the Admin Security Key.</p>
-                      </div>
-                    </div>
-                    <form onSubmit={handleUnlockSettings} className="space-y-3">
-                      <div className="relative">
-                        <input
-                          type={showSettingsKey ? 'text' : 'password'}
-                          autoFocus
-                          required
-                          value={settingsKeyInput}
-                          onChange={e => {
-                            setSettingsKeyInput(e.target.value);
-                            if (settingsKeyError) setSettingsKeyError('');
-                          }}
-                          placeholder="Enter Admin Key"
-                          className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowSettingsKey(prev => !prev)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                          title={showSettingsKey ? 'Hide Key' : 'Show Key'}
-                        >
-                          {showSettingsKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                      {settingsKeyError && (
-                        <p className="text-xs font-bold text-rose-700">{settingsKeyError}</p>
-                      )}
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setActiveModule('dashboard')}
-                          className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="submit"
-                          className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-black text-white cursor-pointer"
-                        >
-                          Unlock Settings
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                ) : (
-                  <SettingsPage />
-                )
-              )}
+              {activeModule === 'settings' && <SettingsPage />}
             </>
           )}
         </main>
@@ -496,6 +606,131 @@ const FactoryAppContent: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Floating MOD Circle Button (Lock Mood / Unlock Mood) on Secondary Pages (Home shows it in Banner) */}
+      {activeModule !== 'dashboard' && (
+        <button
+          type="button"
+          onClick={handleOpenModCircle}
+          title="Click to switch Lock Mood / Unlock Mood"
+          className={`fixed bottom-20 lg:bottom-5 left-4 lg:left-[19rem] z-[95] w-[76px] h-[76px] rounded-full shadow-xl border-2 flex flex-col items-center justify-center text-center leading-tight transition active:scale-95 cursor-pointer ${
+            userLockMode === 'lock'
+              ? 'bg-slate-900 hover:bg-slate-800 text-white border-amber-400'
+              : 'bg-emerald-600 hover:bg-emerald-700 text-white border-white'
+          }`}
+        >
+          <span className="text-[9px] font-black uppercase tracking-widest opacity-80">MOD</span>
+          <span className="my-0.5">
+            {userLockMode === 'lock' ? (
+              <Lock className="w-4 h-4 text-amber-300" />
+            ) : (
+              <Unlock className="w-4 h-4 text-white" />
+            )}
+          </span>
+          <span className="text-[9px] font-black px-1">
+            {userLockMode === 'lock' ? '🔒 Lock Mood' : '🔓 Unlock Mood'}
+          </span>
+        </button>
+      )}
+
+      {/* Privacy Key Daalein Popup for Switching MOD */}
+      {isModModalOpen && (
+        <div
+          className="fixed inset-0 z-[170] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={e => {
+            if (e.target === e.currentTarget && !isTogglingMod) setIsModModalOpen(false);
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="bg-slate-900 px-5 py-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Lock className="w-4 h-4 text-amber-300" />
+                <div>
+                  <h3 className="font-black text-sm">Privacy Key Daalein</h3>
+                  <p className="text-[11px] text-slate-300">
+                    Current: {userLockMode === 'lock' ? '🔒 Lock Mood' : '🔓 Unlock Mood'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsModModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/15 text-slate-300 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmModToggle} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  App Lock Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showModPwd ? 'text' : 'password'}
+                    required
+                    autoFocus
+                    autoComplete="off"
+                    value={modPwdInput}
+                    onChange={e => {
+                      setModPwdInput(e.target.value);
+                      if (modPwdError) setModPwdError('');
+                    }}
+                    placeholder="Apna App Lock Password Daalein"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowModPwd(p => !p)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showModPwd ? 'Hide password' : 'Show password'}
+                  >
+                    {showModPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {modPwdError && (
+                  <p className="mt-1.5 text-xs font-black text-rose-600">{modPwdError}</p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsModModalOpen(false)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isTogglingMod}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isTogglingMod ? 'Checking...' : 'Confirm'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create App Lock from MOD button when user previously skipped */}
+      <AppLockSetupModal
+        isOpen={isCreatingLockFromMod}
+        userId={currentUser.id}
+        userLabel={currentUser.username || currentUser.name || currentUser.email}
+        initialStep="create_password"
+        onComplete={mode => {
+          setIsCreatingLockFromMod(false);
+          setUserLockMode(mode);
+          showToast('🔒 App Lock Saved & Lock Mood Activated', 'success');
+        }}
+      />
 
       {/* Offline Status Indicator */}
       <OfflineIndicator />

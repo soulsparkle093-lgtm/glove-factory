@@ -10,7 +10,9 @@ import {
 } from '../types/factory';
 import {
   getOrderDeliveryBreakdown,
+  isStrictSizeMatch,
   normalizeSizeKey,
+  normalizeStrictSize,
   normalizeTextKey,
   OrderDerivedMetrics
 } from './deliveryCalculations';
@@ -26,6 +28,7 @@ import { getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from './factor
 
 export interface OpenArticlePdfParams {
   articleName: string;
+  size?: string;
   order?: CustomerOrder | null;
   derivedMetrics?: OrderDerivedMetrics | null;
   cuttingEntries: CuttingEntry[];
@@ -47,6 +50,7 @@ export interface OpenArticlePdfParams {
 export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
   const {
     articleName,
+    size: requestedSize,
     order,
     derivedMetrics,
     cuttingEntries = [],
@@ -67,6 +71,11 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
 
   const cleanArticle = (articleName || 'Article').trim();
   const normArt = normalizeTextKey(cleanArticle);
+  const cleanRequestedSize = (requestedSize || '').trim();
+  const strictTargetSize = normalizeStrictSize(cleanRequestedSize);
+  const hasTargetSize = Boolean(strictTargetSize);
+  const matchesTargetSize = (candidateSize?: string | null) =>
+    !hasTargetSize || isStrictSizeMatch(candidateSize, cleanRequestedSize);
   const deletedCutSet =
     deletedCuttingIds instanceof Set ? deletedCuttingIds : new Set(deletedCuttingIds || []);
   const deletedDelSet =
@@ -93,6 +102,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
           .filter(cs => Number(cs.quantity) > 0 || (cs.size && cs.size.trim().length > 0))
           .forEach(cs => {
             const sz = (cs.size || 'Standard').trim();
+            if (!matchesTargetSize(sz)) return;
             const szK = normalizeSizeKey(sz);
             const existing = contractMap.get(szK);
             if (existing) {
@@ -110,6 +120,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
         if (sizeEntries.length > 0) {
           sizeEntries.forEach(([sz, q]) => {
             const szLabel = sz.toUpperCase();
+            if (!matchesTargetSize(szLabel)) return;
             const szK = normalizeSizeKey(szLabel);
             const existing = contractMap.get(szK);
             if (existing) {
@@ -129,12 +140,14 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
             rawSz === '10000' || rawSz === '10,000' || rawSz === String(origQty)
               ? 'Standard'
               : rawSz || 'Standard';
-          const szK = normalizeSizeKey(sz);
-          const existing = contractMap.get(szK);
-          if (existing) {
-            existing.originalPairs += origQty;
-          } else {
-            contractMap.set(szK, { size: sz, originalPairs: origQty, rate: itemRate });
+          if (matchesTargetSize(sz)) {
+            const szK = normalizeSizeKey(sz);
+            const existing = contractMap.get(szK);
+            if (existing) {
+              existing.originalPairs += origQty;
+            } else {
+              contractMap.set(szK, { size: sz, originalPairs: origQty, rate: itemRate });
+            }
           }
         }
       }
@@ -159,6 +172,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
     pairs: number;
     rateTag: string;
     status: string;
+    notes?: string;
     isExtraTransferCredit?: boolean;
     extraTransferId?: string;
     transferredFromOrderNo?: string;
@@ -174,6 +188,8 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
     customerName?: string;
     articleTitle?: string;
     article?: string;
+    sizeName?: string;
+    size?: string;
     cutterId?: string;
     isDirectStock?: boolean;
     hideInOrder?: boolean;
@@ -181,11 +197,13 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
   }) => {
     const art = (c.articleTitle || c.article || '').trim();
     if (normalizeTextKey(art) !== normArt) return false;
+    const rowSize = (c.sizeName || c.size || '').trim();
+    if (!matchesTargetSize(rowSize)) return false;
     if (order) {
       if (c.isDirectStock || c.hideInOrder) return false;
       const cCustNorm = normalizeTextKey(c.customerName);
       if (c.orderId || c.customerOrder) {
-        return c.orderId === order.id || c.customerOrder === order.id;
+        return String(c.orderId || c.customerOrder).trim() === String(order.id).trim();
       }
       return (
         Boolean(order.orderNo && c.orderNo === order.orderNo) &&
@@ -256,6 +274,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
           : e.isExtraCutting
             ? 'Extra Cutting'
             : 'Cutting Received',
+      notes: (e.remarks || (e as any).notes || '').trim(),
       isExtraTransferCredit: Boolean(e.isExtraTransferCredit),
       extraTransferId: e.extraTransferId,
       transferredFromOrderNo: e.transferredFromOrderNo
@@ -291,6 +310,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
           : tx.isExtraCutting
             ? 'Extra Cutting'
             : 'Cutting Received',
+        notes: (tx.remarks || tx.notes || '').trim(),
         isExtraTransferCredit: Boolean(tx.isExtraTransferCredit),
         extraTransferId: tx.extraTransferId,
         transferredFromOrderNo: tx.transferredFromOrderNo
@@ -303,7 +323,8 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
         if (c.status !== 'Received') return;
         const art = (c.gloveType || (c as any).article || '').trim();
         if (normalizeTextKey(art) !== normArt) return;
-        const match = c.orderId ? c.orderId === order.id : Boolean(order.orderNo && c.orderNo === order.orderNo);
+        if (!matchesTargetSize(c.size)) return;
+        const match = c.orderId ? String(c.orderId).trim() === String(order.id).trim() : Boolean(order.orderNo && c.orderNo === order.orderNo);
         if (!match) return;
         const qty = Math.abs(Number(c.qty) || 0);
         if (qty <= 0) return;
@@ -323,7 +344,8 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
             remarks: c.notes,
             type: 'RECEIVE'
           }),
-          status: c.isExtraCutting ? 'Extra Cutting' : 'Cutting Received'
+          status: c.isExtraCutting ? 'Extra Cutting' : 'Cutting Received',
+          notes: (c.notes || '').trim()
         });
       });
     }
@@ -346,7 +368,8 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
     size: r.size,
     pairs: r.pairs,
     rateTag: r.rateTag,
-    status: r.status
+    status: r.status,
+    notes: r.notes
   }));
 
   // 2b. Transfer History for THIS Article only (Out & In, deduplicated)
@@ -366,7 +389,11 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
         ? `#${tr.targetOrderNo}${tr.targetCustomerName ? ` (${tr.targetCustomerName})` : ''}`
         : tr.targetCustomerName || '-';
 
-      if (tr.sourceOrderId === order.id && normalizeTextKey(tr.sourceArticle) === normArt) {
+      if (
+        String(tr.sourceOrderId).trim() === String(order.id).trim() &&
+        normalizeTextKey(tr.sourceArticle) === normArt &&
+        matchesTargetSize(tr.sourceSize)
+      ) {
         seenOutIds.add(tr.id);
         transferRows.push({
           date: dStr,
@@ -379,8 +406,9 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
         });
       }
       if (
-        tr.targetOrderId === order.id &&
-        normalizeTextKey(tr.targetArticle || tr.sourceArticle) === normArt
+        String(tr.targetOrderId).trim() === String(order.id).trim() &&
+        normalizeTextKey(tr.targetArticle || tr.sourceArticle) === normArt &&
+        matchesTargetSize(tr.targetSize || tr.sourceSize)
       ) {
         seenInIds.add(tr.id);
         transferRows.push({
@@ -399,6 +427,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
       const qty = Math.abs(Number((tr as any).qty ?? (tr as any).transferQty ?? 0));
       if (qty <= 0) return;
       if (normalizeTextKey(tr.article) !== normArt) return;
+      if (!matchesTargetSize(tr.size)) return;
       const dStr = tr.date || tr.createdAt?.slice(0, 10) || '';
       const fromLabel = tr.sourceOrderNo
         ? `#${tr.sourceOrderNo}${tr.sourceCustomerName ? ` (${tr.sourceCustomerName})` : ''}`
@@ -407,7 +436,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
         ? `#${tr.targetOrderNo}${tr.targetCustomerName ? ` (${tr.targetCustomerName})` : ''}`
         : tr.targetCustomerName || '-';
 
-      if (tr.sourceOrderId === order.id && !seenOutIds.has(tr.id)) {
+      if (String(tr.sourceOrderId).trim() === String(order.id).trim() && !seenOutIds.has(tr.id)) {
         seenOutIds.add(tr.id);
         transferRows.push({
           date: dStr,
@@ -419,7 +448,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
           direction: 'out'
         });
       }
-      if (tr.targetOrderId === order.id && !seenInIds.has(tr.id)) {
+      if (String(tr.targetOrderId).trim() === String(order.id).trim() && !seenInIds.has(tr.id)) {
         seenInIds.add(tr.id);
         transferRows.push({
           date: dStr,
@@ -437,6 +466,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
     rawCuttingItems.forEach(r => {
       if (!r.isExtraTransferCredit) return;
       if (r.extraTransferId && seenInIds.has(r.extraTransferId)) return;
+      if (!matchesTargetSize(r.size)) return;
       transferRows.push({
         date: r.date,
         fromOrderLabel: r.transferredFromOrderNo ? `#${r.transferredFromOrderNo}` : 'Other Order',
@@ -451,7 +481,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
     transferRows.sort((a, b) => safeStringCompare(a.date, b.date));
   }
 
-  // 3. Delivery / Cut to Pack for THIS Article only
+  // 3. Delivery / Cut to Pack for THIS Article (and Size if specified) only
   let deliveryRows: ArticlePdfDeliveryRow[] = [];
   if (order) {
     const breakdown = getOrderDeliveryBreakdown({
@@ -461,7 +491,11 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
       deletedDeliveryIds: deletedDelSet
     });
     deliveryRows = breakdown.entries
-      .filter(e => normalizeTextKey(e.article) === normArt)
+      .filter(
+        e =>
+          normalizeTextKey(e.article) === normArt &&
+          (!hasTargetSize || (e.hasExplicitSize && isStrictSizeMatch(e.size, cleanRequestedSize)))
+      )
       .map(e => ({
         date: e.date,
         size: e.hasExplicitSize ? e.size : '-',
@@ -470,7 +504,13 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
       .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   } else {
     deliveryRows = (deliveryHistory || [])
-      .filter(d => !deletedDelSet.has(d.id) && normalizeTextKey(d.article) === normArt && (!fallbackOrderNo || d.orderNo === fallbackOrderNo))
+      .filter(
+        d =>
+          !deletedDelSet.has(d.id) &&
+          normalizeTextKey(d.article) === normArt &&
+          matchesTargetSize(d.size) &&
+          (!fallbackOrderNo || d.orderNo === fallbackOrderNo)
+      )
       .map(d => ({
         date: toPlainDateYMD(d.date || d.deliveryDate || d.createdAt) || getTodayKarachiDate(),
         size: (d.size || '-').trim() || '-',
@@ -485,7 +525,9 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
   let totalCuttingReceived = 0;
   let totalDelivered = 0;
   if (derivedMetrics) {
-    const artRows = derivedMetrics.sizeRows.filter(r => normalizeTextKey(r.article) === normArt);
+    const artRows = derivedMetrics.sizeRows.filter(
+      r => normalizeTextKey(r.article) === normArt && matchesTargetSize(r.size)
+    );
     totalOriginal = artRows.reduce((s, r) => s + r.ordered, 0);
     totalCuttingReceived = artRows.reduce((s, r) => s + r.cuttingReceived, 0);
     totalDelivered = artRows.reduce((s, r) => s + r.delivered, 0);
@@ -512,6 +554,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
     orderNo,
     orderDate,
     articleName: cleanArticle,
+    sizeName: hasTargetSize ? strictTargetSize : undefined,
     contractRows,
     cuttingRows,
     transferRows,
@@ -531,6 +574,8 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
   }
 
   openPdfInViewer(pdfResult.doc, pdfResult.fileName, {
-    title: `${customerName} • ${orderNo} • ${cleanArticle}`
+    title: hasTargetSize
+      ? `${customerName} • ${orderNo} • ${cleanArticle} • Size ${strictTargetSize}`
+      : `${customerName} • ${orderNo} • ${cleanArticle}`
   });
 }

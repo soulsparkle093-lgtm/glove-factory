@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { ErpUserRole } from '../../types/factory';
+import { AppLockSetupModal } from './AppLockSetupModal';
+import { markUserPendingAppLockSetup } from '../../utils/appLock';
 
 type AuthScreen = 'login' | 'signup' | 'forgot_password';
 type RolePortal = 'admin' | 'manager';
@@ -83,6 +85,7 @@ export const AuthFlow: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [lockSetupUser, setLockSetupUser] = useState<{ id: string; label: string } | null>(null);
 
   useEffect(() => {
     if (!forgotResendAt) {
@@ -199,6 +202,13 @@ export const AuthFlow: React.FC = () => {
               profession: 'Owner / Admin'
             })
       });
+      markUserPendingAppLockSetup(created.id);
+      if (signupAccountType !== 'admin') {
+        setLockSetupUser({
+          id: created.id,
+          label: created.username || created.email
+        });
+      }
       setLoginIdentifier(created.email || created.username || '');
       setLoginPassword('');
       setLoginAccessKey('');
@@ -1239,6 +1249,13 @@ export const AuthFlow: React.FC = () => {
         <span>&middot;</span>
         <span>Factory Role-Based Access</span>
       </footer>
+
+      <AppLockSetupModal
+        isOpen={Boolean(lockSetupUser)}
+        userId={lockSetupUser?.id || ''}
+        userLabel={lockSetupUser?.label}
+        onComplete={() => setLockSetupUser(null)}
+      />
     </div>
   );
 };

@@ -36,20 +36,21 @@ export const toPlainDateYMD = (value?: unknown): string => {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) return '';
-    // Direct YYYY-MM-DD or YYYY-MM-DDTHH... prefix (never parse via local Date constructor)
-    const ymdMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    // Direct YYYY-MM-DD or YYYY/MM/DD prefix (never parse via local Date constructor)
+    const ymdMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
     if (ymdMatch) {
       const y = ymdMatch[1];
       const m = ymdMatch[2].padStart(2, '0');
       const d = ymdMatch[3].padStart(2, '0');
       return `${y}-${m}-${d}`;
     }
-    // DD/MM/YYYY or DD-MM-YYYY
-    const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    // DD/MM/YYYY or DD-MM-YYYY or DD/MM/YY or DD-MM-YY
+    const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
     if (dmyMatch) {
       const d = dmyMatch[1].padStart(2, '0');
       const m = dmyMatch[2].padStart(2, '0');
-      const y = dmyMatch[3];
+      const rawY = dmyMatch[3];
+      const y = rawY.length === 2 ? `20${rawY}` : rawY;
       return `${y}-${m}-${d}`;
     }
     const parsed = new Date(trimmed);
@@ -179,7 +180,14 @@ export const formatStockInDateTime = (
 };
 
 export const isOrderClosedStatus = (status?: string): boolean => {
-  return status === 'Closed' || status === 'Closed - Force Closed';
+  const norm = (status || '').trim().toLowerCase();
+  return norm === 'closed' || norm === 'closed - force closed' || norm === 'close order';
+};
+
+export const isOrderInactiveStatus = (status?: string): boolean => {
+  if (isOrderClosedStatus(status)) return true;
+  const norm = (status || '').trim().toLowerCase();
+  return norm === 'completed' || norm === 'order completed';
 };
 
 export const getOrderStatusBadge = (status: string) => {

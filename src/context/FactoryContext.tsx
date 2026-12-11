@@ -82,7 +82,7 @@ import {
   FactorySettings, 
   GLOVE_TEMPLATE_PRESETS
 } from '../data/initialFactoryData';
-import { formatStockInDateTime, safeStringCompare, toComparableString } from '../utils/factoryFormatters';
+import { formatStockInDateTime, isOrderInactiveStatus, safeStringCompare, toComparableString } from '../utils/factoryFormatters';
 import { cleanSize, computeEntryHash } from '../utils/cuttingLedger';
 import { getAdvanceBalance, formatComputerLabel } from '../utils/advanceLedger';
 import {
@@ -640,6 +640,8 @@ interface FactoryContextType {
     mismatchNote?: string;
     isDirectStock?: boolean;
     notes?: string;
+    advanceDeductAmount?: number;
+    advancePartyId?: string;
   }) => Promise<CuttingTransaction>;
   deleteCuttingTransaction: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   updateCuttingEntry: (id: string, updates: Partial<CuttingEntry>) => Promise<void>;
@@ -1033,6 +1035,7 @@ interface FactoryContextType {
     correctionOfEntryId?: string;
     correctionReason?: string;
   }) => Promise<AdvanceEntry>;
+  deleteAdvanceEntry: (entryId: string, options?: { reason?: string }) => Promise<void>;
   syncAdvanceLedgerFromServer: () => Promise<void>;
   getAdvanceBalanceForParty: (partyId: string) => number;
   updateReceiveBill: (
@@ -8872,6 +8875,69 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return newEntry;
   };
 
+  const deleteAdvanceEntry = async (
+    entryId: string,
+    options?: { reason?: string }
+  ): Promise<void> => {
+    assertOnlineForAdvance();
+    assertCanDelete();
+    const docRef = doc(db!, 'advance_entries', entryId);
+    let existing = advanceEntries.find(e => e.id === entryId);
+    if (!existing) {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        existing = { ...(snap.data() as AdvanceEntry), id: snap.id };
+      }
+    }
+    if (!existing) {
+      throw new Error('Advance entry not found.');
+    }
+
+    const now = new Date().toISOString();
+    const cid = activeCompanyIdRef.current;
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
+    const computerName = formatComputerLabel();
+    const auditId = uniqueId('aud');
+    const absAmt = Math.abs(Number(existing.amount) || 0);
+
+    await archiveToRecycleBin({
+      whatWasDeleted: `Advance Entry (${existing.partyName || 'Party'}): Rs. ${absAmt.toLocaleString()} (${existing.detail || existing.type})`,
+      module: 'Advance Ledger',
+      itemType: 'advance_entry',
+      deletedBy: actorName,
+      reason: options?.reason,
+      originalData: existing
+    });
+
+    const auditDoc: AuditLogEntry = {
+      id: auditId,
+      companyId: cid,
+      module: 'advance_ledger',
+      action: 'advance_entry_deleted',
+      who: actorName,
+      computer: computerName,
+      partyId: existing.partyId,
+      partyName: existing.partyName,
+      entryId,
+      amount: -(Number(existing.amount) || 0),
+      detail: `Deleted Advance Entry: ${existing.detail || existing.type} (Rs. ${absAmt.toLocaleString()})${options?.reason ? ` [Reason: ${options.reason}]` : ''}`,
+      timestamp: now
+    };
+
+    await runTransaction(db!, async tx => {
+      tx.delete(docRef);
+      tx.set(
+        doc(db!, 'audit_logs', auditId),
+        stripUndefined({ ...auditDoc, serverTimestamp: serverTimestamp() })
+      );
+    });
+
+    setAdvanceEntries(prev => prev.filter(e => e.id !== entryId));
+    setAuditLogs(prev => [auditDoc, ...prev]);
+    setAdvanceLedgerSyncedAt(now);
+    showToast(`Advance entry deleted — balance recalculated`);
+  };
+
   const deleteReceiveBill = async (receiveBillId: string): Promise<void> => {
     assertCanDelete();
     const existing = receiveBills.find(r => r.id === receiveBillId);
@@ -12067,6 +12133,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     mismatchNote?: string;
     isDirectStock?: boolean;
     notes?: string;
+    advanceDeductAmount?: number;
+    advancePartyId?: string;
   }): Promise<CuttingTransaction> => {
     const now = new Date().toISOString();
     const txId = `CUT-${Date.now()}-${++uniqueIdSeq}-${Math.random().toString(36).substring(2, 10)}`;
@@ -12083,6 +12151,88 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const mismatchConfirmed = Boolean(data.mismatchConfirmed && isMismatch);
     const orderArticlesAtTime = Array.isArray(data.orderArticlesAtTime) ? data.orderArticlesAtTime : undefined;
     const mismatchNote = data.mismatchNote || undefined;
+
+    const requestedAdvDeduct = Math.max(0, Number(data.advanceDeductAmount) || 0);
+    const targetAdvParty = requestedAdvDeduct > 0 && data.advancePartyId
+      ? advanceParties.find(p => p.id === data.advancePartyId)
+      : undefined;
+    if (requestedAdvDeduct > 0 && !targetAdvParty) {
+      throw new Error('Selected Cutter Advance party not found.');
+    }
+    let createdAdvEntry: AdvanceEntry | null = null;
+    let createdAdvAudit: AuditLogEntry | null = null;
+    if (requestedAdvDeduct > 0 && targetAdvParty) {
+      let liveAdvBal = getAdvanceBalance(targetAdvParty.id, advanceEntries);
+      if (db && !isNavigatorOffline()) {
+        const advSnap = await getDocsFromServer(
+          query(rawCollection(db, 'advance_entries'), where('partyId', '==', targetAdvParty.id))
+        ).catch(() => null);
+        if (advSnap) {
+          liveAdvBal = advSnap.docs.reduce(
+            (sum, d) => sum + (Number((d.data() as Record<string, unknown>)?.amount) || 0),
+            0
+          );
+        }
+      }
+      if (requestedAdvDeduct > liveAdvBal + 0.01) {
+        throw new Error(
+          `Advance balance is Rs. ${Math.max(0, liveAdvBal).toLocaleString()} — cannot deduct Rs. ${requestedAdvDeduct.toLocaleString()}.`
+        );
+      }
+      const advEntryId = uniqueId('adve');
+      const advAuditId = uniqueId('aud');
+      const cid = activeCompanyIdRef.current;
+      const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
+      const computerName = formatComputerLabel();
+      const entryDate = (data.date || '').slice(0, 10) || now.slice(0, 10);
+      const advHash = computeEntryHash({
+        id: advEntryId,
+        partyId: targetAdvParty.id,
+        type: 'advance_recovered',
+        amount: -Math.abs(requestedAdvDeduct),
+        date: entryDate,
+        linkedBillId: txId,
+        billNo: data.billNo || txId
+      });
+      createdAdvEntry = {
+        id: advEntryId,
+        companyId: cid,
+        partyId: targetAdvParty.id,
+        partyName: targetAdvParty.name,
+        type: 'advance_recovered',
+        amount: -Math.abs(requestedAdvDeduct),
+        date: entryDate,
+        refNo: txId,
+        billNo: data.billNo || undefined,
+        detail: `Deducted in Cutting (${data.type === 'GIVE' ? 'Issue' : 'Receive'} · ${safeArticle}${data.size ? ` · Size ${data.size}` : ''}) - Rs. ${Math.abs(requestedAdvDeduct).toLocaleString()}`,
+        note: `Auto-deducted for ${safeCutterName} (Cutting ID ${txId})`,
+        linkedBillId: txId,
+        linkedBillNo: data.billNo || txId,
+        linkedBillScope: 'cutting',
+        linkedLedgerScope: 'cutting',
+        entryHash: advHash,
+        computer: computerName,
+        createdBy: actorName,
+        createdAt: now
+      };
+      createdAdvAudit = {
+        id: advAuditId,
+        companyId: cid,
+        module: 'advance_ledger',
+        action: 'advance_recovered',
+        who: actorName,
+        computer: computerName,
+        partyId: targetAdvParty.id,
+        partyName: targetAdvParty.name,
+        entryId: advEntryId,
+        amount: -Math.abs(requestedAdvDeduct),
+        entryHash: advHash,
+        linkedBillId: txId,
+        linkedBillNo: data.billNo || txId,
+        detail: createdAdvEntry.detail,
+        timestamp: now
+      };
+    }
 
     const txDoc: CuttingTransaction = stripUndefined({
       id: txId,
@@ -12118,6 +12268,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       mismatchNote,
       isDirectStock: Boolean(data.isDirectStock),
       notes: data.notes || '',
+      advanceDeductAmount: createdAdvEntry ? Math.abs(createdAdvEntry.amount) : undefined,
+      advanceEntryId: createdAdvEntry?.id,
+      advancePartyId: createdAdvEntry?.partyId,
       createdAt: now
     });
     const entry: CuttingEntry = stripUndefined({
@@ -12150,6 +12303,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       mismatchConfirmed,
       orderArticlesAtTime,
       mismatchNote,
+      advanceDeductAmount: createdAdvEntry ? Math.abs(createdAdvEntry.amount) : undefined,
+      advanceEntryId: createdAdvEntry?.id,
+      advancePartyId: createdAdvEntry?.partyId,
       createdAt: now
     });
     const legacyEntries = cuttingTransactions
@@ -12479,6 +12635,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           serverTimestamp: serverTimestamp()
         }));
 
+        if (createdAdvEntry && createdAdvAudit) {
+          batch.set(
+            doc(db, 'advance_entries', createdAdvEntry.id),
+            stripUndefined({ ...createdAdvEntry, serverTimestamp: serverTimestamp() })
+          );
+          batch.set(
+            doc(db, 'audit_logs', createdAdvAudit.id),
+            stripUndefined({ ...createdAdvAudit, serverTimestamp: serverTimestamp() })
+          );
+        }
+
         await batch.commit();
         void forceRefetchFromFirebase();
       } catch (e) {
@@ -12497,6 +12664,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             data: serializeFirestorePayload(stripUndefined(entry)),
             merge: true
           });
+          if (createdAdvEntry) {
+            enqueueOfflineOp({
+              collection: 'advance_entries',
+              docId: createdAdvEntry.id,
+              type: 'set',
+              data: serializeFirestorePayload(stripUndefined(createdAdvEntry)),
+              merge: true
+            });
+          }
           showToast('Offline - Sync Pending', 'info');
         } else {
           console.error('Error executing dual entry batched write:', e);
@@ -12520,6 +12696,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextTxs = [txDoc, ...cuttingTransactions];
     setCuttingTransactions(nextTxs);
     setCuttingEntries([...balancedEntries].sort((a, b) => safeStringCompare(b.date, a.date)));
+    if (createdAdvEntry) {
+      setAdvanceEntries(prev => [createdAdvEntry!, ...prev]);
+      setAdvanceLedgerSyncedAt(new Date().toISOString());
+    }
+    if (createdAdvAudit) {
+      setAuditLogs(prev => [createdAdvAudit!, ...prev]);
+    }
 
     if (data.type === 'RECEIVE') {
       setStockManagement(prev => {
@@ -14637,17 +14820,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       batch.delete(doc(db, 'order_dispatch_history', delId));
     }
 
-    // Also remove any staff_ledger / party_transactions / nasim_ledger_payments rows tied to deleted cutting IDs
+    // Also remove any staff_ledger / party_transactions / nasim_ledger_payments / advance_entries rows tied to deleted cutting IDs
     const removedStaffLedgerIds = new Set<string>();
     const removedPartyTxIds = new Set<string>();
+    const removedAdvanceEntryIds = new Set<string>();
+    const linkedAdvEntryIdsFromDeletedCuttings = new Set<string>();
+    if ((current as any)?.advanceEntryId) {
+      linkedAdvEntryIdsFromDeletedCuttings.add(String((current as any).advanceEntryId));
+    }
+    allCuttingEntriesSnap.docs.forEach(d => {
+      if (allIdsToDelete.has(d.id)) {
+        const advId = d.data()?.advanceEntryId;
+        if (advId) linkedAdvEntryIdsFromDeletedCuttings.add(String(advId));
+      }
+    });
+    allCuttingTxSnap.docs.forEach(d => {
+      if (allIdsToDelete.has(d.id)) {
+        const advId = d.data()?.advanceEntryId;
+        if (advId) linkedAdvEntryIdsFromDeletedCuttings.add(String(advId));
+      }
+    });
+
     const touchedStaffIds = new Set<string>();
     const touchedPartyIds = new Set<string>();
-    const [slSnap, ptxSnap, nasimSnap, staffSnap, partiesSnap] = await Promise.all([
+    const [slSnap, ptxSnap, nasimSnap, staffSnap, partiesSnap, advSnap] = await Promise.all([
       getDocs(collection(db, 'staff_ledger')),
       getDocs(collection(db, 'party_transactions')),
       getDocs(collection(db, 'nasim_ledger_payments')),
       getDocs(collection(db, 'staff')),
-      getDocs(collection(db, 'parties'))
+      getDocs(collection(db, 'parties')),
+      getDocs(collection(db, 'advance_entries'))
     ]);
     slSnap.docs.forEach(d => {
       const data = d.data();
@@ -14669,6 +14871,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const data = d.data();
       if (data.lotId && allIdsToDelete.has(String(data.lotId))) {
         batch.delete(doc(db, 'nasim_ledger_payments', d.id));
+      }
+    });
+    advSnap.docs.forEach(d => {
+      const data = d.data();
+      const linkedBillId = data?.linkedBillId ? String(data.linkedBillId) : '';
+      const refNo = data?.refNo ? String(data.refNo) : '';
+      const isCuttingLinked =
+        linkedAdvEntryIdsFromDeletedCuttings.has(d.id) ||
+        (linkedBillId && allIdsToDelete.has(linkedBillId)) ||
+        (refNo && allIdsToDelete.has(refNo));
+      if (isCuttingLinked) {
+        removedAdvanceEntryIds.add(d.id);
+        batch.delete(doc(db, 'advance_entries', d.id));
       }
     });
 
@@ -14797,6 +15012,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (removedPartyTxIds.size > 0) {
       setPartyTransactions(prev => prev.filter(pt => !removedPartyTxIds.has(pt.id)));
+    }
+    if (removedAdvanceEntryIds.size > 0) {
+      setAdvanceEntries(prev => prev.filter(ae => !removedAdvanceEntryIds.has(ae.id)));
+      setAdvanceLedgerSyncedAt(new Date().toISOString());
     }
     if (liveStaffBalanceMap.size > 0) {
       setStaff(prev => prev.map(s => liveStaffBalanceMap.has(s.id)
@@ -19039,6 +19258,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           break;
         }
+        case 'advance_entry': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'advance_entries', orig.id), stripUndefined(orig), { merge: true });
+            setAdvanceEntries(prev => [orig, ...prev.filter(e => e.id !== orig.id)]);
+            setAdvanceLedgerSyncedAt(new Date().toISOString());
+          }
+          break;
+        }
         case 'stitcher': {
           if (orig?.id) {
             if (db) await setDoc(doc(db, 'stitchers', orig.id), stripUndefined(orig), { merge: true });
@@ -19204,12 +19431,30 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         .filter(o => !deletedOrderIdSet.has(o.id) && (o.customerName || '').trim().toLowerCase() === norm)
         .sort((a, b) => safeStringCompare(b.orderDate || b.createdAt, a.orderDate || a.createdAt));
 
-      const activeOrders = allOrders.filter(o => o.status !== 'Completed');
-      const completedOrders = allOrders.filter(o => o.status === 'Completed');
+      const activeOrders = allOrders.filter(o => !isOrderInactiveStatus(o.status));
+      const completedOrders = allOrders.filter(o => isOrderInactiveStatus(o.status));
 
-      const totalPairsLifetime = allOrders.reduce((sum, o) => {
-        return sum + (Number(o.originalTotalPairs) || Number(o.totalPairs) || Number(o.totalQty) || 0);
+      const getOrderTotalPairsOnce = (o: CustomerOrder): number => {
+        const explicit = Number(o.originalTotalPairs) || Number(o.totalPairs) || Number(o.totalQty) || 0;
+        if (explicit > 0) return explicit;
+        return (o.items || []).reduce((s, item) => s + (Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0), 0);
+      };
+
+      const activeOrderedPairs = activeOrders.reduce((sum, o) => sum + getOrderTotalPairsOnce(o), 0);
+      const activeDeliveredPairs = activeOrders.reduce((sum, o) => {
+        return (
+          sum +
+          getDeliveredQty({
+            order: o,
+            deliveryHistory,
+            orderDispatchHistory,
+            deletedDeliveryIds: deletedDeliveryIdSet
+          })
+        );
       }, 0);
+      const activePendingPairs = Math.max(0, activeOrderedPairs - activeDeliveredPairs);
+
+      const totalPairsLifetime = allOrders.reduce((sum, o) => sum + getOrderTotalPairsOnce(o), 0);
 
       // Single Source of Truth: sum deduplicated Net Delivered per company order (with Return Inward subtracted)
       const totalDeliveredPairs = allOrders.reduce((sum, o) => {
@@ -19225,7 +19470,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }, 0);
       const totalRemainingPairs = Math.max(0, totalPairsLifetime - totalDeliveredPairs);
       const lastOrderDate = allOrders[0]?.orderDate || allOrders[0]?.createdAt || '';
-      const isCompleted = comp.isCompleted === true || (allOrders.length > 0 && activeOrders.length === 0 && totalRemainingPairs === 0);
+      const isCompleted = comp.isCompleted === true || (allOrders.length > 0 && activeOrders.length === 0);
 
       return {
         company: comp,
@@ -19234,6 +19479,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalOrdersCount: allOrders.length,
         activeOrdersCount: activeOrders.length,
         completedOrdersCount: completedOrders.length,
+        activeOrderedPairs,
+        activeDeliveredPairs,
+        activePendingPairs,
         totalPairsLifetime,
         totalDeliveredPairs,
         totalRemainingPairs,
@@ -25768,6 +26016,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addAdvanceParty,
         updateAdvanceParty,
         addAdvanceEntry,
+        deleteAdvanceEntry,
         syncAdvanceLedgerFromServer,
         getAdvanceBalanceForParty,
         getOrderDerivedMetrics: computeOrderDerivedMetrics,

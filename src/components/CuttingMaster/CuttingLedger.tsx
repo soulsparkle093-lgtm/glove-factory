@@ -19,6 +19,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { openArticleCuttingPdfPreview } from '../../utils/articlePdfHelper';
+import { getCutterAdvanceSummary } from '../../utils/advanceLedger';
 
 interface CuttingLedgerProps {
   cutter: Cutter | null | undefined;
@@ -99,7 +100,9 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
     setSelectedOrderId,
     setSelectedCompanyName,
     setActiveModule,
-    canDeleteRecords
+    canDeleteRecords,
+    advanceParties = [],
+    advanceEntries = []
   } = useFactory();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -353,6 +356,25 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
             </div>
           </div>
         </div>
+
+        {(() => {
+          const advSummary = getCutterAdvanceSummary(cutter, advanceParties, advanceEntries);
+          return (
+            <div className="mt-4 rounded-xl border border-orange-200 bg-orange-50/80 px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-black">
+              <span className="text-orange-900">
+                Advance Cutting: <span className="font-mono text-slate-900">Rs. {advSummary.totalAdvance.toLocaleString()}</span>
+              </span>
+              <span className="text-orange-300">|</span>
+              <span className="text-orange-900">
+                Used: <span className="font-mono text-emerald-700">Rs. {advSummary.used.toLocaleString()}</span>
+              </span>
+              <span className="text-orange-300">|</span>
+              <span className="text-orange-900">
+                Balance: <span className={`font-mono ${advSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {advSummary.balance.toLocaleString()}</span>
+              </span>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Ledger Table Section */}

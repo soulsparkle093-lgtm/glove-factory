@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { SecurityKeyId } from '../types/factory';
+import { changeUserAppPassword, getUserAppLockState, hasCustomAppPassword } from '../utils/appLock';
 
 interface SecurityKeyDefinition {
   id: SecurityKeyId;
@@ -141,6 +142,16 @@ export const SettingsPage: React.FC = () => {
   const [isSavingDeleteCode, setIsSavingDeleteCode] = useState(false);
   const [showForgotDeleteCodeHelp, setShowForgotDeleteCodeHelp] = useState(false);
 
+  // App Password / App Privacy state (strictly masked inputs)
+  const [oldAppPassword, setOldAppPassword] = useState('');
+  const [newAppPassword, setNewAppPassword] = useState('');
+  const [confirmAppPassword, setConfirmAppPassword] = useState('');
+  const [appPasswordError, setAppPasswordError] = useState('');
+  const [appPasswordSuccess, setAppPasswordSuccess] = useState('');
+  const [isChangingAppPassword, setIsChangingAppPassword] = useState(false);
+  const [customAppPwdConfigured, setCustomAppPwdConfigured] = useState(() => hasCustomAppPassword(currentUser));
+  const currentUserLockState = getUserAppLockState(currentUser);
+
   useEffect(() => {
     if (currentUser?.role !== 'admin') {
       setRevealedKeys({});
@@ -172,6 +183,33 @@ export const SettingsPage: React.FC = () => {
       moduleVisibility: settings.moduleVisibility
     });
     showToast('Factory profile & system settings saved successfully');
+  };
+
+  const handleChangeAppPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isChangingAppPassword) return;
+    setAppPasswordError('');
+    setAppPasswordSuccess('');
+    setIsChangingAppPassword(true);
+    try {
+      const res = await changeUserAppPassword(currentUser, {
+        oldPassword: oldAppPassword,
+        newPassword: newAppPassword,
+        confirmPassword: confirmAppPassword
+      });
+      if (!res.ok) {
+        setAppPasswordError(res.message);
+        return;
+      }
+      setCustomAppPwdConfigured(hasCustomAppPassword(currentUser));
+      setOldAppPassword('');
+      setNewAppPassword('');
+      setConfirmAppPassword('');
+      setAppPasswordSuccess(res.message);
+      showToast(res.message);
+    } finally {
+      setIsChangingAppPassword(false);
+    }
   };
 
   const openChangeKeyModal = (def: SecurityKeyDefinition) => {
@@ -502,6 +540,107 @@ export const SettingsPage: React.FC = () => {
               </button>
             </div>
           </form>
+
+          {/* App Password / App Privacy */}
+          <section className="bg-white rounded-2xl border-2 border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-slate-900 text-base">
+                    Change App Lock Password
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {customAppPwdConfigured
+                      ? `Personal App Lock active (${currentUserLockState.lockMode === 'lock' ? 'Lock Mood' : 'Unlock Mood'}).`
+                      : 'Default password is active for your account. Change it below to set your private app lock password.'}
+                  </p>
+                </div>
+              </div>
+              <span className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-black uppercase shrink-0">
+                <Shield className="w-3 h-3" />
+                <span>App Lock</span>
+              </span>
+            </div>
+
+            <form onSubmit={handleChangeAppPasswordSubmit} className="space-y-3">
+              {appPasswordError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-black text-rose-700">
+                  {appPasswordError}
+                </div>
+              )}
+              {appPasswordSuccess && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs font-black text-emerald-700 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{appPasswordSuccess}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Old Password *</label>
+                  <input
+                    type="password"
+                    required={currentUserLockState.hasPassword}
+                    autoComplete="off"
+                    value={oldAppPassword}
+                    onChange={e => {
+                      setOldAppPassword(e.target.value);
+                      if (appPasswordError) setAppPasswordError('');
+                      if (appPasswordSuccess) setAppPasswordSuccess('');
+                    }}
+                    placeholder={currentUserLockState.hasPassword ? 'Enter Old Password' : 'Optional (Not set yet)'}
+                    className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">New Password *</label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={newAppPassword}
+                    onChange={e => {
+                      setNewAppPassword(e.target.value);
+                      if (appPasswordError) setAppPasswordError('');
+                      if (appPasswordSuccess) setAppPasswordSuccess('');
+                    }}
+                    placeholder="Enter New Password"
+                    className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Confirm New Password *</label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={confirmAppPassword}
+                    onChange={e => {
+                      setConfirmAppPassword(e.target.value);
+                      if (appPasswordError) setAppPasswordError('');
+                      if (appPasswordSuccess) setAppPasswordSuccess('');
+                    }}
+                    placeholder="Confirm New Password"
+                    className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isChangingAppPassword}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{isChangingAppPassword ? 'Saving...' : 'Change App Lock Password'}</span>
+                </button>
+              </div>
+            </form>
+          </section>
 
           {/* 2 Separate Admin-Only Sections: Change Admin Access Key & Change Manager Access Key */}
           {currentUser.role === 'admin' && (

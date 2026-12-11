@@ -89,6 +89,7 @@ export interface OrderItem {
   id: string;
   productId?: string;
   article?: string;
+  articleName?: string;
   title: string; // Custom Glove Name
   gloveType: string; // Mirror of title
   size?: string; // Optional display string e.g. "S: 10, M: 20..."
@@ -126,6 +127,9 @@ export interface CustomerOrder {
   poId?: string;
   poNo?: string;
   article?: string;
+  articleName?: string;
+  rate?: number;
+  articleRate?: number;
   customerId?: string;
   customerName: string;
   customerPhone?: string;
@@ -187,6 +191,9 @@ export interface CompanyOrderStats {
   totalOrdersCount: number;
   activeOrdersCount: number;
   completedOrdersCount: number;
+  activeOrderedPairs: number;
+  activeDeliveredPairs: number;
+  activePendingPairs: number;
   totalPairsLifetime: number;
   totalDeliveredPairs: number;
   totalRemainingPairs: number;
@@ -270,6 +277,9 @@ export interface CuttingTransaction {
   isCompanyStockFromCutterDelete?: boolean;
   pairs?: number;
   notes?: string;
+  advanceDeductAmount?: number;
+  advanceEntryId?: string;
+  advancePartyId?: string;
   createdAt: string;
 }
 
@@ -330,6 +340,9 @@ export interface CuttingEntry {
   deletedCutterDisplay?: string;
   isCompanyStockFromCutterDelete?: boolean;
   transferDate?: string;
+  advanceDeductAmount?: number;
+  advanceEntryId?: string;
+  advancePartyId?: string;
   createdAt: string;
   editedAt?: unknown;
   editedBy?: string;
@@ -1060,7 +1073,8 @@ export type RecycleBinItemType =
   | 'purchase'
   | 'purchase_order'
   | 'product'
-  | 'daily_page';
+  | 'daily_page'
+  | 'advance_entry';
 
 export type POStatus =
   | 'Pending'
