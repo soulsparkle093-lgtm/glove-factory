@@ -19,7 +19,8 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { openArticleCuttingPdfPreview } from '../../utils/articlePdfHelper';
-import { getCutterAdvanceSummary } from '../../utils/advanceLedger';
+import { AdvanceEntry } from '../../types/factory';
+import { findAdvancePartiesForCutter, getCutterAdvanceSummary } from '../../utils/advanceLedger';
 
 interface CuttingLedgerProps {
   cutter: Cutter | null | undefined;
@@ -110,23 +111,27 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
-  // Calculate totals
+  // Calculate totals: Net Gaya = Gaya - Wapsi; Baqaya = Net Gaya - Cutting Aayi
   const totalGivenPairs = useMemo(() => {
     return ledgerData
       .filter(entry => entry.type === 'GIVE')
-      .reduce((sum, entry) => sum + (Number(entry.pairs ?? entry.totalQty) || 0), 0);
+      .reduce((sum, entry) => sum + Math.abs(Number(entry.pairs ?? entry.totalQty) || 0), 0);
+  }, [ledgerData]);
+
+  const totalReturnedPairs = useMemo(() => {
+    return ledgerData
+      .filter(entry => entry.type === 'RETURN')
+      .reduce((sum, entry) => sum + Math.abs(Number(entry.pairs ?? entry.totalQty) || 0), 0);
   }, [ledgerData]);
 
   const totalReceivedPairs = useMemo(() => {
     return ledgerData
-      .filter(entry => entry.type === 'RECEIVE' || entry.type === 'RETURN')
-      .reduce((sum, entry) => {
-        const q = Math.abs(Number(entry.pairs ?? entry.totalQty) || 0);
-        return sum + (entry.type === 'RETURN' ? -q : q);
-      }, 0);
+      .filter(entry => entry.type === 'RECEIVE')
+      .reduce((sum, entry) => sum + Math.abs(Number(entry.pairs ?? entry.totalQty) || 0), 0);
   }, [ledgerData]);
 
-  const pendingPairs = Math.max(0, totalGivenPairs - totalReceivedPairs);
+  const netGivenPairs = Math.max(0, totalGivenPairs - totalReturnedPairs);
+  const pendingPairs = totalGivenPairs <= 0 ? 0 : Math.max(0, netGivenPairs - totalReceivedPairs);
 
   const totalCuttingAmount = useMemo(() => {
     return ledgerData.reduce((sum, entry) => {
@@ -170,13 +175,99 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
     });
   }, [ledgerData, searchQuery, dateFilter, fromDate, toDate]);
 
+  const advSummary = useMemo(
+    () => getCutterAdvanceSummary(cutter, advanceParties, advanceEntries),
+    [cutter, advanceParties, advanceEntries]
+  );
+
+  const cutterAdvanceLookup = useMemo(() => {
+    const matchedParties = findAdvancePartiesForCutter(cutter, advanceParties);
+    const hasParty = matchedParties.length > 0;
+    const advById = new Map<string, AdvanceEntry>();
+    const advByLinkedCuttingId = new Map<string, AdvanceEntry>();
+    const balAfterByAdvId = new Map<string, number>();
+    const chronologicalPoints: Array<{ date: string; createdAt: string; balance: number }> = [];
+    if (!hasParty) {
+      return { hasParty, advById, advByLinkedCuttingId, balAfterByAdvId, chronologicalPoints };
+    }
+    const partyIdSet = new Set(matchedParties.map(p => p.id));
+    const sorted = advanceEntries
+      .filter(e => partyIdSet.has(e.partyId))
+      .slice()
+      .sort((a, b) => {
+        const cmpDate = safeStringCompare(a.date || '', b.date || '');
+        if (cmpDate !== 0) return cmpDate;
+        const cmpCreated = safeStringCompare(a.createdAt || '', b.createdAt || '');
+        if (cmpCreated !== 0) return cmpCreated;
+        return safeStringCompare(a.id, b.id);
+      });
+    let running = 0;
+    for (const e of sorted) {
+      const amt = Number(e.amount) || 0;
+      if (amt === 0) continue;
+      running = Number((running + amt).toFixed(2));
+      advById.set(e.id, e);
+      if (amt < 0 && e.linkedBillId && !advByLinkedCuttingId.has(e.linkedBillId)) {
+        advByLinkedCuttingId.set(e.linkedBillId, e);
+      }
+      balAfterByAdvId.set(e.id, running);
+      chronologicalPoints.push({
+        date: toPlainDateYMD(e.date) || '',
+        createdAt: e.createdAt || '',
+        balance: running
+      });
+    }
+    return { hasParty, advById, advByLinkedCuttingId, balAfterByAdvId, chronologicalPoints };
+  }, [cutter, advanceParties, advanceEntries]);
+
+  const getInlineAdvanceInfo = (entry: CuttingEntry): { deducted: number; advBalanceAfter?: number } => {
+    const matchedAdv =
+      (entry.advanceEntryId ? cutterAdvanceLookup.advById.get(entry.advanceEntryId) : undefined) ||
+      cutterAdvanceLookup.advByLinkedCuttingId.get(entry.id);
+    const deducted = matchedAdv
+      ? Math.abs(Number(matchedAdv.amount) || 0)
+      : !entry.advanceEntryId
+        ? Math.max(0, Number(entry.advanceDeductAmount) || 0)
+        : 0;
+    if (matchedAdv) {
+      return { deducted, advBalanceAfter: cutterAdvanceLookup.balAfterByAdvId.get(matchedAdv.id) };
+    }
+    if (cutterAdvanceLookup.hasParty) {
+      const entryDate = toPlainDateYMD(entry.date) || '';
+      const entryCreated = entry.createdAt || '';
+      let latestBal = 0;
+      for (const pt of cutterAdvanceLookup.chronologicalPoints) {
+        if (pt.date < entryDate || (pt.date === entryDate && (!entryCreated || pt.createdAt <= entryCreated))) {
+          latestBal = pt.balance;
+        }
+      }
+      return { deducted, advBalanceAfter: latestBal };
+    }
+    return { deducted };
+  };
+
   const handleExportPdf = () => {
     try {
       const doc = new jsPDF({ orientation: 'landscape' });
+      const pageWidth = doc.internal.pageSize.getWidth();
       doc.setFontSize(14);
-      doc.text(`Cutting Ledger - All`, 14, 15);
+      doc.text(`Cutting Ledger - ${cutter.name}`, 14, 15);
       doc.setFontSize(9);
-      doc.text(`Filter: ${dateFilter} | Total Entries: ${visibleEntries.length} | Pending: ${pendingPairs} Pairs`, 14, 22);
+      doc.text(`Filter: ${dateFilter} | Total Entries: ${visibleEntries.length} | Pending: ${pendingPairs} Pairs`, 14, 21);
+
+      doc.setDrawColor(234, 88, 12);
+      doc.setFillColor(255, 247, 237);
+      doc.roundedRect(14, 24, pageWidth - 28, 9, 1.5, 1.5, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(124, 45, 18);
+      doc.text(
+        `Total Advance: Rs. ${advSummary.totalAdvance.toLocaleString()}   |   Total Cutting Deducted: Rs. ${advSummary.used.toLocaleString()}   |   Baqaya Advance: Rs. ${advSummary.balance.toLocaleString()}`,
+        18,
+        29.8
+      );
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'normal');
 
       let runningBal = 0;
       let totalPairsCount = 0;
@@ -190,6 +281,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
         runningBal += amount;
         totalPairsCount += isReturn ? -Math.abs(pairs) : Math.abs(pairs);
         totalAmountCount += amount;
+        const advInfo = getInlineAdvanceInfo(entry);
 
         return [
           formatDate(entry.date),
@@ -202,12 +294,14 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
           entry.average || '-',
           rate ? `Rs. ${rate}` : 'Rs. 0',
           isReturn ? `-Rs. ${Math.abs(amount).toLocaleString()}` : `Rs. ${amount.toLocaleString()}`,
+          advInfo.deducted > 0 ? `-Rs. ${advInfo.deducted.toLocaleString()}` : '—',
+          advInfo.advBalanceAfter !== undefined ? `Rs. ${advInfo.advBalanceAfter.toLocaleString()}` : '—',
           `Rs. ${(entry.runningBalance !== undefined ? entry.runningBalance : runningBal).toLocaleString()}`
         ];
       });
 
       autoTable(doc, {
-        head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'AMOUNT', 'BALANCE']],
+        head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'CUTTING AMOUNT', 'ADVANCE SE KATA', 'BAQAYA ADVANCE', 'BALANCE']],
         body: tableRows,
         foot: [[
           'TOTAL',
@@ -220,10 +314,12 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
           '',
           '',
           `Rs. ${totalAmountCount.toLocaleString()}`,
+          advSummary.used > 0 ? `-Rs. ${advSummary.used.toLocaleString()}` : 'Rs. 0',
+          `Rs. ${advSummary.balance.toLocaleString()}`,
           `Pending: ${pendingPairs.toLocaleString()} Pairs`
         ]],
-        startY: 27,
-        styles: { fontSize: 8 },
+        startY: 36,
+        styles: { fontSize: 7.5 },
         headStyles: { fillColor: [30, 64, 175] },
         footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
       });
@@ -357,24 +453,19 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
           </div>
         </div>
 
-        {(() => {
-          const advSummary = getCutterAdvanceSummary(cutter, advanceParties, advanceEntries);
-          return (
-            <div className="mt-4 rounded-xl border border-orange-200 bg-orange-50/80 px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-black">
-              <span className="text-orange-900">
-                Advance Cutting: <span className="font-mono text-slate-900">Rs. {advSummary.totalAdvance.toLocaleString()}</span>
-              </span>
-              <span className="text-orange-300">|</span>
-              <span className="text-orange-900">
-                Used: <span className="font-mono text-emerald-700">Rs. {advSummary.used.toLocaleString()}</span>
-              </span>
-              <span className="text-orange-300">|</span>
-              <span className="text-orange-900">
-                Balance: <span className={`font-mono ${advSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {advSummary.balance.toLocaleString()}</span>
-              </span>
-            </div>
-          );
-        })()}
+        <div className="mt-4 rounded-xl border border-orange-200 bg-orange-50/80 px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-black">
+          <span className="text-orange-900">
+            Total Advance: <span className="font-mono text-slate-900">Rs. {advSummary.totalAdvance.toLocaleString()}</span>
+          </span>
+          <span className="text-orange-300">|</span>
+          <span className="text-orange-900">
+            Total Cutting Deducted: <span className="font-mono text-emerald-700">Rs. {advSummary.used.toLocaleString()}</span>
+          </span>
+          <span className="text-orange-300">|</span>
+          <span className="text-orange-900">
+            Baqaya Advance: <span className={`font-mono ${advSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {advSummary.balance.toLocaleString()}</span>
+          </span>
+        </div>
       </div>
 
       {/* Ledger Table Section */}
@@ -494,9 +585,26 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px]">
-                      <div className="text-slate-600">
-                        Rate: Rs. {entry.rate || 0} &bull; Lot: <strong>Rs. {(entry.lotTotal || (entry.pairs * (entry.rate || 0))).toLocaleString()}</strong>
-                      </div>
+                      {(() => {
+                        const advInfo = getInlineAdvanceInfo(entry);
+                        return (
+                          <div className="text-slate-600 space-y-0.5">
+                            <div>
+                              Rate: Rs. {entry.rate || 0} &bull; Cutting Amt: <strong>Rs. {(entry.lotTotal || (entry.pairs * (entry.rate || 0))).toLocaleString()}</strong>
+                            </div>
+                            {(advInfo.deducted > 0 || advInfo.advBalanceAfter !== undefined) && (
+                              <div className="text-[10px] font-mono">
+                                {advInfo.deducted > 0 && (
+                                  <span className="font-bold text-violet-700">Advance se Kata: -Rs. {advInfo.deducted.toLocaleString()} &bull; </span>
+                                )}
+                                {advInfo.advBalanceAfter !== undefined && (
+                                  <span className="font-bold text-slate-700">Baqaya Advance: Rs. {advInfo.advBalanceAfter.toLocaleString()}</span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="flex items-center gap-1.5">
                         {entry.orderNo && (
                           <button
@@ -576,7 +684,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
 
             {/* Desktop Table (>= 769px) */}
             <DragScrollDiv className="erp-desktop-only overflow-x-auto">
-              <table className="w-full min-w-[1120px] text-left text-xs">
+              <table className="w-full min-w-[1280px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-600">
                   <tr>
                     <th className="px-4 py-3 sticky left-0 z-20 bg-slate-50 w-[108px] min-w-[108px]">1. Date</th>
@@ -587,7 +695,9 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                     <th className="px-4 py-3">5. Size</th>
                     <th className="px-4 py-3 text-right">6. Pairs</th>
                     <th className="px-4 py-3 text-right">7. Rate</th>
-                    <th className="px-4 py-3 text-right">8. Lot Total</th>
+                    <th className="px-4 py-3 text-right">8. Cutting Amount</th>
+                    <th className="px-4 py-3 text-right bg-violet-50/70 text-violet-900">Advance se Kata</th>
+                    <th className="px-4 py-3 text-right bg-amber-50/70 text-amber-900">Baqaya Advance</th>
                     <th className="px-4 py-3 text-right">9. Running Balance</th>
                     {(onEditEntry || (canDeleteRecords && onDeleteEntry) || onReturnCutting) && (
                       <th className="px-4 py-3 text-center">10. Actions</th>
@@ -600,6 +710,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                     const isReceive = entry.type === 'RECEIVE';
                     const isReturn = entry.type === 'RETURN';
                     const billDisplay = entry.billNo && entry.billNo.trim() ? `Bill: ${entry.billNo.trim()}` : '-';
+                    const advInfo = getInlineAdvanceInfo(entry);
                     const linkedOrder =
                       (entry.orderId ? orders.find(o => o.id === entry.orderId) : undefined) ||
                       (entry.orderNo
@@ -656,6 +767,12 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-bold text-slate-900">
                           Rs. {(entry.lotTotal || (entry.pairs * (entry.rate || 0))).toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold bg-violet-50/30 text-violet-800 whitespace-nowrap">
+                          {advInfo.deducted > 0 ? `-Rs. ${advInfo.deducted.toLocaleString()}` : <span className="text-slate-300 font-normal">—</span>}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold bg-amber-50/30 text-amber-900 whitespace-nowrap">
+                          {advInfo.advBalanceAfter !== undefined ? `Rs. ${advInfo.advBalanceAfter.toLocaleString()}` : <span className="text-slate-300 font-normal">—</span>}
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-bold text-blue-700">
                           Rs. {(entry.runningBalance || 0).toLocaleString()}

@@ -512,12 +512,13 @@ export const StitchingPage: React.FC = () => {
     });
 
     Object.values(statsByStitcher).forEach(s => {
-      s.netReceived = s.totalReceived - s.totalReturned;
+      s.netReceived = s.totalReceived;
       let totalPending = 0;
       Object.values(s.byArticle).forEach(b => {
-        b.netReceive = b.receive - b.ret;
-        // CRITICAL RULE: If Issue = 0 for this article, Pending is ALWAYS 0 (Extra / Advance Receive)
-        b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+        const netIssued = Math.max(0, b.issue - b.ret);
+        b.netReceive = b.receive;
+        // Net Gaya = Gaya - Wapsi; Baqaya = Net Gaya - Aayi (if Gaya <= 0, Pending = 0)
+        b.pending = b.issue <= 0 ? 0 : Math.max(0, netIssued - b.receive);
         totalPending += b.pending;
       });
       s.pendingBalance = totalPending;
@@ -603,11 +604,12 @@ export const StitchingPage: React.FC = () => {
     });
 
     Object.values(statsByStitcher).forEach(s => {
-      s.netReceived = s.totalReceived - s.totalReturned;
+      s.netReceived = s.totalReceived;
       let totalPending = 0;
       Object.values(s.byArticle).forEach(b => {
-        b.netReceive = b.receive - b.ret;
-        b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+        const netIssued = Math.max(0, b.issue - b.ret);
+        b.netReceive = b.receive;
+        b.pending = b.issue <= 0 ? 0 : Math.max(0, netIssued - b.receive);
         totalPending += b.pending;
       });
       s.pendingBalance = totalPending;
@@ -725,11 +727,12 @@ export const StitchingPage: React.FC = () => {
         byArticle[artKey].issue += qty;
       }
     });
-    const netReceived = totalReceived - totalReturned;
+    const netReceived = totalReceived;
     let pendingBalance = 0;
     Object.values(byArticle).forEach(b => {
-      b.netReceive = b.receive - b.ret;
-      b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+      const netIssued = Math.max(0, b.issue - b.ret);
+      b.netReceive = b.receive;
+      b.pending = b.issue <= 0 ? 0 : Math.max(0, netIssued - b.receive);
       pendingBalance += b.pending;
     });
     return { totalIssued, totalReceived, totalReturned, netReceived, pendingBalance, byArticle };
@@ -897,11 +900,12 @@ export const StitchingPage: React.FC = () => {
       });
     });
 
-    const netReceived = totalReceived - totalReturned;
+    const netReceived = totalReceived;
     let pendingBalance = 0;
     Object.values(byArticle).forEach(b => {
-      b.netReceive = b.receive - b.ret;
-      b.pending = b.issue <= 0 ? 0 : Math.max(0, b.issue - b.netReceive);
+      const netIssued = Math.max(0, b.issue - b.ret);
+      b.netReceive = b.receive;
+      b.pending = b.issue <= 0 ? 0 : Math.max(0, netIssued - b.receive);
       pendingBalance += b.pending;
     });
 
@@ -1933,7 +1937,8 @@ export const StitchingPage: React.FC = () => {
     }
 
     const artGivingMap = new Map<string, number>();
-    const artNetRecMap = new Map<string, number>();
+    const artReturnMap = new Map<string, number>();
+    const artRecMap = new Map<string, number>();
 
     let totalGiving = 0;
     let totalReceive = 0;
@@ -1941,8 +1946,11 @@ export const StitchingPage: React.FC = () => {
 
     const computeArtDisplayBalance = (artKey: string): number => {
       const g = artGivingMap.get(artKey) || 0;
-      const nr = artNetRecMap.get(artKey) || 0;
-      return g > 0 ? Math.max(0, g - nr) : Math.max(0, nr);
+      const wapsi = artReturnMap.get(artKey) || 0;
+      const rec = artRecMap.get(artKey) || 0;
+      if (g <= 0) return 0;
+      const netGaya = Math.max(0, g - wapsi);
+      return Math.max(0, netGaya - rec);
     };
 
     const rows: SummaryRowBlock[] = [];
@@ -1956,7 +1964,7 @@ export const StitchingPage: React.FC = () => {
         artGivingMap.set(artKey, (artGivingMap.get(artKey) || 0) + qty);
       } else if (entry.type === 'RECEIVE') {
         totalReceive += qty;
-        artNetRecMap.set(artKey, (artNetRecMap.get(artKey) || 0) + qty);
+        artRecMap.set(artKey, (artRecMap.get(artKey) || 0) + qty);
       }
 
       const rowBalance = computeArtDisplayBalance(artKey);
@@ -1964,7 +1972,7 @@ export const StitchingPage: React.FC = () => {
       const attachedReturns: AttachedReturnLine[] = linkedRets.map(ret => {
         const rQty = Number(ret.quantity) || 0;
         totalReturn += rQty;
-        artNetRecMap.set(artKey, (artNetRecMap.get(artKey) || 0) - rQty);
+        artReturnMap.set(artKey, (artReturnMap.get(artKey) || 0) + rQty);
         return {
           id: ret.id,
           date: ret.date,
@@ -2009,7 +2017,7 @@ export const StitchingPage: React.FC = () => {
         const attachedReturns: AttachedReturnLine[] = rets.map(ret => {
           const rQty = Number(ret.quantity) || 0;
           totalReturn += rQty;
-          artNetRecMap.set(artKey, (artNetRecMap.get(artKey) || 0) - rQty);
+          artReturnMap.set(artKey, (artReturnMap.get(artKey) || 0) + rQty);
           return {
             id: ret.id,
             date: ret.date,
@@ -2065,26 +2073,30 @@ export const StitchingPage: React.FC = () => {
     const displayReturn = q
       ? filteredSummaryRows.reduce((s, r) => s + r.attachedReturns.reduce((rs, ret) => rs + ret.qty, 0), 0)
       : totalReturn;
-    const netReceive = displayReceive - displayReturn;
+    const netReceive = displayReceive;
     let totalBalance = 0;
     if (q) {
       const searchArtG = new Map<string, number>();
-      const searchArtNetRec = new Map<string, number>();
+      const searchArtRet = new Map<string, number>();
+      const searchArtRec = new Map<string, number>();
       filteredSummaryRows.forEach(r => {
         const ak = normArticle(r.article);
         if (r.giving) searchArtG.set(ak, (searchArtG.get(ak) || 0) + r.giving);
-        if (r.receive) searchArtNetRec.set(ak, (searchArtNetRec.get(ak) || 0) + r.receive);
+        if (r.receive) searchArtRec.set(ak, (searchArtRec.get(ak) || 0) + r.receive);
         r.attachedReturns.forEach(ret => {
-          searchArtNetRec.set(ak, (searchArtNetRec.get(ak) || 0) - ret.qty);
+          searchArtRet.set(ak, (searchArtRet.get(ak) || 0) + ret.qty);
         });
       });
-      new Set([...searchArtG.keys(), ...searchArtNetRec.keys()]).forEach(ak => {
+      new Set([...searchArtG.keys(), ...searchArtRec.keys(), ...searchArtRet.keys()]).forEach(ak => {
         const g = searchArtG.get(ak) || 0;
-        const nr = searchArtNetRec.get(ak) || 0;
-        totalBalance += g > 0 ? Math.max(0, g - nr) : Math.max(0, nr);
+        const w = searchArtRet.get(ak) || 0;
+        const rec = searchArtRec.get(ak) || 0;
+        if (g > 0) {
+          totalBalance += Math.max(0, Math.max(0, g - w) - rec);
+        }
       });
     } else {
-      const allSummaryArtKeys = new Set<string>([...artGivingMap.keys(), ...artNetRecMap.keys()]);
+      const allSummaryArtKeys = new Set<string>([...artGivingMap.keys(), ...artRecMap.keys(), ...artReturnMap.keys()]);
       allSummaryArtKeys.forEach(artKey => {
         totalBalance += computeArtDisplayBalance(artKey);
       });
@@ -2605,7 +2617,7 @@ export const StitchingPage: React.FC = () => {
       } else if (entry.type === 'RECEIVE') {
         bucketByKey[artKey].netRec += qty;
       } else if (entry.type === 'RETURN') {
-        bucketByKey[artKey].netRec -= qty;
+        bucketByKey[artKey].issued = Math.max(0, bucketByKey[artKey].issued - qty);
       }
 
       const b = bucketByKey[artKey];
@@ -3433,7 +3445,7 @@ export const StitchingPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <DragScrollDiv className="overflow-x-auto">
             <table className="w-full min-w-[960px] border-collapse text-left text-xs">
               <thead>
                 <tr className="bg-blue-600 text-white uppercase text-[10px] font-black tracking-wider">
@@ -3518,7 +3530,7 @@ export const StitchingPage: React.FC = () => {
                 </tfoot>
               )}
             </table>
-          </div>
+          </DragScrollDiv>
         </section>
       )}
 
@@ -3739,7 +3751,7 @@ export const StitchingPage: React.FC = () => {
             })()}
 
             {/* ONE SINGLE COMBINED TABLE: Checkbox | Date | Article | Size | Giving | Receive | Return | Balance */}
-            <div className="mt-4 overflow-x-auto">
+            <DragScrollDiv className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[820px] border-collapse border-2 border-slate-900 bg-white text-xs sm:text-sm">
                 <thead>
                   <tr className="bg-slate-100 text-slate-900">
@@ -3833,13 +3845,15 @@ export const StitchingPage: React.FC = () => {
                       Total
                     </td>
                     <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono">
-                      {combinedSummaryData.totalGiving.toLocaleString()}
+                      <div>{combinedSummaryData.totalGiving.toLocaleString()}</div>
+                      {combinedSummaryData.totalReturn > 0 && (
+                        <div className="text-[11px] font-bold text-slate-700">
+                          Net Gaya: {Math.max(0, combinedSummaryData.totalGiving - combinedSummaryData.totalReturn).toLocaleString()}
+                        </div>
+                      )}
                     </td>
                     <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono text-emerald-800">
                       <div>{combinedSummaryData.totalReceive.toLocaleString()}</div>
-                      <div className="text-[11px] font-bold text-slate-700">
-                        Net Receive: {combinedSummaryData.netReceive.toLocaleString()}
-                      </div>
                     </td>
                     <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono text-rose-600">
                       {combinedSummaryData.totalReturn > 0 ? `-${combinedSummaryData.totalReturn.toLocaleString()}` : '0'}
@@ -3850,7 +3864,7 @@ export const StitchingPage: React.FC = () => {
                   </tr>
                 </tfoot>
               </table>
-            </div>
+            </DragScrollDiv>
           </section>
         ) : (
           /* INDIVIDUAL STITCHER LEDGER VIEW (PLACE C) */
@@ -3907,7 +3921,9 @@ export const StitchingPage: React.FC = () => {
                     {ledgerDisplayStats.totalReceived.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-600">
-                    Net Received: <b>{ledgerDisplayStats.netReceived.toLocaleString()}</b> Pairs
+                    {ledgerDisplayStats.totalReturned > 0
+                      ? `Wapsi: ${ledgerDisplayStats.totalReturned.toLocaleString()} | Net Received: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`
+                      : `Net Received: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`}
                   </p>
                 </button>
 
@@ -3920,7 +3936,7 @@ export const StitchingPage: React.FC = () => {
                   <div className="mt-1 font-mono text-2xl font-black text-blue-700">
                     {ledgerDisplayStats.pendingBalance.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-600">Per-Article Giving - Net Receive · Click for All</p>
+                  <p className="mt-1 text-[11px] text-slate-600">Per-Article Net Gaya (Gaya - Wapsi) - Aayi</p>
                 </button>
 
                 <div className="rounded-xl border border-purple-200 bg-purple-50/80 p-4 text-left flex flex-col justify-between">
@@ -3985,7 +4001,7 @@ export const StitchingPage: React.FC = () => {
                     Linked to Advance Ledger party <b>{selectedStitcherAdvanceSummary.party?.name}</b>. No advance transactions recorded yet.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <DragScrollDiv className="overflow-x-auto">
                     <table className="w-full min-w-[640px] text-left text-xs">
                       <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-500 border-b border-slate-200">
                         <tr>
@@ -4030,7 +4046,7 @@ export const StitchingPage: React.FC = () => {
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </DragScrollDiv>
                 )}
               </section>
             )}
@@ -4575,7 +4591,7 @@ export const StitchingPage: React.FC = () => {
                     </label>
                   </div>
                 )}
-              </div>
+              </DragScrollDiv>
               <div className="flex flex-wrap gap-2">
                 {(['all', 'active', 'inactive'] as const).map(filter => {
                   const count = stitchers.filter(person =>
@@ -5692,7 +5708,7 @@ export const StitchingPage: React.FC = () => {
               </div>
 
               {/* Table: Date | Type (Cash In / Cash Out) | Amount | Note | Balance */}
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200">
                 {activeStitcherCashbookData.rows.length === 0 ? (
                   <div className="p-8 text-center text-xs text-slate-400">
                     No Cash In / Cash Out entries recorded for {selectedStitcher.name} in this period.

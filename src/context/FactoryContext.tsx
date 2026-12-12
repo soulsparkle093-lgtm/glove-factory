@@ -15363,14 +15363,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
 
       const cutterEntries = cuttingEntries.filter(entry => entry.cutterId === original.cutterId);
-      const totalGiven = cutterEntries.filter(entry => entry.type === 'GIVE').reduce((sum, entry) => sum + entry.pairs, 0);
+      const totalGiven = cutterEntries.filter(entry => entry.type === 'GIVE').reduce((sum, entry) => sum + Math.abs(entry.pairs), 0);
+      const totalReturned = cutterEntries.filter(entry => entry.type === 'RETURN').reduce((sum, entry) => sum + Math.abs(entry.pairs), 0) + data.quantity;
       const totalReceived = cutterEntries
-        .filter(entry => entry.type === 'RECEIVE' || entry.type === 'RETURN')
-        .reduce((sum, entry) => sum + entry.pairs, 0) - data.quantity;
+        .filter(entry => entry.type === 'RECEIVE')
+        .reduce((sum, entry) => sum + Math.abs(entry.pairs), 0);
+      const netGiven = Math.max(0, totalGiven - totalReturned);
       transaction.update(doc(db, 'cutters', original.cutterId), {
         totalGiven,
         totalReceived,
-        pendingBalance: Math.max(0, totalGiven - totalReceived),
+        pendingBalance: totalGiven <= 0 ? 0 : Math.max(0, netGiven - totalReceived),
         updatedAt: now
       });
     });
@@ -15381,13 +15383,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setCuttingEntries(nextEntries);
     setCutters(previous => previous.map(cutter => {
       if (cutter.id !== original.cutterId) return cutter;
-      const totalReceived = nextEntries
-        .filter(entry => entry.cutterId === cutter.id && (entry.type === 'RECEIVE' || entry.type === 'RETURN'))
-        .reduce((sum, entry) => sum + entry.pairs, 0);
+      const cutterAll = nextEntries.filter(entry => entry.cutterId === cutter.id);
+      const totalGiven = cutterAll.filter(e => e.type === 'GIVE').reduce((s, e) => s + Math.abs(e.pairs), 0);
+      const totalReturned = cutterAll.filter(e => e.type === 'RETURN').reduce((s, e) => s + Math.abs(e.pairs), 0);
+      const totalReceived = cutterAll.filter(e => e.type === 'RECEIVE').reduce((s, e) => s + Math.abs(e.pairs), 0);
+      const netGiven = Math.max(0, totalGiven - totalReturned);
       return {
         ...cutter,
+        totalGiven,
         totalReceived,
-        pendingBalance: Math.max(0, (cutter.totalGiven || 0) - totalReceived)
+        pendingBalance: totalGiven <= 0 ? 0 : Math.max(0, netGiven - totalReceived)
       };
     }));
     const stockWasAvailable = Boolean(matchedStock && matchedArticle) && !stockUnavailableForReturn;
@@ -16402,12 +16407,60 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const stockAdds = new Map<string, { article: string; size: string; qty: number }>();
     const artAdds = new Map<string, { article: string; qty: number }>();
 
+    const resolveReturnItemRate = (articleName: string, sizeName: string): number => {
+      const artNorm = articleName.trim().toLowerCase();
+      const szNorm = sizeName.trim().toLowerCase();
+      const matchingOrdItem = (order.items || []).find(
+        oi => (oi.title || oi.gloveType || oi.article || '').trim().toLowerCase() === artNorm
+      );
+      if (matchingOrdItem) {
+        const csRate = (matchingOrdItem.customSizes || []).find(
+          cs => (cs.size || '').trim().toLowerCase() === szNorm && Number(cs.rate) > 0
+        )?.rate;
+        const itemRate = Number(csRate ?? matchingOrdItem.manualUnitRate ?? matchingOrdItem.rate) || 0;
+        if (itemRate > 0) return itemRate;
+      }
+      const linkedBills = (exportBills || []).filter(b => !b.isCancelled && doesBillBelongToOrder(b, order));
+      for (const b of linkedBills) {
+        const bItem = (b.items || []).find(bi => (bi.article || '').trim().toLowerCase() === artNorm && Number(bi.rate) > 0);
+        if (bItem) return Number(bItem.rate) || 0;
+      }
+      return Number(order.rate || order.articleRate) || 0;
+    };
+
+    const resolveOrderParty = (): Party | undefined => {
+      if (order.customerId) {
+        const byId = parties.find(p => p.id === order.customerId);
+        if (byId) return byId;
+      }
+      const billWithParty = (exportBills || []).find(
+        b => !b.isCancelled && doesBillBelongToOrder(b, order) && b.partyId && parties.some(p => p.id === b.partyId)
+      );
+      if (billWithParty?.partyId) {
+        const byBill = parties.find(p => p.id === billWithParty.partyId);
+        if (byBill) return byBill;
+      }
+      const targetName = customerName.toLowerCase();
+      const orderName = (order.customerName || '').trim().toLowerCase();
+      const orderScope = order.ledgerScope || 'export';
+      return (
+        parties.find(
+          p =>
+            (p.name.trim().toLowerCase() === targetName || p.name.trim().toLowerCase() === orderName) &&
+            (p.ledgerScope || 'local') === orderScope
+        ) ||
+        parties.find(p => p.name.trim().toLowerCase() === targetName || p.name.trim().toLowerCase() === orderName)
+      );
+    };
+
     validItems.forEach((itm, idx) => {
       const stockItemId = toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
       const artId = toStockArticleDocId(itm.article, activeCompanyIdRef.current);
       const id = uniqueId(`ret-${idx}`);
       const dispatchHistoryId = uniqueId(`disp-ret-${idx}`);
       const orderHistoryId = uniqueId(`ordhist-ret-${idx}`);
+      const itemRate = resolveReturnItemRate(itm.article, itm.size);
+      const itemAmount = Number((itm.quantity * itemRate).toFixed(2));
       const noteText = `Return Inward Add: +${itm.quantity} Pairs · Reason: ${data.returnReason}${data.returnNote ? ` · ${data.returnNote}` : ''}`;
 
       returnDocs.push({
@@ -16433,8 +16486,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         article: itm.article,
         size: itm.size,
         quantity: itm.quantity,
-        rate: 0,
-        amount: 0,
+        rate: itemRate,
+        amount: itemAmount,
         vehicleNo: data.vehicleNo?.trim() || '',
         driverName: data.driverName?.trim() || '',
         biltyNo: '',
@@ -16467,6 +16520,30 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     const totalReturnPairs = validItems.reduce((s, i) => s + i.quantity, 0);
+    const totalReturnAmount = Number(returnDocs.reduce((s, d) => s + (Number(d.amount) || 0), 0).toFixed(2));
+    const targetParty = resolveOrderParty();
+    let createdReturnPtx: PartyTransaction | null = null;
+    let nextPartyBal: number | undefined;
+    if (targetParty && totalReturnAmount > 0) {
+      createdReturnPtx = {
+        id: uniqueId('ptx-ret'),
+        partyId: targetParty.id,
+        partyName: targetParty.name,
+        type: 'credit',
+        amount: totalReturnAmount,
+        date: data.date,
+        description: `Return Inward (${assignedReturnNo}) - ${order.orderNo} · ${totalReturnPairs.toLocaleString()} Pairs (${data.returnReason})`,
+        referenceType: 'return_inward',
+        referenceId: deliveryGroupId,
+        ledgerScope: targetParty.ledgerScope || order.ledgerScope || 'export',
+        billNo: assignedReturnNo,
+        orderNo: order.orderNo,
+        totalPairs: totalReturnPairs,
+        createdAt: now
+      };
+      const nextTxs = upsertById(partyTransactions, createdReturnPtx, true);
+      nextPartyBal = computePartyBalanceFromLedger(targetParty, nextTxs);
+    }
     const nextDeliveries = [...returnDocs, ...deliveryHistory];
     const derived = getOrderDerivedMetrics({
       order,
@@ -16551,6 +16628,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           { merge: true }
         )
       );
+      if (createdReturnPtx && targetParty && nextPartyBal !== undefined) {
+        ops.push(b => b.set(doc(db!, 'party_transactions', createdReturnPtx!.id), stripUndefined(createdReturnPtx!)));
+        ops.push(b =>
+          b.set(
+            doc(db!, 'parties', targetParty.id),
+            { currentBalance: nextPartyBal, updatedAt: now },
+            { merge: true }
+          )
+        );
+      }
       for (let i = 0; i < ops.length; i += 450) {
         const batch = writeBatch(db);
         ops.slice(i, i + 450).forEach(fn => fn(batch));
@@ -16558,6 +16645,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
+    if (createdReturnPtx && targetParty && nextPartyBal !== undefined) {
+      setPartyTransactions(prev => upsertById(prev, createdReturnPtx!, true));
+      setParties(prev =>
+        prev.map(p => (p.id === targetParty.id ? { ...p, currentBalance: nextPartyBal!, updatedAt: now } : p))
+      );
+    }
     setDeliveryHistory(nextDeliveries);
     setOrderDispatchHistory(prev => [...dispatchDocs, ...prev]);
     setStockManagement(prev =>
@@ -16598,7 +16691,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : o
       )
     );
-    showToast(`Return Inward ${assignedReturnNo} recorded (+${totalReturnPairs.toLocaleString()} Pairs returned to Stock).`, 'success');
+    showToast(
+      `Return Inward ${assignedReturnNo} recorded (+${totalReturnPairs.toLocaleString()} Pairs returned to Stock${
+        createdReturnPtx ? ` · Customer Credit ${formatCurrency(totalReturnAmount)}` : ''
+      }).`,
+      'success'
+    );
     return { returnNo: assignedReturnNo, totalPairs: totalReturnPairs };
   };
 
@@ -16672,6 +16770,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           removedRows.push(matched);
           trackDelta(matched.article, matched.size, -oldQ);
         } else {
+          const itemRate =
+            Number(matched.rate) ||
+            Number((order.items || []).find(oi => (oi.title || oi.gloveType || oi.article || '').trim().toLowerCase() === itm.article.toLowerCase())?.rate) ||
+            Number(order.rate || order.articleRate) ||
+            0;
           updatedRows.push({
             ...matched,
             date: data.date,
@@ -16685,6 +16788,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             customerName,
             partyName: customerName,
             quantity: itm.quantity,
+            rate: itemRate,
+            amount: Number((itm.quantity * itemRate).toFixed(2)),
             notes: `Return Inward Add: +${itm.quantity} Pairs · Reason: ${data.returnReason}${data.returnNote ? ` · ${data.returnNote}` : ''}`
           });
           trackDelta(itm.article, itm.size, itm.quantity - oldQ);
@@ -16692,6 +16797,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } else if (itm.quantity > 0) {
         const newId = uniqueId(`ret-edit-${idx}`);
         const stockItemId = toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
+        const itemRate =
+          Number((order.items || []).find(oi => (oi.title || oi.gloveType || oi.article || '').trim().toLowerCase() === itm.article.toLowerCase())?.rate) ||
+          Number(order.rate || order.articleRate) ||
+          0;
         addedRows.push({
           id: newId,
           deliveryGroupId: existingRows[0].deliveryGroupId || uniqueId('rtgrp'),
@@ -16713,8 +16822,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           article: itm.article,
           size: itm.size,
           quantity: itm.quantity,
-          rate: 0,
-          amount: 0,
+          rate: itemRate,
+          amount: Number((itm.quantity * itemRate).toFixed(2)),
           vehicleNo: data.vehicleNo?.trim() || '',
           driverName: data.driverName?.trim() || '',
           notes: `Return Inward Add: +${itm.quantity} Pairs · Reason: ${data.returnReason}${data.returnNote ? ` · ${data.returnNote}` : ''}`,
@@ -16755,6 +16864,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     const nextStatus: CustomerOrder['status'] =
       derived.remainingToDeliver <= 0 ? 'Completed' : derived.delivered > 0 ? 'Partial-Billed' : 'Pending';
+
+    // Sync linked Customer Return PartyTransaction if present
+    const groupRefId = existingRows[0]?.deliveryGroupId || '';
+    const updatedTotalAmount = Number(
+      [...updatedRows, ...addedRows].reduce((s, r) => s + (Number(r.amount) || 0), 0).toFixed(2)
+    );
+    const linkedRetPtx = groupRefId
+      ? partyTransactions.find(t => t.referenceType === 'return_inward' && t.referenceId === groupRefId)
+      : undefined;
+    let patchedRetPtx: PartyTransaction | undefined;
+    let patchedRetParty: Party | undefined;
+    if (linkedRetPtx) {
+      const pObj = parties.find(p => p.id === linkedRetPtx.partyId);
+      if (updatedTotalAmount > 0) {
+        patchedRetPtx = {
+          ...linkedRetPtx,
+          amount: updatedTotalAmount,
+          date: data.date,
+          billNo: rtNo,
+          totalPairs: totalNewQty,
+          description: `Return Inward (${rtNo}) - ${order.orderNo} · ${totalNewQty.toLocaleString()} Pairs (${data.returnReason})`
+        };
+        const nextTxs = partyTransactions.map(t => (t.id === patchedRetPtx!.id ? patchedRetPtx! : t));
+        if (pObj) {
+          patchedRetParty = {
+            ...pObj,
+            currentBalance: computePartyBalanceFromLedger(pObj, nextTxs),
+            updatedAt: now
+          };
+        }
+      } else if (pObj) {
+        const nextTxs = partyTransactions.filter(t => t.id !== linkedRetPtx.id);
+        patchedRetParty = {
+          ...pObj,
+          currentBalance: computePartyBalanceFromLedger(pObj, nextTxs),
+          updatedAt: now
+        };
+      }
+    }
 
     if (db) {
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
@@ -16805,6 +16953,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           { merge: true }
         )
       );
+      if (linkedRetPtx) {
+        if (patchedRetPtx) {
+          ops.push(b => b.set(doc(db!, 'party_transactions', patchedRetPtx!.id), stripUndefined(patchedRetPtx!), { merge: true }));
+        } else {
+          ops.push(b => b.delete(doc(db!, 'party_transactions', linkedRetPtx.id)));
+        }
+        if (patchedRetParty) {
+          ops.push(b => b.set(doc(db!, 'parties', patchedRetParty!.id), { currentBalance: patchedRetParty!.currentBalance, updatedAt: now }, { merge: true }));
+        }
+      }
       for (let i = 0; i < ops.length; i += 450) {
         const batch = writeBatch(db);
         ops.slice(i, i + 450).forEach(fn => fn(batch));
@@ -16812,6 +16970,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
+    if (linkedRetPtx) {
+      setPartyTransactions(prev =>
+        patchedRetPtx
+          ? prev.map(t => (t.id === patchedRetPtx!.id ? patchedRetPtx! : t))
+          : prev.filter(t => t.id !== linkedRetPtx.id)
+      );
+      if (patchedRetParty) {
+        setParties(prev => prev.map(p => (p.id === patchedRetParty!.id ? patchedRetParty! : p)));
+      }
+    }
     setDeliveryHistory(nextDeliveries);
     setOrders(prev =>
       prev.map(o =>
@@ -16901,6 +17069,25 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (t.dispatchHistoryId) dispatchIdsToRemove.add(t.dispatchHistoryId);
     });
 
+    const returnGroupIdsToRemove = new Set(
+      targets.filter(t => t.entryType === 'return_inward' && t.deliveryGroupId).map(t => t.deliveryGroupId!)
+    );
+    const returnPtxsToRemove = returnGroupIdsToRemove.size > 0
+      ? partyTransactions.filter(
+          t => t.referenceType === 'return_inward' && t.referenceId && returnGroupIdsToRemove.has(t.referenceId)
+        )
+      : [];
+    const removedRetPtxIds = new Set(returnPtxsToRemove.map(t => t.id));
+    const affectedRetPartyIds = new Set(returnPtxsToRemove.map(t => t.partyId).filter(Boolean));
+    const nextTxsAfterRetDel = removedRetPtxIds.size > 0
+      ? partyTransactions.filter(t => !removedRetPtxIds.has(t.id))
+      : partyTransactions;
+    const retPartyBalanceUpdates = new Map<string, number>();
+    affectedRetPartyIds.forEach(pid => {
+      const pObj = parties.find(p => p.id === pid);
+      if (pObj) retPartyBalanceUpdates.set(pid, computePartyBalanceFromLedger(pObj, nextTxsAfterRetDel));
+    });
+
     const now = new Date().toISOString();
 
     if (db) {
@@ -16915,6 +17102,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (t.orderHistoryId && oId) {
           ops.push(b => b.delete(doc(db!, 'customer_orders', oId, 'order_history', t.orderHistoryId!)));
         }
+      });
+
+      returnPtxsToRemove.forEach(ptx => {
+        ops.push(b => b.delete(doc(db!, 'party_transactions', ptx.id)));
+      });
+      retPartyBalanceUpdates.forEach((bal, pid) => {
+        ops.push(b => b.set(doc(db!, 'parties', pid), { currentBalance: bal, updatedAt: now }, { merge: true }));
       });
 
       for (const [stkId, agg] of stockRestores.entries()) {
@@ -16964,6 +17158,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
+    if (removedRetPtxIds.size > 0) {
+      setPartyTransactions(nextTxsAfterRetDel);
+      if (retPartyBalanceUpdates.size > 0) {
+        setParties(prev =>
+          prev.map(p =>
+            retPartyBalanceUpdates.has(p.id)
+              ? { ...p, currentBalance: retPartyBalanceUpdates.get(p.id)!, updatedAt: now }
+              : p
+          )
+        );
+      }
+    }
     const delIdSet = new Set(cleanIds);
     setDeliveryHistory(prev => prev.filter(d => !delIdSet.has(d.id)));
     setOrderDispatchHistory(prev => prev.filter(h => !dispatchIdsToRemove.has(h.id)));
@@ -17794,6 +18000,51 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
+    // Unlinked Export Bills subtract from Stock as Export OUT without double-counting deliveryHistory
+    (exportBills || []).forEach(b => {
+      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.orderId && deletedOrderIdsRef.current.has(b.orderId)) return;
+      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
+      const bBillNoLow = (b.billNo || '').trim().toLowerCase();
+      (b.items || []).forEach((itm, idx) => {
+        const art = (itm.article || '').trim();
+        if (!art) return;
+        const norm = art.toLowerCase();
+        if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
+        const alreadyInDel = deliveryHistory.some(
+          d =>
+            !deletedDeliveryIdsRef.current.has(d.id) &&
+            d.entryType !== 'return_inward' &&
+            (d.article || '').trim().toLowerCase() === norm &&
+            ((bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
+              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
+        );
+        if (alreadyInDel) return;
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty <= 0) return;
+        const size = (itm.size || 'Standard').trim() || 'Standard';
+        const artRec = ensureArticleAgg(art);
+        const sizeRec = ensureSizeAgg(art, size);
+        const expDelId = `expbill-${b.id}-${idx}`;
+        artRec.outQty += qty;
+        sizeRec.outQty += qty;
+        sizeRec.deliveryIds.push(expDelId);
+        artRec.deliveryHistory.push({
+          date: b.date || now.slice(0, 10),
+          orderNo: b.orderNo || '',
+          customerName: b.companyName || 'Export Customer',
+          pairs: qty,
+          remainingAfter: artRec.inQty - artRec.outQty,
+          deliveryId: expDelId,
+          size,
+          billNo: b.billNo || '',
+          gatePassNo: '',
+          rate: Number(itm.rate) || 0,
+          amount: Number(itm.amount) || qty * (Number(itm.rate) || 0)
+        });
+      });
+    });
+
     const rebuiltStockItems: FactoryStockItem[] = [];
     sizeAgg.forEach(s => {
       const safeIn = Math.max(0, s.inQty);
@@ -18548,6 +18799,86 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         });
       }
+    });
+
+    // 4. Direct non-cutting Stock Ledger IN entries
+    (stockLedger || []).forEach(sl => {
+      const ledgerAny = sl as any;
+      if (ledgerAny.isDeleted) return;
+      const isIn = sl.type === 'in' || ledgerAny.entryType === 'Stock In';
+      if (!isIn) return;
+      const refId = String(sl.referenceId || '');
+      const strippedId = sl.id.replace(/^stk-/, '');
+      if (
+        deletedCuttingIdSet.has(sl.id) ||
+        deletedCuttingIdSet.has(strippedId) ||
+        (refId && (seenIds.has(refId) || deletedCuttingIdSet.has(refId) || refId.startsWith('CUT-')))
+      ) {
+        return;
+      }
+      if (sl.id.startsWith('stk-')) return;
+      if ((sl.notes || '').toLowerCase().includes('cutting')) return;
+      const art = (sl.productName || ledgerAny.article || '').trim().toLowerCase();
+      if (art !== target || seenIds.has(sl.id)) return;
+      const qty = Math.abs(Number(sl.qty ?? ledgerAny.quantity) || 0);
+      if (qty <= 0) return;
+      seenIds.add(sl.id);
+      const { timeFormatted, fullFormatted } = formatStockInDateTime(sl.date, sl.createdAt);
+      items.push({
+        id: sl.id,
+        date: sl.date || '',
+        time: timeFormatted,
+        formattedDateTime: fullFormatted,
+        source: sl.notes || ledgerAny.remarks || 'Direct Stock Entry',
+        cutterName: 'Direct Stock IN',
+        customerName: 'Direct Stock IN - No Order',
+        orderNo: sl.orderNo || '-',
+        orderId: sl.orderId || '',
+        article: sl.productName || ledgerAny.article || articleName,
+        quantity: qty,
+        rate: 0,
+        size: ledgerAny.size || 'Standard',
+        notes: sl.notes || '',
+        rawEntry: sl
+      });
+    });
+
+    // 4. Unlinked Export Bills (Export sales not already represented by deliveryHistory)
+    (exportBills || []).forEach(b => {
+      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.orderId && deletedOrderIdSet.has(b.orderId)) return;
+      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
+      const bBillNoLow = (b.billNo || '').trim().toLowerCase();
+      (b.items || []).forEach((itm, idx) => {
+        if ((itm.article || '').trim().toLowerCase() !== target) return;
+        const alreadyInDel = (deliveryHistory || []).some(
+          d =>
+            !deletedDeliveryIdSet.has(d.id) &&
+            d.entryType !== 'return_inward' &&
+            (d.article || '').trim().toLowerCase() === target &&
+            ((bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
+              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
+        );
+        if (alreadyInDel) return;
+        const expId = `expbill-${b.id}-${idx}`;
+        if (seenIds.has(expId) || deletedDeliveryIdSet.has(expId)) return;
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty <= 0) return;
+        seenIds.add(expId);
+        items.push({
+          id: expId,
+          date: b.date,
+          orderName: b.orderNo ? `Export Bill #${b.billNo} (#${b.orderNo}) - ${b.companyName}` : `Export Bill #${b.billNo} - ${b.companyName}`,
+          orderNo: b.orderNo || '',
+          customerName: b.companyName || 'Export Customer',
+          quantity: qty,
+          entryType: 'delivery',
+          destination: `Export Bill #${b.billNo}${b.companyName ? ` - ${b.companyName}` : ''}`,
+          size: itm.size || 'Standard',
+          notes: b.description || `Export Bill #${b.billNo}`,
+          rawEntry: { ...b, article: itm.article, size: itm.size || 'Standard', billNo: b.billNo }
+        });
+      });
     });
 
     // Sort newest date on top

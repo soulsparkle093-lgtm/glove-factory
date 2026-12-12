@@ -24,6 +24,7 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
     let initialScrollTop = 0;
     let hasMoved = false;
     let suppressNextClick = false;
+    let lastDragEndedAt = 0;
 
     const onMouseDown = (e: MouseEvent) => {
       // Ignore if clicking on buttons, inputs, links, dropdowns, or protected detail panels
@@ -59,6 +60,7 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
       if (Math.abs(walkX) > 5 || Math.abs(walkY) > 5) {
         hasMoved = true;
         suppressNextClick = true;
+        window.getSelection()?.removeAllRanges();
       }
 
       if (hasMoved) {
@@ -74,17 +76,24 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
       el.style.cursor = 'grab';
       el.style.removeProperty('user-select');
       if (suppressNextClick) {
+        lastDragEndedAt = Date.now();
         window.setTimeout(() => {
           suppressNextClick = false;
-        }, 60);
+        }, 160);
       }
     };
 
     const onClickCapture = (e: MouseEvent) => {
-      if (suppressNextClick) {
+      if (suppressNextClick || Date.now() - lastDragEndedAt < 180) {
         e.preventDefault();
         e.stopPropagation();
         suppressNextClick = false;
+      }
+    };
+
+    const onDragStartCapture = (e: DragEvent) => {
+      if (isDown || hasMoved || Date.now() - lastDragEndedAt < 180) {
+        e.preventDefault();
       }
     };
 
@@ -93,6 +102,8 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
 
     el.addEventListener('mousedown', onMouseDown);
     el.addEventListener('click', onClickCapture, true);
+    el.addEventListener('dblclick', onClickCapture, true);
+    el.addEventListener('dragstart', onDragStartCapture, true);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', finishDrag);
     el.addEventListener('mouseleave', finishDrag);
@@ -100,6 +111,8 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
     return () => {
       el.removeEventListener('mousedown', onMouseDown);
       el.removeEventListener('click', onClickCapture, true);
+      el.removeEventListener('dblclick', onClickCapture, true);
+      el.removeEventListener('dragstart', onDragStartCapture, true);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', finishDrag);
       el.removeEventListener('mouseleave', finishDrag);
@@ -119,7 +132,7 @@ export interface DragScrollDivProps extends React.HTMLAttributes<HTMLDivElement>
 /**
  * Drop-in replacement for <div className="overflow-x-auto ..."> that gives every table:
  * 1. Click-and-drag horizontal/vertical scrolling without blocking inputs/buttons
- * 2. Synced top horizontal scrollbar whenever horizontal overflow exists
+ * 2. Top drag handle strip ("< Drag karke Left-Right karo >") + synced top horizontal scrollbar
  */
 export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
   disabled,
@@ -151,6 +164,7 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
 
     measure();
     const rafId = window.requestAnimationFrame(measure);
+    const timerId = window.setTimeout(measure, 240);
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -168,12 +182,15 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
     }
 
     window.addEventListener('resize', measure);
+    window.addEventListener('transitionend', measure);
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       window.removeEventListener('resize', measure);
+      window.removeEventListener('transitionend', measure);
     };
   }, [ref, children]);
 
@@ -210,26 +227,29 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
 
   const wrapperVisibilityClass = className.includes('erp-desktop-only') ? 'erp-desktop-only' : '';
 
-  const handleStripMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleStripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const bodyEl = ref.current;
-    if (!bodyEl || e.button !== 0) return;
+    if (!bodyEl) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     const stripEl = e.currentTarget;
-    const startX = e.pageX;
+    const startX = e.clientX;
     const initialScrollLeft = bodyEl.scrollLeft;
     stripEl.style.cursor = 'grabbing';
 
-    const onMove = (moveEvent: MouseEvent) => {
-      const walkX = moveEvent.pageX - startX;
+    const onMove = (moveEvent: PointerEvent) => {
+      const walkX = moveEvent.clientX - startX;
       bodyEl.scrollLeft = initialScrollLeft - walkX;
     };
     const onUp = () => {
       stripEl.style.cursor = 'grab';
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   return React.createElement(
@@ -239,14 +259,14 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
       ? React.createElement(
           'div',
           {
-            onMouseDown: handleStripMouseDown,
+            onPointerDown: handleStripPointerDown,
             title: 'Drag horizontally or use scrollbar to scroll Left / Right',
             className:
-              'mb-1.5 flex items-center justify-between gap-2 px-3 py-1 rounded-lg bg-slate-100 border border-slate-300/80 text-[11px] font-bold text-slate-600 select-none cursor-grab active:cursor-grabbing print:hidden'
+              'mb-1.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-50/90 hover:bg-blue-100/90 border border-blue-200 text-[11px] font-black text-blue-800 select-none cursor-grab active:cursor-grabbing touch-none print:hidden'
           },
-          React.createElement('span', { className: 'font-mono text-slate-500' }, '<'),
-          React.createElement('span', { className: 'truncate' }, 'Drag karke Left-Right karo'),
-          React.createElement('span', { className: 'font-mono text-slate-500' }, '>')
+          React.createElement('span', { className: 'font-mono text-blue-600' }, '<'),
+          React.createElement('span', { className: 'truncate' }, '< Drag karke Left-Right karo >'),
+          React.createElement('span', { className: 'font-mono text-blue-600' }, '>')
         )
       : null,
     !hideTopScrollbar

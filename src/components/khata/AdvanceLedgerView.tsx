@@ -64,6 +64,7 @@ import { PartyFullScreenLedgerModal } from './PartyFullScreenLedgerModal';
 import { AdminDeleteCodeModal } from '../common/AdminDeleteCodeModal';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
 import { exportStyledExcelTable } from '../../utils/styledExcelExport';
+import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
 const DECLINED_LINKS_KEY = 'adv_declined_auto_links_v1';
 const getMonogram = (name: string) => {
@@ -1380,7 +1381,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 {(() => {
                   const partyColor = getBalanceColor(selectedPartyStats.balance);
                   return (
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => setIsFullScreenOpen(true)}
@@ -1389,6 +1390,18 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       >
                         <Maximize2 className="w-3.5 h-3.5" />
                         <span className="hidden sm:inline">Full Screen</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPartyId(null);
+                          setKhataSearch('');
+                        }}
+                        className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer print:hidden"
+                        title="Close Detail"
+                        aria-label="Close Detail"
+                      >
+                        <X className="w-4 h-4" />
                       </button>
                       <div className="text-right rounded-xl px-3 py-1.5 bg-white shadow-xs shrink-0">
                         <div className={`text-base sm:text-xl font-black font-mono tabular-nums ${partyColor.textClass}`}>
@@ -2255,11 +2268,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               </button>
             </div>
 
-            <div className="overflow-auto flex-1">
+            <DragScrollDiv className="overflow-auto flex-1">
               {auditLogs.length === 0 ? (
                 <div className="py-12 text-center text-slate-400 text-xs">No audit events recorded yet.</div>
               ) : (
-                <table className="w-full text-left text-xs">
+                <table className="w-full min-w-[780px] text-left text-xs">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px] sticky top-0">
                     <tr>
                       <th className="py-2.5 px-3">Server Time</th>
@@ -2299,7 +2312,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </tbody>
                 </table>
               )}
-            </div>
+            </DragScrollDiv>
           </div>
         </div>
       )}

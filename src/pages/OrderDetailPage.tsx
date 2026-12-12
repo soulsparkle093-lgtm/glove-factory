@@ -1153,13 +1153,44 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   }, [order, deliveryHistory, orderDispatchHistory, deletedDeliveryIdsList]);
 
   const getSizeDelivered = (article: string, size: string) =>
-    orderDeliveryBreakdown.deliveredByArtSize.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`) || 0;
+    orderDerivedMetrics?.getSizeMetrics(article, size)?.delivered ??
+    (orderDeliveryBreakdown.deliveredByArtSize.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`) || 0);
 
-  const getArticleDelivered = (article: string) =>
-    orderDeliveryBreakdown.deliveredByArticle.get(normalizeTextKey(article)) || 0;
+  const getArticleDelivered = (article: string) => {
+    const artKey = normalizeTextKey(article);
+    if (orderDerivedMetrics?.sizeRows && orderDerivedMetrics.sizeRows.length > 0) {
+      const matched = orderDerivedMetrics.sizeRows.filter(sr => normalizeTextKey(sr.article) === artKey);
+      if (matched.length > 0) {
+        return matched.reduce((sum, sr) => sum + sr.delivered, 0);
+      }
+    }
+    return orderDeliveryBreakdown.deliveredByArticle.get(artKey) || 0;
+  };
 
   const getSizeCuttingReceived = (article: string, size: string) =>
     orderDerivedMetrics?.getSizeMetrics(article, size)?.cuttingReceived ?? 0;
+
+  const getDeliveryPassGroupKey = (r: {
+    id: string;
+    deliveryGroupId?: string;
+    entryType: 'delivery' | 'return_inward';
+    gatePassNo?: string;
+    returnNo?: string;
+    hasExplicitPassNo?: boolean;
+    date?: string;
+  }) => {
+    const rawToken = (r.entryType === 'return_inward' ? (r.returnNo || r.gatePassNo) : r.gatePassNo || '').trim().toLowerCase();
+    const prefix = r.entryType === 'return_inward' ? 'ret' : 'del';
+    if (r.deliveryGroupId) {
+      return `${prefix}-grp:${r.deliveryGroupId}`;
+    }
+    const autoPattern = r.entryType === 'return_inward' ? /^rt-\d+$/i : /^gp-\d+$/i;
+    const canGroupByPass = Boolean(r.hasExplicitPassNo ?? (rawToken && rawToken !== '-' && !autoPattern.test(rawToken)));
+    if (canGroupByPass && rawToken && rawToken !== '-') {
+      return `${prefix}-gp:${rawToken}___${toPlainDateYMD(r.date) || r.date || ''}`;
+    }
+    return `${prefix}-id:${r.id}`;
+  };
 
   const orderDeliveryRecords = useMemo(() => {
     const normalize = (s: string) => (s || '').trim().toLowerCase();
@@ -1227,10 +1258,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     }
     const topDelivered = orderDeliveryBreakdown.netDeliveredPairs;
     const historyDelivered = orderDeliveryRecords.reduce((s, r) => s + r.signedQty, 0);
-    const sectionADelivered = validOrderItems.reduce((sum, item) => {
-      const art = item.title || item.gloveType || item.article || 'Glove Article';
-      return sum + (orderDeliveryBreakdown.deliveredByArticle.get(normalizeTextKey(art)) || 0);
-    }, 0) || topDelivered;
+    const sectionADelivered = orderDerivedMetrics
+      ? orderDerivedMetrics.delivered
+      : (validOrderItems.reduce((sum, item) => {
+          const art = item.title || item.gloveType || item.article || 'Glove Article';
+          return sum + (orderDeliveryBreakdown.deliveredByArticle.get(normalizeTextKey(art)) || 0);
+        }, 0) || topDelivered);
 
     const articleWiseCutting = orderDerivedMetrics.sizeRows.reduce(
       (sum, r) => sum + (orderDerivedMetrics.getSizeMetrics(r.article, r.size)?.cuttingReceived ?? 0),
@@ -1350,14 +1383,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     if (explicitGroupItems && explicitGroupItems.length > 0) {
       rowsToUse = explicitGroupItems;
     } else {
-      const targetToken = (row.entryType === 'return_inward' ? (row.returnNo || row.gatePassNo) : row.gatePassNo || '').trim().toLowerCase();
-      const matchingRows = orderDeliveryRecords.filter(r => {
-        if (r.entryType !== row.entryType) return false;
-        const tok = (r.entryType === 'return_inward' ? (r.returnNo || r.gatePassNo) : r.gatePassNo || '').trim().toLowerCase();
-        if (targetToken && targetToken !== '-') return tok === targetToken;
-        if (row.deliveryGroupId && r.deliveryGroupId) return r.deliveryGroupId === row.deliveryGroupId;
-        return r.id === row.id;
-      });
+      const targetKey = getDeliveryPassGroupKey(row);
+      const matchingRows = orderDeliveryRecords.filter(r => getDeliveryPassGroupKey(r) === targetKey);
       rowsToUse = matchingRows.length > 0 ? matchingRows : [row];
     }
     const totalSlipQty = rowsToUse.reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
@@ -1439,6 +1466,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       }
     });
 
+    (orderDerivedMetrics?.sizeRows || []).forEach(sr => {
+      const art = (sr.article || '').trim();
+      const sz = (sr.size || 'Standard').trim() || 'Standard';
+      if (!art) return;
+      const artKey = normArt(art);
+      let entry = map.get(artKey);
+      if (!entry) {
+        entry = { article: art, sizes: [] };
+        map.set(artKey, entry);
+      }
+      if (!entry.sizes.some(s => normSize(s.size) === normSize(sz))) {
+        entry.sizes.push({ size: sz, ordered: 0, delivered: 0, balance: 0 });
+      }
+    });
+
     const result = Array.from(map.values()).map(artEntry => {
       const sizeList = artEntry.sizes.map(sz => {
         const delivered = getSizeDelivered(artEntry.article, sz.size);
@@ -1459,7 +1501,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     });
 
     return result;
-  }, [validOrderItems, order?.cuttingArticleSizes, orderDeliveryBreakdown]);
+  }, [validOrderItems, order?.cuttingArticleSizes, orderDeliveryBreakdown, orderDerivedMetrics]);
 
   // Group Delivery History strictly by Gate Pass Number (never scattered per article), attaching Return Inward entries to matching Gate Passes when linked
   const allDeliveryPassGroups = useMemo(() => {
@@ -1483,20 +1525,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     const outwardByKey = new Map<string, PassGroup>();
     const returnByKey = new Map<string, PassGroup>();
 
-    const normalizeGpToken = (gp?: string) => (gp || '').trim().toLowerCase();
-
-    // 1. Group all Outward Deliveries by Gate Pass Number (fallback to deliveryGroupId or row id)
+    // 1. Group all Outward Deliveries using the shared pass key helper
     orderDeliveryRecords
       .filter(r => r.entryType === 'delivery')
       .forEach(row => {
-        const gpNorm = normalizeGpToken(row.gatePassNo);
-        const canGroupByPass = Boolean(row.hasExplicitPassNo ?? (gpNorm && gpNorm !== '-' && !/^gp-\d+$/i.test(gpNorm)));
-        const key =
-          canGroupByPass && gpNorm && gpNorm !== '-'
-            ? `gp:${gpNorm}`
-            : row.deliveryGroupId
-              ? `grp:${row.deliveryGroupId}`
-              : `id:${row.id}`;
+        const key = getDeliveryPassGroupKey(row);
         const existing = outwardByKey.get(key);
         if (existing) {
           existing.items.push(row);
@@ -1522,20 +1555,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         }
       });
 
-    // 2. Group all Return Inward Gate Passes by Pass Token (never split multi-line return passes across lines or dates)
+    // 2. Group all Return Inward Gate Passes using the shared pass key helper
     orderDeliveryRecords
       .filter(r => r.entryType === 'return_inward')
       .forEach(row => {
-        const rawReturnToken = normalizeGpToken(row.returnNo || row.gatePassNo);
-        const canGroupByReturnPass = Boolean(
-          row.hasExplicitPassNo ?? (rawReturnToken && rawReturnToken !== '-' && !/^rt-\d+$/i.test(rawReturnToken))
-        );
-        const rKey =
-          canGroupByReturnPass && rawReturnToken && rawReturnToken !== '-'
-            ? `ret-gp:${rawReturnToken}`
-            : row.deliveryGroupId
-              ? `ret-grp:${row.deliveryGroupId}`
-              : `ret-id:${row.id}`;
+        const rKey = getDeliveryPassGroupKey(row);
         const existingRet = returnByKey.get(rKey);
         if (existingRet) {
           existingRet.items.push(row);
@@ -1978,9 +2002,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   // Single Source of Truth for Cutting Received / Balance / Extra across all views (includes Transferred Cutting uniformly)
   const cuttingReceivedPairs = orderDerivedMetrics?.cuttingReceived ?? 0;
 
-  // Formula 2: Extra Cutting = max(0, Cutting Received - Ordered Qty)
-  const cuttingBalancePairs = Math.max(0, totalOriginalPairs - cuttingReceivedPairs);
-  const extraCuttingPairs = Math.max(0, cuttingReceivedPairs - totalOriginalPairs);
+  // Formula 2: Per-size Cutting Balance & Extra Cutting synced with OrderHistoryDetailReport
+  const cuttingBalancePairs = orderDerivedMetrics?.sizeRows?.length
+    ? orderDerivedMetrics.sizeRows.reduce((sum, sr) => sum + (Number(sr.cuttingBalance) || 0), 0)
+    : Math.max(0, totalOriginalPairs - cuttingReceivedPairs);
+  const extraCuttingPairs = orderDerivedMetrics?.sizeRows?.length
+    ? orderDerivedMetrics.sizeRows.reduce((sum, sr) => sum + (Number(sr.extraCutting) || 0), 0)
+    : Math.max(0, cuttingReceivedPairs - totalOriginalPairs);
   const isFulfilledByCutting = totalOriginalPairs > 0 && cuttingReceivedPairs >= totalOriginalPairs && cuttingBalancePairs === 0;
   const isOrderClosed = isOrderClosedStatus(order.status);
   const isOrderCompleted = !isOrderClosed && (order.status === 'Completed' || isFulfilledByCutting);
@@ -2125,18 +2153,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         quantity: Math.abs(Number(bi.qty) || 0)
       }));
     } else {
-      const targetToken = (
-        gpRow.entryType === 'return_inward' ? gpRow.returnNo || gpRow.gatePassNo : gpRow.gatePassNo || ''
-      )
-        .trim()
-        .toLowerCase();
-      const matchingRows = orderDeliveryRecords.filter(r => {
-        if (r.entryType !== gpRow.entryType) return false;
-        const tok = (r.entryType === 'return_inward' ? r.returnNo || r.gatePassNo : r.gatePassNo || '').trim().toLowerCase();
-        if (targetToken && targetToken !== '-') return tok === targetToken;
-        if (gpRow.deliveryGroupId && r.deliveryGroupId) return r.deliveryGroupId === gpRow.deliveryGroupId;
-        return r.id === gpRow.id;
-      });
+      const targetKey = getDeliveryPassGroupKey(gpRow);
+      const matchingRows = orderDeliveryRecords.filter(r => getDeliveryPassGroupKey(r) === targetKey);
       const rowsToUse = matchingRows.length > 0 ? matchingRows : [gpRow];
       resolvedRows = rowsToUse.map(r => ({
         article: r.article,
@@ -5053,6 +5071,22 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 : [{ size: 'Standard', quantity: origQty, origIdx: 0 }];
             }
 
+            const normalizeArt = (s: string) => normalizeTextKey(s);
+            const normalizeSize = (s: string) => normalizeSizeKey(s);
+
+            // Include any extra sizes present in orderDerivedMetrics.sizeRows for this article so top Section B matches bottom report
+            if (orderDerivedMetrics?.sizeRows) {
+              const artKeyNorm = normalizeArt(itemArticle);
+              orderDerivedMetrics.sizeRows
+                .filter(dsr => normalizeArt(dsr.article) === artKeyNorm)
+                .forEach(dsr => {
+                  const cleanSz = (dsr.size || 'Standard').trim() || 'Standard';
+                  if (!sizeRows.some(sr => normalizeSize(sr.size) === normalizeSize(cleanSz))) {
+                    sizeRows.push({ size: cleanSz, quantity: Number(dsr.ordered) || 0 });
+                  }
+                });
+            }
+
             // Always sort sizes ascending (7, 8, 9, 10)
             sizeRows.sort((a, b) => {
               const numA = parseFloat(a.size);
@@ -5060,9 +5094,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
               return a.size.localeCompare(b.size, undefined, { numeric: true });
             });
-
-            const normalizeArt = (s: string) => normalizeTextKey(s);
-            const normalizeSize = (s: string) => normalizeSizeKey(s);
             const articleTotalOrdered = sizeRows.reduce((sum, sr) => sum + sr.quantity, 0);
             const articleTotalDelivered = getArticleDelivered(itemArticle);
             const articleTotalRemaining = articleTotalOrdered - articleTotalDelivered;

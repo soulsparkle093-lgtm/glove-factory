@@ -566,7 +566,7 @@ export interface PartyTransaction {
   amount: number;
   date: string;
   description: string;
-  referenceType: 'order' | 'cutting' | 'sale_invoice' | 'purchase' | 'cash_payment' | 'export_bill' | 'receive_bill';
+  referenceType: 'order' | 'cutting' | 'sale_invoice' | 'purchase' | 'cash_payment' | 'export_bill' | 'receive_bill' | 'return_inward';
   referenceId?: string;
   ledgerScope?: 'local' | 'export';
   billNo?: string;

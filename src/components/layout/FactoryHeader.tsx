@@ -13,7 +13,9 @@ import {
   Lock,
   Unlock,
   Eye,
-  EyeOff
+  EyeOff,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { PWAInstallButton } from '../common/PWAInstallButton';
@@ -26,6 +28,8 @@ import {
 
 interface FactoryHeaderProps {
   onOpenMobileMenu: () => void;
+  isSidebarCollapsed?: boolean;
+  onToggleSidebarCollapse?: () => void;
   onOpenNewOrder: () => void;
   onOpenNewCutting: () => void;
   onOpenNewStitching: () => void;
@@ -36,6 +40,8 @@ interface FactoryHeaderProps {
 
 export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   onOpenMobileMenu,
+  isSidebarCollapsed = false,
+  onToggleSidebarCollapse,
   onOpenNewOrder,
   onOpenNewStitching,
   onLockApp,
@@ -238,6 +244,22 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
             >
               <Menu className="w-5 h-5" />
             </button>
+            {onToggleSidebarCollapse && (
+              <button
+                type="button"
+                onClick={onToggleSidebarCollapse}
+                title={isSidebarCollapsed ? 'Expand Menu (>)' : 'Collapse Menu (<)'}
+                aria-label={isSidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+                className="hidden lg:inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 shrink-0 cursor-pointer transition"
+              >
+                <Menu className="w-4 h-4 shrink-0" />
+                {isSidebarCollapsed ? (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+            )}
 
             <div className="min-w-0">
               <div className="flex items-center gap-2 min-w-0">

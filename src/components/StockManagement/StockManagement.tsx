@@ -81,6 +81,7 @@ export const StockManagement: React.FC = () => {
     restoreArticle,
     deletedProductsList = [],
     deletedCuttingIdsList = [],
+    deletedDeliveryIdsList = [],
     updateCuttingReturn,
     deleteCuttingReturn,
     updateStockDelivery,
@@ -650,8 +651,10 @@ export const StockManagement: React.FC = () => {
       histInByArt.set(key, (histInByArt.get(key) || 0) + Math.abs(Number(s.qty) || 0));
     });
 
+    const deletedDeliverySet = new Set(deletedDeliveryIdsList);
     const histOutByArt = new Map<string, number>();
     (deliveryHistory || []).forEach(d => {
+      if ((d as any).isDeleted || deletedDeliverySet.has(d.id)) return;
       const art = (d.article || '').trim();
       const key = norm(art);
       if (!key) return;
@@ -738,7 +741,7 @@ export const StockManagement: React.FC = () => {
       mismatchMap,
       deletedWithOrders
     };
-  }, [distinctArticles, cuttingEntries, cuttingTransactions, stockLedger, deliveryHistory, orders, stockManagement, deletedProductsList, deletedCuttingIdsList]);
+  }, [distinctArticles, cuttingEntries, cuttingTransactions, stockLedger, deliveryHistory, orders, stockManagement, deletedProductsList, deletedCuttingIdsList, deletedDeliveryIdsList]);
 
   const handleRebuildAllStock = async () => {
     if (!resyncStockFromHistory || isRebuildingStock) return;
@@ -785,8 +788,8 @@ export const StockManagement: React.FC = () => {
     const found = distinctArticles.find(
       a => a.articleName.trim().toLowerCase() === selectedArticleName.trim().toLowerCase()
     );
-    const totalIn = selectedArticleInHistory.reduce((sum, item) => sum + item.quantity, 0);
-    const totalOut = selectedArticleOutHistory.reduce((sum, item) => sum + item.quantity, 0);
+    const totalIn = Math.max(0, selectedArticleInHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0));
+    const totalOut = selectedArticleOutHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
     const available = totalIn - totalOut;
     return {
       articleName: found?.articleName || selectedArticleName,
@@ -1142,28 +1145,17 @@ export const StockManagement: React.FC = () => {
         const matched = stockManagement.find(s =>
           (s.article || s.articleName || '').trim().toLowerCase() === selectedArticleName.trim().toLowerCase()
         );
-        const chosenOrder = orders.find(o => o.id === outFormOrderId) || orders[0];
-        if (matched && chosenOrder && outFormOrderId) {
-          await deliverFromStock({
-            stockId: matched.id,
-            orderId: chosenOrder.id,
-            customerName: outFormCustomer.trim(),
-            quantity: qty,
-            date: outFormDate,
-            article: selectedArticleName,
-            size: resolvedSize,
-            allowDuplicate: true
-          });
-        } else {
-          // Direct Dispatch or fallback receipt deduction
-          await addStockReceipt({
-            article: selectedArticleName,
-            size: resolvedSize,
-            quantity: -qty,
-            date: outFormDate,
-            source: `Dispatched to ${outFormCustomer.trim()}`
-          });
-        }
+        const chosenOrder = outFormOrderId ? orders.find(o => o.id === outFormOrderId) : undefined;
+        await deliverFromStock({
+          stockId: matched?.id,
+          orderId: chosenOrder?.id,
+          customerName: outFormCustomer.trim(),
+          quantity: qty,
+          date: outFormDate,
+          article: selectedArticleName,
+          size: resolvedSize,
+          allowDuplicate: true
+        });
         setIsOutModalOpen(false);
         setOutFormQty('');
         setOutFormCustomer('');
@@ -1245,23 +1237,16 @@ export const StockManagement: React.FC = () => {
         const matched = stockManagement.find(s => 
           (s.article || s.articleName || '').trim().toLowerCase() === selectedArticleName.trim().toLowerCase()
         );
-        if (matched) {
-          await deliverFromStock({
-            stockId: matched.id,
-            orderId: order.id,
-            customerName: order.customerName || 'Customer',
-            quantity: qty,
-            date: allocateDate
-          });
-        } else {
-          await addStockReceipt({
-            article: selectedArticleName,
-            size: 'Standard',
-            quantity: -qty,
-            date: allocateDate,
-            source: `Allocated to ${order.orderNo} (${order.customerName})`
-          });
-        }
+        await deliverFromStock({
+          stockId: matched?.id,
+          orderId: order.id,
+          customerName: order.customerName || 'Customer',
+          quantity: qty,
+          date: allocateDate,
+          article: selectedArticleName,
+          size: 'Standard',
+          allowDuplicate: true
+        });
         setIsAllocateModalOpen(false);
         setAllocateQty('');
         showToast(`Allocated ${qty} pairs to Order #${order.orderNo}`);
@@ -1417,9 +1402,10 @@ export const StockManagement: React.FC = () => {
       ordered += Number(itm.originalQty ?? itm.totalPairs ?? itm.qty ?? 0) || 0;
     });
 
+    const deletedDeliverySet = new Set(deletedDeliveryIdsList);
     const delivered = (deliveryHistory || [])
-      .filter(d => (d.orderId === ord.id || d.customerOrderId === ord.id) && (d.article || '').trim().toLowerCase() === artKey && (!targetSz || targetSz === 'standard' || normSz(d.size) === targetSz))
-      .reduce((s, d) => s + (Number(d.quantity) || 0), 0);
+      .filter(d => !deletedDeliverySet.has(d.id) && (d.orderId === ord.id || d.customerOrderId === ord.id) && (d.article || '').trim().toLowerCase() === artKey && (!targetSz || targetSz === 'standard' || normSz(d.size) === targetSz))
+      .reduce((s, d) => s + (isReturnInwardEntry(d) ? -Math.abs(Number(d.quantity) || 0) : Math.abs(Number(d.quantity) || 0)), 0);
 
     return {
       ordered,
@@ -1439,32 +1425,22 @@ export const StockManagement: React.FC = () => {
         const matched = stockManagement.find(s =>
           (s.article || s.articleName || '').trim().toLowerCase() === deliverTarget.articleName.trim().toLowerCase()
         );
-        if (matched) {
-          const orderItem = order.items?.find(i => (i.title || i.gloveType || '').toLowerCase() === deliverTarget.articleName.toLowerCase());
-          const rate = orderItem?.rate || 0;
-          await deliverFromStock({
-            stockId: matched.id,
-            orderId: order.id,
-            customerName: order.customerName || 'Customer',
-            quantity: qty,
-            date: deliverDate,
-            article: deliverTarget.articleName,
-            size: orderItem?.size || 'Standard',
-            rate,
-            amount: qty * rate,
-            isExtraDeliveryConfirmed: extraMeta?.isExtraDeliveryConfirmed,
-            extraDeliveredQty: extraMeta?.extraDeliveredQty,
-            allowDuplicate: true
-          });
-        } else {
-          await addStockReceipt({
-            article: deliverTarget.articleName,
-            size: 'Standard',
-            quantity: -qty,
-            date: deliverDate,
-            source: `Delivered to Order #${order.orderNo} (${order.customerName})`
-          });
-        }
+        const orderItem = order.items?.find(i => (i.title || i.gloveType || '').toLowerCase() === deliverTarget.articleName.toLowerCase());
+        const rate = orderItem?.rate || 0;
+        await deliverFromStock({
+          stockId: matched?.id,
+          orderId: order.id,
+          customerName: order.customerName || 'Customer',
+          quantity: qty,
+          date: deliverDate,
+          article: deliverTarget.articleName,
+          size: orderItem?.size || 'Standard',
+          rate,
+          amount: qty * rate,
+          isExtraDeliveryConfirmed: extraMeta?.isExtraDeliveryConfirmed,
+          extraDeliveredQty: extraMeta?.extraDeliveredQty,
+          allowDuplicate: true
+        });
         const beforeStock = deliverTarget.availableStock;
         const afterStock = beforeStock - qty;
         showToast(
@@ -2469,8 +2445,9 @@ export const StockManagement: React.FC = () => {
       sizes: Set<string>;
     }>();
 
+    const deletedDeliverySet = new Set(deletedDeliveryIdsList);
     distinctArticles.forEach(a => {
-      if (a.totalOut > 0) {
+      if (a.totalOut !== 0) {
         const key = norm(a.articleName);
         map.set(key, {
           articleName: a.articleName,
@@ -2483,6 +2460,7 @@ export const StockManagement: React.FC = () => {
     });
 
     (deliveryHistory || []).forEach(d => {
+      if (deletedDeliverySet.has(d.id)) return;
       const art = (d.article || '').trim();
       if (!art) return;
       const key = norm(art);
@@ -2511,7 +2489,7 @@ export const StockManagement: React.FC = () => {
     return Array.from(map.values())
       .filter(a => !q || a.articleName.toLowerCase().includes(q))
       .sort((a, b) => safeStringCompare(b.lastDispatchDate, a.lastDispatchDate) || safeStringCompare(a.articleName, b.articleName));
-  }, [distinctArticles, deliveryHistory, searchQuery]);
+  }, [distinctArticles, deliveryHistory, deletedDeliveryIdsList, searchQuery]);
 
   const sharedModalsJSX = (
     <>

@@ -512,6 +512,8 @@ const FactoryAppContent: React.FC = () => {
       <div className={`${isSidebarCollapsed ? 'lg:pl-20' : 'lg:pl-72'} flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 lg:pb-0 transition-all duration-200`}>
         <FactoryHeader
           onOpenMobileMenu={() => setIsSidebarOpen(true)}
+          isSidebarCollapsed={isSidebarCollapsed}
+          onToggleSidebarCollapse={handleToggleSidebarCollapse}
           onOpenNewOrder={handleOpenNewOrder}
           onOpenNewCutting={() => handleOpenCutting()}
           onOpenNewStitching={() => window.dispatchEvent(new Event('factory:open-stitching-order'))}

@@ -458,7 +458,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       .reduce((sum, s) => sum + (Number(s.qty) || 0), 0);
 
     const netExtraCutting = derived
-      ? Math.max(0, derived.cuttingReceived - totalOriginal)
+      ? derived.sizeRows.reduce((sum, sr) => sum + (Number(sr.extraCutting) || 0), 0)
       : Math.max(0, rawExtraCutting - extraDeliveredTotal - transferredOutTotal - soldOutTotal);
 
     const isCuttingDone = totalOriginal > 0 && cuttingReceived >= totalOriginal && allSizesCuttingDone;

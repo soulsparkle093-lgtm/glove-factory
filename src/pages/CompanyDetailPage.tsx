@@ -230,7 +230,12 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
             });
 
             const artK = normalizeTextKey(artName);
-            const artDelivered = breakdown.deliveredByArticle.get(artK) || 0;
+            const artDelivered =
+              Array.from(breakdown.deliveredByArtSize.entries()).reduce(
+                (s, [k, v]) => (k.startsWith(`${artK}___`) ? s + v : s),
+                0
+              ) + (breakdown.unspecifiedSizeByArticle.get(artK) || 0) ||
+              (breakdown.deliveredByArticle.get(artK) || 0);
             const artOrdered = sizeRows.reduce((sum, s) => sum + s.quantity, 0) || Number(item.totalPairs) || 0;
             const artRemaining = artOrdered - artDelivered;
 
@@ -270,7 +275,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                       const cleanSz = normalizeSizeKey(sr.size);
                       const exactDel = breakdown.deliveredByArtSize.get(`${artK}___${cleanSz}`) || 0;
                       const unspecDel = sizeRows.length === 1 ? (breakdown.unspecifiedSizeByArticle.get(artK) || 0) : 0;
-                      const sizeDelivered = Math.max(0, exactDel + unspecDel);
+                      const sizeDelivered = exactDel + unspecDel;
                       const sizeRemDiff = sr.quantity - sizeDelivered;
                       const sizeRemaining = Math.max(0, sizeRemDiff);
 

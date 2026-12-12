@@ -16,7 +16,8 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
-  Menu
+  Menu,
+  Shield
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
@@ -69,6 +70,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
     { id: 'staff', labelEn: 'Factory Staff', description: 'Cutters, Wages & Attendance', icon: Users },
     { id: 'expense', labelEn: 'Factory Expenses', description: 'Daily Factory Overheads', icon: TrendingDown },
     { id: 'recycle_bin', labelEn: 'Recycle Bin', description: 'Restore Deleted Items', icon: Trash2, badge: (recycleBin || []).length > 0 ? (recycleBin || []).length : undefined, badgeColor: 'bg-rose-600' },
+    { id: 'users', labelEn: 'Admin Users', description: 'Approvals & Permissions', icon: Shield },
     { id: 'settings', labelEn: 'System Settings', description: 'Factory Profile & Preferences', icon: Settings }
   ];
 
@@ -142,15 +144,13 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
                 onClick={onToggleCollapse}
                 title={isCollapsed ? 'Expand Sidebar (>)' : 'Collapse Sidebar (<)'}
                 aria-label={isCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-                className="hidden lg:inline-flex items-center justify-center gap-1 p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+                className="hidden lg:inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white transition cursor-pointer shrink-0"
               >
+                <Menu className="w-4 h-4 shrink-0" />
                 {isCollapsed ? (
-                  <>
-                    <Menu className="w-4 h-4" />
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <ChevronLeft className="w-4 h-4" />
+                  <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
                 )}
               </button>
             )}
