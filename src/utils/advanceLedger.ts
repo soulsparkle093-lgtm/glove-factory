@@ -8,6 +8,7 @@ import { openPdfInViewer } from './pdfViewerBus';
 export const DEFAULT_ADVANCE_CATEGORIES: Array<{ key: string; name: string; colorDotClass: string }> = [
   { key: 'cutter', name: 'Cutter', colorDotClass: 'bg-orange-500' },
   { key: 'maker', name: 'Maker', colorDotClass: 'bg-purple-500' },
+  { key: 'job_holder', name: 'Job Holder Advance', colorDotClass: 'bg-teal-500' },
   { key: 'leather_supplier', name: 'Leather Suppliers', colorDotClass: 'bg-amber-600' },
   { key: 'packing', name: 'Packing', colorDotClass: 'bg-indigo-500' },
   { key: 'other', name: 'Other', colorDotClass: 'bg-slate-500' }
@@ -16,11 +17,23 @@ export const DEFAULT_ADVANCE_CATEGORIES: Array<{ key: string; name: string; colo
 export const normalizeAdvanceCategoryKey = (raw?: string): string => {
   const clean = (raw || '').trim().toLowerCase();
   if (!clean) return 'other';
-  if (clean === 'cutter' || clean === 'cutters' || clean === 'cutting_man' || clean === 'cutter_maker') {
+  if (clean === 'cutter' || clean === 'cutters' || clean === 'cutting_man' || clean === 'cutter_maker' || clean === 'cutter advance') {
     return 'cutter';
   }
-  if (clean === 'maker' || clean === 'makers' || clean === 'stitcher') {
+  if (clean === 'maker' || clean === 'makers' || clean === 'stitcher' || clean === 'maker advance') {
     return 'maker';
+  }
+  if (
+    clean === 'job_holder' ||
+    clean === 'job_holder_adv' ||
+    clean === 'job holder' ||
+    clean === 'job holder adv' ||
+    clean === 'job holder advance' ||
+    clean === 'jobholder' ||
+    clean === 'staff' ||
+    clean === 'factory_staff'
+  ) {
+    return 'job_holder';
   }
   if (clean === 'leather_supplier' || clean === 'leather_suppliers' || clean === 'leather supplier' || clean === 'leather suppliers' || clean === 'supplier') {
     return 'leather_supplier';
@@ -128,49 +141,17 @@ export interface CutterAdvanceSummary {
   balance: number;
 }
 
-/**
- * Strictly filters Advance Ledger parties to the "Cutter" category ONLY
- * so stitching/maker/material advances are never mixed into Cutter Ledger.
- */
-export const findAdvancePartiesForCutter = (
-  cutter: { name?: string; khataName?: string } | null | undefined,
-  advanceParties: AdvanceParty[]
-): AdvanceParty[] => {
-  if (!cutter || !Array.isArray(advanceParties) || advanceParties.length === 0) return [];
-  const cutterOnly = advanceParties.filter(p => normalizeAdvanceCategoryKey(p.category) === 'cutter');
-  if (cutterOnly.length === 0) return [];
+const normEntityName = (raw?: string) => (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+const stripEntitySuffix = (raw: string) =>
+  raw
+    .replace(/\b(ledger|khata|cutting master|cutter|maker|stitcher|staff|worker)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  const norm = (raw?: string) => (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const stripSuffix = (raw: string) =>
-    raw
-      .replace(/\b(ledger|khata|cutting master|cutter)\b/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-  const cName = norm(cutter.name);
-  const cKhata = norm(cutter.khataName);
-  const cNameBase = stripSuffix(cName);
-  const cKhataBase = stripSuffix(cKhata);
-
-  const exact = cutterOnly.filter(p => {
-    const pName = norm(p.name);
-    return (cName && pName === cName) || (cKhata && pName === cKhata);
-  });
-  if (exact.length > 0) return exact;
-
-  return cutterOnly.filter(p => {
-    const pBase = stripSuffix(norm(p.name));
-    if (!pBase) return false;
-    return (cNameBase && pBase === cNameBase) || (cKhataBase && pBase === cKhataBase);
-  });
-};
-
-export const getCutterAdvanceSummary = (
-  cutter: { name?: string; khataName?: string } | null | undefined,
-  advanceParties: AdvanceParty[],
+const sumAdvancePartiesSummary = (
+  matchedParties: AdvanceParty[],
   advanceEntries: AdvanceEntry[]
 ): CutterAdvanceSummary => {
-  const matchedParties = findAdvancePartiesForCutter(cutter, advanceParties);
   if (matchedParties.length === 0) {
     return { party: null, totalAdvance: 0, used: 0, balance: 0 };
   }
@@ -189,6 +170,202 @@ export const getCutterAdvanceSummary = (
     used: Number(used.toFixed(2)),
     balance: Number(balance.toFixed(2))
   };
+};
+
+/**
+ * Finds Advance Ledger parties linked to or matching a Cutter.
+ * Priority 1: Explicit permanent link (`linkedTargetType === 'cutter' && linkedTargetId === cutter.id`).
+ * Priority 2: Unlinked Cutter-category party with matching name.
+ */
+export const findAdvancePartiesForCutter = (
+  cutter: { id?: string; name?: string; khataName?: string } | null | undefined,
+  advanceParties: AdvanceParty[]
+): AdvanceParty[] => {
+  if (!cutter || !Array.isArray(advanceParties) || advanceParties.length === 0) return [];
+
+  if (cutter.id) {
+    const explicitlyLinked = advanceParties.filter(
+      p => p.linkedTargetType === 'cutter' && p.linkedTargetId === cutter.id
+    );
+    if (explicitlyLinked.length > 0) return explicitlyLinked;
+  }
+
+  const cutterOnly = advanceParties.filter(
+    p =>
+      normalizeAdvanceCategoryKey(p.category) === 'cutter' &&
+      (!p.linkedTargetId || (cutter.id && p.linkedTargetId === cutter.id))
+  );
+  if (cutterOnly.length === 0) return [];
+
+  const cName = normEntityName(cutter.name);
+  const cKhata = normEntityName(cutter.khataName);
+  const cNameBase = stripEntitySuffix(cName);
+  const cKhataBase = stripEntitySuffix(cKhata);
+
+  const exact = cutterOnly.filter(p => {
+    const pName = normEntityName(p.name);
+    return (cName && pName === cName) || (cKhata && pName === cKhata);
+  });
+  if (exact.length > 0) return exact;
+
+  return cutterOnly.filter(p => {
+    const pBase = stripEntitySuffix(normEntityName(p.name));
+    if (!pBase) return false;
+    return (cNameBase && pBase === cNameBase) || (cKhataBase && pBase === cKhataBase);
+  });
+};
+
+export const getCutterAdvanceSummary = (
+  cutter: { id?: string; name?: string; khataName?: string } | null | undefined,
+  advanceParties: AdvanceParty[],
+  advanceEntries: AdvanceEntry[]
+): CutterAdvanceSummary => {
+  return sumAdvancePartiesSummary(findAdvancePartiesForCutter(cutter, advanceParties), advanceEntries);
+};
+
+/**
+ * Finds Advance Ledger parties linked to or matching a Maker / Stitcher.
+ * Priority 1: Explicit permanent link (`linkedTargetType === 'maker' && linkedTargetId === stitcher.id`).
+ * Priority 2: Unlinked Maker-category party with matching name.
+ */
+export const findAdvancePartiesForMaker = (
+  stitcher: { id?: string; name?: string } | null | undefined,
+  advanceParties: AdvanceParty[]
+): AdvanceParty[] => {
+  if (!stitcher || !Array.isArray(advanceParties) || advanceParties.length === 0) return [];
+
+  if (stitcher.id) {
+    const explicitlyLinked = advanceParties.filter(
+      p => p.linkedTargetType === 'maker' && p.linkedTargetId === stitcher.id
+    );
+    if (explicitlyLinked.length > 0) return explicitlyLinked;
+  }
+
+  const makerOnly = advanceParties.filter(
+    p =>
+      normalizeAdvanceCategoryKey(p.category) === 'maker' &&
+      (!p.linkedTargetId || (stitcher.id && p.linkedTargetId === stitcher.id))
+  );
+  if (makerOnly.length === 0) return [];
+
+  const sName = normEntityName(stitcher.name);
+  const sBase = stripEntitySuffix(sName);
+  const exact = makerOnly.filter(p => normEntityName(p.name) === sName);
+  if (exact.length > 0) return exact;
+
+  return makerOnly.filter(p => {
+    const pBase = stripEntitySuffix(normEntityName(p.name));
+    return Boolean(pBase && sBase && pBase === sBase);
+  });
+};
+
+export const getMakerAdvanceSummary = (
+  stitcher: { id?: string; name?: string } | null | undefined,
+  advanceParties: AdvanceParty[],
+  advanceEntries: AdvanceEntry[]
+): CutterAdvanceSummary => {
+  return sumAdvancePartiesSummary(findAdvancePartiesForMaker(stitcher, advanceParties), advanceEntries);
+};
+
+/**
+ * Finds Advance Ledger parties linked to or matching a Factory Staff member (Job Holder Advance).
+ * Priority 1: Explicit permanent link (`linkedTargetType === 'staff' && linkedTargetId === staffMember.id`).
+ * Priority 2: Unlinked Job Holder Advance party with matching name.
+ */
+export const findAdvancePartiesForStaff = (
+  staffMember: { id?: string; name?: string } | null | undefined,
+  advanceParties: AdvanceParty[]
+): AdvanceParty[] => {
+  if (!staffMember || !Array.isArray(advanceParties) || advanceParties.length === 0) return [];
+
+  if (staffMember.id) {
+    const explicitlyLinked = advanceParties.filter(
+      p => p.linkedTargetType === 'staff' && p.linkedTargetId === staffMember.id
+    );
+    if (explicitlyLinked.length > 0) return explicitlyLinked;
+  }
+
+  const jobHolderOnly = advanceParties.filter(
+    p =>
+      normalizeAdvanceCategoryKey(p.category) === 'job_holder' &&
+      (!p.linkedTargetId || (staffMember.id && p.linkedTargetId === staffMember.id))
+  );
+  if (jobHolderOnly.length === 0) return [];
+
+  const stName = normEntityName(staffMember.name);
+  const stBase = stripEntitySuffix(stName);
+  const exact = jobHolderOnly.filter(p => normEntityName(p.name) === stName);
+  if (exact.length > 0) return exact;
+
+  return jobHolderOnly.filter(p => {
+    const pBase = stripEntitySuffix(normEntityName(p.name));
+    return Boolean(pBase && stBase && pBase === stBase);
+  });
+};
+
+export const getStaffAdvanceSummary = (
+  staffMember: { id?: string; name?: string } | null | undefined,
+  advanceParties: AdvanceParty[],
+  advanceEntries: AdvanceEntry[]
+): CutterAdvanceSummary => {
+  return sumAdvancePartiesSummary(findAdvancePartiesForStaff(staffMember, advanceParties), advanceEntries);
+};
+
+export const findAutoMatchTargetForAdvanceParty = (
+  party: AdvanceParty,
+  cutters: Array<{ id: string; name: string; khataName?: string }>,
+  stitchers: Array<{ id: string; name: string; stitcherType?: string }>,
+  staffList: Array<{ id: string; name: string }>
+): {
+  targetType: 'cutter' | 'maker' | 'staff';
+  targetId: string;
+  targetName: string;
+  moduleLabel: string;
+} | null => {
+  if (party.linkedTargetId && party.linkedTargetType) return null;
+  const cat = normalizeAdvanceCategoryKey(party.category);
+  const pNorm = normEntityName(party.name);
+  const pBase = stripEntitySuffix(pNorm);
+  if (!pNorm) return null;
+
+  if (cat === 'cutter') {
+    const match =
+      cutters.find(c => normEntityName(c.name) === pNorm || normEntityName(c.khataName) === pNorm) ||
+      cutters.find(c => stripEntitySuffix(normEntityName(c.name)) === pBase && pBase.length > 0);
+    if (match) {
+      return {
+        targetType: 'cutter',
+        targetId: match.id,
+        targetName: match.name,
+        moduleLabel: 'Cutting Management'
+      };
+    }
+  } else if (cat === 'maker') {
+    const match =
+      stitchers.find(s => normEntityName(s.name) === pNorm) ||
+      stitchers.find(s => stripEntitySuffix(normEntityName(s.name)) === pBase && pBase.length > 0);
+    if (match) {
+      return {
+        targetType: 'maker',
+        targetId: match.id,
+        targetName: match.name,
+        moduleLabel: 'Stitching Management'
+      };
+    }
+  } else if (cat === 'job_holder') {
+    const match =
+      staffList.find(st => normEntityName(st.name) === pNorm) ||
+      staffList.find(st => stripEntitySuffix(normEntityName(st.name)) === pBase && pBase.length > 0);
+    if (match) {
+      return {
+        targetType: 'staff',
+        targetId: match.id,
+        targetName: match.name,
+        moduleLabel: 'Factory Staff'
+      };
+    }
+  }
+  return null;
 };
 
 /**
@@ -282,7 +459,7 @@ export const buildAdvancePartyKhataRows = (
     };
   });
 
-  // Newest at TOP (matching Local Ledger Party Khata)
+  // Newest at TOP (matching Local Ledger Party View)
   return rows.reverse();
 };
 
@@ -323,7 +500,7 @@ export const downloadAdvancePartyListPdf = (params: {
 
   doc.setFontSize(10);
   doc.text(
-    `Total Advance Balance Remaining (${tabLabel}): ${formatRs(totalBalance, currency)} (${totalBalance > 0 ? 'Advance Wapas Lena Hai' : 'Cleared'})`,
+    `Total Advance Balance Remaining (${tabLabel}): ${formatRs(totalBalance, currency)} (${totalBalance > 0 ? 'Advance Receivable' : 'Cleared'})`,
     14,
     36
   );
@@ -393,7 +570,7 @@ export const downloadAdvancePartyKhataPdf = (params: {
   doc.setTextColor(0, 0, 0);
   doc.text(sellerName, 18, 21);
   doc.setFontSize(9);
-  doc.text('ADVANCE PARTY KHATA STATEMENT', pageWidth - 18, 21, { align: 'right' });
+  doc.text('ADVANCE PARTY LEDGER STATEMENT', pageWidth - 18, 21, { align: 'right' });
 
   doc.setFontSize(10);
   doc.text(`Party: ${party.name} (${categoryLabel})`, 14, 36);
@@ -439,7 +616,7 @@ export const downloadAdvancePartyKhataPdf = (params: {
   });
 
   const slug = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  openPdfInViewer(doc, `advance-khata-${slug}.pdf`, {
-    title: `Advance Khata — ${party.name}`
+  openPdfInViewer(doc, `advance-ledger-${slug}.pdf`, {
+    title: `Advance Ledger — ${party.name}`
   });
 };

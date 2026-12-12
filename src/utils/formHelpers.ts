@@ -158,6 +158,6 @@ export function buildSameEntryMessage(params: {
   const qtyPart = qtyNum > 0 ? `${qtyNum.toLocaleString()} ${unit}` : '';
   const summary = [datePart, actorPart, articlePart, sizePart, qtyPart].filter(Boolean).join(' - ');
   const orderSuffix = params.orderNo && params.orderNo.trim() ? ` (Order ${params.orderNo.trim()})` : '';
-  return `Aap Same Entry kar rahi hain: ${summary}${orderSuffix}. Ye entry pehle se hai. Kya dobara Add karni hai?`;
+  return `Duplicate entry detected: ${summary}${orderSuffix}. This entry already exists. Do you want to add it again?`;
 }
 

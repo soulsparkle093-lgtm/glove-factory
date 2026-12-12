@@ -123,7 +123,7 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
                 : 'bg-amber-50 border-amber-200 text-amber-800'
             }`}
           >
-            <span>Kam se kam 2 categories tick karein ({selectedKeys.length} selected)</span>
+            <span>Select at least 2 categories ({selectedKeys.length} selected)</span>
           </div>
 
           <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
@@ -254,7 +254,7 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
                 : 'bg-slate-200 text-slate-500 cursor-not-allowed'
             }`}
           >
-            {canApply ? `Show Combined (${selectedKeys.length})` : 'Pehle 2 tick karein'}
+            {canApply ? `Show Combined (${selectedKeys.length})` : 'Select at least 2'}
           </button>
         </div>
       </div>

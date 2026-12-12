@@ -100,6 +100,11 @@ import {
   validateStrongPassword,
   verifyPasswordPBKDF2
 } from '../utils/authCrypto';
+import {
+  getUserAppLockState,
+  setUserAppLockPassword,
+  verifyUserAppPassword
+} from '../utils/appLock';
 import { 
   db, 
   auth,
@@ -573,6 +578,13 @@ interface FactoryContextType {
     newPassword: string;
   }) => Promise<void>;
   changeCurrentUserPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  changeLoginAppPassword: (params: {
+    identifier: string;
+    currentPassword: string;
+    newAppPassword: string;
+    confirmAppPassword: string;
+    expectedTab?: 'admin' | 'manager';
+  }) => Promise<{ identifier: string }>;
   logoutUserAccount: (reason?: string) => void;
   approveManagerUser: (userId: string, permissions?: Partial<ErpStaffPermissions>) => Promise<void>;
   rejectManagerUser: (userId: string) => Promise<void>;
@@ -1021,8 +1033,13 @@ interface FactoryContextType {
   }) => Promise<AdvanceParty>;
   updateAdvanceParty: (
     id: string,
-    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'address' | 'note'>>
+    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'address' | 'note' | 'linkedTargetType' | 'linkedTargetId' | 'linkedTargetName' | 'linkedAt'>>
   ) => Promise<void>;
+  linkAdvancePartyTarget: (
+    partyId: string,
+    target: { targetType: 'cutter' | 'maker' | 'staff'; targetId: string; targetName: string } | null
+  ) => Promise<void>;
+  deleteAdvanceParty: (partyId: string, options?: { reason?: string }) => Promise<void>;
   addAdvanceEntry: (data: {
     partyId: string;
     type: AdvanceEntryType;
@@ -1031,6 +1048,12 @@ interface FactoryContextType {
     refNo?: string;
     detail: string;
     note?: string;
+    linkedBillId?: string;
+    linkedBillNo?: string;
+    linkedBillScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
+    linkedLedgerScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
+    linkedTargetType?: 'cutter' | 'maker' | 'staff';
+    linkedTargetId?: string;
     isPossibleDuplicate?: boolean;
     correctionOfEntryId?: string;
     correctionReason?: string;
@@ -1129,6 +1152,8 @@ interface FactoryContextType {
   updateStaff: (id: string, updates: Partial<Staff>) => void;
   deleteStaff: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   payStaffWage: (staffId: string, amount: number, paymentMode: 'cash' | 'bank', note?: string) => void;
+  addStaffSalaryEntry: (staffId: string, amount: number, date: string, description: string) => void;
+  deleteStaffLedgerEntry: (entryId: string) => Promise<void>;
 
   addProduct: (data: Omit<Product, 'id' | 'createdAt' | 'currentStock'>) => Product;
   updateProduct: (id: string, updates: Partial<Product>) => void;
@@ -2389,7 +2414,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return 'queued';
       }
       console.error(`Firestore write failed (${colName}/${id}):`, e);
-      showToast('Save nahi hua, dobara try karein', 'error');
+      showToast('Save failed, please try again.', 'error');
       return 'error';
     }
   };
@@ -4308,7 +4333,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 showToast('Offline - Sync Pending', 'info');
               } else {
                 console.error('Firestore party update failed:', err);
-                showToast('Save nahi hua, dobara try karein', 'error');
+                showToast('Save failed, please try again.', 'error');
               }
             });
         }
@@ -4583,6 +4608,42 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     void syncFirestoreDoc('cashbook', cbId, cbEntry);
 
     showToast(`Paid ${settings.currency} ${amount} to ${st.name}`);
+  };
+
+  const addStaffSalaryEntry = (staffId: string, amount: number, date: string, description: string) => {
+    const st = staff.find(s => s.id === staffId);
+    if (!st || amount <= 0) return;
+    const now = new Date().toISOString();
+    const updatedWorker = { ...st, currentBalance: (st.currentBalance || 0) + amount, updatedAt: now };
+    setStaff(prev => prev.map(s => (s.id === staffId ? updatedWorker : s)));
+    void syncFirestoreDoc('staff', staffId, updatedWorker);
+
+    const ledgerId = uniqueId('sl');
+    const ledgerEntry: StaffLedgerEntry = {
+      id: ledgerId,
+      companyId: activeCompanyIdRef.current,
+      staffId,
+      staffName: st.name,
+      type: 'credit',
+      amount,
+      date: (date || now.slice(0, 10)).slice(0, 10),
+      description: description.trim() || `Salary / work credited for ${st.name}`,
+      createdAt: now
+    };
+    setStaffLedger(prev => [ledgerEntry, ...prev]);
+    void syncFirestoreDoc('staff_ledger', ledgerId, ledgerEntry);
+    showToast(`Added salary ${settings.currency} ${amount.toLocaleString()} for ${st.name}`);
+  };
+
+  const deleteStaffLedgerEntry = async (entryId: string): Promise<void> => {
+    assertCanDelete();
+    const target = staffLedger.find(sl => sl.id === entryId);
+    if (!target) return;
+    setStaffLedger(prev => prev.filter(sl => sl.id !== entryId));
+    if (db) {
+      await deleteDoc(doc(db, 'staff_ledger', entryId));
+    }
+    showToast('Staff ledger entry deleted');
   };
 
   // --- Products (Gloves Types) CRUD ---
@@ -4874,7 +4935,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             saveState = 'queued';
           } else {
             console.error('Error writing customer order to Firestore:', e);
-            showToast('Save nahi hua, dobara try karein', 'error');
+            showToast('Save failed, please try again.', 'error');
             throw e;
           }
         }
@@ -5048,7 +5109,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             saveState = 'queued';
           } else {
             console.error('Error updating customer order in Firestore:', e);
-            showToast('Save nahi hua, dobara try karein', 'error');
+            showToast('Save failed, please try again.', 'error');
             throw e;
           }
         }
@@ -8739,7 +8800,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateAdvanceParty = async (
     id: string,
-    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'address' | 'note'>>
+    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'address' | 'note' | 'linkedTargetType' | 'linkedTargetId' | 'linkedTargetName' | 'linkedAt'>>
   ): Promise<void> => {
     assertOnlineForAdvance();
     const existing = advanceParties.find(p => p.id === id);
@@ -8751,12 +8812,147 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...(updates.category !== undefined ? { category: updates.category.trim() || 'other' } : {}),
       ...(updates.address !== undefined ? { address: updates.address.trim() || undefined } : {}),
       ...(updates.note !== undefined ? { note: updates.note.trim() || undefined } : {}),
+      ...(updates.linkedTargetType !== undefined ? { linkedTargetType: updates.linkedTargetType } : {}),
+      ...(updates.linkedTargetId !== undefined ? { linkedTargetId: updates.linkedTargetId } : {}),
+      ...(updates.linkedTargetName !== undefined ? { linkedTargetName: updates.linkedTargetName } : {}),
+      ...(updates.linkedAt !== undefined ? { linkedAt: updates.linkedAt } : {}),
       updatedAt: now
     });
     await updateDoc(doc(db!, 'advance_parties', id), patch);
     setAdvanceParties(prev => prev.map(p => (p.id === id ? { ...p, ...patch } : p)));
     setAdvanceLedgerSyncedAt(new Date().toISOString());
     showToast('Advance Party updated');
+  };
+
+  const linkAdvancePartyTarget = async (
+    partyId: string,
+    target: { targetType: 'cutter' | 'maker' | 'staff'; targetId: string; targetName: string } | null
+  ): Promise<void> => {
+    assertOnlineForAdvance();
+    const existing = advanceParties.find(p => p.id === partyId);
+    if (!existing) throw new Error('Advance party not found.');
+    const now = new Date().toISOString();
+    const docRef = doc(db!, 'advance_parties', partyId);
+
+    if (target) {
+      const payload = {
+        linkedTargetType: target.targetType,
+        linkedTargetId: target.targetId,
+        linkedTargetName: target.targetName,
+        linkedAt: now,
+        updatedAt: now
+      };
+      await updateDoc(docRef, payload);
+      setAdvanceParties(prev => prev.map(p => (p.id === partyId ? { ...p, ...payload } : p)));
+      setAdvanceLedgerSyncedAt(now);
+      showToast(`Linked "${existing.name}" to ${target.targetName}`);
+    } else {
+      await updateDoc(docRef, {
+        linkedTargetType: deleteField(),
+        linkedTargetId: deleteField(),
+        linkedTargetName: deleteField(),
+        linkedAt: deleteField(),
+        updatedAt: now
+      });
+      setAdvanceParties(prev =>
+        prev.map(p =>
+          p.id === partyId
+            ? {
+                ...p,
+                linkedTargetType: undefined,
+                linkedTargetId: undefined,
+                linkedTargetName: undefined,
+                linkedAt: undefined,
+                updatedAt: now
+              }
+            : p
+        )
+      );
+      setAdvanceLedgerSyncedAt(now);
+      showToast(`Unlinked "${existing.name}"`);
+    }
+  };
+
+  const deleteAdvanceParty = async (partyId: string, options?: { reason?: string }): Promise<void> => {
+    assertOnlineForAdvance();
+    assertCanDelete();
+    const targetParty = advanceParties.find(p => p.id === partyId);
+    if (!targetParty) throw new Error('Advance party not found.');
+
+    const partyEntries = advanceEntries.filter(e => e.partyId === partyId);
+    const now = new Date().toISOString();
+    const cid = activeCompanyIdRef.current;
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
+    const computerName = formatComputerLabel();
+    const auditId = uniqueId('aud');
+
+    await archiveToRecycleBin({
+      whatWasDeleted: `Advance Party: ${targetParty.name} (${partyEntries.length} entries)`,
+      module: 'Advance Ledger',
+      itemType: 'advance_party',
+      deletedBy: actorName,
+      reason: options?.reason,
+      originalData: targetParty,
+      relatedRecords: {
+        advanceEntries: partyEntries
+      }
+    });
+
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    ops.push(b => b.delete(doc(db!, 'advance_parties', partyId)));
+    ops.push(b => b.delete(rawDoc(db!, 'advance_parties', partyId)));
+
+    // Also query server entries by partyId in case any entries were created elsewhere
+    try {
+      const entrySnap = await getDocs(
+        query(collection(db!, 'advance_entries'), where('partyId', '==', partyId))
+      );
+      const seenEntryIds = new Set<string>();
+      entrySnap.docs.forEach(d => {
+        seenEntryIds.add(d.id);
+        ops.push(b => b.delete(doc(db!, 'advance_entries', d.id)));
+        ops.push(b => b.delete(rawDoc(db!, 'advance_entries', d.id)));
+      });
+      partyEntries.forEach(e => {
+        if (!seenEntryIds.has(e.id)) {
+          ops.push(b => b.delete(doc(db!, 'advance_entries', e.id)));
+          ops.push(b => b.delete(rawDoc(db!, 'advance_entries', e.id)));
+        }
+      });
+    } catch {
+      partyEntries.forEach(e => {
+        ops.push(b => b.delete(doc(db!, 'advance_entries', e.id)));
+        ops.push(b => b.delete(rawDoc(db!, 'advance_entries', e.id)));
+      });
+    }
+
+    const auditDoc: AuditLogEntry = {
+      id: auditId,
+      companyId: cid,
+      module: 'advance_ledger',
+      action: 'advance_party_deleted',
+      who: actorName,
+      computer: computerName,
+      partyId: targetParty.id,
+      partyName: targetParty.name,
+      detail: `Deleted Advance Party "${targetParty.name}" with ${partyEntries.length} entries${options?.reason ? ` [Reason: ${options.reason}]` : ''}`,
+      timestamp: now
+    };
+    ops.push(b =>
+      b.set(doc(db!, 'audit_logs', auditId), stripUndefined({ ...auditDoc, serverTimestamp: serverTimestamp() }))
+    );
+
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db!);
+      ops.slice(i, i + 400).forEach(fn => fn(batch));
+      await batch.commit();
+    }
+
+    setAdvanceParties(prev => prev.filter(p => p.id !== partyId));
+    setAdvanceEntries(prev => prev.filter(e => e.partyId !== partyId));
+    setAuditLogs(prev => [auditDoc, ...prev]);
+    setAdvanceLedgerSyncedAt(now);
+    showToast(`Advance Party "${targetParty.name}" deleted cleanly`);
   };
 
   const addAdvanceEntry = async (data: {
@@ -8767,6 +8963,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     refNo?: string;
     detail: string;
     note?: string;
+    linkedBillId?: string;
+    linkedBillNo?: string;
+    linkedBillScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
+    linkedLedgerScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
+    linkedTargetType?: 'cutter' | 'maker' | 'staff';
+    linkedTargetId?: string;
     isPossibleDuplicate?: boolean;
     correctionOfEntryId?: string;
     correctionReason?: string;
@@ -8822,6 +9024,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       refNo: (data.refNo || '').trim() || undefined,
       detail: cleanDetail,
       note: (data.note || '').trim() || undefined,
+      linkedBillId: data.linkedBillId || undefined,
+      linkedBillNo: data.linkedBillNo || undefined,
+      linkedBillScope: data.linkedBillScope || undefined,
+      linkedLedgerScope: data.linkedLedgerScope || undefined,
+      linkedTargetType: data.linkedTargetType || party.linkedTargetType || undefined,
+      linkedTargetId: data.linkedTargetId || party.linkedTargetId || undefined,
       isPossibleDuplicate: Boolean(data.isPossibleDuplicate),
       correctionOfEntryId: data.correctionOfEntryId || undefined,
       correctionReason: (data.correctionReason || '').trim() || undefined,
@@ -12676,7 +12884,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           showToast('Offline - Sync Pending', 'info');
         } else {
           console.error('Error executing dual entry batched write:', e);
-          showToast('Save nahi hua, dobara try karein', 'error');
+          showToast('Save failed, please try again.', 'error');
           throw e;
         }
       }
@@ -15291,7 +15499,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const extraQty = data.isExtraDeliveryConfirmed ? Math.max(0, Number(data.extraDeliveredQty) || 0) : 0;
     const extraNote = extraQty > 0
-      ? `${data.quantity} Delivered - Is me ${extraQty} Extra Delivered - User ne YES kiya`
+      ? `${data.quantity} Delivered (${extraQty} Extra Delivered - User confirmed extra delivery)`
       : '';
     const combinedNote = [data.notes?.trim(), extraNote].filter(Boolean).join(' · ');
 
@@ -15351,9 +15559,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const currentTotalDelivered = order?.totalDelivered || 0;
     const newTotalDelivered = currentTotalDelivered + data.quantity;
     const totalOrderPairs = order?.totalPairs || order?.totalQty || 0;
-    const newRemainingPairs = totalOrderPairs - newTotalDelivered;
+    const newRemainingPairs = Math.max(0, totalOrderPairs - newTotalDelivered);
     const updatedStatus = order
-      ? (newRemainingPairs <= 0 ? 'Completed' : (newTotalDelivered > 0 ? 'Partial-Billed' : order.status))
+      ? (newTotalDelivered >= totalOrderPairs ? 'Completed' : (newTotalDelivered > 0 ? 'Partial-Billed' : order.status))
       : undefined;
 
     if (db) {
@@ -15438,7 +15646,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           showToast('Offline - Sync Pending', 'info');
         } else {
           console.error('Firestore delivery write failed:', err);
-          showToast('Save nahi hua, dobara try karein', 'error');
+          showToast('Save failed, please try again.', 'error');
           throw err;
         }
       }
@@ -15572,7 +15780,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const orderHistoryId = uniqueId(`ordhist-${idx}`);
       const itemExtraQty = data.isExtraDeliveryConfirmed ? itm.extraDeliveredQty : 0;
       const itemExtraNote = itemExtraQty > 0
-        ? `${itm.quantity} Delivered - Is me ${itemExtraQty} Extra Delivered - User ne YES kiya`
+        ? `${itm.quantity} Delivered (${itemExtraQty} Extra Delivered - User confirmed extra delivery)`
         : '';
 
       const deliveryDoc: DeliveryHistoryEntry = {
@@ -15659,8 +15867,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const currentTotalDelivered = order.totalDelivered || 0;
     const newTotalDelivered = currentTotalDelivered + totalBatchPairs;
     const totalOrderPairs = order.totalPairs || order.totalQty || 0;
-    const newRemainingPairs = totalOrderPairs - newTotalDelivered;
-    const updatedStatus = newRemainingPairs <= 0 ? 'Completed' : (newTotalDelivered > 0 ? 'Partial-Billed' : order.status);
+    const newRemainingPairs = Math.max(0, totalOrderPairs - newTotalDelivered);
+    const updatedStatus = newTotalDelivered >= totalOrderPairs ? 'Completed' : (newTotalDelivered > 0 ? 'Partial-Billed' : order.status);
 
     if (db) {
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
@@ -15771,7 +15979,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           showToast('Offline - Sync Pending', 'info');
         } else {
           console.error('Firestore bulk delivery write failed:', err);
-          showToast('Save nahi hua, dobara try karein', 'error');
+          showToast('Save failed, please try again.', 'error');
           throw err;
         }
       }
@@ -19264,6 +19472,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             setAdvanceEntries(prev => [orig, ...prev.filter(e => e.id !== orig.id)]);
             setAdvanceLedgerSyncedAt(new Date().toISOString());
           }
+          break;
+        }
+        case 'advance_party': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'advance_parties', orig.id), stripUndefined(orig), { merge: true });
+            setAdvanceParties(prev => [orig, ...prev.filter(p => p.id !== orig.id)]);
+          }
+          if (Array.isArray(rel.advanceEntries) && rel.advanceEntries.length > 0) {
+            await batchWriteDocs('advance_entries', rel.advanceEntries);
+            setAdvanceEntries(prev => [
+              ...rel.advanceEntries,
+              ...prev.filter(e => !rel.advanceEntries.some((re: any) => re.id === e.id))
+            ]);
+          }
+          setAdvanceLedgerSyncedAt(new Date().toISOString());
           break;
         }
         case 'stitcher': {
@@ -25057,6 +25280,82 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast('Password changed successfully.', 'success');
   };
 
+  const changeLoginAppPassword = async (params: {
+    identifier: string;
+    currentPassword: string;
+    newAppPassword: string;
+    confirmAppPassword: string;
+    expectedTab?: 'admin' | 'manager';
+  }): Promise<{ identifier: string }> => {
+    const rawIdentifier = (params.identifier || '').trim();
+    const rawCurrentPwd = params.currentPassword || '';
+    const newAppPwd = (params.newAppPassword || '').trim();
+    const confirmAppPwd = (params.confirmAppPassword || '').trim();
+
+    if (!rawIdentifier || !rawCurrentPwd || !newAppPwd || !confirmAppPwd) {
+      throw new Error('All fields are required.');
+    }
+    if (newAppPwd !== confirmAppPwd) {
+      throw new Error('New App Password and Confirm App Password do not match.');
+    }
+
+    const isEmailInput = rawIdentifier.includes('@');
+    const normEmailInput = normalizeEmail(rawIdentifier);
+    const normUsernameInput = rawIdentifier.toLowerCase();
+
+    const matchesAccount = (u: ErpUserAccount): boolean => {
+      if (isEmailInput) {
+        return (u.normalizedEmail || normalizeEmail(u.email || '')) === normEmailInput;
+      }
+      const storedUsername =
+        u.normalizedUsername || (u.username || u.name || u.fullName || '').trim().toLowerCase();
+      return storedUsername === normUsernameInput;
+    };
+
+    let user = rawErpUsers.find(matchesAccount);
+    if (!user && db) {
+      if (isEmailInput) {
+        const directSnap = await getDoc(rawDoc(db, 'erp_users', `usr-${emailToDocKey(normEmailInput)}`)).catch(() => null);
+        if (directSnap && directSnap.exists()) {
+          user = { ...directSnap.data(), id: directSnap.id } as ErpUserAccount;
+        }
+      }
+      if (!user) {
+        const snap = await rawGetDocs(rawCollection(db, 'erp_users')).catch(() => null);
+        if (snap) {
+          const fetched = snap.docs.map(d => ({ ...d.data(), id: d.id } as ErpUserAccount));
+          user = fetched.find(matchesAccount);
+        }
+      }
+    }
+
+    if (!user) {
+      throw new Error('Wrong Username/Email or Current Password.');
+    }
+    if (params.expectedTab === 'admin' && user.role !== 'admin') {
+      throw new Error('Wrong Username/Email or Current Password.');
+    }
+    if (params.expectedTab === 'manager' && user.role === 'admin') {
+      throw new Error('Wrong Username/Email or Current Password.');
+    }
+
+    const appPwdMatches = await verifyUserAppPassword(user, rawCurrentPwd);
+    const accountPwdMatches = await verifyPasswordPBKDF2(
+      rawCurrentPwd,
+      user.passwordHash || '',
+      user.passwordSalt || ''
+    );
+    if (!appPwdMatches && !accountPwdMatches) {
+      throw new Error('Wrong Username/Email or Current Password.');
+    }
+
+    const currentState = getUserAppLockState(user);
+    const nextMode = currentState.hasPassword ? currentState.lockMode : 'lock';
+    await setUserAppLockPassword(user.id, newAppPwd, nextMode);
+    showToast('App Password updated successfully.', 'success');
+    return { identifier: user.email || user.username || rawIdentifier };
+  };
+
   const logoutUserAccount = (reason?: string) => {
     try {
       Object.keys(sessionStorage).forEach(k => {
@@ -25564,7 +25863,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             showToast('Offline - Sync Pending', 'info');
           } else {
             console.error('Error saving daily_pages doc:', err);
-            showToast('Save nahi hua, dobara try karein', 'error');
+            showToast('Save failed, please try again.', 'error');
             throw err;
           }
         }
@@ -25668,7 +25967,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             showToast('Offline - Sync Pending', 'info');
           } else {
             console.error('Error updating daily_pages doc:', err);
-            showToast('Save nahi hua, dobara try karein', 'error');
+            showToast('Save failed, please try again.', 'error');
             throw err;
           }
         }
@@ -25720,7 +26019,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             showToast('Offline - Sync Pending', 'info');
           } else {
             console.error('Error deleting daily_pages doc:', err);
-            showToast('Save nahi hua, dobara try karein', 'error');
+            showToast('Save failed, please try again.', 'error');
             throw err;
           }
         }
@@ -25851,6 +26150,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         verifyForgotPasswordOtp,
         saveForgotPasswordNewPassword,
         changeCurrentUserPassword,
+        changeLoginAppPassword,
         logoutUserAccount,
         approveManagerUser,
         rejectManagerUser,
@@ -25947,6 +26247,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateStaff,
         deleteStaff,
         payStaffWage,
+        addStaffSalaryEntry,
+        deleteStaffLedgerEntry,
         addProduct,
         updateProduct,
         deleteProduct,
@@ -26015,6 +26317,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         advanceLedgerSyncedAt,
         addAdvanceParty,
         updateAdvanceParty,
+        linkAdvancePartyTarget,
+        deleteAdvanceParty,
         addAdvanceEntry,
         deleteAdvanceEntry,
         syncAdvanceLedgerFromServer,

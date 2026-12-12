@@ -184,7 +184,7 @@ export const downloadExportPartyKhataPdf = (params: {
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
 
-  drawWhiteHeader(doc, sellerName, 'Party Khata Statement');
+  drawWhiteHeader(doc, sellerName, 'Party Ledger Statement');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
@@ -247,8 +247,8 @@ export const downloadExportPartyKhataPdf = (params: {
   });
 
   const slug = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  openPdfInViewer(doc, `${slug}-khata-report.pdf`, {
-    title: `Party Khata — ${party.name}`
+  openPdfInViewer(doc, `${slug}-ledger-report.pdf`, {
+    title: `Party Ledger — ${party.name}`
   });
 };
 

@@ -21,10 +21,9 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { ErpUserRole } from '../../types/factory';
-import { AppLockSetupModal } from './AppLockSetupModal';
-import { markUserPendingAppLockSetup } from '../../utils/appLock';
+import { setUserAppLockPassword } from '../../utils/appLock';
 
-type AuthScreen = 'login' | 'signup' | 'forgot_password';
+type AuthScreen = 'login' | 'signup' | 'forgot_password' | 'change_app_password';
 type RolePortal = 'admin' | 'manager';
 type ForgotStep = 'email' | 'otp' | 'new_password';
 
@@ -38,6 +37,7 @@ export const AuthFlow: React.FC = () => {
     requestForgotPasswordCode,
     verifyForgotPasswordOtp,
     saveForgotPasswordNewPassword,
+    changeLoginAppPassword,
     logoutUserAccount
   } = useFactory();
 
@@ -63,6 +63,9 @@ export const AuthFlow: React.FC = () => {
   const [signupAccessKey, setSignupAccessKey] = useState('');
   const [showSignupPwd, setShowSignupPwd] = useState(false);
   const [showSignupKey, setShowSignupKey] = useState(false);
+  const [wantsCustomAppPwd, setWantsCustomAppPwd] = useState(false);
+  const [signupCustomAppPwd, setSignupCustomAppPwd] = useState('');
+  const [showSignupCustomAppPwd, setShowSignupCustomAppPwd] = useState(false);
 
   // Access Key Gate State (for accounts pending key verification)
   const [companyKeyInput, setCompanyKeyInput] = useState('');
@@ -82,10 +85,18 @@ export const AuthFlow: React.FC = () => {
   const [showForgotPwd, setShowForgotPwd] = useState(false);
   const [showForgotConfirmPwd, setShowForgotConfirmPwd] = useState(false);
 
+  // Change App Password from Login Screen
+  const [appPwdChangeIdentifier, setAppPwdChangeIdentifier] = useState('');
+  const [appPwdChangeCurrent, setAppPwdChangeCurrent] = useState('');
+  const [appPwdChangeNew, setAppPwdChangeNew] = useState('');
+  const [appPwdChangeConfirm, setAppPwdChangeConfirm] = useState('');
+  const [showAppPwdChangeCurr, setShowAppPwdChangeCurr] = useState(false);
+  const [showAppPwdChangeNew, setShowAppPwdChangeNew] = useState(false);
+  const [showAppPwdChangeConf, setShowAppPwdChangeConf] = useState(false);
+
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lockSetupUser, setLockSetupUser] = useState<{ id: string; label: string } | null>(null);
 
   useEffect(() => {
     if (!forgotResendAt) {
@@ -123,6 +134,9 @@ export const AuthFlow: React.FC = () => {
     setSignupAccessKey('');
     setShowSignupPwd(false);
     setShowSignupKey(false);
+    setWantsCustomAppPwd(false);
+    setSignupCustomAppPwd('');
+    setShowSignupCustomAppPwd(false);
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -202,12 +216,8 @@ export const AuthFlow: React.FC = () => {
               profession: 'Owner / Admin'
             })
       });
-      markUserPendingAppLockSetup(created.id);
-      if (signupAccountType !== 'admin') {
-        setLockSetupUser({
-          id: created.id,
-          label: created.username || created.email
-        });
+      if (signupAccountType !== 'admin' && wantsCustomAppPwd && signupCustomAppPwd.trim()) {
+        await setUserAppLockPassword(created.id, signupCustomAppPwd.trim(), 'lock');
       }
       setLoginIdentifier(created.email || created.username || '');
       setLoginPassword('');
@@ -216,6 +226,34 @@ export const AuthFlow: React.FC = () => {
       setCompanyKeyInput('');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to create account.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleChangeLoginAppPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setIsSubmitting(true);
+    try {
+      const res = await changeLoginAppPassword({
+        identifier: appPwdChangeIdentifier,
+        currentPassword: appPwdChangeCurrent,
+        newAppPassword: appPwdChangeNew,
+        confirmAppPassword: appPwdChangeConfirm
+      });
+      if (res.identifier) {
+        setLoginIdentifier(res.identifier);
+      }
+      setAppPwdChangeCurrent('');
+      setAppPwdChangeNew('');
+      setAppPwdChangeConfirm('');
+      setSuccessMsg('App Password changed successfully. You can now sign in.');
+      setScreen('login');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to update App Password.');
     } finally {
       setIsSubmitting(false);
     }
@@ -634,6 +672,24 @@ export const AuthFlow: React.FC = () => {
                     >
                       Create New Account
                     </button>
+                    <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-xs text-left">
+                      <span className="font-semibold text-slate-700">App Password change karna hai?</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorMsg('');
+                          setSuccessMsg('');
+                          setAppPwdChangeIdentifier(loginIdentifier.trim());
+                          setAppPwdChangeCurrent('');
+                          setAppPwdChangeNew('');
+                          setAppPwdChangeConfirm('');
+                          setScreen('change_app_password');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-700 hover:bg-blue-50 font-black whitespace-nowrap cursor-pointer"
+                      >
+                        Change App Password
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <>
@@ -755,7 +811,7 @@ export const AuthFlow: React.FC = () => {
                       </button>
                     </form>
 
-                    <div className="pt-3 border-t border-slate-200 text-center space-y-2">
+                    <div className="pt-3 border-t border-slate-200 text-center space-y-2.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -770,6 +826,25 @@ export const AuthFlow: React.FC = () => {
                           ? 'Create New Owner / Admin Account'
                           : 'Create New Manager / Staff Account'}
                       </button>
+
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between gap-2 text-xs text-left">
+                        <span className="font-semibold text-slate-700">App Password change karna hai?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorMsg('');
+                            setSuccessMsg('');
+                            setAppPwdChangeIdentifier(loginIdentifier.trim());
+                            setAppPwdChangeCurrent('');
+                            setAppPwdChangeNew('');
+                            setAppPwdChangeConfirm('');
+                            setScreen('change_app_password');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-700 hover:bg-blue-50 font-black whitespace-nowrap cursor-pointer"
+                        >
+                          Change App Password
+                        </button>
+                      </div>
                     </div>
                   </>
                 )}
@@ -1027,6 +1102,53 @@ export const AuthFlow: React.FC = () => {
                       </div>
                     </div>
 
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wantsCustomAppPwd}
+                          onChange={e => {
+                            const checked = e.target.checked;
+                            setWantsCustomAppPwd(checked);
+                            if (!checked) setSignupCustomAppPwd('');
+                          }}
+                          className="rounded border-slate-300 w-4 h-4"
+                        />
+                        <span>Set a separate App Password?</span>
+                      </label>
+
+                      {wantsCustomAppPwd && (
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            App Password <span className="text-slate-400 font-normal">(Optional)</span>
+                          </label>
+                          <div className="relative">
+                            <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                              type={showSignupCustomAppPwd ? 'text' : 'password'}
+                              autoComplete="new-password"
+                              value={signupCustomAppPwd}
+                              onChange={e => setSignupCustomAppPwd(e.target.value)}
+                              placeholder="Optional custom App Password"
+                              className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 bg-white text-sm"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowSignupCustomAppPwd(prev => !prev)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                              aria-label={showSignupCustomAppPwd ? 'Hide app password' : 'Show app password'}
+                            >
+                              {showSignupCustomAppPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <p className="text-[11px] text-slate-600 leading-snug">
+                        Note: If left blank, your Account Password will automatically be used as your App Password.
+                      </p>
+                    </div>
+
                     <button
                       type="submit"
                       disabled={isSubmitting}
@@ -1237,6 +1359,128 @@ export const AuthFlow: React.FC = () => {
                 )}
               </div>
             )}
+            {/* CHANGE APP PASSWORD SCREEN (PER USER FROM LOGIN) */}
+            {!authGateUser && screen === 'change_app_password' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg('');
+                      setScreen('login');
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to Sign In</span>
+                  </button>
+                  <span className="text-xs font-black text-blue-700 uppercase">Change App Password</span>
+                </div>
+
+                <form onSubmit={handleChangeLoginAppPasswordSubmit} className="space-y-3.5">
+                  <div className="rounded-xl border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] text-blue-900 font-medium">
+                    Each user has their own App Password. Enter your Username/Email and Current Password to update your App Password.
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Username / Email *</label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        autoComplete="username"
+                        value={appPwdChangeIdentifier}
+                        onChange={e => setAppPwdChangeIdentifier(e.target.value)}
+                        placeholder="Enter your username or email"
+                        className="w-full pl-9 pr-3 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Current Password *</label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showAppPwdChangeCurr ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={appPwdChangeCurrent}
+                        onChange={e => setAppPwdChangeCurrent(e.target.value)}
+                        placeholder="Account Password or Current App Password"
+                        className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAppPwdChangeCurr(prev => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label={showAppPwdChangeCurr ? 'Hide password' : 'Show password'}
+                      >
+                        {showAppPwdChangeCurr ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">New App Password *</label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showAppPwdChangeNew ? 'text' : 'password'}
+                        required
+                        autoComplete="new-password"
+                        value={appPwdChangeNew}
+                        onChange={e => setAppPwdChangeNew(e.target.value)}
+                        placeholder="Enter new App Password"
+                        className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAppPwdChangeNew(prev => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label={showAppPwdChangeNew ? 'Hide password' : 'Show password'}
+                      >
+                        {showAppPwdChangeNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Confirm New App Password *</label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showAppPwdChangeConf ? 'text' : 'password'}
+                        required
+                        autoComplete="new-password"
+                        value={appPwdChangeConfirm}
+                        onChange={e => setAppPwdChangeConfirm(e.target.value)}
+                        placeholder="Confirm new App Password"
+                        className="w-full pl-9 pr-10 py-2.5 min-h-[44px] rounded-xl border border-slate-300 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAppPwdChangeConf(prev => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label={showAppPwdChangeConf ? 'Hide password' : 'Show password'}
+                      >
+                        {showAppPwdChangeConf ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm cursor-pointer disabled:opacity-50"
+                  >
+                    {isSubmitting ? 'Saving...' : 'Save App Password'}
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1249,13 +1493,6 @@ export const AuthFlow: React.FC = () => {
         <span>&middot;</span>
         <span>Factory Role-Based Access</span>
       </footer>
-
-      <AppLockSetupModal
-        isOpen={Boolean(lockSetupUser)}
-        userId={lockSetupUser?.id || ''}
-        userLabel={lockSetupUser?.label}
-        onComplete={() => setLockSetupUser(null)}
-      />
     </div>
   );
 };

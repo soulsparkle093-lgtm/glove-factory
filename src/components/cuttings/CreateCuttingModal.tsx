@@ -490,10 +490,10 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
       </div>
       <DuplicateConfirmModal
         isOpen={Boolean(duplicatePrompt)}
-        title="Same Entry Dobara?"
+        title="Duplicate Entry Warning"
         message={duplicatePrompt?.message || ''}
-        confirmLabel="YES - Add Karain"
-        cancelLabel="NO - Mat Karain"
+        confirmLabel="Yes, Add Again"
+        cancelLabel="No, Cancel"
         isBusy={isSaveLocked}
         onConfirmYes={() => {
           setDuplicatePrompt(null);

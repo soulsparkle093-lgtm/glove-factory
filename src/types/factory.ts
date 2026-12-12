@@ -1074,7 +1074,8 @@ export type RecycleBinItemType =
   | 'purchase_order'
   | 'product'
   | 'daily_page'
-  | 'advance_entry';
+  | 'advance_entry'
+  | 'advance_party';
 
 export type POStatus =
   | 'Pending'
@@ -1322,10 +1323,14 @@ export interface AdvanceParty {
   companyId?: string;
   name: string;
   phone: string;
-  category: string; // 'cutter' | 'maker' | 'leather_supplier' | 'packing' | 'other' | custom category id/name
+  category: string; // 'cutter' | 'maker' | 'job_holder' | 'leather_supplier' | 'packing' | 'other' | custom category id/name
   address?: string;
   openingBalance: number;
   note?: string;
+  linkedTargetType?: 'cutter' | 'maker' | 'staff';
+  linkedTargetId?: string;
+  linkedTargetName?: string;
+  linkedAt?: string;
   createdBy?: string;
   computer?: string;
   createdAt: string;
@@ -1347,10 +1352,12 @@ export interface AdvanceEntry {
   note?: string;
   linkedBillId?: string;
   linkedBillNo?: string;
-  linkedBillScope?: 'local' | 'export' | 'cutting';
-  linkedLedgerScope?: 'local' | 'export' | 'cutting';
+  linkedBillScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
+  linkedLedgerScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
   linkedLocalPartyId?: string;
   linkedLocalPartyName?: string;
+  linkedTargetType?: 'cutter' | 'maker' | 'staff';
+  linkedTargetId?: string;
   isPossibleDuplicate?: boolean;
   correctionOfEntryId?: string;
   correctionReason?: string;
@@ -1371,7 +1378,7 @@ export interface AdvanceLedgerAdjustmentInput {
 export interface AuditLogEntry {
   id: string;
   companyId?: string;
-  module: 'advance_ledger' | 'cutting_ledger' | 'local_ledger' | 'system';
+  module: 'advance_ledger' | 'cutting_ledger' | 'stitching_ledger' | 'staff_ledger' | 'local_ledger' | 'system';
   action: 'advance_given' | 'advance_recovered' | 'advance_correction' | 'advance_party_created' | 'cutting_entry_created' | 'cutting_entry_updated' | 'cutting_entry_deleted' | string;
   entityType?: string;
   entityId?: string;

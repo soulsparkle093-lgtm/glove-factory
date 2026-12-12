@@ -10,16 +10,16 @@ export interface BalanceColorSpec {
   badgeClass: string;
   boxClass: string;
   pillClass: string;
-  shortHint: 'Lena Hai' | 'Dena Hai' | 'Settled';
+  shortHint: "You'll Get" | "You'll Give" | 'Settled';
   englishShort: "You'll Get" | "You'll Give" | 'Settled';
   englishFull: 'You will get' | 'You will give' | 'Settled';
 }
 
 /**
  * Single Source of Truth for Ledger Balance Colors across ALL Ledger screens:
- * - balance > 0 (You Will Get / Mujhe Lena Hai)  => RED (#DC2626), text + light red background
- * - balance < 0 (You Will Give / Mujhe Dena Hai) => GREEN (#16A34A), text + light green background
- * - balance == 0 (Settled / Cleared)             => GREY
+ * - balance > 0 (You Will Get)  => RED (#DC2626), text + light red background
+ * - balance < 0 (You Will Give) => GREEN (#16A34A), text + light green background
+ * - balance == 0 (Settled / Cleared) => GREY
  */
 export const getBalanceColor = (balance: number): BalanceColorSpec => {
   const num = Number(balance) || 0;
@@ -36,7 +36,7 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
       badgeClass: 'bg-red-50 text-[#DC2626] border border-red-200',
       boxClass: 'bg-red-50/80 text-[#DC2626] border border-red-200',
       pillClass: 'bg-red-100 text-[#DC2626] border border-red-200',
-      shortHint: 'Lena Hai',
+      shortHint: "You'll Get",
       englishShort: "You'll Get",
       englishFull: 'You will get'
     };
@@ -53,7 +53,7 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
       badgeClass: 'bg-green-50 text-[#16A34A] border border-green-200',
       boxClass: 'bg-green-50/80 text-[#16A34A] border border-green-200',
       pillClass: 'bg-green-100 text-[#16A34A] border border-green-200',
-      shortHint: 'Dena Hai',
+      shortHint: "You'll Give",
       englishShort: "You'll Give",
       englishFull: 'You will give'
     };

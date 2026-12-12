@@ -12,7 +12,6 @@ import {
   XCircle,
   Clock,
   Lock,
-  Unlock,
   Globe2,
   Building2
 } from 'lucide-react';
@@ -33,15 +32,11 @@ interface DashboardPageProps {
   onOpenNewCutting: () => void;
   onOpenSaleModal: () => void;
   onLockApp?: () => void;
-  userLockMode?: 'lock' | 'unlock';
-  onOpenModCircle?: () => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   onOpenNewOrder,
-  onLockApp,
-  userLockMode = 'lock',
-  onOpenModCircle
+  onLockApp
 }) => {
   const {
     orders,
@@ -175,30 +170,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 shrink-0">
-            {onOpenModCircle && (
-              <button
-                type="button"
-                onClick={onOpenModCircle}
-                title="Click to switch Lock Mood / Unlock Mood"
-                className={`w-[74px] h-[74px] sm:w-20 sm:h-20 rounded-full shadow-xl border-2 flex flex-col items-center justify-center text-center leading-tight transition active:scale-95 cursor-pointer shrink-0 ${
-                  userLockMode === 'lock'
-                    ? 'bg-slate-900 hover:bg-slate-800 text-white border-amber-400'
-                    : 'bg-emerald-600 hover:bg-emerald-700 text-white border-white'
-                }`}
-              >
-                <span className="text-[9px] font-black uppercase tracking-widest opacity-85">MOD</span>
-                <span className="my-0.5">
-                  {userLockMode === 'lock' ? (
-                    <Lock className="w-4 h-4 text-amber-300" />
-                  ) : (
-                    <Unlock className="w-4 h-4 text-white" />
-                  )}
-                </span>
-                <span className="text-[9px] font-black px-1">
-                  {userLockMode === 'lock' ? '🔒 Lock Mood' : '🔓 Unlock Mood'}
-                </span>
-              </button>
-            )}
             {onLockApp && (
               <button
                 type="button"

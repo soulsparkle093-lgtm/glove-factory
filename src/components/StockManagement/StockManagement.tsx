@@ -976,7 +976,7 @@ export const StockManagement: React.FC = () => {
     });
     if (dupInMatch) {
       setPendingDuplicateDeliveryConfirm({
-        title: 'Same Entry Dobara?',
+        title: 'Duplicate Entry?',
         message: buildSameEntryMessage({
           date: inFormDate,
           actor: resolvedSource,
@@ -1092,7 +1092,7 @@ export const StockManagement: React.FC = () => {
     });
     if (dupMatch) {
       setPendingDuplicateDeliveryConfirm({
-        title: 'Same Entry Dobara?',
+        title: 'Duplicate Entry?',
         message: buildSameEntryMessage({
           date: outFormDate,
           actor: outFormCustomer.trim(),
@@ -1427,7 +1427,7 @@ export const StockManagement: React.FC = () => {
 
     if (dupMatch) {
       setPendingDuplicateDeliveryConfirm({
-        title: 'Same Entry Dobara?',
+        title: 'Duplicate Entry?',
         message: buildSameEntryMessage({
           date: deliverDate,
           actor: order.customerName || 'Customer',
@@ -2024,7 +2024,7 @@ export const StockManagement: React.FC = () => {
     if (matchedPairs.length > 0) {
       const first = matchedPairs[0];
       setPendingDuplicateDeliveryConfirm({
-        title: 'Same Entry Dobara?',
+        title: 'Duplicate Entry?',
         message: buildSameEntryMessage({
           date: bulkDeliveryDate,
           actor: customer,
@@ -2404,7 +2404,7 @@ export const StockManagement: React.FC = () => {
         message={
           deletingItem?.type === 'OUT'
             ? 'Are you sure you want to delete this Stock Entry?'
-            : 'Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Khata also.'
+            : 'Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Ledger also.'
         }
         itemLabel={deletingItem ? `${deletingItem.article || selectedArticleName || 'Stock'} · ${deletingItem.label}` : undefined}
         onClose={() => setDeletingItem(null)}
@@ -2502,7 +2502,7 @@ export const StockManagement: React.FC = () => {
         isOpen={isBulkLedgerRowDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedLedgerRowIds.length} Stock Ledger Entry(s)`}
-        description="Selected Stock IN, Return, and Stock OUT entries will be moved to Recycle Bin and Stock / Order / Khata balances will update automatically."
+        description="Selected Stock IN, Return, and Stock OUT entries will be moved to Recycle Bin and Stock / Order / Ledger balances will update automatically."
         confirmButtonLabel={`Delete Selected (${selectedLedgerRowIds.length})`}
         onClose={() => setIsBulkLedgerRowDeleteOpen(false)}
         onConfirm={async reason => {
@@ -2538,7 +2538,7 @@ export const StockManagement: React.FC = () => {
         isOpen={isBulkSizeInDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedSizeInIds.length} Stock IN Entry(s)`}
-        description="Selected Stock IN entries will be moved to Recycle Bin and Stock / Order / Khata balances will update."
+        description="Selected Stock IN entries will be moved to Recycle Bin and Stock / Order / Ledger balances will update."
         confirmButtonLabel={`Delete Selected (${selectedSizeInIds.length})`}
         onClose={() => setIsBulkSizeInDeleteOpen(false)}
         onConfirm={async reason => {
@@ -2592,10 +2592,10 @@ export const StockManagement: React.FC = () => {
 
       <DuplicateConfirmModal
         isOpen={Boolean(pendingDuplicateDeliveryConfirm)}
-        title={pendingDuplicateDeliveryConfirm?.title || 'Same Entry Dobara?'}
+        title={pendingDuplicateDeliveryConfirm?.title || 'Duplicate Entry?'}
         message={pendingDuplicateDeliveryConfirm?.message || ''}
-        confirmLabel="YES - Add Karain"
-        cancelLabel="NO - Mat Karain"
+        confirmLabel="Yes, Add Entry"
+        cancelLabel="No, Cancel"
         isBusy={isSubmittingDuplicateDelivery || isSaveLocked}
         onConfirmYes={async () => {
           if (!pendingDuplicateDeliveryConfirm) return;

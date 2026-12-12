@@ -67,13 +67,40 @@ export interface DeduplicatedOrderDeliveryEntry {
   source: 'delivery_history' | 'dispatch_fallback';
 }
 
+export const isReturnInwardEntry = (d: any): boolean => {
+  if (!d) return false;
+  const entryType = normalizeTextKey(d.entryType);
+  if (entryType === 'return_inward' || entryType === 'return' || entryType === 'return_in') {
+    return true;
+  }
+  const actionType = normalizeTextKey(d.actionType);
+  if (actionType === 'returned_to_factory' || actionType === 'return_inward' || actionType === 'return') {
+    return true;
+  }
+  if (d.isReturn === true) return true;
+  const statusNorm = normalizeTextKey(d.status);
+  if (statusNorm.includes('return')) return true;
+  if (Number(d.quantity) < 0) return true;
+  if (d.returnNo && String(d.returnNo).trim().length > 0 && entryType !== 'delivery') {
+    return true;
+  }
+  if ((d.returnNote && String(d.returnNote).trim().length > 0) || (d.returnReason && String(d.returnReason).trim().length > 0)) {
+    if (entryType !== 'delivery') return true;
+  }
+  const notesNorm = normalizeTextKey(d.notes);
+  if (notesNorm.startsWith('return inward') && entryType !== 'delivery') {
+    return true;
+  }
+  return false;
+};
+
 export interface OrderDeliveryBreakdownResult {
   entries: DeduplicatedOrderDeliveryEntry[];
   outwardEntries: DeduplicatedOrderDeliveryEntry[];
   returnInwardEntries: DeduplicatedOrderDeliveryEntry[];
   grossDeliveredPairs: number;
   returnInwardPairs: number;
-  /** Net delivered pairs = grossDelivered - returnInward (can never count duplicates) */
+  /** Signed Net delivered pairs = grossDelivered - returnInward (negative only when genuine return > delivered) */
   netDeliveredPairs: number;
   /** Map keyed by `${normArt}___${normSize}` for rows with explicit size */
   deliveredByArtSize: Map<string, number>;
@@ -108,10 +135,8 @@ export function getOrderDeliveryBreakdown(params: {
   const seenIds = new Set<string>();
   const entries: DeduplicatedOrderDeliveryEntry[] = [];
 
-  const matchingStock = (deliveryHistory || []).filter(d => {
-    if (!d || deletedSet.has(d.id)) return false;
-    // Legacy multi-article summary strings belong to individual child rows, skip comma-joined summary duplicates
-    if (d.article && d.article.includes(',')) return false;
+  const orderMatchedRaw = (deliveryHistory || []).filter(d => {
+    if (!d || deletedSet.has(d.id) || (d as any).isDeleted) return false;
 
     const hasExplicitOrderId = Boolean(d.orderId || d.customerOrderId);
     const idMatch = d.orderId === orderId || d.customerOrderId === orderId;
@@ -125,14 +150,48 @@ export function getOrderDeliveryBreakdown(params: {
     return true;
   });
 
+  // Skip legacy comma-joined summary docs ONLY when individual child rows exist for the same pass/group
+  const matchingStock = orderMatchedRaw.filter(d => {
+    if (!d.article || !d.article.includes(',')) return true;
+    const dGp = normalizeTextKey(d.returnNo || d.gatePassNo);
+    const hasChild = orderMatchedRaw.some(other => {
+      if (other.id === d.id || (other.article && other.article.includes(','))) return false;
+      if (d.deliveryGroupId && other.deliveryGroupId === d.deliveryGroupId) return true;
+      const oGp = normalizeTextKey(other.returnNo || other.gatePassNo);
+      return Boolean(dGp && oGp && dGp === oGp);
+    });
+    return !hasChild;
+  });
+
   if (matchingStock.length > 0) {
+    // Propagate return_inward across sibling lines of the exact same return batch (deliveryGroupId or return pass on same date)
+    const returnGroupIds = new Set<string>();
+    const returnPassDateTokens = new Set<string>();
+    matchingStock.forEach(d => {
+      if (!isReturnInwardEntry(d)) return;
+      if (d.deliveryGroupId) returnGroupIds.add(d.deliveryGroupId);
+      const tok = normalizeTextKey(d.returnNo || d.gatePassNo);
+      const dt = toPlainDateYMD(d.date || d.deliveryDate || d.createdAt) || '';
+      if (tok && dt && d.returnNo) {
+        returnPassDateTokens.add(`${tok}___${dt}`);
+      }
+    });
+
     matchingStock.forEach((d, idx) => {
       if (seenIds.has(d.id)) return;
       const qty = Math.abs(Number(d.quantity) || 0);
       if (qty <= 0) return;
 
+      const explicitDelivery = normalizeTextKey(d.entryType) === 'delivery';
+      const tok = normalizeTextKey(d.returnNo || d.gatePassNo);
+      const dt = toPlainDateYMD(d.date || d.deliveryDate || d.createdAt) || '';
+      const matchesReturnSibling =
+        !explicitDelivery &&
+        ((d.deliveryGroupId && returnGroupIds.has(d.deliveryGroupId)) ||
+          (!d.entryType && Boolean(tok && dt && returnPassDateTokens.has(`${tok}___${dt}`)) && (!d.billNo || d.billNo === '-')));
+
       const entryType: 'delivery' | 'return_inward' =
-        d.entryType === 'return_inward' ? 'return_inward' : 'delivery';
+        isReturnInwardEntry(d) || matchesReturnSibling ? 'return_inward' : 'delivery';
       const rawSize = (d.size || '').trim();
       const isCorruptQtySize =
         rawSize === '10000' ||
@@ -165,7 +224,7 @@ export function getOrderDeliveryBreakdown(params: {
         orderId,
         date: dateStr,
         gatePassNo,
-        returnNo: d.returnNo,
+        returnNo: entryType === 'return_inward' ? (d.returnNo || d.gatePassNo || gatePassNo) : d.returnNo,
         billNo,
         article,
         size: cleanSize || 'Not Size-wise',
@@ -187,12 +246,17 @@ export function getOrderDeliveryBreakdown(params: {
   } else {
     // Fallback ONLY when deliveryHistory has zero rows for this order
     (orderDispatchHistory || [])
-      .filter(entry => entry.orderId === orderId && entry.actionType === 'dispatched_to_customer')
+      .filter(entry => {
+        if (entry.orderId !== orderId) return false;
+        const act = normalizeTextKey(entry.actionType);
+        return act === 'dispatched_to_customer' || act === 'returned_to_factory' || isReturnInwardEntry(entry);
+      })
       .forEach((entry, idx) => {
         if (seenIds.has(entry.id)) return;
         const qty = Math.abs(Number(entry.quantity) || 0);
         if (qty <= 0) return;
 
+        const isReturnFallback = normalizeTextKey(entry.actionType) === 'returned_to_factory' || isReturnInwardEntry(entry);
         const sizeFromSizes = entry.sizes
           ? Object.entries(entry.sizes).find(([, q]) => Number(q) > 0)?.[0] || ''
           : (entry.size || '');
@@ -200,7 +264,7 @@ export function getOrderDeliveryBreakdown(params: {
         const hasExplicitSize = normSz.length > 0 && normSz !== 'standard' && normSz !== 'all';
         const article = (entry.article || order.items?.[0]?.title || order.items?.[0]?.article || 'Glove Article').trim();
         const dateStr = toPlainDateYMD(entry.date || entry.createdAt) || getTodayKarachiDate();
-        const gatePassNo = (entry as any).gatePassNo || `GP-${String(idx + 1).padStart(3, '0')}`;
+        const gatePassNo = (entry as any).gatePassNo || (isReturnFallback ? `RT-${String(idx + 1).padStart(2, '0')}` : `GP-${String(idx + 1).padStart(3, '0')}`);
         const billNo = (entry as any).billNo || '-';
 
         seenIds.add(entry.id);
@@ -208,15 +272,17 @@ export function getOrderDeliveryBreakdown(params: {
         const rate = Number(order.items?.[0]?.rate) || 0;
         entries.push({
           id: entry.id,
+          deliveryGroupId: (entry as any).deliveryGroupId,
           orderId,
           date: dateStr,
           gatePassNo,
+          returnNo: isReturnFallback ? gatePassNo : undefined,
           billNo,
           article,
           size: sizeFromSizes || 'Not Size-wise',
           hasExplicitSize,
           qty,
-          entryType: 'delivery',
+          entryType: isReturnFallback ? 'return_inward' : 'delivery',
           customerName: order.customerName || '',
           vehicleNo: (entry as any).vehicleNo || '',
           driverName: (entry as any).driverName || '',
@@ -234,7 +300,7 @@ export function getOrderDeliveryBreakdown(params: {
 
   const grossDeliveredPairs = outwardEntries.reduce((s, e) => s + e.qty, 0);
   const returnInwardPairs = returnInwardEntries.reduce((s, e) => s + e.qty, 0);
-  const netDeliveredPairs = Math.max(0, grossDeliveredPairs - returnInwardPairs);
+  const netDeliveredPairs = grossDeliveredPairs - returnInwardPairs;
 
   const deliveredByArtSize = new Map<string, number>();
   const deliveredByArticle = new Map<string, number>();
@@ -620,7 +686,7 @@ export function getOrderDerivedMetrics(params: {
     }
   });
 
-  // 3. Delivered Qty (Single Source of Truth from Delivery History)
+  // 3. Delivered Qty (Single Source of Truth from Delivery History - never clamp mid-loop so newest-first returns always subtract!)
   const delBreakdown = getOrderDeliveryBreakdown({
     order,
     deliveryHistory,
@@ -631,7 +697,7 @@ export function getOrderDerivedMetrics(params: {
     const sign = entry.entryType === 'return_inward' ? -1 : 1;
     const sz = entry.hasExplicitSize ? entry.size : '-';
     const row = ensureRow(entry.article, sz);
-    row.delivered = Math.max(0, row.delivered + sign * entry.qty);
+    row.delivered += sign * entry.qty;
   });
 
   // 4. Bills linked strictly to this Order
@@ -797,12 +863,12 @@ export function verifyOrderSyncConsistency(
   if (!cuttingSynced) {
     return {
       isSynced: false,
-      message: `SYNC MISMATCH - Refresh karein (Article Wise ${articleWiseCutting ?? '-'} != Cutting History ${cuttingHistoryCutting ?? '-'} != Summary ${summaryCutting ?? metrics.cuttingReceived})`
+      message: `SYNC MISMATCH - Please refresh (Article Wise ${articleWiseCutting ?? '-'} != Cutting History ${cuttingHistoryCutting ?? '-'} != Summary ${summaryCutting ?? metrics.cuttingReceived})`
     };
   }
   return {
     isSynced: false,
-    message: `SYNC MISMATCH - Refresh karein (Top ${topDelivered} != History ${historyDelivered} != Section A ${sectionADelivered})`
+    message: `SYNC MISMATCH - Please refresh (Top ${topDelivered} != History ${historyDelivered} != Section A ${sectionADelivered})`
   };
 }
 

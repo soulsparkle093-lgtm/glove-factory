@@ -96,28 +96,28 @@ export const DeleteCategoryConfirmModal: React.FC<DeleteCategoryConfirmModalProp
 
         <div className="p-5 space-y-3.5 text-xs">
           <div className="text-sm font-black text-slate-900">
-            Is Category &lsquo;{categoryName}&rsquo; ko delete karna hai? Is ki parties kahan jayengi?
+            Delete Category &lsquo;{categoryName}&rsquo;? What happens to its parties?
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-slate-700 leading-relaxed">
             {partyCount > 0 ? (
               isDeletingOtherItself ? (
                 <span>
-                  Is category mein <strong>{partyCount}</strong>{' '}
-                  {partyCount === 1 ? 'party hai' : 'parties hain'}. Category delete karne par{' '}
-                  <strong>koi bhi party delete nahi hogi</strong> — sabhi parties{' '}
-                  <strong>All (General)</strong> mein safe rahengi.
+                  This category has <strong>{partyCount}</strong>{' '}
+                  {partyCount === 1 ? 'party' : 'parties'}. When you delete this category,{' '}
+                  <strong>no party will be deleted</strong> — all parties will remain safe under{' '}
+                  <strong>All (General)</strong>.
                 </span>
               ) : (
                 <span>
-                  Is category mein <strong>{partyCount}</strong>{' '}
-                  {partyCount === 1 ? 'party hai' : 'parties hain'}. Category delete karne par{' '}
-                  <strong>koi bhi party delete nahi hogi</strong> — sabhi parties{' '}
-                  <strong>Other</strong> category mein move ho jayengi.
+                  This category has <strong>{partyCount}</strong>{' '}
+                  {partyCount === 1 ? 'party' : 'parties'}. When you delete this category,{' '}
+                  <strong>no party will be deleted</strong> — all parties will move to the{' '}
+                  <strong>Other</strong> category.
                 </span>
               )
             ) : (
               <span>
-                Is category mein abhi koi party nahi hai. Sirf yeh category filter chip is ledger se remove hoga.
+                There are currently no parties in this category. Only this category filter chip will be removed from this ledger.
               </span>
             )}
           </div>

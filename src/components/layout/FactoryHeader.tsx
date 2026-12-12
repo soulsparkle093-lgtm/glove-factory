@@ -10,11 +10,19 @@ import {
   X,
   CheckCheck,
   Shield,
-  Lock
+  Lock,
+  Unlock,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { resolveUserPermissions } from '../../utils/permissions';
+import {
+  getUserAppLockState,
+  setUserAppLockPassword,
+  verifyUserAppPassword
+} from '../../utils/appLock';
 
 interface FactoryHeaderProps {
   onOpenMobileMenu: () => void;
@@ -22,13 +30,17 @@ interface FactoryHeaderProps {
   onOpenNewCutting: () => void;
   onOpenNewStitching: () => void;
   onLockApp?: () => void;
+  userLockMode?: 'lock' | 'unlock';
+  onOpenModCircle?: () => void;
 }
 
 export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   onOpenMobileMenu,
   onOpenNewOrder,
   onOpenNewStitching,
-  onLockApp
+  onLockApp,
+  userLockMode = 'lock',
+  onOpenModCircle
 }) => {
   const {
     activeModule,
@@ -38,7 +50,8 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
     markNotificationRead,
     markAllNotificationsRead,
     changeCurrentUserPassword,
-    logoutUserAccount
+    logoutUserAccount,
+    showToast
   } = useFactory();
 
   const [isNotifOpen, setIsNotifOpen] = useState(false);
@@ -49,6 +62,18 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdError, setPwdError] = useState('');
   const [isSavingPwd, setIsSavingPwd] = useState(false);
+
+  // Per-User Change App Password Modal state
+  const [isChangeAppPwdOpen, setIsChangeAppPwdOpen] = useState(false);
+  const [oldAppPwd, setOldAppPwd] = useState('');
+  const [newAppPwd, setNewAppPwd] = useState('');
+  const [confirmAppPwd, setConfirmAppPwd] = useState('');
+  const [showOldAppPwd, setShowOldAppPwd] = useState(false);
+  const [showNewAppPwd, setShowNewAppPwd] = useState(false);
+  const [showConfirmAppPwd, setShowConfirmAppPwd] = useState(false);
+  const [appPwdError, setAppPwdError] = useState('');
+  const [appPwdSuccess, setAppPwdSuccess] = useState('');
+  const [isSavingAppPwd, setIsSavingAppPwd] = useState(false);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
@@ -104,7 +129,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
       case 'purchase':
         return { en: 'Leather & Material Purchases', sub: 'Raw Hides & Supplies' };
       case 'export_ledger':
-        return { en: 'Export Ledger', sub: 'Export Buyers, Bills & Khata' };
+        return { en: 'Export Ledger', sub: 'Export Buyers, Bills & Ledger' };
       case 'local_ledger':
         return { en: 'Local Ledger', sub: 'Local Parties, Suppliers & Bills' };
       case 'khata':
@@ -145,6 +170,58 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
       setPwdError(err?.message || 'Could not update password.');
     } finally {
       setIsSavingPwd(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!appPwdSuccess || !isChangeAppPwdOpen) return;
+    const timer = window.setTimeout(() => {
+      setIsChangeAppPwdOpen(false);
+      setAppPwdSuccess('');
+    }, 1400);
+    return () => window.clearTimeout(timer);
+  }, [appPwdSuccess, isChangeAppPwdOpen]);
+
+  const handleAppPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingAppPwd || !currentUser) return;
+    setAppPwdError('');
+    setAppPwdSuccess('');
+
+    const oldVal = oldAppPwd.trim();
+    const newVal = newAppPwd.trim();
+    const confVal = confirmAppPwd.trim();
+
+    setIsSavingAppPwd(true);
+    try {
+      if (!oldVal) {
+        setAppPwdError('Current password is incorrect.');
+        return;
+      }
+      const oldOk = await verifyUserAppPassword(currentUser, oldAppPwd);
+      if (!oldOk) {
+        setAppPwdError('Current password is incorrect.');
+        return;
+      }
+      if (!newVal) {
+        setAppPwdError('Please enter your new App Password.');
+        return;
+      }
+      if (newVal !== confVal) {
+        setAppPwdError('New passwords do not match.');
+        return;
+      }
+
+      const currState = getUserAppLockState(currentUser);
+      const nextMode = currState.hasPassword ? currState.lockMode : 'lock';
+      await setUserAppLockPassword(currentUser.id, newVal, nextMode);
+      setOldAppPwd('');
+      setNewAppPwd('');
+      setConfirmAppPwd('');
+      setAppPwdSuccess('App Password updated successfully.');
+      showToast('App Password updated successfully.', 'success');
+    } finally {
+      setIsSavingAppPwd(false);
     }
   };
 
@@ -202,18 +279,6 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                 <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span className="hidden sm:inline">New Order</span>
                 <span className="sm:hidden">Order</span>
-              </button>
-            )}
-
-            {onLockApp && (
-              <button
-                type="button"
-                onClick={onLockApp}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition active:scale-95 whitespace-nowrap cursor-pointer"
-                title="Lock App"
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Lock App</span>
               </button>
             )}
 
@@ -333,6 +398,25 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                           <span>Admin Users &amp; Approvals</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsProfileOpen(false);
+                          setOldAppPwd('');
+                          setNewAppPwd('');
+                          setConfirmAppPwd('');
+                          setShowOldAppPwd(false);
+                          setShowNewAppPwd(false);
+                          setShowConfirmAppPwd(false);
+                          setAppPwdError('');
+                          setAppPwdSuccess('');
+                          setIsChangeAppPwdOpen(true);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-blue-50 font-bold text-blue-700 cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Change App Password</span>
+                      </button>
                       {currentUser.passwordHash && (
                         <button
                           type="button"
@@ -375,6 +459,38 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                   </div>
                 )}
               </div>
+            )}
+
+            {onLockApp && (
+              <button
+                type="button"
+                onClick={onLockApp}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition active:scale-95 whitespace-nowrap cursor-pointer"
+                title="Lock App"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Lock App</span>
+              </button>
+            )}
+
+            {onOpenModCircle && (
+              <button
+                type="button"
+                onClick={onOpenModCircle}
+                title={userLockMode === 'lock' ? 'Lock Mode (Click to switch)' : 'Unlock Mode (Click to switch)'}
+                aria-label={userLockMode === 'lock' ? 'Lock Mode' : 'Unlock Mode'}
+                className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center shadow-xs transition active:scale-95 cursor-pointer border-2 ${
+                  userLockMode === 'lock'
+                    ? 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-amber-400'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-400'
+                }`}
+              >
+                {userLockMode === 'lock' ? (
+                  <Lock className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Unlock className="w-4 h-4 shrink-0" />
+                )}
+              </button>
             )}
           </div>
         </div>
@@ -453,6 +569,158 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 font-black text-white cursor-pointer disabled:opacity-50"
                 >
                   {isSavingPwd ? 'Saving...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Per-User Change App Password Modal */}
+      {isChangeAppPwdOpen && currentUser && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isSavingAppPwd) setIsChangeAppPwdOpen(false);
+          }}
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-blue-600 text-white flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-black text-sm flex items-center gap-2 truncate">
+                  <KeyRound className="w-4 h-4 text-blue-100 shrink-0" />
+                  <span>Change Your App Password</span>
+                </h3>
+                <p className="text-[11px] text-blue-100 truncate mt-0.5">
+                  {currentUser.fullName} ({currentUser.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingAppPwd}
+                onClick={() => setIsChangeAppPwdOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/20 text-blue-100 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAppPasswordSubmit} className="p-5 space-y-3.5 text-xs">
+              {appPwdError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 text-rose-800 font-black">
+                  {appPwdError}
+                </div>
+              )}
+              {appPwdSuccess && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2.5 text-emerald-800 font-black">
+                  {appPwdSuccess}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Current App Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showOldAppPwd ? 'text' : 'password'}
+                    required
+                    autoFocus
+                    autoComplete="off"
+                    value={oldAppPwd}
+                    onChange={e => {
+                      setOldAppPwd(e.target.value);
+                      if (appPwdError) setAppPwdError('');
+                    }}
+                    placeholder="Enter current App Password"
+                    className="w-full pl-3 pr-9 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOldAppPwd(p => !p)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showOldAppPwd ? 'Hide password' : 'Show password'}
+                  >
+                    {showOldAppPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  New App Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewAppPwd ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={newAppPwd}
+                    onChange={e => {
+                      setNewAppPwd(e.target.value);
+                      if (appPwdError) setAppPwdError('');
+                    }}
+                    placeholder="Enter new App Password"
+                    className="w-full pl-3 pr-9 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewAppPwd(p => !p)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showNewAppPwd ? 'Hide password' : 'Show password'}
+                  >
+                    {showNewAppPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Confirm New App Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showConfirmAppPwd ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={confirmAppPwd}
+                    onChange={e => {
+                      setConfirmAppPwd(e.target.value);
+                      if (appPwdError) setAppPwdError('');
+                    }}
+                    placeholder="Re-enter new App Password"
+                    className="w-full pl-3 pr-9 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmAppPwd(p => !p)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showConfirmAppPwd ? 'Hide password' : 'Show password'}
+                  >
+                    {showConfirmAppPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingAppPwd}
+                  onClick={() => setIsChangeAppPwdOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingAppPwd}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 font-black text-white cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingAppPwd ? 'Saving...' : 'Save'}
                 </button>
               </div>
             </form>

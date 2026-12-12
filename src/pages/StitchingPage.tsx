@@ -4,22 +4,23 @@ import autoTable from 'jspdf-autotable';
 import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExport';
 import { openPdfInViewer } from '../utils/pdfViewerBus';
 import {
-  ArrowDownLeft, ArrowLeft, ArrowUpRight, BookOpen, Boxes, Building, CheckCircle2, Clock3,
-  Download, FileSpreadsheet, FileText, Minus, Pencil, Phone, Plus, Printer, RotateCcw, Search,
-  Shirt, Trash2, UserRound, X, AlertTriangle
+  ArrowDownLeft, ArrowLeft, ArrowUpRight, BookOpen, CheckCircle2, Clock3,
+  Download, FileSpreadsheet, FileText, Link2, Minus, Pencil, Phone, Plus, Printer, RotateCcw, Search,
+  Trash2, Unlink, UserRound, Wallet, X, AlertTriangle
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { Stitcher, StitcherCategory, StitchingHistoryEntry, StitchingOrder, StitchingOrderStatus } from '../types/factory';
+import { AdvanceEntry, AdvanceParty, Stitcher, StitcherCategory, StitchingHistoryEntry, StitchingOrder, StitchingOrderStatus } from '../types/factory';
 import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../utils/factoryFormatters';
 import { PrivateKeyDeleteModal } from '../components/common/PrivateKeyDeleteModal';
 import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { buildSameEntryMessage, useSubmitLock } from '../utils/formHelpers';
+import { findAdvancePartiesForMaker, getMakerAdvanceSummary, normalizeAdvanceCategoryKey } from '../utils/advanceLedger';
 import { limit } from 'firebase/firestore';
 import { collection, db, deleteDoc, doc, onSnapshot, query, setDoc } from '../firebase';
 
-type StitchingView = 'dashboard' | 'orders' | 'ready' | 'khata';
+type StitchingView = 'dashboard' | 'orders' | 'ready' | 'khata' | 'register';
 type HistoryViewMode = 'ALL' | 'ISSUE' | 'RECEIVE';
 type StitchingDateFilter =
   | 'All Time'
@@ -167,10 +168,11 @@ interface StitcherLedgerRow {
 export const StitchingPage: React.FC = () => {
   const {
     orders, products, articlesMaster, cuttings, cuttingTransactions, stitchers, stitchingOrders,
-    stitchingHistory, activeCompanyId, archiveToRecycleBin,
+    stitchingHistory, advanceParties, advanceEntries, activeCompanyId, archiveToRecycleBin,
     addStitcher, updateStitcher, deleteStitcher, createStitchingOrder, updateStitchingOrderStatus,
     receiveStitchingOrder, returnStitchingOrder, updateStitchingHistoryEntry, deleteStitchingHistoryEntry,
     bulkDeleteStitchingHistoryEntries,
+    addAdvanceParty, linkAdvancePartyTarget, addAdvanceEntry, deleteAdvanceEntry,
     showToast, canDeleteRecords
   } = useFactory();
 
@@ -253,8 +255,16 @@ export const StitchingPage: React.FC = () => {
   const [isDatePdfModalOpen, setIsDatePdfModalOpen] = useState(false);
   const [pdfFromDate, setPdfFromDate] = useState('');
   const [pdfToDate, setPdfToDate] = useState('');
-  const [stitcherCategory, setStitcherCategory] = useState<StitcherCategory>('factory_worker');
+  const [stitcherCategory, setStitcherCategory] = useState<StitcherCategory>('stitching_maker');
   const [stitcherStatusFilter, setStitcherStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+
+  // Two-Way Synced Maker / Worker Advance Ledger state
+  const [isAddAdvanceOpen, setIsAddAdvanceOpen] = useState(false);
+  const [advanceModalMode, setAdvanceModalMode] = useState<'give' | 'deduct'>('give');
+  const [advanceForm, setAdvanceForm] = useState({ date: today(), amount: '', note: '' });
+  const [isLinkAdvanceOpen, setIsLinkAdvanceOpen] = useState(false);
+  const [linkAdvanceSearch, setLinkAdvanceSearch] = useState('');
+  const [deletingAdvanceEntry, setDeletingAdvanceEntry] = useState<AdvanceEntry | null>(null);
 
   // Give Stitching Form + Multi-Size Table
   const [giveForm, setGiveForm] = useState({
@@ -2358,32 +2368,415 @@ export const StitchingPage: React.FC = () => {
     });
   }, [stitchers, stitcherCategory, stitcherStatusFilter, stitcherSearch, mainDateFilter, mainFromDate, mainToDate, mainFilteredPairStats, stitchingHistory, stitchingOrders]);
 
+  const getMonogram = (name: string) => {
+    const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return (parts[0] || 'S').slice(0, 2).toUpperCase();
+  };
+
+  // Synced Advance Ledger memos & handlers for the selected Maker / Stitching Worker
+  const advanceSummaryByStitcherId = useMemo(() => {
+    const map: Record<string, ReturnType<typeof getMakerAdvanceSummary>> = {};
+    stitchers.forEach(s => {
+      map[s.id] = getMakerAdvanceSummary(s, advanceParties, advanceEntries);
+    });
+    return map;
+  }, [stitchers, advanceParties, advanceEntries]);
+
+  const selectedStitcherLinkedAdvanceParties = useMemo(() => {
+    if (!selectedStitcher) return [] as AdvanceParty[];
+    return findAdvancePartiesForMaker(selectedStitcher, advanceParties);
+  }, [selectedStitcher, advanceParties]);
+
+  const selectedStitcherAdvanceSummary = useMemo(() => {
+    if (!selectedStitcher) return { party: null, totalAdvance: 0, used: 0, balance: 0 };
+    return getMakerAdvanceSummary(selectedStitcher, advanceParties, advanceEntries);
+  }, [selectedStitcher, advanceParties, advanceEntries]);
+
+  const selectedStitcherAdvanceRows = useMemo(() => {
+    const partyIds = new Set(selectedStitcherLinkedAdvanceParties.map(p => p.id));
+    if (partyIds.size === 0) return [] as Array<AdvanceEntry & { runningBalance: number }>;
+    const raw = advanceEntries
+      .filter(e => partyIds.has(e.partyId))
+      .sort((a, b) => safeStringCompare(a.date, b.date) || safeStringCompare(a.createdAt || '', b.createdAt || '') || safeStringCompare(a.id, b.id));
+    let running = 0;
+    return raw.map(e => {
+      running = Number((running + (Number(e.amount) || 0)).toFixed(2));
+      return { ...e, runningBalance: running };
+    });
+  }, [selectedStitcherLinkedAdvanceParties, advanceEntries]);
+
+  const availableMakerAdvanceParties = useMemo(() => {
+    const q = linkAdvanceSearch.trim().toLowerCase();
+    return advanceParties.filter(p => {
+      const cat = normalizeAdvanceCategoryKey(p.category);
+      if (cat !== 'maker' && cat !== 'other' && cat !== 'cutter' && cat !== 'job_holder') return false;
+      if (!q) return true;
+      return (p.name || '').toLowerCase().includes(q) || (p.phone || '').toLowerCase().includes(q);
+    });
+  }, [advanceParties, linkAdvanceSearch]);
+
+  const ensureLinkedMakerAdvanceParty = async (stitcher: Stitcher): Promise<AdvanceParty> => {
+    const existing = findAdvancePartiesForMaker(stitcher, advanceParties);
+    if (existing.length > 0) {
+      const first = existing[0];
+      if (!first.linkedTargetId) {
+        await linkAdvancePartyTarget(first.id, {
+          targetType: 'maker',
+          targetId: stitcher.id,
+          targetName: stitcher.name
+        });
+      }
+      return first;
+    }
+    const created = await addAdvanceParty({
+      name: stitcher.name,
+      category: 'maker',
+      phone: stitcher.phone || ''
+    });
+    await linkAdvancePartyTarget(created.id, {
+      targetType: 'maker',
+      targetId: stitcher.id,
+      targetName: stitcher.name
+    });
+    return created;
+  };
+
+  const openStitcherAdvanceModal = (mode: 'give' | 'deduct') => {
+    setAdvanceModalMode(mode);
+    setAdvanceForm({
+      date: today(),
+      amount: '',
+      note: mode === 'give' ? 'Advance Given' : 'Advance Deducted'
+    });
+    setIsAddAdvanceOpen(true);
+  };
+
+  const handleSaveStitcherAdvance = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!selectedStitcher || submitBusyRef.current || saving || isSaveLocked) return;
+    const amt = Number(advanceForm.amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      showToast('Enter an amount greater than zero.', 'error');
+      return;
+    }
+    if (!advanceForm.date) {
+      showToast('Select a date.', 'error');
+      return;
+    }
+    submitBusyRef.current = true;
+    await runSaveWithLock(async () => {
+      setSaving(true);
+      try {
+        const party = await ensureLinkedMakerAdvanceParty(selectedStitcher);
+        const signedAmount = advanceModalMode === 'give' ? Math.abs(amt) : -Math.abs(amt);
+        const entryType = advanceModalMode === 'give' ? 'advance_given' : 'advance_recovered';
+        await addAdvanceEntry({
+          partyId: party.id,
+          type: entryType,
+          date: advanceForm.date,
+          amount: signedAmount,
+          detail: advanceModalMode === 'give' ? 'Advance Given' : 'Advance Deducted',
+          note: advanceForm.note.trim() || undefined,
+          linkedBillScope: 'stitching',
+          linkedLedgerScope: 'stitching',
+          linkedTargetType: 'maker',
+          linkedTargetId: selectedStitcher.id
+        });
+        setIsAddAdvanceOpen(false);
+        showToast(
+          advanceModalMode === 'give'
+            ? `Advance Rs. ${amt.toLocaleString()} added & synced with Advance Ledger.`
+            : `Advance Rs. ${amt.toLocaleString()} deducted & synced with Advance Ledger.`
+        );
+      } catch (err) {
+        console.error('Unable to save stitcher advance:', err);
+        showToast(err instanceof Error ? err.message : 'Failed to save advance entry.', 'error');
+      } finally {
+        setSaving(false);
+        submitBusyRef.current = false;
+      }
+    });
+  };
+
+  const handleLinkStitcherAdvanceParty = async (partyId: string | null) => {
+    if (!selectedStitcher) return;
+    try {
+      for (const p of selectedStitcherLinkedAdvanceParties) {
+        if (p.linkedTargetType === 'maker' && p.linkedTargetId === selectedStitcher.id && p.id !== partyId) {
+          await linkAdvancePartyTarget(p.id, null);
+        }
+      }
+      if (partyId) {
+        await linkAdvancePartyTarget(partyId, {
+          targetType: 'maker',
+          targetId: selectedStitcher.id,
+          targetName: selectedStitcher.name
+        });
+        showToast(`Linked Advance Ledger party to ${selectedStitcher.name}.`);
+      } else {
+        showToast(`Unlinked Advance Ledger party from ${selectedStitcher.name}.`);
+      }
+      setIsLinkAdvanceOpen(false);
+    } catch (err) {
+      console.error('Unable to link advance party:', err);
+      showToast('Could not update Advance Ledger link.', 'error');
+    }
+  };
+
+  const handleDeleteStitcherAdvanceEntry = async (reason?: string) => {
+    if (!deletingAdvanceEntry) return;
+    await deleteAdvanceEntry(deletingAdvanceEntry.id, { reason });
+    setDeletingAdvanceEntry(null);
+    showToast('Advance entry deleted & synced with Advance Ledger.');
+  };
+
   const mainRosterTotals = useMemo(() => {
     let totalIssued = 0;
     let totalReceived = 0;
     let totalReturned = 0;
     let netReceived = 0;
     let pendingBalance = 0;
+    let totalAdvance = 0;
     filteredStitchers.forEach(s => {
       const st = mainFilteredPairStats.statsByStitcher[s.id];
-      if (!st) return;
-      totalIssued += st.totalIssued;
-      totalReceived += st.totalReceived;
-      totalReturned += st.totalReturned;
-      netReceived += st.netReceived;
-      pendingBalance += st.pendingBalance;
+      if (st) {
+        totalIssued += st.totalIssued;
+        totalReceived += st.totalReceived;
+        totalReturned += st.totalReturned;
+        netReceived += st.netReceived;
+        pendingBalance += st.pendingBalance;
+      }
+      totalAdvance += advanceSummaryByStitcherId[s.id]?.balance || 0;
     });
-    return { totalIssued, totalReceived, totalReturned, netReceived, pendingBalance };
-  }, [filteredStitchers, mainFilteredPairStats]);
+    return { totalIssued, totalReceived, totalReturned, netReceived, pendingBalance, totalAdvance };
+  }, [filteredStitchers, mainFilteredPairStats, advanceSummaryByStitcherId]);
+
+  // Paper Register Rows strictly scoped to the active Tab (Maker vs Stitching Worker)
+  const paperRegisterData = useMemo(() => {
+    const stitcherMap = new Map(stitchers.map(s => [s.id, s]));
+    const q = stitcherSearch.trim().toLowerCase();
+    const issueOrderIds = new Set(
+      stitchingHistory.filter(h => h.type === 'ISSUE' && h.stitchingOrderId).map(h => h.stitchingOrderId)
+    );
+
+    const chronological = stitchingHistory
+      .filter(h => {
+        if (h.type === 'STATUS') return false;
+        const st = stitcherMap.get(h.stitcherId);
+        if (!st || !belongsToStitcherCategory(st, stitcherCategory)) return false;
+        return isStitchingDateInRange(h.date, mainDateFilter, mainFromDate, mainToDate);
+      })
+      .sort((a, b) =>
+        safeStringCompare(a.date, b.date) ||
+        safeStringCompare(a.createdAt || '', b.createdAt || '') ||
+        safeStringCompare(a.id, b.id)
+      );
+
+    const bucketByKey: Record<string, { issued: number; netRec: number }> = {};
+    const rows: Array<{
+      id: string;
+      date: string;
+      stitcherId: string;
+      stitcherName: string;
+      article: string;
+      orderNo: string;
+      size: string;
+      sent: number;
+      received: number;
+      returned: number;
+      balance: number;
+      rate: number;
+      totalAmount: number;
+      advanceBalance: number;
+      type: 'ISSUE' | 'RECEIVE' | 'RETURN';
+    }> = [];
+
+    chronological.forEach(entry => {
+      const st = stitcherMap.get(entry.stitcherId);
+      const artKey = `${entry.stitcherId}::${normArticle(entry.article)}`;
+      if (!bucketByKey[artKey]) bucketByKey[artKey] = { issued: 0, netRec: 0 };
+      const qty = Number(entry.quantity) || 0;
+      const rate = Number(entry.rate) || Number(st?.perPairRate) || 0;
+      const totalAmount = Number(entry.amount) || qty * rate;
+
+      if (entry.type === 'ISSUE') {
+        bucketByKey[artKey].issued += qty;
+      } else if (entry.type === 'RECEIVE') {
+        bucketByKey[artKey].netRec += qty;
+      } else if (entry.type === 'RETURN') {
+        bucketByKey[artKey].netRec -= qty;
+      }
+
+      const b = bucketByKey[artKey];
+      const bal = b.issued <= 0 ? 0 : Math.max(0, b.issued - b.netRec);
+      const advBal = advanceSummaryByStitcherId[entry.stitcherId]?.balance || 0;
+
+      rows.push({
+        id: entry.id,
+        date: entry.date,
+        stitcherId: entry.stitcherId,
+        stitcherName: entry.stitcherName || st?.name || '-',
+        article: entry.article || '-',
+        orderNo: entry.orderNo || 'Direct / Stock',
+        size: entry.size || '-',
+        sent: entry.type === 'ISSUE' ? qty : 0,
+        received: entry.type === 'RECEIVE' ? qty : 0,
+        returned: entry.type === 'RETURN' ? qty : 0,
+        balance: bal,
+        rate,
+        totalAmount: entry.type === 'RETURN' ? -totalAmount : totalAmount,
+        advanceBalance: advBal,
+        type: entry.type as 'ISSUE' | 'RECEIVE' | 'RETURN'
+      });
+    });
+
+    // Legacy fallback orders lacking ISSUE history
+    stitchingOrders.forEach(order => {
+      if (issueOrderIds.has(order.id) || order.status === 'Cancelled') return;
+      const st = stitcherMap.get(order.stitcherId);
+      if (!st || !belongsToStitcherCategory(st, stitcherCategory)) return;
+      if (!isStitchingDateInRange(order.issueDate, mainDateFilter, mainFromDate, mainToDate)) return;
+      const artKey = `${order.stitcherId}::${normArticle(order.article)}`;
+      if (!bucketByKey[artKey]) bucketByKey[artKey] = { issued: 0, netRec: 0 };
+      const qty = Number(order.qty) || 0;
+      bucketByKey[artKey].issued += qty;
+      const b = bucketByKey[artKey];
+      const bal = b.issued <= 0 ? 0 : Math.max(0, b.issued - b.netRec);
+      const rate = Number(order.rate) || Number(st?.perPairRate) || 0;
+      rows.push({
+        id: `ord-${order.id}`,
+        date: order.issueDate,
+        stitcherId: order.stitcherId,
+        stitcherName: order.stitcherName || st.name,
+        article: order.article || '-',
+        orderNo: order.orderNo || 'Direct / Stock',
+        size: order.size || '-',
+        sent: qty,
+        received: 0,
+        returned: 0,
+        balance: bal,
+        rate,
+        totalAmount: Number(order.totalAmount) || qty * rate,
+        advanceBalance: advanceSummaryByStitcherId[order.stitcherId]?.balance || 0,
+        type: 'ISSUE'
+      });
+    });
+
+    const filteredRows = q
+      ? rows.filter(r =>
+          [
+            r.date,
+            formatDate(r.date),
+            r.stitcherName,
+            r.article,
+            r.orderNo,
+            r.size,
+            String(r.sent),
+            String(r.received),
+            String(r.rate),
+            String(r.totalAmount)
+          ].some(val => val.toLowerCase().includes(q))
+        )
+      : rows;
+
+    const totalSent = filteredRows.reduce((s, r) => s + r.sent, 0);
+    const totalReceived = filteredRows.reduce((s, r) => s + r.received, 0);
+    const totalReturned = filteredRows.reduce((s, r) => s + r.returned, 0);
+    const totalPayment = filteredRows.reduce((s, r) => s + (r.type === 'RECEIVE' ? r.totalAmount : 0), 0);
+    const uniqueWorkerIds = new Set(filteredRows.map(r => r.stitcherId));
+    const totalAdvance = Array.from(uniqueWorkerIds).reduce(
+      (s, id) => s + (advanceSummaryByStitcherId[id]?.balance || 0),
+      0
+    );
+    const totalPending = Object.values(bucketByKey).reduce(
+      (s, b) => s + (b.issued <= 0 ? 0 : Math.max(0, b.issued - b.netRec)),
+      0
+    );
+
+    return {
+      rows: filteredRows,
+      totalSent,
+      totalReceived,
+      totalReturned,
+      totalPending,
+      totalPayment,
+      totalAdvance
+    };
+  }, [stitchers, stitchingHistory, stitchingOrders, stitcherCategory, mainDateFilter, mainFromDate, mainToDate, stitcherSearch, advanceSummaryByStitcherId]);
+
+  const exportPaperRegisterPdf = () => {
+    const isMaker = stitcherCategory === 'stitching_maker';
+    const tabTitle = isMaker ? 'Maker Paper Register' : stitcherCategory === 'factory_worker' ? 'Stitching Worker Paper Register' : 'Product Fabrication Register';
+    const pdf = new jsPDF({ orientation: 'landscape' });
+    pdf.setFontSize(15);
+    pdf.text(`${tabTitle} (${formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)})`, 14, 15);
+    pdf.setFontSize(9.5);
+    pdf.text(
+      `Total Sent/Issued: ${paperRegisterData.totalSent.toLocaleString()}  |  Received: ${paperRegisterData.totalReceived.toLocaleString()}  |  Balance: ${paperRegisterData.totalPending.toLocaleString()}  |  Advance: Rs. ${paperRegisterData.totalAdvance.toLocaleString()}  |  Total Payment: Rs. ${paperRegisterData.totalPayment.toLocaleString()}`,
+      14,
+      22
+    );
+
+    const head = isMaker
+      ? [['Date', 'Maker Name', 'Article', 'Order No.', 'Size', 'Sent', 'Received', 'Balance', 'Rate', 'Total Amount']]
+      : [['Date', 'Stitching Worker', 'Article', 'Size', 'Issued', 'Received', 'Balance', 'Rate / Pair', 'Advance', 'Total Payment']];
+
+    const body = paperRegisterData.rows.map(r =>
+      isMaker
+        ? [
+            formatDate(r.date),
+            r.stitcherName,
+            r.article,
+            r.orderNo,
+            r.size,
+            r.sent ? String(r.sent) : '-',
+            r.received ? String(r.received) : r.returned ? `-${r.returned} Ret` : '-',
+            String(r.balance),
+            r.rate ? formatCurrency(r.rate) : '-',
+            r.totalAmount ? formatCurrency(r.totalAmount) : '-'
+          ]
+        : [
+            formatDate(r.date),
+            r.stitcherName,
+            r.article,
+            r.size,
+            r.sent ? String(r.sent) : '-',
+            r.received ? String(r.received) : r.returned ? `-${r.returned} Ret` : '-',
+            String(r.balance),
+            r.rate ? formatCurrency(r.rate) : '-',
+            r.advanceBalance ? formatCurrency(r.advanceBalance) : 'Rs. 0',
+            r.totalAmount ? formatCurrency(r.totalAmount) : '-'
+          ]
+    );
+
+    autoTable(pdf, {
+      startY: 28,
+      theme: 'grid',
+      head,
+      body: body.length > 0 ? body : [['No entries found in this register', '', '', '', '', '', '', '', '', '']],
+      styles: { fontSize: 8, cellPadding: 2.5 },
+      headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255], fontStyle: 'bold' }
+    });
+    openPdfInViewer(pdf, `${tabTitle.toLowerCase().replace(/\s+/g, '-')}-${getTodayKarachiDate()}.pdf`, {
+      title: tabTitle
+    });
+  };
+
+  const hasProductStitchers = useMemo(
+    () => stitchers.some(s => s.stitcherType === 'product'),
+    [stitchers]
+  );
 
   const stitcherCategories: Array<{ id: StitcherCategory; title: string; subtitle: string; color: string; label: string }> = [
-    { id: 'factory_worker', title: 'Stitching Man', subtitle: 'In-house operator who stitches leather gloves', color: 'amber', label: 'Active Stitchers' },
-    { id: 'stitching_maker', title: 'Stitching Maker', subtitle: 'Stitcher Maker / Outside Die Maker Contractors', color: 'blue', label: 'Active Makers' },
-    { id: 'product', title: 'Product / Purchase', subtitle: 'Material Product related stitching & fabrication', color: 'indigo', label: 'Active Units' }
+    { id: 'stitching_maker', title: 'MAKER', subtitle: 'Direct from Buyer / Company', color: 'blue', label: 'Active Makers' },
+    { id: 'factory_worker', title: 'STITCHING WORKER', subtitle: 'Factory Stitching', color: 'amber', label: 'Active Workers' },
+    ...(hasProductStitchers
+      ? [{ id: 'product' as StitcherCategory, title: 'PRODUCT / OTHER', subtitle: 'Fabrication & Purchase Units', color: 'indigo', label: 'Active Units' }]
+      : [])
   ];
 
   // Reusable Action Buttons bar inside an individual Stitcher Ledger:
-  // Give Stitching | Receive Stitching | Return Stitching | Cash In | Cash Out | Cash Book (all on ONE single line)
   const renderThreeActionButtons = (preselectStitcherId?: string, compact = false) => {
     const pad = compact ? 'px-3 py-2 text-xs' : 'px-4 py-2.5 text-sm';
     const targetId = preselectStitcherId || selectedStitcher?.id || '';
@@ -2412,6 +2805,22 @@ export const StitchingPage: React.FC = () => {
         >
           <RotateCcw className="h-4 w-4 shrink-0" />
           Return Stitching
+        </button>
+        <button
+          type="button"
+          onClick={() => openStitcherAdvanceModal('give')}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-600 ${pad} font-bold text-white shadow-sm transition hover:bg-blue-700 cursor-pointer`}
+        >
+          <Wallet className="h-4 w-4 shrink-0" />
+          + Add Advance
+        </button>
+        <button
+          type="button"
+          onClick={() => openStitcherAdvanceModal('deduct')}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-blue-200 bg-blue-50 ${pad} font-bold text-blue-700 transition hover:bg-blue-100 cursor-pointer`}
+        >
+          <Minus className="h-4 w-4 shrink-0" />
+          Deduct Advance
         </button>
         <button
           type="button"
@@ -2849,44 +3258,268 @@ export const StitchingPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Category Switcher Card (Hidden cleanly inside Summary Page so Summary is 100% Excel-like) */}
+      {/* Clean 2-Tab Paper-Register Header (MAKER vs STITCHING WORKER) */}
       {!isSummaryViewOpen && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            {stitcherCategories.map((category, index) => {
-              const selected = stitcherCategory === category.id;
-              const activeCount = stitchers.filter(stitcher =>
-                belongsToStitcherCategory(stitcher, category.id) && stitcher.isActive !== false
-              ).length;
-              const color = category.color === 'amber' ? 'amber' : category.color === 'blue' ? 'blue' : 'indigo';
-              const selectedClass = color === 'amber' ? 'border-amber-500 bg-amber-50/70 shadow-sm' : color === 'blue' ? 'border-blue-600 bg-blue-50/70 shadow-sm' : 'border-indigo-600 bg-indigo-50/70 shadow-sm';
-              const badgeClass = color === 'amber' ? 'bg-amber-500' : color === 'blue' ? 'bg-blue-600' : 'bg-indigo-600';
-              const iconClass = color === 'amber' ? 'text-amber-600' : color === 'blue' ? 'text-blue-600' : 'text-indigo-600';
-              const countClass = color === 'amber' ? 'text-amber-800' : color === 'blue' ? 'text-blue-800' : 'text-indigo-800';
-              return (
-                <button
-                  key={category.id}
-                  type="button"
-                  onClick={() => { setStitcherCategory(category.id); navigateToStitchingSection('khata'); }}
-                  className={`rounded-xl border-2 p-4 text-left transition-all cursor-pointer ${selected ? selectedClass : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}
-                >
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className={`rounded-md px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${selected ? `${badgeClass} text-white` : 'bg-slate-100 text-slate-600'}`}>Option {String.fromCharCode(65 + index)}</span>
-                    {index === 0 ? <Shirt className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} /> : index === 1 ? <Building className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} /> : <Boxes className={`h-5 w-5 ${selected ? iconClass : 'text-slate-400'}`} />}
-                  </div>
-                  <h2 className="text-base font-black text-slate-900">{category.title}</h2>
-                  <p className="mt-0.5 text-xs text-slate-500">{category.subtitle}</p>
-                  <p className={`mt-2 text-xs font-bold ${selected ? countClass : 'text-slate-600'}`}>{activeCount} {category.label}</p>
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-3 flex justify-end gap-4 text-xs font-bold">
-            <button type="button" onClick={() => navigateToStitchingSection('khata')} className="text-blue-700 hover:underline">Stitching Ledger List</button>
-            <button type="button" onClick={() => navigateToStitchingSection('orders')} className="text-blue-700 hover:underline">All Stitching Orders</button>
-            <button type="button" onClick={() => navigateToStitchingSection('dashboard')} className="text-blue-700 hover:underline">Stitching Dashboard</button>
+        <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className={`grid gap-2 w-full sm:w-auto ${hasProductStitchers ? 'grid-cols-3' : 'grid-cols-2'}`}>
+              {stitcherCategories.map(category => {
+                const selected = stitcherCategory === category.id;
+                const activeCount = stitchers.filter(stitcher =>
+                  belongsToStitcherCategory(stitcher, category.id) && stitcher.isActive !== false
+                ).length;
+                return (
+                  <button
+                    key={category.id}
+                    type="button"
+                    onClick={() => {
+                      setStitcherCategory(category.id);
+                      if (view !== 'register' && view !== 'khata') {
+                        navigateToStitchingSection('khata');
+                      } else if (selectedStitcherId) {
+                        navigateToStitchingSection(view);
+                      }
+                    }}
+                    className={`rounded-xl border-2 px-4 py-2.5 text-left transition-all cursor-pointer ${
+                      selected
+                        ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-300 hover:bg-blue-50/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs sm:text-sm font-black tracking-wide">{category.title}</span>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${selected ? 'bg-white/20 text-white' : 'bg-white text-slate-600 border border-slate-200'}`}>
+                        {activeCount}
+                      </span>
+                    </div>
+                    <p className={`text-[10px] mt-0.5 ${selected ? 'text-blue-100' : 'text-slate-500'}`}>
+                      {category.subtitle}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => navigateToStitchingSection('khata')}
+                className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${view === 'khata' && !selectedStitcherId ? 'bg-blue-100 text-blue-800' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                Roster &amp; Ledgers
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToStitchingSection('register')}
+                className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${view === 'register' ? 'bg-blue-100 text-blue-800' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                Paper Register
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToStitchingSection('orders')}
+                className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${view === 'orders' ? 'bg-blue-100 text-blue-800' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                All Orders
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToStitchingSection('dashboard')}
+                className={`rounded-lg px-3 py-1.5 transition cursor-pointer ${view === 'dashboard' ? 'bg-blue-100 text-blue-800' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                Dashboard
+              </button>
+            </div>
           </div>
         </div>
+      )}
+
+      {/* PAPER REGISTER VIEW (Strict separation: MAKER vs STITCHING WORKER) */}
+      {view === 'register' && (
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="space-y-4 border-b border-slate-200 p-4 sm:p-5">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">
+                  {stitcherCategory === 'stitching_maker'
+                    ? 'Maker Paper Register (Direct Buyer / Company)'
+                    : stitcherCategory === 'factory_worker'
+                      ? 'Stitching Worker Paper Register (Factory Stitching)'
+                      : 'Product Fabrication Register'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {stitcherCategory === 'stitching_maker'
+                    ? 'Maker Sent, Received, Balance, Rate, and Total Amount.'
+                    : 'Factory Worker Issued, Received, Balance, Rate / Pair, Synced Advance, and Total Payment.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstInCat = stitchers.find(s => belongsToStitcherCategory(s, stitcherCategory));
+                    openGiveModal(firstInCat?.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer"
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5" />+ Give
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstInCat = stitchers.find(s => belongsToStitcherCategory(s, stitcherCategory));
+                    openReceiveModal(firstInCat?.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <ArrowDownLeft className="h-3.5 w-3.5" />+ Receive
+                </button>
+                <button
+                  type="button"
+                  onClick={exportPaperRegisterPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />Export PDF
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[220px] flex-1">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  value={stitcherSearch}
+                  onChange={e => setStitcherSearch(e.target.value)}
+                  placeholder="Search Date, Name, Article, Order, Size, Qty, Rate..."
+                  className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs sm:text-sm"
+                />
+              </div>
+              <select
+                value={mainDateFilter}
+                onChange={e => setMainDateFilter(e.target.value as StitchingDateFilter)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold sm:text-sm"
+              >
+                {STITCHING_DATE_FILTERS.map(f => <option key={f} value={f}>{f}</option>)}
+              </select>
+              {mainDateFilter === 'Custom Date Range' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input type="date" value={mainFromDate} onChange={e => setMainFromDate(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
+                  <input type="date" value={mainToDate} onChange={e => setMainToDate(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
+                <span className="block text-[10px] font-bold uppercase text-amber-800">{stitcherCategory === 'stitching_maker' ? 'Total Sent' : 'Total Issued'}</span>
+                <p className="font-mono text-sm font-black text-amber-700">{paperRegisterData.totalSent.toLocaleString()} Prs</p>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                <span className="block text-[10px] font-bold uppercase text-emerald-800">Total Received</span>
+                <p className="font-mono text-sm font-black text-emerald-700">{paperRegisterData.totalReceived.toLocaleString()} Prs</p>
+              </div>
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2">
+                <span className="block text-[10px] font-bold uppercase text-blue-800">Pending Balance</span>
+                <p className="font-mono text-sm font-black text-blue-700">{paperRegisterData.totalPending.toLocaleString()} Prs</p>
+              </div>
+              <div className="rounded-xl border border-purple-200 bg-purple-50/70 px-3 py-2">
+                <span className="block text-[10px] font-bold uppercase text-purple-800">Synced Advance</span>
+                <p className="font-mono text-sm font-black text-purple-700">Rs. {paperRegisterData.totalAdvance.toLocaleString()}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                <span className="block text-[10px] font-bold uppercase text-slate-600">{stitcherCategory === 'stitching_maker' ? 'Total Amount' : 'Total Payment'}</span>
+                <p className="font-mono text-sm font-black text-slate-900">Rs. {paperRegisterData.totalPayment.toLocaleString()}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[960px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="bg-blue-600 text-white uppercase text-[10px] font-black tracking-wider">
+                  <th className="border border-blue-500 px-3 py-2.5">Date</th>
+                  <th className="border border-blue-500 px-3 py-2.5">{stitcherCategory === 'stitching_maker' ? 'Maker Name' : 'Stitching Worker'}</th>
+                  <th className="border border-blue-500 px-3 py-2.5">Article</th>
+                  {stitcherCategory === 'stitching_maker' && <th className="border border-blue-500 px-3 py-2.5">Order No.</th>}
+                  <th className="border border-blue-500 px-3 py-2.5 text-center">Size</th>
+                  <th className="border border-blue-500 px-3 py-2.5 text-right">{stitcherCategory === 'stitching_maker' ? 'Sent' : 'Issued'}</th>
+                  <th className="border border-blue-500 px-3 py-2.5 text-right">Received</th>
+                  <th className="border border-blue-500 px-3 py-2.5 text-right">Balance</th>
+                  <th className="border border-blue-500 px-3 py-2.5 text-right">{stitcherCategory === 'stitching_maker' ? 'Rate' : 'Rate / Pair'}</th>
+                  {stitcherCategory !== 'stitching_maker' && <th className="border border-blue-500 px-3 py-2.5 text-right">Advance</th>}
+                  <th className="border border-blue-500 px-3 py-2.5 text-right">{stitcherCategory === 'stitching_maker' ? 'Total Amount' : 'Total Payment'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {paperRegisterData.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
+                      No paper register entries found for {stitcherCategory === 'stitching_maker' ? 'Makers' : 'Stitching Workers'}.
+                    </td>
+                  </tr>
+                ) : (
+                  paperRegisterData.rows.map((r, idx) => {
+                    const targetStitcher = stitchers.find(s => s.id === r.stitcherId);
+                    return (
+                      <tr key={r.id} className={idx % 2 === 1 ? 'bg-slate-50/70 hover:bg-blue-50/40' : 'bg-white hover:bg-blue-50/40'}>
+                        <td className="border border-slate-200 px-3 py-2 font-mono whitespace-nowrap">{formatDate(r.date)}</td>
+                        <td className="border border-slate-200 px-3 py-2 font-bold text-blue-700">
+                          {targetStitcher ? (
+                            <button type="button" onClick={() => openStitcherKhata(targetStitcher)} className="hover:underline text-left cursor-pointer">
+                              {r.stitcherName}
+                            </button>
+                          ) : r.stitcherName}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 font-semibold text-slate-900">{r.article}</td>
+                        {stitcherCategory === 'stitching_maker' && (
+                          <td className="border border-slate-200 px-3 py-2 text-slate-600">{r.orderNo}</td>
+                        )}
+                        <td className="border border-slate-200 px-3 py-2 text-center">{r.size}</td>
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono font-bold text-orange-600">
+                          {r.sent > 0 ? r.sent.toLocaleString() : '-'}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono font-bold text-emerald-700">
+                          {r.received > 0 ? r.received.toLocaleString() : r.returned > 0 ? <span className="text-rose-600">-{r.returned.toLocaleString()} Ret</span> : '-'}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono font-black text-blue-800">
+                          {r.balance.toLocaleString()}
+                        </td>
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono text-slate-700">
+                          {r.rate ? formatCurrency(r.rate) : '-'}
+                        </td>
+                        {stitcherCategory !== 'stitching_maker' && (
+                          <td className="border border-slate-200 px-3 py-2 text-right font-mono font-bold text-purple-700">
+                            Rs. {r.advanceBalance.toLocaleString()}
+                          </td>
+                        )}
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono font-black text-slate-900">
+                          {r.totalAmount ? formatCurrency(Math.abs(r.totalAmount)) : '-'}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              {paperRegisterData.rows.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-100 font-black text-slate-900">
+                    <td colSpan={stitcherCategory === 'stitching_maker' ? 5 : 4} className="border border-slate-300 px-3 py-2.5 uppercase">
+                      TOTAL ({paperRegisterData.rows.length} Entries)
+                    </td>
+                    <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-orange-700">{paperRegisterData.totalSent.toLocaleString()}</td>
+                    <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-emerald-700">{paperRegisterData.totalReceived.toLocaleString()}</td>
+                    <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-blue-800">{paperRegisterData.totalPending.toLocaleString()}</td>
+                    <td className="border border-slate-300 px-3 py-2.5"></td>
+                    {stitcherCategory !== 'stitching_maker' && (
+                      <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-purple-700">Rs. {paperRegisterData.totalAdvance.toLocaleString()}</td>
+                    )}
+                    <td className="border border-slate-300 px-3 py-2.5 text-right font-mono">Rs. {paperRegisterData.totalPayment.toLocaleString()}</td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </section>
       )}
 
       {view === 'dashboard' && (
@@ -3248,8 +3881,8 @@ export const StitchingPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* 3 Clickable Top Summary Cards (Total Giving, Total Receive, Total Balance — Return stays inside Receive row) */}
-              <div className="mt-6 grid grid-cols-1 gap-3.5 border-t border-slate-100 pt-5 sm:grid-cols-3">
+              {/* 4 Clickable Top Summary Cards (Total Giving, Total Receive, Total Balance, Synced Advance Balance) */}
+              <div className="mt-6 grid grid-cols-1 gap-3.5 border-t border-slate-100 pt-5 sm:grid-cols-2 xl:grid-cols-4">
                 <button
                   type="button"
                   onClick={() => setHistoryViewMode(prev => prev === 'ISSUE' ? 'ALL' : 'ISSUE')}
@@ -3289,9 +3922,118 @@ export const StitchingPage: React.FC = () => {
                   </div>
                   <p className="mt-1 text-[11px] text-slate-600">Per-Article Giving - Net Receive · Click for All</p>
                 </button>
+
+                <div className="rounded-xl border border-purple-200 bg-purple-50/80 p-4 text-left flex flex-col justify-between">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-[11px] font-bold uppercase tracking-wider text-purple-800">Advance Balance (Synced)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkAdvanceSearch('');
+                        setIsLinkAdvanceOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[10px] font-bold text-purple-700 border border-purple-200 hover:bg-purple-100 cursor-pointer"
+                    >
+                      <Link2 className="h-3 w-3" />
+                      {selectedStitcherAdvanceSummary.party ? 'Change Link' : 'Link Party'}
+                    </button>
+                  </div>
+                  <div className="mt-1 font-mono text-2xl font-black text-purple-700">
+                    Rs. {selectedStitcherAdvanceSummary.balance.toLocaleString()}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    {selectedStitcherAdvanceSummary.party
+                      ? `Synced: ${selectedStitcherAdvanceSummary.party.name} (Adv: Rs. ${selectedStitcherAdvanceSummary.totalAdvance.toLocaleString()})`
+                      : 'Add Advance auto-creates & links Maker Advance'}
+                  </p>
+                </div>
               </div>
 
             </section>
+
+            {/* SYNCED MAKER ADVANCE LEDGER SECTION (2-Way Sync with Advance Ledger) */}
+            {(selectedStitcherAdvanceRows.length > 0 || selectedStitcherAdvanceSummary.party) && (
+              <section className="overflow-hidden rounded-2xl border border-purple-200 bg-white shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-100 bg-purple-50/50 px-4 py-3 sm:px-5">
+                  <div>
+                    <h3 className="text-sm font-black text-purple-900">
+                      Synced Maker Advance Ledger ({selectedStitcherAdvanceSummary.party?.name || selectedStitcher.name})
+                    </h3>
+                    <p className="text-[11px] text-purple-700">
+                      Two-way synced with Advance Ledger · Given: Rs. {selectedStitcherAdvanceSummary.totalAdvance.toLocaleString()} · Deducted: Rs. {selectedStitcherAdvanceSummary.used.toLocaleString()} · Balance: Rs. {selectedStitcherAdvanceSummary.balance.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openStitcherAdvanceModal('give')}
+                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer"
+                    >
+                      + Add Advance
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openStitcherAdvanceModal('deduct')}
+                      className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50 cursor-pointer"
+                    >
+                      Deduct Advance
+                    </button>
+                  </div>
+                </div>
+                {selectedStitcherAdvanceRows.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500">
+                    Linked to Advance Ledger party <b>{selectedStitcherAdvanceSummary.party?.name}</b>. No advance transactions recorded yet.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[640px] text-left text-xs">
+                      <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-500 border-b border-slate-200">
+                        <tr>
+                          <th className="px-4 py-2.5">Date</th>
+                          <th className="px-4 py-2.5">Detail / Note</th>
+                          <th className="px-4 py-2.5 text-right">Advance Given</th>
+                          <th className="px-4 py-2.5 text-right">Deducted</th>
+                          <th className="px-4 py-2.5 text-right">Advance Balance</th>
+                          {canDeleteRecords && <th className="w-14 px-3 py-2.5 text-center">Del</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {selectedStitcherAdvanceRows.map(adv => {
+                          const amt = Number(adv.amount) || 0;
+                          return (
+                            <tr key={adv.id} className="hover:bg-slate-50">
+                              <td className="px-4 py-2.5 font-mono whitespace-nowrap">{formatDate(adv.date)}</td>
+                              <td className="px-4 py-2.5 text-slate-700">{adv.note || (amt >= 0 ? 'Advance Given' : 'Advance Deducted')}</td>
+                              <td className="px-4 py-2.5 text-right font-mono font-bold text-rose-600">
+                                {amt > 0 ? `Rs. ${amt.toLocaleString()}` : '-'}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-700">
+                                {amt < 0 ? `Rs. ${Math.abs(amt).toLocaleString()}` : '-'}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-mono font-black text-slate-900">
+                                Rs. {adv.runningBalance.toLocaleString()}
+                              </td>
+                              {canDeleteRecords && (
+                                <td className="px-3 py-2.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeletingAdvanceEntry(adv)}
+                                    className="rounded p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                    title="Delete advance entry"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            )}
 
             {/* Notebook Ledger / Filtered History View */}
             <section id="stitching-notebook-ledger" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -3853,11 +4595,11 @@ export const StitchingPage: React.FC = () => {
                   );
                 })}
               </div>
-              {/* Main Roster Filtered Totals Strip (Always updates with Date Range & Search) */}
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {/* Main Roster Filtered Totals Strip (Strictly separated by Maker vs Stitching Worker) */}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-800">
-                    Total Giving ({formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)})
+                    {stitcherCategory === 'stitching_maker' ? 'Total Sent' : 'Total Issued'} ({formatStitchingDateRange(mainDateFilter, mainFromDate, mainToDate)})
                   </span>
                   <p className="mt-0.5 font-mono text-base font-black text-amber-700">{mainRosterTotals.totalIssued.toLocaleString()} Pairs</p>
                 </div>
@@ -3872,6 +4614,10 @@ export const StitchingPage: React.FC = () => {
                 <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-blue-800">Pending Balance</span>
                   <p className="mt-0.5 font-mono text-base font-black text-blue-700">{mainRosterTotals.pendingBalance.toLocaleString()} Pairs</p>
+                </div>
+                <div className="rounded-xl border border-purple-200 bg-purple-50/70 px-3.5 py-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-purple-800">Synced Advance</span>
+                  <p className="mt-0.5 font-mono text-base font-black text-purple-700">Rs. {mainRosterTotals.totalAdvance.toLocaleString()}</p>
                 </div>
               </div>
             </div>
@@ -3928,7 +4674,7 @@ export const StitchingPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100">
-                  {filteredStitchers.map((stitcher, index) => {
+                  {filteredStitchers.map(stitcher => {
                     const sStats = mainFilteredPairStats.statsByStitcher[stitcher.id] || {
                       totalIssued: 0,
                       totalReceived: 0,
@@ -3936,15 +4682,16 @@ export const StitchingPage: React.FC = () => {
                       netReceived: 0,
                       pendingBalance: 0
                     };
+                    const advSummary = advanceSummaryByStitcherId[stitcher.id];
                     const isActive = stitcher.isActive !== false;
                     const isChecked = selectedMainStitcherIds.includes(stitcher.id);
                     return (
                       <div
                         key={stitcher.id}
                         onClick={() => openStitcherKhata(stitcher)}
-                        className={`group flex cursor-pointer items-center justify-between gap-4 p-4 transition sm:px-6 ${isChecked ? 'bg-blue-50/50' : isActive ? 'hover:bg-blue-50/40' : 'bg-slate-100 opacity-70'}`}
+                        className={`group flex cursor-pointer items-center justify-between gap-3 px-4 py-3 transition sm:px-6 ${isChecked ? 'bg-blue-50/50' : isActive ? 'hover:bg-blue-50/40' : 'bg-slate-50 opacity-70'}`}
                       >
-                        <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+                        <div className="flex min-w-0 items-center gap-3">
                           {canDeleteRecords && (
                             <input
                               type="checkbox"
@@ -3959,62 +4706,59 @@ export const StitchingPage: React.FC = () => {
                               className="h-4 w-4 shrink-0 rounded border-slate-300 text-blue-600 cursor-pointer"
                             />
                           )}
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 font-mono text-sm font-black text-slate-700 transition-colors group-hover:bg-blue-600 group-hover:text-white sm:h-10 sm:w-10">
-                            {index + 1}
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-blue-200 bg-blue-50 text-xs font-black text-blue-700 transition-colors group-hover:bg-blue-600 group-hover:text-white">
+                            {getMonogram(stitcher.name)}
                           </div>
                           <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h4 className="text-sm font-black text-slate-900 transition group-hover:text-blue-700 sm:text-base">{stitcher.name}</h4>
-                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
-                                {isActive ? '● Active' : '● Inactive'}
-                              </span>
-                              {sStats.pendingBalance > 0 ? (
-                                <span className="rounded-full border border-amber-200 bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
-                                  Pending: {sStats.pendingBalance.toLocaleString()} Pairs
-                                </span>
-                              ) : (
-                                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                                  Balanced
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h4 className="truncate text-sm font-black text-slate-900 transition group-hover:text-blue-700">{stitcher.name}</h4>
+                              {!isActive && (
+                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">Inactive</span>
+                              )}
+                              {advSummary && (advSummary.party || advSummary.balance !== 0) && (
+                                <span className="rounded bg-purple-50 border border-purple-200 px-1.5 py-0.5 text-[10px] font-bold text-purple-700">
+                                  Adv: Rs. {advSummary.balance.toLocaleString()}
                                 </span>
                               )}
-                              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{stitcher.name} Ledger</span>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                              <span className="text-[11px]">Issued: <b>{sStats.totalIssued.toLocaleString()}</b></span>
-                              <span className="text-[11px]">Net Rec: <b className="text-emerald-700">{sStats.netReceived.toLocaleString()}</b></span>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500">
+                              <span>{stitcherCategory === 'stitching_maker' ? 'Sent' : 'Issued'}: <b className="text-slate-700">{sStats.totalIssued.toLocaleString()}</b></span>
+                              <span>Net Rec: <b className="text-emerald-700">{sStats.netReceived.toLocaleString()}</b></span>
                               {sStats.totalReturned > 0 && (
-                                <span className="text-[11px] font-bold text-rose-600">Returned: -{sStats.totalReturned.toLocaleString()}</span>
+                                <span className="font-bold text-rose-600">Ret: -{sStats.totalReturned.toLocaleString()}</span>
                               )}
                               {stitcher.phone && (
-                                <span className="flex items-center gap-1 font-mono text-[11px]">
+                                <span className="hidden sm:inline-flex items-center gap-1 font-mono">
                                   <Phone className="h-3 w-3 text-slate-400" />{stitcher.phone}
                                 </span>
                               )}
-                              <span className="text-[11px]">
-                                Last Work: <span className="font-semibold text-slate-700">{sStats.lastWorkDate ? formatDate(sStats.lastWorkDate) : 'Recently'}</span>
+                              <span className="hidden md:inline">
+                                {sStats.lastWorkDate ? formatDate(sStats.lastWorkDate) : 'No work yet'}
                               </span>
                             </div>
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-2 text-right" onClick={event => event.stopPropagation()}>
-                          <div className="hidden sm:block">
-                            <span className="block text-[10px] font-bold uppercase text-slate-400">Pending Balance</span>
-                            <span className="font-mono text-base font-black text-blue-700">
-                              {sStats.pendingBalance.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
-                            </span>
+                          <div>
+                            <div className={`font-mono text-sm font-black ${sStats.pendingBalance > 0 ? 'text-blue-700' : 'text-emerald-700'}`}>
+                              {sStats.pendingBalance.toLocaleString()} <span className="text-[10px] font-semibold">Prs</span>
+                            </div>
+                            <div className="text-[10px] font-bold text-slate-400">
+                              {sStats.pendingBalance > 0 ? 'Pending' : 'Balanced'}
+                            </div>
                           </div>
                           <button
                             type="button"
                             onClick={() => void toggleStitcherActive(stitcher)}
-                            className={`rounded-full px-3 py-2 text-xs font-bold cursor-pointer ${isActive ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}
+                            className={`hidden sm:inline-flex rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer ${isActive ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}
                           >
                             {isActive ? 'Active' : 'Inactive'}
                           </button>
-                          <button type="button" onClick={() => openStitcherEditor(stitcher)} className="rounded p-2 text-slate-500 hover:text-blue-600 cursor-pointer" title="Edit stitcher">
+                          <button type="button" onClick={() => openStitcherEditor(stitcher)} className="rounded p-1.5 text-slate-400 hover:text-blue-600 cursor-pointer" title="Edit stitcher">
                             <Pencil className="h-4 w-4" />
                           </button>
                           {canDeleteRecords && (
-                            <button type="button" onClick={() => setDeleteStitcherTarget(stitcher)} className="rounded p-2 text-slate-500 hover:text-rose-600 cursor-pointer" title="Delete stitcher">
+                            <button type="button" onClick={() => setDeleteStitcherTarget(stitcher)} className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer" title="Delete stitcher">
                               <Trash2 className="h-4 w-4" />
                             </button>
                           )}
@@ -4506,8 +5250,8 @@ export const StitchingPage: React.FC = () => {
             <label className="block text-xs font-bold text-slate-700">
               Category
               <select value={stitcherForm.stitcherType} onChange={e => setStitcherForm({ ...stitcherForm, stitcherType: e.target.value as StitcherCategory })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5">
-                <option value="factory_worker">Stitching Man</option>
-                <option value="stitching_maker">Stitching Maker / Outside Contractors</option>
+                <option value="stitching_maker">Maker (Direct from Buyer / Company)</option>
+                <option value="factory_worker">Stitching Worker (Factory Stitching)</option>
                 <option value="product">Product / Purchase</option>
               </select>
             </label>
@@ -5024,12 +5768,165 @@ export const StitchingPage: React.FC = () => {
           </div>
         </div>
       )}
+      {/* ADD / DEDUCT ADVANCE MODAL (Two-Way Synced with Advance Ledger) */}
+      {isAddAdvanceOpen && selectedStitcher && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setIsAddAdvanceOpen(false); }}
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
+        >
+          <form
+            onClick={e => e.stopPropagation()}
+            onSubmit={handleSaveStitcherAdvance}
+            className="my-auto w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">
+                  {advanceModalMode === 'give' ? '+ Add Maker / Worker Advance' : 'Deduct Advance'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Synced 2-way with Advance Ledger for {selectedStitcher.name}
+                </p>
+              </div>
+              <button type="button" onClick={() => setIsAddAdvanceOpen(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <label className="block text-xs font-bold text-slate-700">
+              Date *
+              <input
+                required
+                type="date"
+                value={advanceForm.date}
+                onChange={e => setAdvanceForm(curr => ({ ...curr, date: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="block text-xs font-bold text-slate-700">
+              Amount (Rs.) *
+              <input
+                required
+                type="number"
+                min="1"
+                step="any"
+                placeholder="e.g. 5000"
+                value={advanceForm.amount}
+                onFocus={e => e.target.select()}
+                onChange={e => setAdvanceForm(curr => ({ ...curr, amount: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold"
+              />
+            </label>
+            <label className="block text-xs font-bold text-slate-700">
+              Note <span className="font-normal text-slate-400">(Optional)</span>
+              <input
+                type="text"
+                value={advanceForm.note}
+                onChange={e => setAdvanceForm(curr => ({ ...curr, note: e.target.value }))}
+                placeholder="Reason or note..."
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setIsAddAdvanceOpen(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving || isSaveLocked}
+                className="rounded-xl bg-blue-600 px-5 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
+              >
+                {saving || isSaveLocked ? 'Saving...' : 'Save Advance'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* LINK ADVANCE LEDGER PARTY MODAL */}
+      {isLinkAdvanceOpen && selectedStitcher && (
+        <div
+          onClick={e => { if (e.target === e.currentTarget) setIsLinkAdvanceOpen(false); }}
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="my-auto flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-base font-black text-slate-900">Link Advance Ledger Party</h2>
+                <p className="text-xs text-slate-500">Connect {selectedStitcher.name} with an Advance Ledger party</p>
+              </div>
+              <button type="button" onClick={() => setIsLinkAdvanceOpen(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-3">
+              <input
+                type="search"
+                value={linkAdvanceSearch}
+                onChange={e => setLinkAdvanceSearch(e.target.value)}
+                placeholder="Search Advance Ledger party..."
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="mt-3 flex-1 space-y-1.5 overflow-y-auto">
+              {selectedStitcherAdvanceSummary.party && (
+                <button
+                  type="button"
+                  onClick={() => void handleLinkStitcherAdvanceParty(null)}
+                  className="flex w-full items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5"><Unlink className="h-3.5 w-3.5" />Unlink Current Party ({selectedStitcherAdvanceSummary.party.name})</span>
+                </button>
+              )}
+              {availableMakerAdvanceParties.map(p => {
+                const isLinked = p.linkedTargetType === 'maker' && p.linkedTargetId === selectedStitcher.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => void handleLinkStitcherAdvanceParty(p.id)}
+                    className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition cursor-pointer ${
+                      isLinked ? 'border-blue-600 bg-blue-50 font-bold text-blue-800' : 'border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">{p.name}</div>
+                      <div className="text-[10px] text-slate-500">Category: {p.category || 'Maker'}</div>
+                    </div>
+                    {isLinked && <span className="rounded bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">Linked</span>}
+                  </button>
+                );
+              })}
+              {availableMakerAdvanceParties.length === 0 && (
+                <p className="py-6 text-center text-xs text-slate-400">No Advance Ledger parties match your search.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <PrivateKeyDeleteModal
+        isOpen={Boolean(deletingAdvanceEntry)}
+        title="Delete Synced Advance Entry?"
+        itemLabel={deletingAdvanceEntry ? `Rs. ${Math.abs(Number(deletingAdvanceEntry.amount) || 0).toLocaleString()} (${formatDate(deletingAdvanceEntry.date)})` : ''}
+        description="This will remove the advance entry from both Stitching Management and Advance Ledger."
+        confirmButtonLabel="Delete Advance Entry"
+        onClose={() => setDeletingAdvanceEntry(null)}
+        onConfirm={handleDeleteStitcherAdvanceEntry}
+      />
+
       <DuplicateConfirmModal
         isOpen={Boolean(duplicateReceiveConfirm)}
-        title="Same Entry Dobara?"
+        title="Duplicate Entry?"
         message={duplicateReceiveConfirm?.message || ''}
-        confirmLabel="YES - Add Karain"
-        cancelLabel="NO - Mat Karain"
+        confirmLabel="Yes, Add Entry"
+        cancelLabel="No, Cancel"
         isBusy={saving || isSaveLocked}
         onConfirmYes={async () => {
           const pending = duplicateReceiveConfirm;

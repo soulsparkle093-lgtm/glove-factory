@@ -297,6 +297,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [cancelBillReason, setCancelBillReason] = useState('Delivery Deleted by User - Delivered by Mistake');
   const [isCancellingBill, setIsCancellingBill] = useState(false);
   const [moveBillTarget, setMoveBillTarget] = useState<ExportBill | null>(null);
+  const [balanceTransferToDelete, setBalanceTransferToDelete] = useState<{ id: string; summary: string } | null>(null);
   const openOrderBillById = (billId: string) => {
     if (!canViewBills) {
       showToast('Permission Denied: You do not have permission to view bills.', 'error');
@@ -1143,9 +1144,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     return getOrderDeliveryBreakdown({
       order,
       deliveryHistory: deliveryHistory || [],
-      orderDispatchHistory: orderDispatchHistory || []
+      orderDispatchHistory: orderDispatchHistory || [],
+      deletedDeliveryIds: deletedDeliveryIdsList
     });
-  }, [order, deliveryHistory, orderDispatchHistory]);
+  }, [order, deliveryHistory, orderDispatchHistory, deletedDeliveryIdsList]);
 
   const getSizeDelivered = (article: string, size: string) =>
     orderDeliveryBreakdown.deliveredByArtSize.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`) || 0;
@@ -1170,8 +1172,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       const cleanSize = entry.hasExplicitSize ? entry.size : 'Unspecified';
       const billNo = (entry.billNo || '').trim() || '-';
       const gatePassNo = isReturn
-        ? entry.returnNo || entry.gatePassNo || `RT-${String(idx + 1).padStart(2, '0')}`
-        : entry.gatePassNo || `GP-${String(idx + 1).padStart(3, '0')}`;
+        ? (entry.returnNo || entry.gatePassNo || (entry.deliveryGroupId ? `RT-${entry.deliveryGroupId.slice(-4).toUpperCase()}` : `RT-${String(idx + 1).padStart(2, '0')}`))
+        : (entry.gatePassNo || (entry.deliveryGroupId ? `GP-${entry.deliveryGroupId.slice(-4).toUpperCase()}` : `GP-${String(idx + 1).padStart(3, '0')}`));
       const signedQty = isReturn ? -entry.qty : entry.qty;
 
       return {
@@ -1516,38 +1518,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         }
       });
 
-    // 2. Attach Return Inward rows to matching Outward Gate Pass group (if referenced), or group standalone
+    // 2. Keep Return Inward Gate Passes standalone so multi-line returns (e.g. GP 075 / 418) ALWAYS display with RETURN INWARD status and full summed lines
     orderDeliveryRecords
       .filter(r => r.entryType === 'return_inward')
       .forEach(row => {
-        const gpNorm = normalizeGpToken(row.gatePassNo);
-        const noteText = `${row.returnNote || ''} ${row.notes || ''} ${row.returnReason || ''}`.toLowerCase();
-        let matchedOutward: PassGroup | undefined =
-          (gpNorm && gpNorm !== '-' ? outwardGpLookup.get(gpNorm) : undefined);
-
-        if (!matchedOutward && noteText.trim()) {
-          for (const [token, grp] of outwardGpLookup.entries()) {
-            const stripped = token.replace(/^gp-?/i, '').trim();
-            if (
-              noteText.includes(`gate pass ${token}`) ||
-              noteText.includes(`gp ${token}`) ||
-              noteText.includes(token) ||
-              (stripped.length >= 2 && (noteText.includes(`gate pass ${stripped}`) || noteText.includes(`gp-${stripped}`) || noteText.includes(`gp ${stripped}`)))
-            ) {
-              matchedOutward = grp;
-              break;
-            }
-          }
-        }
-
-        if (matchedOutward && deliveryEntryFilter !== 'return_inward') {
-          matchedOutward.returnItems.push(row);
-          return;
-        }
-
+        const rawReturnToken = normalizeGpToken(row.returnNo || row.gatePassNo);
+        const dateKey = toPlainDateYMD(row.date) || row.date || '';
+        const isSyntheticToken = /^rt-\d+$/i.test(rawReturnToken);
         const rKey =
-          gpNorm && gpNorm !== '-'
-            ? `ret-gp:${gpNorm}`
+          rawReturnToken && rawReturnToken !== '-' && !isSyntheticToken
+            ? `ret-gp:${rawReturnToken}::${dateKey}`
             : row.deliveryGroupId
               ? `ret-grp:${row.deliveryGroupId}`
               : `ret-id:${row.id}`;
@@ -1557,6 +1537,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           existingRet.totalQty += row.qty;
           existingRet.totalAmount += row.amount;
           existingRet.isBulk = existingRet.items.length > 1 || Boolean(row.deliveryGroupId);
+          // Keep earliest chronological running balance for the group's last/newest item accurately
+          if (row.balanceRemaining !== undefined) {
+            existingRet.balanceRemaining = row.balanceRemaining;
+          }
         } else {
           const createdRet: PassGroup = {
             key: rKey,
@@ -3513,7 +3497,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               : `${payload.items.length} Size Entries`,
           qty: totalDeliveredNow,
           customerName: payload.customerName,
-          remainingAfter: remainingToDeliverPairs - totalDeliveredNow
+          remainingAfter: Math.max(0, remainingToDeliverPairs - totalDeliveredNow)
         });
       } catch (err: any) {
         console.error('Error saving delivery:', err);
@@ -4614,7 +4598,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 <span className="text-[11px] font-sans uppercase tracking-wide text-rose-600">Pending:</span>
                 <span className="text-slate-900">
                   {billRehGayaQty < 0
-                    ? `${billRehGayaQty.toLocaleString()} Pairs (Extra)`
+                    ? `0 Pairs (Extra Billed: ${Math.abs(billRehGayaQty).toLocaleString()})`
                     : `${billRehGayaQty.toLocaleString()} Pairs`}
                 </span>
                 {orderBillSummary.billedPairs === 0 && totalDeliveredPairs === 0 && orderBillSummary.cancelledBills.length === 0 ? (
@@ -4752,20 +4736,25 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs relative overflow-hidden">
             <div className="flex items-center justify-between gap-1.5">
               <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-indigo-700 erp-wrap-text">
-                {pendingPairs < 0 ? '3. Extra Delivered' : '3. Pending to Dispatch'}
+                3. Pending to Dispatch
               </span>
               <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-slate-200 bg-white text-indigo-600 flex items-center justify-center shrink-0">
                 <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </div>
             </div>
             <div className="mt-2.5 sm:mt-3">
-              <div className={`text-lg sm:text-2xl font-black font-mono ${pendingPairs < 0 ? 'text-amber-700' : 'text-indigo-700'}`}>
-                {pendingPairs < 0 ? `-${Math.abs(pendingPairs).toLocaleString()}` : pendingPairs.toLocaleString()}{' '}
+              <div className={`text-lg sm:text-2xl font-black font-mono ${pendingPairs <= 0 ? 'text-emerald-700' : 'text-indigo-700'}`}>
+                {Math.max(0, pendingPairs).toLocaleString()}{' '}
                 <span className="text-[11px] sm:text-xs font-medium text-slate-500">pairs</span>
               </div>
+              {pendingPairs < 0 && (
+                <div className="mt-1 text-[11px] sm:text-xs font-mono font-bold text-amber-700">
+                  Extra Delivered: {Math.abs(pendingPairs).toLocaleString()} Pairs
+                </div>
+              )}
               <div className="mt-2 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1">
                 <span>PO - Dispatched</span>
-                <span className={`font-bold ${pendingPairs < 0 ? 'text-amber-700' : 'text-indigo-800'}`}>
+                <span className={`font-bold ${pendingPairs < 0 ? 'text-amber-700' : pendingPairs === 0 ? 'text-emerald-700' : 'text-indigo-800'}`}>
                   {pendingPairs < 0 ? 'Extra Delivered' : pendingPairs === 0 ? 'Fulfilled' : 'In Pipeline'}
                 </span>
               </div>
@@ -4890,10 +4879,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         >
                           <span className="font-mono font-black text-blue-700">{bt.qty.toLocaleString()} Pairs</span> ({bt.sourceArticle} Size {bt.sourceSize}) &rarr; Order #{bt.targetOrderNo} ({bt.targetCustomerName}, Size {bt.targetSize}) &bull; {formatDate(bt.date)}
                         </button>
-                        {canDeleteRecords && deleteBalanceTransfer && (
+                        {canDeleteRecords && (
                           <button
                             type="button"
-                            onClick={() => deleteBalanceTransfer(bt.id)}
+                            onClick={() =>
+                              setBalanceTransferToDelete({
+                                id: bt.id,
+                                summary: `${bt.qty.toLocaleString()} Pairs (${bt.sourceArticle} Size ${bt.sourceSize}) -> Order #${bt.targetOrderNo}`
+                              })
+                            }
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -4925,10 +4919,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         >
                           Received from Order #{bt.sourceOrderNo} &minus; {bt.qty.toLocaleString()} Pairs &minus; Size {bt.targetSize} &minus; Balance Transfer &minus; {bt.sourceCustomerName} &bull; {formatDate(bt.date)}
                         </button>
-                        {canDeleteRecords && deleteBalanceTransfer && (
+                        {canDeleteRecords && (
                           <button
                             type="button"
-                            onClick={() => deleteBalanceTransfer(bt.id)}
+                            onClick={() =>
+                              setBalanceTransferToDelete({
+                                id: bt.id,
+                                summary: `${bt.qty.toLocaleString()} Pairs from Order #${bt.sourceOrderNo} (${bt.sourceCustomerName})`
+                              })
+                            }
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-200 bg-white hover:bg-rose-50 text-[10px] font-bold text-rose-700 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -5770,7 +5769,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           Pending:{' '}
                                           <span className="text-slate-900">
                                             {artPendingBillQty < 0
-                                              ? `${artPendingBillQty.toLocaleString()} Pairs (Extra)`
+                                              ? `0 Pairs (Extra Billed: ${Math.abs(artPendingBillQty).toLocaleString()})`
                                               : `${artPendingBillQty.toLocaleString()} Pairs`}
                                           </span>
                                           {artBilledQty === 0 && articleTotalDelivered === 0 && artBillRefs.length === 0 ? (
@@ -5841,7 +5840,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-500">0 Pairs</td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">{deliveredZero.toLocaleString()} Pairs</td>
                           <td className={`py-2.5 px-4 text-right font-mono font-black ${deliveredZero > 0 ? 'text-amber-700' : 'text-slate-600'}`}>
-                            {deliveredZero > 0 ? `Extra Delivered: ${deliveredZero.toLocaleString()} (-${deliveredZero.toLocaleString()})` : '0 Pairs'}
+                            {deliveredZero > 0 ? `Extra Delivered: ${deliveredZero.toLocaleString()} Pairs` : '0 Pairs'}
                           </td>
                         </tr>
                       );
@@ -6481,7 +6480,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                               <div className="flex items-center justify-between gap-2 pt-0.5">
                                                 {isMismatchRow ? (
                                                   <div className="text-[11px] font-bold text-orange-700">
-                                                    Extra Cutting + MISMATCH - Galat Article ki Cutting Add ki gayi hai
+                                                    Extra Cutting + MISMATCH - Wrong Article Cutting Added
                                                   </div>
                                                 ) : (
                                                   <div className="text-[11px] font-semibold text-slate-600">
@@ -7677,7 +7676,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               Bill Remaining:{' '}
               <span className="text-slate-900">
                 {orderBillSummary.netBalanceBillPairs < 0
-                  ? `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
+                  ? `0 Pairs (Extra Billed: ${Math.abs(orderBillSummary.netBalanceBillPairs).toLocaleString()})`
                   : `${orderBillSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
               </span>
               {orderBillSummary.netBalanceBillPairs === 0 && (
@@ -8052,7 +8051,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </span>
                       <span className={`font-mono font-black text-sm ${remAfter < 0 ? 'text-amber-700' : 'text-blue-800'}`}>
                         {remAfter < 0
-                          ? `-${Math.abs(remAfter).toLocaleString()} Pairs (Extra: ${Math.abs(remAfter).toLocaleString()})`
+                          ? `Extra Delivered: ${Math.abs(remAfter).toLocaleString()} Pairs`
                           : `${remAfter.toLocaleString()} Pairs`}
                       </span>
                     </div>
@@ -11239,10 +11238,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       {/* DUPLICATE DELIVERY CONFIRMATION MODAL */}
       <DuplicateConfirmModal
         isOpen={Boolean(pendingDuplicateDelivery)}
-        title="Same Entry Dobara?"
+        title="Duplicate Entry?"
         message={pendingDuplicateDelivery?.message || ''}
-        confirmLabel="YES - Add Karain"
-        cancelLabel="NO - Mat Karain"
+        confirmLabel="Yes, Add Entry"
+        cancelLabel="No, Cancel"
         isBusy={isSavingDelivery || isSavingBulkDeliver || isSaveLocked}
         onConfirmYes={async () => {
           const pending = pendingDuplicateDelivery;
@@ -11266,10 +11265,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       {/* DUPLICATE TRANSFER CONFIRMATION MODAL */}
       <DuplicateConfirmModal
         isOpen={Boolean(pendingTransferDuplicate)}
-        title="Same Entry Dobara?"
+        title="Duplicate Entry?"
         message={pendingTransferDuplicate?.message || ''}
-        confirmLabel="YES - Add Karain"
-        cancelLabel="NO - Mat Karain"
+        confirmLabel="Yes, Add Entry"
+        cancelLabel="No, Cancel"
         isBusy={isTransferringExtra || isTransferringCuttingStock || isSaveLocked}
         onConfirmYes={async () => {
           const pending = pendingTransferDuplicate;
@@ -12018,7 +12017,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             ? `${pendingDeleteCuttingRow.article} (Size ${pendingDeleteCuttingRow.size}) · ${pendingDeleteCuttingRow.qty.toLocaleString()} Pairs`
             : undefined
         }
-        description="Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Khata also."
+        description="Are you sure you want to delete this Cutting? It will be deleted from Stock, Order and Ledger also."
         confirmButtonLabel="Yes, Delete"
         onClose={() => setPendingDeleteCuttingRow(null)}
         onConfirm={async reason => {
@@ -12039,7 +12038,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         isOpen={isBulkCuttingDeleteOpen}
         title="Delete Selected Items?"
         itemLabel={`${selectedCuttingRowIds.length} Cutting Entries`}
-        description="Are you sure you want to delete the selected cutting entries? They will be deleted from Stock, Order and Khata also."
+        description="Are you sure you want to delete the selected cutting entries? They will be deleted from Stock, Order and Ledger also."
         confirmButtonLabel={`Delete Selected (${selectedCuttingRowIds.length})`}
         wrongKeyMessage="Wrong Delete Key"
         onClose={() => setIsBulkCuttingDeleteOpen(false)}
@@ -12234,6 +12233,22 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         onMoved={() => {
           setSelectedOrderBillDetail(null);
           setMoveBillTarget(null);
+        }}
+      />
+
+      <ActionConfirmModal
+        isOpen={Boolean(balanceTransferToDelete)}
+        mode="confirm"
+        title="Undo Balance Transfer?"
+        message="Are you sure you want to undo this balance transfer? Stock and order balances will be reverted."
+        itemLabel={balanceTransferToDelete?.summary}
+        confirmText="Yes, Undo Transfer"
+        onClose={() => setBalanceTransferToDelete(null)}
+        onConfirm={async () => {
+          if (balanceTransferToDelete && deleteBalanceTransfer) {
+            await deleteBalanceTransfer(balanceTransferToDelete.id);
+          }
+          setBalanceTransferToDelete(null);
         }}
       />
     </div>

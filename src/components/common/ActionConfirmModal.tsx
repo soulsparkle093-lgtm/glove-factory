@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, ShieldAlert, Trash2, X, Loader2 } from 'lucide-react';
 
 export interface ActionConfirmModalProps {
@@ -9,6 +9,9 @@ export interface ActionConfirmModalProps {
   itemLabel?: string;
   confirmText?: string;
   cancelText?: string;
+  relatedEntryCount?: number;
+  doubleConfirm?: boolean;
+  doubleConfirmMessage?: string;
   onClose: () => void;
   onConfirm?: () => Promise<void> | void;
 }
@@ -19,17 +22,34 @@ export const ActionConfirmModal: React.FC<ActionConfirmModalProps> = ({
   title,
   message,
   itemLabel,
-  confirmText = 'Yes - Delete',
-  cancelText = mode === 'blocked' ? 'Go Back' : 'No - Cancel',
+  confirmText = 'Yes, Delete',
+  cancelText = mode === 'blocked' ? 'Go Back' : 'Cancel',
+  relatedEntryCount = 0,
+  doubleConfirm = false,
+  doubleConfirmMessage,
   onClose,
   onConfirm,
 }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [step, setStep] = useState<1 | 2>(1);
+
+  useEffect(() => {
+    if (isOpen) {
+      setStep(1);
+      setIsSubmitting(false);
+    }
+  }, [isOpen, title, message]);
 
   if (!isOpen) return null;
 
+  const needsSecondStep = mode === 'confirm' && (doubleConfirm || relatedEntryCount > 0);
+
   const handleConfirm = async () => {
     if (isSubmitting || !onConfirm) return;
+    if (needsSecondStep && step === 1) {
+      setStep(2);
+      return;
+    }
     setIsSubmitting(true);
     try {
       await onConfirm();
@@ -42,6 +62,14 @@ export const ActionConfirmModal: React.FC<ActionConfirmModalProps> = ({
   };
 
   const isBlocked = mode === 'blocked';
+  const activeTitle = step === 2 ? 'Confirm Major Deletion' : title;
+  const activeMessage =
+    step === 2
+      ? doubleConfirmMessage ||
+        `This is a major deletion${
+          relatedEntryCount > 0 ? ` containing ${relatedEntryCount} linked entries` : ''
+        }. Are you 100% sure you want to permanently delete this?`
+      : message;
 
   return (
     <div
@@ -77,10 +105,14 @@ export const ActionConfirmModal: React.FC<ActionConfirmModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 leading-tight">
-                {title}
+                {activeTitle}
               </h3>
               <p className="text-[11px] font-medium text-slate-500 mt-0.5">
-                {isBlocked ? 'Action Blocked — Dependency Exists' : 'Confirm Action'}
+                {isBlocked
+                  ? 'Action Blocked — Dependency Exists'
+                  : step === 2
+                    ? 'Final Verification (Step 2 of 2)'
+                    : 'Confirm Deletion'}
               </p>
             </div>
           </div>
@@ -97,7 +129,7 @@ export const ActionConfirmModal: React.FC<ActionConfirmModalProps> = ({
 
         <div className="p-5 space-y-4">
           <p className="text-sm text-slate-700 leading-relaxed font-medium">
-            {message}
+            {activeMessage}
           </p>
 
           {itemLabel && (
@@ -130,7 +162,7 @@ export const ActionConfirmModal: React.FC<ActionConfirmModalProps> = ({
                 ) : (
                   <>
                     <Trash2 className="w-4 h-4" />
-                    {confirmText}
+                    {step === 2 ? 'Yes, Confirm Delete' : confirmText}
                   </>
                 )}
               </button>

@@ -1,4 +1,4 @@
-import { generateSaltHex, sha256Hex } from './authCrypto';
+import { generateSaltHex, sha256Hex, verifyPasswordPBKDF2 } from './authCrypto';
 
 const LEGACY_APP_LOCK_STORAGE_KEY = 'glove_factory_app_lock_v2';
 const USER_APP_LOCK_STORAGE_KEY = 'glove_factory_app_lock_users_v1';
@@ -13,6 +13,8 @@ export interface AppLockUserLike {
   username?: string;
   name?: string;
   email?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
 }
 
 export interface UserAppLockRecord {
@@ -154,11 +156,12 @@ export const getUserAppLockState = (user?: AppLockUserLike | null): EffectiveUse
       usesLegacyDefault: true
     };
   }
-  // Pre-existing Manager/Staff without personal lock record starts unlocked until they set their own Privacy Key
+  // Manager/Staff without a separate custom App Password defaults to Lock Mood using their Account Password
+  const hasAccountPwd = Boolean(user.passwordHash && user.passwordSalt);
   return {
-    lockEnabled: false,
-    lockMode: 'unlock',
-    hasPassword: false,
+    lockEnabled: hasAccountPwd,
+    lockMode: hasAccountPwd ? 'lock' : 'unlock',
+    hasPassword: hasAccountPwd,
     usesLegacyDefault: false
   };
 };
@@ -167,7 +170,8 @@ export const verifyUserAppPassword = async (
   user: AppLockUserLike | null | undefined,
   candidate: string
 ): Promise<boolean> => {
-  const input = candidate.trim();
+  const rawCandidate = candidate || '';
+  const input = rawCandidate.trim();
   if (!input || !user?.id) return false;
 
   const records = readAllUserLockRecords();
@@ -184,6 +188,16 @@ export const verifyUserAppPassword = async (
       return constantTimeHashMatch(legacy.salt, legacy.hash, input);
     }
     return input === DEFAULT_ADMIN_PASSWORD;
+  }
+
+  // Manager / Staff with no custom App Password: default App Password is their Account Password
+  if (user.passwordHash && user.passwordSalt) {
+    if (await verifyPasswordPBKDF2(rawCandidate, user.passwordHash, user.passwordSalt)) {
+      return true;
+    }
+    if (input !== rawCandidate) {
+      return verifyPasswordPBKDF2(input, user.passwordHash, user.passwordSalt);
+    }
   }
 
   return false;
@@ -295,7 +309,7 @@ export const changeUserAppPassword = async (
     return { ok: false, message: 'New Password is required.' };
   }
   if (newPwd !== confirmPwd) {
-    return { ok: false, message: 'New Password Match Nahi Ho Raha' };
+    return { ok: false, message: 'New passwords do not match.' };
   }
 
   const targetMode: AppLockMode = current.hasPassword ? current.lockMode : 'lock';

@@ -70,6 +70,14 @@ const SECURITY_KEY_DEFINITIONS: SecurityKeyDefinition[] = [
     ]
   },
   {
+    id: 'dashboardAdminKey',
+    title: 'Dashboard Lock Key',
+    subtitle: 'Admin-only key required to unlock the Factory Dashboard for Admin and Managers.',
+    usedIn: [
+      'Unlock Factory Dashboard Lock Screen'
+    ]
+  },
+  {
     id: 'deletePin',
     title: 'Delivery Delete PIN',
     subtitle: 'Privacy PIN configured for delivery entry deletion verification.',

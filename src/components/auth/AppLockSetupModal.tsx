@@ -52,7 +52,7 @@ export const AppLockSetupModal: React.FC<AppLockSetupModalProps> = ({
       return;
     }
     if (pwd !== confirm) {
-      setErrorMsg('Password Match Nahi Ho Raha');
+      setErrorMsg('Passwords do not match.');
       return;
     }
 
@@ -78,7 +78,7 @@ export const AppLockSetupModal: React.FC<AppLockSetupModalProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-black leading-tight">
-              {step === 'ask' ? 'App Lock Lagana Chahti Hain?' : 'Apna App Lock Password Rakhein'}
+              {step === 'ask' ? 'Enable App Lock?' : 'Set Your App Lock Password'}
             </h2>
             {userLabel && (
               <p className="text-[11px] text-blue-200 truncate mt-0.5">Account: {userLabel}</p>
@@ -89,7 +89,7 @@ export const AppLockSetupModal: React.FC<AppLockSetupModalProps> = ({
         {step === 'ask' ? (
           <div className="p-6 space-y-5">
             <p className="text-sm text-slate-700 font-semibold leading-relaxed">
-              Kya aap apne App ko Password se Lock karna chahti hain?
+              Would you like to protect your app with a lock password?
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
@@ -100,14 +100,14 @@ export const AppLockSetupModal: React.FC<AppLockSetupModalProps> = ({
                 }}
                 className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-black shadow-xs cursor-pointer"
               >
-                Yes, Lock Lagayen
+                Yes, Enable Lock
               </button>
               <button
                 type="button"
                 onClick={handleSkipLock}
                 className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs sm:text-sm font-bold cursor-pointer"
               >
-                No, Abhi Nahi
+                No, Not Now
               </button>
             </div>
           </div>
@@ -179,7 +179,7 @@ export const AppLockSetupModal: React.FC<AppLockSetupModalProps> = ({
                   onClick={handleSkipLock}
                   className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
-                  No, Abhi Nahi
+                  No, Not Now
                 </button>
               )}
               <button

@@ -35,7 +35,7 @@ import { BulkDeleteBar } from '../components/common/BulkDeleteControls';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { ForceCloseOrderModal } from '../components/orders/ForceCloseOrderModal';
 import { useSubmitLock } from '../utils/formHelpers';
-import { getOrderDeliveryBreakdown, normalizeSizeKey } from '../utils/deliveryCalculations';
+import { getOrderDeliveryBreakdown, normalizeSizeKey, isReturnInwardEntry } from '../utils/deliveryCalculations';
 import { computeOrderBillSummary, doesBillBelongToOrder } from '../utils/orderBillCalculations';
 import { CompanyActiveOrdersPreviewModal } from '../components/orders/CompanyActiveOrdersPreviewModal';
 
@@ -143,7 +143,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     currentUser,
     canDeleteRecords,
     settings,
-    orderDispatchHistory = []
+    orderDispatchHistory = [],
+    getOrderDerivedMetrics
   } = useFactory();
 
   const canReopenClosedOrder = !currentUser || currentUser.role === 'admin';
@@ -297,13 +298,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         getOrderDeliveryBreakdown({
           order,
           deliveryHistory,
-          orderDispatchHistory: [],
+          orderDispatchHistory,
           deletedDeliveryIds: deletedDeliveryIdSet
         })
       );
     });
     return map;
-  }, [deliveryHistory, orders, deletedDeliveryIdSet]);
+  }, [deliveryHistory, orderDispatchHistory, orders, deletedDeliveryIdSet]);
 
   const liveDeliveriesByOrderId = useMemo(() => {
     const map = new Map<string, number>();
@@ -347,12 +348,15 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const cuttingStockOutTotal = (cuttingStockTransfers || [])
       .filter(t => t.sourceOrderId === order.id)
       .reduce((s, t) => s + (Number(t.qty) || 0), 0);
+    const derived = getOrderDerivedMetrics?.(order) ?? null;
     const rawCuttingReceived = totalReceive - returnedCutting;
-    const cuttingReceived = Math.max(0, rawCuttingReceived - transferredOutTotal - cuttingStockOutTotal);
+    const cuttingReceived = derived
+      ? derived.cuttingReceived
+      : Math.max(0, rawCuttingReceived - transferredOutTotal - cuttingStockOutTotal);
     const cuttingGiven = rawGiven > 0 ? rawGiven : cuttingReceived;
     // Counted Cutting caps at Total Order Quantity; Balance >= 0; Extra Cutting = excess pairs
     const cuttingRemaining = Math.max(0, totalOriginal - cuttingReceived);
-    const rawExtraCutting = Math.max(0, rawCuttingReceived - totalOriginal);
+    const rawExtraCutting = Math.max(0, cuttingReceived - totalOriginal);
 
     // Stock Received: strictly from Stitching / non-cutting Stock IN (never copies cutting)
     const custNorm = (order.customerName || '').trim().toLowerCase();
@@ -382,7 +386,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       .reduce((sum, s) => sum + (Number(s.qty) || 0), 0);
     const stockReceived = (stitchHistReceive > 0 ? stitchHistReceive : stitchOrderReceive) + nonCuttingStockIn;
 
-    const dispatched = liveDeliveriesByOrderId.get(order.id) || 0;
+    const dispatched = derived ? derived.delivered : (liveDeliveriesByOrderId.get(order.id) || 0);
     const inStock = Math.max(0, stockReceived - dispatched);
     const remaining = Math.max(0, totalOriginal - dispatched);
 
@@ -452,7 +456,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       .filter(s => s.sourceOrderId === order.id)
       .reduce((sum, s) => sum + (Number(s.qty) || 0), 0);
 
-    const netExtraCutting = Math.max(0, rawExtraCutting - extraDeliveredTotal - transferredOutTotal - soldOutTotal);
+    const netExtraCutting = derived
+      ? Math.max(0, derived.cuttingReceived - totalOriginal)
+      : Math.max(0, rawExtraCutting - extraDeliveredTotal - transferredOutTotal - soldOutTotal);
 
     const isCuttingDone = totalOriginal > 0 && cuttingReceived >= totalOriginal && allSizesCuttingDone;
     const isDeliveredDone = totalOriginal > 0 && dispatched >= totalOriginal && allSizesDeliveredDone;
@@ -1372,32 +1378,54 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   summaryMap.set(key, existing);
                 });
 
-                (deliveryHistory || []).forEach(del => {
-                  if (deletedDeliveryIdSet.has(del.id)) return;
-                  if (del.article && del.article.includes(',')) return;
-                  const ordCustNorm = (ord.customerName || '').trim().toLowerCase();
-                  const delCustNorm = (del.customerName || del.partyName || '').trim().toLowerCase();
-                  const matchOrd =
-                    del.orderId === ord.id ||
-                    del.customerOrderId === ord.id ||
-                    (!del.orderId && !del.customerOrderId && Boolean(ord.orderNo && del.orderNo === ord.orderNo) && (!delCustNorm || !ordCustNorm || delCustNorm === ordCustNorm));
-                  if (!matchOrd) return;
+                const orderBreakdown = deliveryBreakdownByOrderId.get(ord.id);
+                if (orderBreakdown) {
+                  orderBreakdown.entries.forEach(del => {
+                    const art = (del.article || 'Glove Article').trim();
+                    const sz = (del.hasExplicitSize ? del.size : 'Standard').trim() || 'Standard';
+                    const key = `${normalizeKey(art)}___${normalizeKey(sz)}`;
+                    const existing = summaryMap.get(key) || {
+                      article: art,
+                      size: sz,
+                      ordered: 0,
+                      given: 0,
+                      received: 0,
+                      extraCutting: 0,
+                      dispatched: 0
+                    };
+                    const qty = Math.abs(Number(del.qty) || 0);
+                    existing.dispatched += del.entryType === 'return_inward' ? -qty : qty;
+                    summaryMap.set(key, existing);
+                  });
+                } else {
+                  (deliveryHistory || []).forEach(del => {
+                    if (deletedDeliveryIdSet.has(del.id)) return;
+                    if (del.article && del.article.includes(',')) return;
+                    const ordCustNorm = (ord.customerName || '').trim().toLowerCase();
+                    const delCustNorm = (del.customerName || del.partyName || '').trim().toLowerCase();
+                    const matchOrd =
+                      del.orderId === ord.id ||
+                      del.customerOrderId === ord.id ||
+                      (!del.orderId && !del.customerOrderId && Boolean(ord.orderNo && del.orderNo === ord.orderNo) && (!delCustNorm || !ordCustNorm || delCustNorm === ordCustNorm));
+                    if (!matchOrd) return;
 
-                  const art = (del.article || 'Glove Article').trim();
-                  const sz = (del.size || 'Standard').trim() || 'Standard';
-                  const key = `${normalizeKey(art)}___${normalizeKey(sz)}`;
-                  const existing = summaryMap.get(key) || {
-                    article: art,
-                    size: sz,
-                    ordered: 0,
-                    given: 0,
-                    received: 0,
-                    extraCutting: 0,
-                    dispatched: 0
-                  };
-                  existing.dispatched += Math.abs(Number(del.quantity) || 0);
-                  summaryMap.set(key, existing);
-                });
+                    const art = (del.article || 'Glove Article').trim();
+                    const sz = (del.size || 'Standard').trim() || 'Standard';
+                    const key = `${normalizeKey(art)}___${normalizeKey(sz)}`;
+                    const existing = summaryMap.get(key) || {
+                      article: art,
+                      size: sz,
+                      ordered: 0,
+                      given: 0,
+                      received: 0,
+                      extraCutting: 0,
+                      dispatched: 0
+                    };
+                    const qty = Math.abs(Number(del.quantity) || 0);
+                    existing.dispatched += isReturnInwardEntry(del) ? -qty : qty;
+                    summaryMap.set(key, existing);
+                  });
+                }
 
                 const totalHistoryRows = Array.from(summaryMap.values()).map(row => ({
                   ...row,

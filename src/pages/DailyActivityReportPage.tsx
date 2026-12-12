@@ -24,6 +24,7 @@ import { generateDailyActivityClosingPdfDocument } from '../utils/orderPdfExport
 import { openPdfInViewer } from '../utils/pdfViewerBus';
 import { CustomerOrder } from '../types/factory';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 
 type ActivityFilterMode = 'all' | 'export' | 'cutting';
 type MainTabMode = 'register' | 'closing';
@@ -224,6 +225,8 @@ export const DailyActivityReportPage: React.FC = () => {
   const [diaryModuleFilter, setDiaryModuleFilter] = useState<DiaryModuleFilter>('all');
   const [searchText, setSearchText] = useState<string>('');
   const [selectedDiaryDate, setSelectedDiaryDate] = useState<string | null>(null);
+  const [openInlineBoxes, setOpenInlineBoxes] = useState<Record<string, string[]>>({});
+  const [customEntryToDelete, setCustomEntryToDelete] = useState<{ id: string; label: string } | null>(null);
 
   // Custom Modules & Custom Entries (persisted in localStorage — zero Firestore changes)
   const [customModules, setCustomModules] = useState<CustomDiaryModule[]>(() =>
@@ -838,7 +841,7 @@ export const DailyActivityReportPage: React.FC = () => {
     e.preventDefault();
     const trimmed = newModuleName.trim();
     if (!trimmed) {
-      setModuleFormError('Module ka naam likhein.');
+      setModuleFormError('Enter a module name.');
       return;
     }
     const builtInConflict = Object.values(DIARY_MODULE_META).some(
@@ -848,7 +851,7 @@ export const DailyActivityReportPage: React.FC = () => {
       m => m.name.toLowerCase() === trimmed.toLowerCase()
     );
     if (builtInConflict || customConflict || trimmed.toLowerCase() === 'all') {
-      setModuleFormError('Ye module naam pehle se mojood hai.');
+      setModuleFormError('This module name already exists.');
       return;
     }
     const created: CustomDiaryModule = {
@@ -899,12 +902,12 @@ export const DailyActivityReportPage: React.FC = () => {
     e.preventDefault();
     const targetMod = customModules.find(m => m.id === entryForm.moduleId);
     if (!targetMod) {
-      setEntryFormError('Custom module select karein.');
+      setEntryFormError('Select a custom module.');
       return;
     }
     const qty = Math.abs(Number(entryForm.pairs) || 0);
     if (qty <= 0) {
-      setEntryFormError('Pairs 0 se zyada darj karein.');
+      setEntryFormError('Enter pairs greater than zero.');
       return;
     }
     const linkedOrd = entryForm.orderId ? orders.find(o => o.id === entryForm.orderId) : undefined;
@@ -928,8 +931,45 @@ export const DailyActivityReportPage: React.FC = () => {
     setEntryFormError('');
   };
 
-  const handleDeleteCustomEntry = (entryId: string) => {
-    setCustomEntries(prev => prev.filter(e => e.id !== entryId));
+  const toggleInlineBox = (date: string, moduleKey: string) => {
+    setOpenInlineBoxes(prev => {
+      const current = prev[date] || [];
+      const exists = current.includes(moduleKey);
+      const nextList = exists ? current.filter(k => k !== moduleKey) : [...current, moduleKey];
+      if (nextList.length === 0) {
+        const clone = { ...prev };
+        delete clone[date];
+        return clone;
+      }
+      return { ...prev, [date]: nextList };
+    });
+  };
+
+  const handleOpenTodayStripModule = (moduleKeys: string[]) => {
+    setMainTab('register');
+    setSelectedDiaryDate(null);
+    setDiaryDateMode('all_time');
+    setDiaryModuleFilter('all');
+    const todayModsOnRow = new Set(
+      autoDiaryItems.filter(i => i.date === todayStr && moduleKeys.includes(i.module)).map(i => i.module)
+    );
+    if (todayModsOnRow.size > 0) {
+      setOpenInlineBoxes(prev => {
+        const current = prev[todayStr] || [];
+        const merged = Array.from(new Set([...current, ...Array.from(todayModsOnRow)]));
+        return { ...prev, [todayStr]: merged };
+      });
+    }
+    setTimeout(() => {
+      const el = document.getElementById(`diary-date-row-${todayStr}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  };
+
+  const handleConfirmDeleteCustomEntry = () => {
+    if (!customEntryToDelete) return;
+    setCustomEntries(prev => prev.filter(e => e.id !== customEntryToDelete.id));
+    setCustomEntryToDelete(null);
   };
 
   // =========================================================================
@@ -1389,10 +1429,10 @@ export const DailyActivityReportPage: React.FC = () => {
 
   const exportQuestionHeading =
     selectedDate === todayStr
-      ? 'Aaj bahar kitna gaya hai'
+      ? "Today's Outward / Export"
       : selectedDate === yesterdayStr
-        ? 'Kal bahar kitna gaya hai'
-        : `${formatDate(selectedDate)} ko bahar kitna gaya hai`;
+        ? "Yesterday's Outward / Export"
+        : `Outward / Export on ${formatDate(selectedDate)}`;
 
   const handleOpenArticlePdf = (params: {
     article: string;
@@ -1543,19 +1583,32 @@ export const DailyActivityReportPage: React.FC = () => {
       {/* ===================================================================== */}
       {mainTab === 'register' && (
         <div className="space-y-4">
-          {/* Today Live Summary Strip */}
-          <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 px-4 sm:px-5 py-3 text-white shadow-xs flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm font-black">
-            <span className="text-amber-300">
-              Aaj ki Cutting: <span className="font-mono text-white">{todayStripTotals.aajCutting.toLocaleString()}</span>
-            </span>
-            <span className="text-slate-500">|</span>
-            <span className="text-emerald-300">
-              Aaj ki Delivery: <span className="font-mono text-white">{todayStripTotals.aajDelivery.toLocaleString()}</span>
-            </span>
-            <span className="text-slate-500">|</span>
-            <span className="text-indigo-300">
-              Aaj ki Stitching: <span className="font-mono text-white">{todayStripTotals.aajStitching.toLocaleString()}</span>
-            </span>
+          {/* Today Live Summary Strip (Pure English, Clickable, Blue/White Theme) */}
+          <div className="rounded-2xl border border-blue-500 bg-blue-600 px-4 sm:px-5 py-3 text-white shadow-xs flex flex-wrap items-center gap-x-3 gap-y-2 text-xs sm:text-sm font-black">
+            <button
+              type="button"
+              onClick={() => handleOpenTodayStripModule(['cutting_in', 'cutting_out'])}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1 transition cursor-pointer"
+            >
+              <span className="text-blue-100">Today&apos;s Cutting:</span>
+              <span className="font-mono text-white">{todayStripTotals.aajCutting.toLocaleString()}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenTodayStripModule(['delivery'])}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1 transition cursor-pointer"
+            >
+              <span className="text-blue-100">Today&apos;s Delivery:</span>
+              <span className="font-mono text-white">{todayStripTotals.aajDelivery.toLocaleString()}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenTodayStripModule(['stitching_in', 'stitching_out'])}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1 transition cursor-pointer"
+            >
+              <span className="text-blue-100">Today&apos;s Stitching:</span>
+              <span className="font-mono text-white">{todayStripTotals.aajStitching.toLocaleString()}</span>
+            </button>
           </div>
 
           {!activeDiaryDay ? (
@@ -1792,10 +1845,10 @@ export const DailyActivityReportPage: React.FC = () => {
                   <div className="p-10 sm:p-14 text-center">
                     <BookOpen className="w-10 h-10 mx-auto mb-3 text-slate-300" />
                     <h3 className="text-sm sm:text-base font-black text-slate-700">
-                      Is date ya filter mein koi entry nahi mili
+                      No entries found for this date or filter
                     </h3>
                     <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                      Cutting, Stitching, Delivery aur Custom Modules ki entries automatic date-wise yahan show hoti hain.
+                      Cutting, Stitching, Delivery, and Custom Module entries appear here automatically by date.
                     </p>
                     {activeCustomModule && (
                       <button
@@ -1810,43 +1863,172 @@ export const DailyActivityReportPage: React.FC = () => {
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-200">
-                    {diaryDateRows.map(dayRow => (
-                      <div
-                        key={dayRow.date}
-                        onClick={() => setSelectedDiaryDate(dayRow.date)}
-                        className="group px-4 sm:px-5 py-3.5 hover:bg-blue-50/50 transition cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
-                      >
-                        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                          <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap shrink-0">
-                            {formatDate(dayRow.date)}
-                          </span>
-                          <span className="text-slate-300 shrink-0 hidden sm:inline">&mdash;</span>
-                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                            {dayRow.moduleSummaries.map(ms => (
-                              <span
-                                key={ms.module}
-                                className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-black whitespace-nowrap shrink-0 ${ms.badgeClass}`}
-                              >
-                                {ms.label}
+                    {diaryDateRows.map(dayRow => {
+                      const openMods = openInlineBoxes[dayRow.date] || [];
+                      return (
+                        <div key={dayRow.date} id={`diary-date-row-${dayRow.date}`} className="bg-white">
+                          <div
+                            onClick={() => setSelectedDiaryDate(dayRow.date)}
+                            className="group px-4 sm:px-5 py-3.5 hover:bg-blue-50/50 transition cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
+                          >
+                            <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                              <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap shrink-0">
+                                {formatDate(dayRow.date)}
                               </span>
-                            ))}
-                          </div>
-                          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
-                            ({dayRow.items.length} {dayRow.items.length === 1 ? 'Entry' : 'Entries'})
-                          </span>
-                        </div>
+                              <span className="text-slate-300 shrink-0 hidden sm:inline">&mdash;</span>
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                {dayRow.moduleSummaries.map(ms => {
+                                  const isBoxOpen = openMods.includes(ms.module);
+                                  return (
+                                    <button
+                                      key={ms.module}
+                                      type="button"
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        toggleInlineBox(dayRow.date, ms.module);
+                                      }}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-black whitespace-nowrap shrink-0 cursor-pointer transition ${
+                                        isBoxOpen
+                                          ? 'ring-2 ring-blue-500 shadow-xs ' + ms.badgeClass
+                                          : ms.badgeClass + ' hover:opacity-85'
+                                      }`}
+                                      title={`Click to ${isBoxOpen ? 'close' : 'open'} ${ms.label} details`}
+                                    >
+                                      <span>{ms.label}</span>
+                                      <span className="font-mono opacity-80">({ms.pairs.toLocaleString()})</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                                ({dayRow.items.length} {dayRow.items.length === 1 ? 'Entry' : 'Entries'})
+                              </span>
+                            </div>
 
-                        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-1 sm:pt-0 border-t border-slate-100 sm:border-t-0">
-                          <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap">
-                            Total Pairs: {dayRow.totalPairs.toLocaleString()}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white group-hover:border-blue-400 group-hover:text-blue-700 px-2.5 py-1 text-xs font-bold text-slate-700 transition whitespace-nowrap">
-                            <span>View</span>
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </span>
+                            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-1 sm:pt-0 border-t border-slate-100 sm:border-t-0">
+                              <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap">
+                                Total Pairs: {dayRow.totalPairs.toLocaleString()}
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white group-hover:border-blue-400 group-hover:text-blue-700 px-2.5 py-1 text-xs font-bold text-slate-700 transition whitespace-nowrap">
+                                <span>View</span>
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* CLICKABLE INLINE DETAIL BOXES DIRECTLY BENEATH THIS DATE ROW */}
+                          {openMods.length > 0 && (
+                            <div className="px-4 sm:px-5 pb-4 pt-1 space-y-3 bg-blue-50/30 border-t border-slate-100">
+                              {openMods.map(modKey => {
+                                const modItems = dayRow.items.filter(i => i.module === modKey);
+                                const modMeta = dayRow.moduleSummaries.find(m => m.module === modKey);
+                                if (modItems.length === 0) return null;
+                                const modTotalPairs = modItems.reduce((sum, i) => sum + i.pairs, 0);
+                                const modLabel = modMeta?.label || modItems[0]?.moduleLabel || modKey;
+                                return (
+                                  <div
+                                    key={`${dayRow.date}-${modKey}`}
+                                    className="rounded-xl border border-blue-200 bg-white shadow-xs overflow-hidden"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 bg-blue-600 px-3.5 py-2 text-white">
+                                      <div className="flex flex-wrap items-center gap-2 text-xs font-black">
+                                        <span>{modLabel}</span>
+                                        <span className="text-blue-200">-</span>
+                                        <span className="font-mono">{formatDate(dayRow.date)}</span>
+                                        <span className="text-blue-200">|</span>
+                                        <span>Total Pairs: <span className="font-mono">{modTotalPairs.toLocaleString()}</span></span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleInlineBox(dayRow.date, modKey)}
+                                        className="rounded-md bg-white/15 hover:bg-white/25 p-1 text-white cursor-pointer"
+                                        title="Close inline box"
+                                        aria-label={`Close ${modLabel} details`}
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                    <div className="overflow-x-auto">
+                                      <table className="w-full min-w-[740px] text-left text-xs border-collapse">
+                                        <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-600 border-b border-slate-200">
+                                          <tr>
+                                            <th className="py-2 px-3">Date</th>
+                                            <th className="py-2 px-3">Module</th>
+                                            <th className="py-2 px-3">Cutter / Worker / Party</th>
+                                            <th className="py-2 px-3">Article</th>
+                                            <th className="py-2 px-3">Order</th>
+                                            <th className="py-2 px-3">Size</th>
+                                            <th className="py-2 px-3 text-right">Pairs</th>
+                                            <th className="py-2 px-3">Note</th>
+                                            {modItems.some(i => i.isCustom && i.customEntryId) && (
+                                              <th className="py-2 px-3 text-center w-12">Del</th>
+                                            )}
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {modItems.map(item => (
+                                            <tr key={item.id} className="hover:bg-blue-50/30">
+                                              <td className="py-2 px-3 font-mono whitespace-nowrap">{formatDate(item.date)}</td>
+                                              <td className="py-2 px-3">
+                                                <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold ${item.badgeClass}`}>
+                                                  {item.moduleLabel}
+                                                </span>
+                                              </td>
+                                              <td className="py-2 px-3 font-bold text-slate-900">{item.actorName}</td>
+                                              <td className="py-2 px-3 font-semibold text-slate-800">{item.article}</td>
+                                              <td className="py-2 px-3">
+                                                {item.orderId ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleOpenOrder(item.orderId, item.orderNo, item.customerName)}
+                                                    className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono font-bold text-[10px] hover:bg-blue-100 cursor-pointer"
+                                                  >
+                                                    {item.orderNo}
+                                                  </button>
+                                                ) : (
+                                                  <span className="font-mono text-slate-600">{item.orderNo}</span>
+                                                )}
+                                              </td>
+                                              <td className="py-2 px-3 text-slate-700">{item.size}</td>
+                                              <td className="py-2 px-3 text-right font-mono font-black text-blue-800">
+                                                {item.pairs.toLocaleString()}
+                                              </td>
+                                              <td className="py-2 px-3 text-slate-600">{item.note || '-'}</td>
+                                              {modItems.some(i => i.isCustom && i.customEntryId) && (
+                                                <td className="py-2 px-3 text-center">
+                                                  {item.isCustom && item.customEntryId ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setCustomEntryToDelete({
+                                                        id: item.customEntryId!,
+                                                        label: `${item.moduleLabel} · ${item.article} (${item.pairs} Pairs)`
+                                                      })}
+                                                      className="inline-flex items-center justify-center rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 p-1 text-rose-700 cursor-pointer"
+                                                      title="Delete Custom Entry"
+                                                    >
+                                                      <Trash2 className="w-3 h-3" />
+                                                    </button>
+                                                  ) : (
+                                                    <span className="text-slate-300">-</span>
+                                                  )}
+                                                </td>
+                                              )}
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                    <div className="bg-slate-50 border-t border-slate-200 px-3.5 py-2 text-[11px] font-black text-slate-700 flex items-center justify-between">
+                                      <span>Total Rows: {modItems.length} - Total Pairs: {modTotalPairs.toLocaleString()}</span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1933,7 +2115,10 @@ export const DailyActivityReportPage: React.FC = () => {
                         {row.isCustom && row.customEntryId && (
                           <button
                             type="button"
-                            onClick={() => handleDeleteCustomEntry(row.customEntryId!)}
+                            onClick={() => setCustomEntryToDelete({
+                              id: row.customEntryId!,
+                              label: `${row.moduleLabel} · ${row.article} (${row.pairs} Pairs)`
+                            })}
                             className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -2004,7 +2189,10 @@ export const DailyActivityReportPage: React.FC = () => {
                             {row.isCustom && row.customEntryId ? (
                               <button
                                 type="button"
-                                onClick={() => handleDeleteCustomEntry(row.customEntryId!)}
+                                onClick={() => setCustomEntryToDelete({
+                                  id: row.customEntryId!,
+                                  label: `${row.moduleLabel} · ${row.article} (${row.pairs} Pairs)`
+                                })}
                                 className="inline-flex items-center justify-center rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 p-1 text-rose-700 cursor-pointer"
                                 title="Delete Custom Entry"
                               >
@@ -2203,7 +2391,7 @@ export const DailyActivityReportPage: React.FC = () => {
           {!hasAnyEntry ? (
             <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-12 text-center">
               <Layers className="w-10 h-10 mx-auto mb-3 text-slate-300" />
-              <h3 className="text-base font-black text-slate-700">Is date ko koi entry nahi hai</h3>
+              <h3 className="text-base font-black text-slate-700">No entries recorded for this date</h3>
               <p className="text-xs text-slate-500 mt-1">
                 No Cutting, Delivery, or Export records found for {formatDate(selectedDate)}. Select another date above.
               </p>
@@ -2215,7 +2403,7 @@ export const DailyActivityReportPage: React.FC = () => {
                   <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm sm:text-base font-black text-amber-950">
-                        Section 1 — Cutting Detail (Is date ko itni Cutting hui hai)
+                        Section 1 — Cutting Detail
                       </h3>
                       <p className="text-xs text-amber-800">
                         {formatDate(selectedDate)} &bull; Total Cutting Received: <strong className="font-mono">{cuttingReceivedToday.toLocaleString()} Pairs</strong>
@@ -2225,7 +2413,7 @@ export const DailyActivityReportPage: React.FC = () => {
 
                   {cuttingDetailRows.length === 0 ? (
                     <div className="p-8 text-center text-xs text-slate-500">
-                      Is date ko koi Cutting entry nahi hai.
+                      No Cutting entries recorded for this date.
                     </div>
                   ) : (
                     <>
@@ -2345,14 +2533,14 @@ export const DailyActivityReportPage: React.FC = () => {
                         Section 2 — Export / Out Detail ({exportQuestionHeading})
                       </h3>
                       <p className="text-xs text-blue-800">
-                        Kis kis ko hua: <strong className="font-mono">{exportCustomerTotals.length}</strong> Customer(s) &bull; Total Export / Out: <strong className="font-mono">{exportOutToday.toLocaleString()} Pairs</strong>
+                        Customers: <strong className="font-mono">{exportCustomerTotals.length}</strong> Customer(s) &bull; Total Export / Out: <strong className="font-mono">{exportOutToday.toLocaleString()} Pairs</strong>
                       </p>
                     </div>
                   </div>
 
                   {exportRows.length === 0 ? (
                     <div className="p-8 text-center text-xs text-slate-500">
-                      Is date ko koi Export / Out entry nahi hai.
+                      No Export / Out entries recorded for this date.
                     </div>
                   ) : (
                     <>
@@ -2467,7 +2655,7 @@ export const DailyActivityReportPage: React.FC = () => {
                       {exportCustomerTotals.length > 0 && (
                         <div className="border-t border-blue-100 bg-slate-50 px-5 py-3.5">
                           <div className="text-[11px] font-black uppercase tracking-wider text-slate-600 mb-2">
-                            Customer-Wise Export Totals (Kis kis ko hua)
+                            Customer-Wise Export Totals
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                             {exportCustomerTotals.map(c => (
@@ -2626,7 +2814,7 @@ export const DailyActivityReportPage: React.FC = () => {
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-base font-black text-slate-900">Naya Module Add Karein</h3>
+              <h3 className="text-base font-black text-slate-900">Add New Module</h3>
               <button
                 type="button"
                 onClick={() => setIsAddModuleModalOpen(false)}
@@ -2638,7 +2826,7 @@ export const DailyActivityReportPage: React.FC = () => {
             <form onSubmit={handleSaveCustomModule} className="space-y-4 pt-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Module ka Naam likhein:
+                  Enter Module Name:
                 </label>
                 <input
                   type="text"
@@ -2685,9 +2873,9 @@ export const DailyActivityReportPage: React.FC = () => {
             className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200"
             onClick={e => e.stopPropagation()}
           >
-            <h3 className="text-base font-black text-slate-900">Module Delete Karein?</h3>
+            <h3 className="text-base font-black text-slate-900">Delete Module?</h3>
             <p className="text-xs text-slate-600 mt-2">
-              Kya aap custom module <strong className="text-slate-900">"{moduleToDelete.name}"</strong> aur iske local entries delete karna chahte hain?
+              Are you sure you want to delete custom module <strong className="text-slate-900">&quot;{moduleToDelete.name}&quot;</strong> and its local entries?
             </p>
             <div className="flex items-center justify-end gap-2 pt-4">
               <button
@@ -2865,6 +3053,15 @@ export const DailyActivityReportPage: React.FC = () => {
           </div>
         </div>
       )}
+      <ActionConfirmModal
+        isOpen={Boolean(customEntryToDelete)}
+        mode="confirm"
+        title="Delete Custom Entry?"
+        message={`Are you sure you want to delete "${customEntryToDelete?.label || 'this entry'}"?`}
+        confirmText="Yes, Delete"
+        onClose={() => setCustomEntryToDelete(null)}
+        onConfirm={handleConfirmDeleteCustomEntry}
+      />
     </div>
   );
 };

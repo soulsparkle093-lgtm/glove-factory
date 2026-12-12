@@ -2053,7 +2053,7 @@ export const generateDailyActivityClosingPdfDocument = (
   curY = getFinalY() + 4;
 
   if (showCutting && cuttingRows.length > 0) {
-    curY = drawSubHeading('Section 1 — Cutting Detail (Is date ko itni Cutting hui hai)', curY);
+    curY = drawSubHeading('Section 1 — Cutting Detail', curY);
     const body = cuttingRows.map(r => [
       formatDate(r.date),
       r.orderNo || '-',

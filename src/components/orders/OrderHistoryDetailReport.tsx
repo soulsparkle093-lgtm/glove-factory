@@ -205,7 +205,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
   const formatBalanceBillAmount = (amountVal: number) => {
     if (!amountVal) return '';
     return amountVal < 0
-      ? ` • -Rs. ${Math.abs(amountVal).toLocaleString()}`
+      ? ` • Extra Rs. ${Math.abs(amountVal).toLocaleString()}`
       : ` • Rs. ${amountVal.toLocaleString()}`;
   };
 
@@ -374,8 +374,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                               </span>
                             )}
                             {orderBalance < 0 && (
-                              <span className="text-[10px] font-mono font-bold text-rose-600 block">
-                                -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
+                              <span className="text-[10px] font-mono font-bold text-amber-700 block">
+                                Extra Delivered: {Math.abs(orderBalance).toLocaleString()} Pairs
                               </span>
                             )}
                             <div className="mt-1 pt-1 border-t border-slate-100">
@@ -572,8 +572,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     </span>
                   )}
                   {grandOrderBalance < 0 && (
-                    <span className="block text-[10px] font-mono font-bold text-rose-600">
-                      -{Math.abs(grandOrderBalance).toLocaleString()} (Extra Delivered)
+                    <span className="block text-[10px] font-mono font-bold text-amber-700">
+                      Extra Delivered: {Math.abs(grandOrderBalance).toLocaleString()} Pairs
                     </span>
                   )}
                 </div>
@@ -605,7 +605,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       Pending:{' '}
                       <span className="text-slate-900">
                         {billSummary.netBalanceBillPairs < 0
-                          ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
+                          ? `0 Pairs (Extra Billed: ${Math.abs(billSummary.netBalanceBillPairs).toLocaleString()})`
                           : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
                       </span>
                       {billSummary.billedPairs === 0 && totals.delivered === 0 && billSummary.cancelledBills.length === 0 ? (
@@ -749,8 +749,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                           </span>
                         )}
                         {orderBalance < 0 && (
-                          <span className="block text-[10px] font-bold text-rose-600 mt-0.5">
-                            -{Math.abs(orderBalance).toLocaleString()} (Extra Delivered)
+                          <span className="block text-[10px] font-bold text-amber-700 mt-0.5">
+                            Extra Delivered: {Math.abs(orderBalance).toLocaleString()} Pairs
                           </span>
                         )}
                       </td>
@@ -888,8 +888,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </span>
                     )}
                     {group.balance < 0 && (
-                      <span className="block text-[10px] font-bold text-rose-600 mt-0.5">
-                        -{Math.abs(group.balance).toLocaleString()} (Extra)
+                      <span className="block text-[10px] font-bold text-amber-700 mt-0.5">
+                        Extra Delivered: {Math.abs(group.balance).toLocaleString()}
                       </span>
                     )}
                   </td>
@@ -956,8 +956,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     </span>
                   )}
                   {grandOrderBalance < 0 && (
-                    <span className="block text-[11px] font-bold text-rose-600 mt-0.5">
-                      -{Math.abs(grandOrderBalance).toLocaleString()} (Extra Delivered)
+                    <span className="block text-[11px] font-bold text-amber-700 mt-0.5">
+                      Extra Delivered: {Math.abs(grandOrderBalance).toLocaleString()} Pairs
                     </span>
                   )}
                 </td>
@@ -991,7 +991,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       Pending:{' '}
                       <span className="text-slate-900">
                         {billSummary.netBalanceBillPairs < 0
-                          ? `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs (Extra)`
+                          ? `0 Pairs (Extra Billed: ${Math.abs(billSummary.netBalanceBillPairs).toLocaleString()})`
                           : `${billSummary.netBalanceBillPairs.toLocaleString()} Pairs`}
                       </span>
                       {billSummary.billedPairs === 0 && totals.delivered === 0 && billSummary.cancelledBills.length === 0 ? (

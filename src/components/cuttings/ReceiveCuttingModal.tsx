@@ -473,15 +473,15 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
     const parsedAdvDeduct = deductFromAdvance ? Math.max(0, Number(advanceDeductAmount) || 0) : 0;
     if (deductFromAdvance) {
       if (!cutterAdv.party || cutterAdv.balance <= 0) {
-        showToast('Is cutter ka Advance Balance Rs. 0 hai — deduct nahi ho sakta.', 'error');
+        showToast("This cutter's Advance Balance is Rs. 0 — cannot deduct.", 'error');
         return;
       }
       if (parsedAdvDeduct <= 0) {
-        showToast('Deduct Amount enter karein.', 'error');
+        showToast('Please enter a deduct amount.', 'error');
         return;
       }
       if (parsedAdvDeduct > cutterAdv.balance + 0.01) {
-        showToast(`Advance balance Rs. ${cutterAdv.balance.toLocaleString()} hai — is se zyada deduct nahi ho sakta.`, 'error');
+        showToast(`Advance balance is Rs. ${cutterAdv.balance.toLocaleString()} — cannot deduct more than available balance.`, 'error');
         return;
       }
     }
@@ -1163,10 +1163,10 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       )}
       <DuplicateConfirmModal
         isOpen={Boolean(duplicateCuttingPrompt)}
-        title="Same Entry Dobara?"
+        title="Duplicate Entry Warning"
         message={duplicateCuttingPrompt?.message || ''}
-        confirmLabel="YES - Add Karain"
-        cancelLabel="NO - Mat Karain"
+        confirmLabel="Yes, Add Again"
+        cancelLabel="No, Cancel"
         isBusy={isSubmitting || isSaveLocked}
         onCancelNo={() => setDuplicateCuttingPrompt(null)}
         onConfirmYes={() => duplicateCuttingPrompt?.onConfirmAdd()}
