@@ -320,8 +320,10 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // Stock Received = Stitching / non-cutting Stock ONLY (0 if none; NEVER copies cutting)
   // Pending = Total Order Qty - Dispatched
   const getOrderLiveMetrics = (order: CustomerOrder) => {
-    const totalOriginal =
-      Number(order.originalTotalPairs) || Number(order.totalPairs) || Number(order.totalQty) || 0;
+    const derived = getOrderDerivedMetrics?.(order) ?? null;
+    const totalOriginal = derived
+      ? derived.orderedQty
+      : Number(order.originalTotalPairs) || Number(order.totalPairs) || Number(order.totalQty) || 0;
     const entries = liveCuttingByOrderId.get(order.id) || [];
 
     let rawGiven = 0;
@@ -348,7 +350,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const cuttingStockOutTotal = (cuttingStockTransfers || [])
       .filter(t => t.sourceOrderId === order.id)
       .reduce((s, t) => s + (Number(t.qty) || 0), 0);
-    const derived = getOrderDerivedMetrics?.(order) ?? null;
     const rawCuttingReceived = totalReceive - returnedCutting;
     const cuttingReceived = derived
       ? derived.cuttingReceived
@@ -1432,13 +1433,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   extraCutting: Math.max(0, row.received - row.ordered)
                 }));
                 const receivedPct =
-                  live.totalOriginal > 0 ? Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100)) : 0;
+                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100))) : 0;
                 const stockPct =
-                  live.totalOriginal > 0 ? Math.min(100, Math.round((live.stockReceived / live.totalOriginal) * 100)) : 0;
+                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.stockReceived / live.totalOriginal) * 100))) : 0;
                 const dispatchedPct =
-                  live.totalOriginal > 0 ? Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100)) : 0;
+                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100))) : 0;
                 const pendingPct =
-                  live.totalOriginal > 0 ? Math.min(100, Math.round((live.remaining / live.totalOriginal) * 100)) : 0;
+                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.remaining / live.totalOriginal) * 100))) : 0;
 
                 const rowWrapperBg = isOrdClosed ? 'bg-slate-900 text-slate-100 border-b border-slate-800' : 'bg-white';
                 const rowHoverBg = isOrdClosed
@@ -2250,11 +2251,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                 : getOrderStatusBadge(ord.status);
                           const dispatchedPct =
                             live.totalOriginal > 0
-                              ? Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100))
+                              ? Math.max(0, Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100)))
                               : 0;
                           const cuttingPct =
                             live.totalOriginal > 0
-                              ? Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100))
+                              ? Math.max(0, Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100)))
                               : 0;
                           const sizeRows = extractOrderSizeRows(ord);
                           const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));
@@ -2450,11 +2451,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                     : 'bg-white border-slate-400';
                               const dispatchedPct =
                                 live.totalOriginal > 0
-                                  ? Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100))
+                                  ? Math.max(0, Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100)))
                                   : 0;
                               const cuttingPct =
                                 live.totalOriginal > 0
-                                  ? Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100))
+                                  ? Math.max(0, Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100)))
                                   : 0;
                               const sizeRows = extractOrderSizeRows(ord);
                               const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));

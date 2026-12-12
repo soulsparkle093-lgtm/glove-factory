@@ -33,7 +33,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useFactory } from '../../context/FactoryContext';
 import { DistinctArticleStock, StockInHistoryItem, StockOutHistoryItem } from '../../types/factory';
-import { formatCurrency, formatDate, getTodayKarachiDate, safeStringCompare, toPlainDateYMD } from '../../utils/factoryFormatters';
+import { formatCurrency, formatDate, getTodayKarachiDate, isOrderInactiveStatus, safeStringCompare, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { AdminDeleteCodeModal } from '../common/AdminDeleteCodeModal';
 import { BulkDeleteBar } from '../common/BulkDeleteControls';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
@@ -42,6 +42,7 @@ import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../common
 import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
+import { isReturnInwardEntry } from '../../utils/deliveryCalculations';
 import { 
   db, 
   collection, 
@@ -55,6 +56,7 @@ import {
 export const StockManagement: React.FC = () => {
   const { 
     orders = [],
+    stitchingOrders = [],
     stockManagement = [],
     articleStock = [],
     deliveryHistory = [],
@@ -68,6 +70,7 @@ export const StockManagement: React.FC = () => {
     getStockOutHistory,
     getArticleSizeBreakdown,
     getSizeDetailHistory,
+    getOrderDerivedMetrics,
     addStockReceipt,
     deliverFromStock,
     updateCuttingEntry,
@@ -153,6 +156,7 @@ export const StockManagement: React.FC = () => {
 
   // Active Tab in Directory: Stock IN Report vs Stock OUT Report vs Extra Cutting Report
   const [activeTab, setActiveTab] = useState<'IN' | 'OUT' | 'EXTRA'>('IN');
+  const [stockBoxFilter, setStockBoxFilter] = useState<'all' | 'in_hand' | 'in_factory' | 'factory_baqi' | 'sent_to_customer'>('all');
 
   // Search query for article directory
   const [searchQuery, setSearchQuery] = useState('');
@@ -490,6 +494,103 @@ export const StockManagement: React.FC = () => {
     return distinctArticles.filter(item => item.articleName.toLowerCase().includes(q));
   }, [distinctArticles, searchQuery]);
 
+  // 5-Box Breakdown Metrics per Article: In Hand | In Factory (Stitching) | Factory Baqi (Pending Cutting) | Sent to Customer | Total
+  const stockBreakdownByArticle = useMemo(() => {
+    const norm = (s?: string) => (s || '').trim().toLowerCase();
+    const inFactoryMap = new Map<string, number>();
+    const factoryBaqiMap = new Map<string, number>();
+
+    (stitchingOrders || []).forEach(so => {
+      if ((so as any).isDeleted) return;
+      const artKey = norm(so.article);
+      if (!artKey) return;
+      const issued = Number(so.qty) || 0;
+      const settled = (Number(so.receivedQuantity) || 0) + (Number(so.returnedQuantity) || 0) + (Number(so.lossQuantity) || 0);
+      const pending = Math.max(0, issued - settled);
+      if (pending > 0) {
+        inFactoryMap.set(artKey, (inFactoryMap.get(artKey) || 0) + pending);
+      }
+    });
+
+    (orders || []).forEach(ord => {
+      if ((ord as any).isDeleted || isOrderInactiveStatus(ord.status)) return;
+      if (!getOrderDerivedMetrics) return;
+      const derived = getOrderDerivedMetrics(ord);
+      const byArt = new Map<string, { ordered: number; cuttingReceived: number }>();
+      derived.sizeRows.forEach(sr => {
+        const k = norm(sr.article);
+        if (!k) return;
+        const prev = byArt.get(k) || { ordered: 0, cuttingReceived: 0 };
+        prev.ordered += sr.ordered;
+        prev.cuttingReceived += sr.cuttingReceived;
+        byArt.set(k, prev);
+      });
+      byArt.forEach((val, k) => {
+        const rem = Math.max(0, val.ordered - val.cuttingReceived);
+        if (rem > 0) {
+          factoryBaqiMap.set(k, (factoryBaqiMap.get(k) || 0) + rem);
+        }
+      });
+    });
+
+    const rowMap = new Map<string, {
+      inHand: number;
+      inFactory: number;
+      factoryBaqi: number;
+      sentToCustomer: number;
+      total: number;
+    }>();
+
+    distinctArticles.forEach(art => {
+      const k = norm(art.articleName);
+      const inHand = art.availableStock;
+      const inFactory = inFactoryMap.get(k) || 0;
+      const factoryBaqi = factoryBaqiMap.get(k) || 0;
+      const sentToCustomer = art.totalOut;
+      const total = inHand + inFactory + factoryBaqi;
+      rowMap.set(k, { inHand, inFactory, factoryBaqi, sentToCustomer, total });
+    });
+
+    return rowMap;
+  }, [distinctArticles, stitchingOrders, orders, getOrderDerivedMetrics]);
+
+  const stockBoxTotals = useMemo(() => {
+    let totalStock = 0;
+    let inHand = 0;
+    let inFactory = 0;
+    let factoryBaqi = 0;
+    let sentToCustomer = 0;
+    distinctArticles.forEach(art => {
+      const m = stockBreakdownByArticle.get(art.articleName.trim().toLowerCase());
+      const h = m ? m.inHand : art.availableStock;
+      const f = m ? m.inFactory : 0;
+      const b = m ? m.factoryBaqi : 0;
+      const s = m ? m.sentToCustomer : art.totalOut;
+      inHand += h;
+      inFactory += f;
+      factoryBaqi += b;
+      sentToCustomer += s;
+      totalStock += h + f + b;
+    });
+    return { totalStock, inHand, inFactory, factoryBaqi, sentToCustomer };
+  }, [distinctArticles, stockBreakdownByArticle]);
+
+  const displayedArticles = useMemo(() => {
+    if (stockBoxFilter === 'all') return filteredArticles;
+    return filteredArticles.filter(art => {
+      const m = stockBreakdownByArticle.get(art.articleName.trim().toLowerCase());
+      const inHand = m ? m.inHand : art.availableStock;
+      const inFactory = m ? m.inFactory : 0;
+      const factoryBaqi = m ? m.factoryBaqi : 0;
+      const sentToCustomer = m ? m.sentToCustomer : art.totalOut;
+      if (stockBoxFilter === 'in_hand') return inHand !== 0;
+      if (stockBoxFilter === 'in_factory') return inFactory > 0;
+      if (stockBoxFilter === 'factory_baqi') return factoryBaqi > 0;
+      if (stockBoxFilter === 'sent_to_customer') return sentToCustomer !== 0;
+      return true;
+    });
+  }, [filteredArticles, stockBoxFilter, stockBreakdownByArticle]);
+
   // Per-article Out-of-Sync detection (compares live Stock vs historical Cutting/Delivery & Orders)
   const stockSyncDiagnostics = useMemo(() => {
     const norm = (s: string) => (s || '').trim().toLowerCase();
@@ -554,7 +655,9 @@ export const StockManagement: React.FC = () => {
       const art = (d.article || '').trim();
       const key = norm(art);
       if (!key) return;
-      histOutByArt.set(key, (histOutByArt.get(key) || 0) + Math.abs(Number(d.quantity) || 0));
+      const absQty = Math.abs(Number(d.quantity) || 0);
+      const signedQty = isReturnInwardEntry(d) ? -absQty : absQty;
+      histOutByArt.set(key, (histOutByArt.get(key) || 0) + signedQty);
     });
 
     // Order totals per article (cutting received & delivered linked to customer orders)
@@ -756,6 +859,7 @@ export const StockManagement: React.FC = () => {
       qtyOut?: number;
       transferQty?: number;
       type: 'IN' | 'OUT' | 'RETURN' | 'EXTRA_TRANSFER';
+      isReturnInward?: boolean;
       typeLabel: string;
       balance: number;
       billNo?: string;
@@ -835,15 +939,18 @@ export const StockManagement: React.FC = () => {
       });
     });
 
-    // 2. OUT / Deliveries
+    // 2. OUT / Deliveries (plus Return Inward credits back to Stock)
     selectedArticleOutHistory.forEach(item => {
       const raw = item.rawEntry as Record<string, any> | undefined;
+      const rawQty = Number(item.quantity) || 0;
+      const isReturnInward = rawQty < 0 || item.entryType === 'return_inward' || isReturnInwardEntry(raw);
+      const absQty = Math.abs(rawQty);
       const customer = (item.customerName || raw?.customerName || 'Direct Dispatch').trim();
       const orderNo = (item.orderNo || raw?.orderNo || '-').trim() || '-';
       const article = (raw?.article || articleLabel).trim();
       const size = (item.size || raw?.size || 'Standard').trim() || 'Standard';
       const orderLink = orderNo !== '-'
-        ? `To Order: ${customer ? `${customer} ` : ''}(${orderNo})`
+        ? `${isReturnInward ? 'Return from' : 'To Order'}: ${customer ? `${customer} ` : ''}(${orderNo})`
         : (item.orderName || 'Direct Customer Dispatch');
 
       rawList.push({
@@ -852,18 +959,22 @@ export const StockManagement: React.FC = () => {
         createdAt: raw?.createdAt,
         transferDate: raw?.transferDate || '',
         formattedDateTime: formatDate(item.date),
-        source: customer ? `Dispatched to ${customer}` : 'Dispatched to Customer',
+        source: isReturnInward
+          ? `Wapsi / Returned from ${customer || 'Customer'} (+Stock)`
+          : (customer ? `Dispatched to ${customer}` : 'Dispatched to Customer'),
         cutter: '-',
         customer,
         orderNo,
         article,
         size,
         orderLink,
-        qtyOut: item.quantity,
-        type: 'OUT',
-        typeLabel: 'OUT - Dispatched',
+        qtyIn: isReturnInward ? absQty : undefined,
+        qtyOut: isReturnInward ? undefined : absQty,
+        type: isReturnInward ? 'IN' : 'OUT',
+        isReturnInward,
+        typeLabel: isReturnInward ? 'WAPSI / RETURN (+Stock)' : 'OUT - Dispatched',
         balance: 0,
-        billNo: raw?.billNo || '—',
+        billNo: raw?.returnNo || raw?.gatePassNo || raw?.billNo || '—',
         canTransfer: false,
         raw: item
       });
@@ -2279,6 +2390,8 @@ export const StockManagement: React.FC = () => {
       date: string;
       customerName: string;
       referenceNo: string;
+      entryType: 'delivery' | 'return_inward';
+      gatePassNo: string;
       totalPairs: number;
       items: Array<{
         id: string;
@@ -2293,27 +2406,39 @@ export const StockManagement: React.FC = () => {
     (deliveryHistory || []).forEach(d => {
       const date = d.date || (d as any).deliveryDate || '';
       const customer = d.customerName || (d as any).partyName || 'Customer';
-      const ref = (d as any).referenceNo || (d as any).biltyNo || d.orderNo || '';
-      const groupId = (d as any).deliveryGroupId || `${customer}__${date}__${ref || d.id}`;
+      const isReturn = isReturnInwardEntry(d);
+      const passTok = String(
+        isReturn ? (d.returnNo || d.gatePassNo || '') : (d.gatePassNo || '')
+      ).trim();
+      const ref = passTok || (d as any).referenceNo || (d as any).biltyNo || d.orderNo || '';
+      const passKey = passTok ? passTok.toLowerCase() : '';
+      const groupId =
+        (d as any).deliveryGroupId ||
+        (passKey
+          ? `${isReturn ? 'ret' : 'out'}__${customer.toLowerCase()}__${passKey}`
+          : `${isReturn ? 'ret' : 'out'}__${customer.toLowerCase()}__${date}__${ref || d.id}`);
 
       if (!groupMap.has(groupId)) {
         groupMap.set(groupId, {
           id: groupId,
           date,
           customerName: customer,
-          referenceNo: ref || (d.orderNo ? `Order #${d.orderNo}` : '—'),
+          referenceNo: passTok ? `${isReturn ? 'Return' : 'GP'} #${passTok}` : (ref || (d.orderNo ? `Order #${d.orderNo}` : '—')),
+          entryType: isReturn ? 'return_inward' : 'delivery',
+          gatePassNo: passTok,
           totalPairs: 0,
           items: []
         });
       }
 
       const g = groupMap.get(groupId)!;
-      g.totalPairs += Number(d.quantity) || 0;
+      const absQty = Math.abs(Number(d.quantity) || 0);
+      g.totalPairs += absQty;
       g.items.push({
         id: d.id,
         article: d.article || 'Article',
         size: d.size || 'Standard',
-        quantity: Number(d.quantity) || 0,
+        quantity: absQty,
         orderNo: d.orderNo,
         orderId: d.orderId || d.customerOrderId
       });
@@ -2361,6 +2486,9 @@ export const StockManagement: React.FC = () => {
       const art = (d.article || '').trim();
       if (!art) return;
       const key = norm(art);
+      const isRet = isReturnInwardEntry(d);
+      const absQty = Math.abs(Number(d.quantity) || 0);
+      const signedQty = isRet ? -absQty : absQty;
       const existing = map.get(key);
       if (existing) {
         existing.deliveriesCount += 1;
@@ -2371,7 +2499,7 @@ export const StockManagement: React.FC = () => {
       } else {
         map.set(key, {
           articleName: art,
-          totalOut: Number(d.quantity) || 0,
+          totalOut: signedQty,
           deliveriesCount: 1,
           lastDispatchDate: d.date || '',
           sizes: new Set(d.size ? [d.size] : ['Standard'])
@@ -4388,6 +4516,7 @@ export const StockManagement: React.FC = () => {
                                     }}
                                     className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
                                     title="Edit Stock In"
+                                    hidden={Boolean(row.isReturnInward)}
                                   >
                                     <Pencil className="h-3.5 w-3.5" />
                                   </button>
@@ -4417,10 +4546,10 @@ export const StockManagement: React.FC = () => {
                                 type="button"
                                 onClick={() => {
                                   setDeletingItem({
-                                    type: row.type === 'RETURN' ? 'RETURN' : row.type === 'IN' ? 'IN' : 'OUT',
+                                    type: row.isReturnInward ? 'OUT' : row.type === 'RETURN' ? 'RETURN' : row.type === 'IN' ? 'IN' : 'OUT',
                                     id: row.id,
                                     quantity: Number(row.qtyIn || row.qtyOut || 0),
-                                    label: `${row.type} (${row.qtyIn || row.qtyOut} pairs · Size ${row.size})`,
+                                    label: `${row.isReturnInward ? 'RETURN INWARD' : row.type} (${row.qtyIn || row.qtyOut} pairs · Size ${row.size})`,
                                     date: row.date,
                                     billNo: row.billNo,
                                     gatePassNo: row.raw?.rawEntry?.gatePassNo || row.raw?.gatePassNo || '',
@@ -5005,40 +5134,152 @@ export const StockManagement: React.FC = () => {
           </div>
         </div>
 
-        {/* Total Stock Report Card 3-Metric Grid */}
-        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          {/* 1. Total Articles */}
-          <div className="rounded-xl border border-purple-100 bg-purple-50/60 p-4 transition-all hover:bg-purple-50">
-            <span className="text-xs font-bold uppercase tracking-wider text-purple-700 block">
-              Total Articles
-            </span>
-            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-purple-900 whitespace-nowrap">
-              {totalArticlesCount.toLocaleString()}
+        {/* 5 Large Clickable Summary Boxes */}
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {/* 1. TOTAL STOCK */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('IN');
+              setStockBoxFilter('all');
+            }}
+            className={`text-left rounded-xl border p-4 transition-all cursor-pointer ${
+              stockBoxFilter === 'all'
+                ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-500/30 shadow-xs'
+                : 'border-blue-100 bg-blue-50/60 hover:bg-blue-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-black uppercase tracking-wider text-blue-800">
+                TOTAL STOCK
+              </span>
+              {stockBoxFilter === 'all' && (
+                <span className="text-[10px] font-bold text-blue-700">Active</span>
+              )}
             </div>
-            <p className="mt-1 text-[11px] text-purple-700/80">Unique glove models registered</p>
-          </div>
+            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-blue-950 whitespace-nowrap">
+              {stockBoxTotals.totalStock.toLocaleString()} <span className="text-xs font-bold text-blue-700">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] text-blue-700/80">
+              In Hand + In Factory + Baqi ({totalArticlesCount} Articles)
+            </p>
+          </button>
 
-          {/* 2. Total Stock Pairs */}
-          <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-4 transition-all hover:bg-emerald-50">
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 block">
-              Total Stock Pairs
-            </span>
-            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-emerald-800 whitespace-nowrap">
-              {totalStockPairs.toLocaleString()} <span className="text-sm font-normal text-emerald-600">Pairs</span>
+          {/* 2. STOCK IN HAND */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('IN');
+              setStockBoxFilter(prev => (prev === 'in_hand' ? 'all' : 'in_hand'));
+            }}
+            className={`text-left rounded-xl border p-4 transition-all cursor-pointer ${
+              stockBoxFilter === 'in_hand'
+                ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-500/30 shadow-xs'
+                : 'border-emerald-100 bg-emerald-50/60 hover:bg-emerald-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800">
+                STOCK IN HAND
+              </span>
+              {stockBoxFilter === 'in_hand' && (
+                <span className="text-[10px] font-bold text-emerald-700">Filtered</span>
+              )}
             </div>
-            <p className="mt-1 text-[11px] text-emerald-700/80">Current physical balance available</p>
-          </div>
+            <div className={`mt-2 font-mono text-2xl sm:text-3xl font-black whitespace-nowrap ${stockBoxTotals.inHand < 0 ? 'text-rose-700' : 'text-emerald-900'}`}>
+              {stockBoxTotals.inHand.toLocaleString()} <span className="text-xs font-bold text-emerald-700">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] text-emerald-700/80">
+              Physical ready stock ({formatCurrency(totalStockValue)})
+            </p>
+          </button>
 
-          {/* 3. Total Stock Value */}
-          <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-4 transition-all hover:bg-blue-50">
-            <span className="text-xs font-bold uppercase tracking-wider text-blue-700 block">
-              Estimated Value
-            </span>
-            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-blue-900 whitespace-nowrap">
-              {formatCurrency(totalStockValue)}
+          {/* 3. STOCK IN FACTORY */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('IN');
+              setStockBoxFilter(prev => (prev === 'in_factory' ? 'all' : 'in_factory'));
+            }}
+            className={`text-left rounded-xl border p-4 transition-all cursor-pointer ${
+              stockBoxFilter === 'in_factory'
+                ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-500/30 shadow-xs'
+                : 'border-amber-100 bg-amber-50/60 hover:bg-amber-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-black uppercase tracking-wider text-amber-800">
+                STOCK IN FACTORY
+              </span>
+              {stockBoxFilter === 'in_factory' && (
+                <span className="text-[10px] font-bold text-amber-700">Filtered</span>
+              )}
             </div>
-            <p className="mt-1 text-[11px] text-blue-700/80">Estimated manufacturing inventory value</p>
-          </div>
+            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-amber-900 whitespace-nowrap">
+              {stockBoxTotals.inFactory.toLocaleString()} <span className="text-xs font-bold text-amber-700">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] text-amber-700/80">
+              Running in stitching / workshop
+            </p>
+          </button>
+
+          {/* 4. STOCK IN FACTORY BAQI */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('IN');
+              setStockBoxFilter(prev => (prev === 'factory_baqi' ? 'all' : 'factory_baqi'));
+            }}
+            className={`text-left rounded-xl border p-4 transition-all cursor-pointer ${
+              stockBoxFilter === 'factory_baqi'
+                ? 'border-rose-500 bg-rose-50 ring-2 ring-rose-500/30 shadow-xs'
+                : 'border-rose-100 bg-rose-50/60 hover:bg-rose-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-black uppercase tracking-wider text-rose-800">
+                STOCK IN FACTORY BAQI
+              </span>
+              {stockBoxFilter === 'factory_baqi' && (
+                <span className="text-[10px] font-bold text-rose-700">Filtered</span>
+              )}
+            </div>
+            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-rose-900 whitespace-nowrap">
+              {stockBoxTotals.factoryBaqi.toLocaleString()} <span className="text-xs font-bold text-rose-700">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] text-rose-700/80">
+              Active order cutting pending baqi
+            </p>
+          </button>
+
+          {/* 5. STOCK SENT TO CUSTOMER */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('IN');
+              setStockBoxFilter(prev => (prev === 'sent_to_customer' ? 'all' : 'sent_to_customer'));
+            }}
+            className={`text-left rounded-xl border p-4 transition-all cursor-pointer ${
+              stockBoxFilter === 'sent_to_customer'
+                ? 'border-purple-500 bg-purple-50 ring-2 ring-purple-500/30 shadow-xs'
+                : 'border-purple-100 bg-purple-50/60 hover:bg-purple-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-black uppercase tracking-wider text-purple-800">
+                STOCK SENT TO CUSTOMER
+              </span>
+              {stockBoxFilter === 'sent_to_customer' && (
+                <span className="text-[10px] font-bold text-purple-700">Filtered</span>
+              )}
+            </div>
+            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-purple-950 whitespace-nowrap">
+              {stockBoxTotals.sentToCustomer.toLocaleString()} <span className="text-xs font-bold text-purple-700">Pairs</span>
+            </div>
+            <p className="mt-1 text-[11px] text-purple-700/80">
+              Net dispatched (Gross - Wapsi)
+            </p>
+          </button>
         </div>
 
         {/* Tabs and Action Buttons Header Bar - single row on mobile (< sm) and flex on desktop */}
@@ -5109,22 +5350,32 @@ export const StockManagement: React.FC = () => {
 
       {/* Directory / Reports Section */}
       {activeTab === 'IN' ? (
-        /* ================= STOCK IN ARTICLES DIRECTORY ================= */
+        /* ================= STOCK IN ARTICLES DIRECTORY & BREAKDOWN TABLE ================= */
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           <div className="border-b border-slate-200 bg-slate-50/70 p-4 sm:px-6 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
                 <h2 className="text-sm font-black text-slate-800 uppercase tracking-wider">
-                  Stock IN Articles Directory
+                  Stock Breakdown Directory
                 </h2>
+                {stockBoxFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setStockBoxFilter('all')}
+                    className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800 hover:bg-blue-100 cursor-pointer"
+                  >
+                    <span>Show All Articles</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </div>
               <span className="rounded-full bg-white border border-slate-200 px-3 py-1 font-mono text-xs font-bold text-slate-600">
-                {filteredArticles.length} Distinct Articles
+                {displayedArticles.length} Distinct Articles
               </span>
             </div>
-            {filteredArticles.length > 0 && (() => {
-              const allNames = filteredArticles.map(a => a.articleName);
+            {displayedArticles.length > 0 && (() => {
+              const allNames = displayedArticles.map(a => a.articleName);
               const activeSelected = selectedArticleNames.filter(n => allNames.includes(n));
               return (
                 <BulkDeleteBar
@@ -5143,137 +5394,170 @@ export const StockManagement: React.FC = () => {
             })()}
           </div>
 
-          <div className="divide-y divide-slate-100">
-            {filteredArticles.length === 0 ? (
-              <div className="p-12 text-center text-slate-400">
-                <Boxes className="mx-auto mb-2 h-10 w-10 opacity-30" />
-                <p className="text-sm font-semibold text-slate-600">No articles found</p>
-                <p className="mt-1 text-xs text-slate-400">
-                  {searchQuery
-                    ? `No matching article for "${searchQuery}".`
-                    : 'Click [+ Add Item / + New Stock Entry] or receive cutting lots to log stock.'}
-                </p>
-              </div>
-            ) : (
-              filteredArticles.map((article, index) => (
-                <div
-                  key={article.articleName}
-                  onClick={() => handleSelectArticle(article.articleName)}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 sm:p-4 sm:px-6 transition cursor-pointer group hover:bg-slate-50"
-                >
-                  {/* Left Side: Article Name */}
-                  <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={selectedArticleNames.includes(article.articleName)}
-                      onChange={e => {
-                        e.stopPropagation();
-                        setSelectedArticleNames(prev =>
-                          prev.includes(article.articleName)
-                            ? prev.filter(n => n !== article.articleName)
-                            : [...prev, article.articleName]
-                        );
-                      }}
-                      onClick={e => e.stopPropagation()}
-                      className="mt-2 sm:mt-0 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
-                      aria-label={`Select article ${article.articleName}`}
-                    />
-                    <div className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-black transition-colors ${
-                      article.availableStock <= 0
-                        ? 'border-slate-200 bg-slate-100 text-slate-500 group-hover:bg-blue-600 group-hover:text-white'
-                        : 'border-slate-200 bg-slate-100 text-slate-700 group-hover:bg-blue-600 group-hover:text-white'
-                    }`}>
-                      {index + 1}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-bold text-slate-900 text-sm sm:text-base group-hover:text-blue-700 transition truncate">
-                          {article.articleName}
-                        </h3>
-                        {article.availableStock === 0 && (
-                          <span className="inline-flex items-center rounded-md border border-rose-200 bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                            Out of Stock - 0
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 font-mono">
-                          Size {article.sizes && article.sizes.length > 0 ? article.sizes.join(', ') : 'Standard'}
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span className="font-mono text-emerald-700 font-semibold">Stock IN {article.totalIn.toLocaleString()}</span>
-                        <span className="text-slate-300">·</span>
-                        <span className="font-mono text-rose-700 font-semibold">Stock OUT {article.totalOut.toLocaleString()}</span>
-                        <span className="text-slate-300">·</span>
-                        <span className={`font-mono font-bold ${article.availableStock <= 0 ? 'text-rose-700' : 'text-slate-800'}`}>
-                          In Stock: {article.availableStock.toLocaleString()} Pairs
-                        </span>
-                        {(article.lastOrderNo || article.lastCustomerName) && (
-                          <>
-                            <span className="text-slate-300">·</span>
-                            <span className="text-[11px] font-medium text-slate-600 truncate">
-                              Last: {article.lastOrderNo ? `#${article.lastOrderNo}` : ''}{article.lastOrderNo && article.lastCustomerName ? ' - ' : ''}{article.lastCustomerName || ''}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+          {displayedArticles.length === 0 ? (
+            <div className="p-12 text-center text-slate-400">
+              <Boxes className="mx-auto mb-2 h-10 w-10 opacity-30" />
+              <p className="text-sm font-semibold text-slate-600">No articles found</p>
+              <p className="mt-1 text-xs text-slate-400">
+                {searchQuery
+                  ? `No matching article for "${searchQuery}".`
+                  : 'Click a summary box or clear search to view articles.'}
+              </p>
+            </div>
+          ) : (
+            <DragScrollDiv className="overflow-x-auto">
+              <table className="w-full min-w-[960px] text-left text-xs border-collapse">
+                <thead className="border-b border-slate-200 bg-slate-100/80 text-[11px] font-black uppercase tracking-wider text-slate-700">
+                  <tr>
+                    <th className="px-3 py-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        checked={
+                          displayedArticles.length > 0 &&
+                          displayedArticles.every(a => selectedArticleNames.includes(a.articleName))
+                        }
+                        onChange={() => {
+                          const allNames = displayedArticles.map(a => a.articleName);
+                          const allSelected = allNames.every(n => selectedArticleNames.includes(n));
+                          setSelectedArticleNames(allSelected ? [] : allNames);
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 cursor-pointer"
+                        aria-label="Select all articles"
+                      />
+                    </th>
+                    <th className="px-3 py-3 w-12">#</th>
+                    <th className="px-4 py-3">Article</th>
+                    <th className="px-4 py-3 text-right">In Hand</th>
+                    <th className="px-4 py-3 text-right">In Factory</th>
+                    <th className="px-4 py-3 text-right">Factory Baqi</th>
+                    <th className="px-4 py-3 text-right">Sent to Customer</th>
+                    <th className="px-4 py-3 text-right">Total</th>
+                    <th className="px-4 py-3 text-center">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {displayedArticles.map((article, index) => {
+                    const m = stockBreakdownByArticle.get(article.articleName.trim().toLowerCase());
+                    const inHand = m ? m.inHand : article.availableStock;
+                    const inFactory = m ? m.inFactory : 0;
+                    const factoryBaqi = m ? m.factoryBaqi : 0;
+                    const sentToCustomer = m ? m.sentToCustomer : article.totalOut;
+                    const rowTotal = m ? m.total : inHand;
 
-                  {/* Right Side: Stock Count & Direct Action Buttons */}
-                  <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-4 shrink-0 pl-12 sm:pl-0">
-                    <div className="text-left sm:text-right">
-                      <div className={`font-mono text-base sm:text-lg font-black transition whitespace-nowrap ${
-                        article.availableStock < 0
-                          ? 'text-rose-600'
-                          : article.availableStock === 0
-                            ? 'text-slate-500 group-hover:text-blue-700'
-                            : 'text-slate-900 group-hover:text-blue-700'
-                      }`}>
-                        {article.availableStock.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
-                      </div>
-                      {article.availableStock < 0 ? (
-                        <span className="inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                          MINUS
-                        </span>
-                      ) : article.availableStock === 0 ? (
-                        <span className="inline-block rounded border border-rose-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                          Out of Stock - 0
-                        </span>
-                      ) : (
-                        <span className="inline-block rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                          In Stock · Ledger &rarr;
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        title="Edit Article Name"
-                        onClick={() => handleOpenEditArticle(article.articleName)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 shadow-2xs transition cursor-pointer"
+                    return (
+                      <tr
+                        key={article.articleName}
+                        onClick={() => handleSelectArticle(article.articleName)}
+                        className="cursor-pointer transition hover:bg-blue-50/40 group"
                       >
-                        <Pencil className="h-3.5 w-3.5 text-blue-600" />
-                        <span>Edit</span>
-                      </button>
-                      {canDeleteRecords && (
-                        <button
-                          type="button"
-                          title="Delete Entire Article"
-                          onClick={() => handleOpenDeleteArticle(article.articleName)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 shadow-2xs transition cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-rose-600" />
-                          <span>Delete</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+                        <td className="px-3 py-3 text-center" onClick={e => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={selectedArticleNames.includes(article.articleName)}
+                            onChange={() =>
+                              setSelectedArticleNames(prev =>
+                                prev.includes(article.articleName)
+                                  ? prev.filter(n => n !== article.articleName)
+                                  : [...prev, article.articleName]
+                              )
+                            }
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            aria-label={`Select article ${article.articleName}`}
+                          />
+                        </td>
+                        <td className="px-3 py-3 font-mono font-bold text-slate-500">
+                          {index + 1}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-black text-sm text-slate-900 group-hover:text-blue-700 transition">
+                              {article.articleName}
+                            </span>
+                            {inHand === 0 && (
+                              <span className="rounded border border-rose-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                0 Hand
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                            <span className="font-mono">
+                              Sizes: {article.sizes && article.sizes.length > 0 ? article.sizes.join(', ') : 'Standard'}
+                            </span>
+                            <span>&bull;</span>
+                            <span className="text-emerald-700 font-mono">IN: {article.totalIn.toLocaleString()}</span>
+                            {(article.lastOrderNo || article.lastCustomerName) && (
+                              <>
+                                <span>&bull;</span>
+                                <span className="truncate max-w-[200px]">
+                                  {article.lastOrderNo ? `#${article.lastOrderNo}` : ''}{article.lastOrderNo && article.lastCustomerName ? ' - ' : ''}{article.lastCustomerName || ''}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                        <td className={`px-4 py-3 text-right font-mono font-black text-sm whitespace-nowrap ${
+                          inHand < 0 ? 'text-rose-600' : inHand === 0 ? 'text-slate-400' : 'text-emerald-700'
+                        }`}>
+                          {inHand.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-amber-700 whitespace-nowrap">
+                          {inFactory.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
+                          {factoryBaqi.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-purple-700 whitespace-nowrap">
+                          {sentToCustomer.toLocaleString()}
+                        </td>
+                        <td className={`px-4 py-3 text-right font-mono font-black text-sm whitespace-nowrap ${
+                          rowTotal < 0 ? 'text-rose-700' : 'text-blue-900'
+                        }`}>
+                          {rowTotal.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-center whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              title="Deliver Article Stock"
+                              onClick={() => {
+                                setDeliverTarget({ articleName: article.articleName, availableStock: inHand });
+                                setDeliverOrderId('');
+                                setDeliverQty('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                            >
+                              <Truck className="h-3 w-3" />
+                              <span>Deliver</span>
+                            </button>
+                            <button
+                              type="button"
+                              title="Edit Article Name"
+                              onClick={() => handleOpenEditArticle(article.articleName)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 transition cursor-pointer"
+                            >
+                              <Pencil className="h-3 w-3 text-blue-600" />
+                              <span>Edit</span>
+                            </button>
+                            {canDeleteRecords && (
+                              <button
+                                type="button"
+                                title="Delete Entire Article"
+                                onClick={() => handleOpenDeleteArticle(article.articleName)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-bold text-rose-600 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 transition cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3 text-rose-600" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </DragScrollDiv>
+          )}
 
           {/* Collapsible Deleted Articles Archive & Restore */}
           {deletedProductsList && deletedProductsList.length > 0 && (
@@ -5379,7 +5663,7 @@ export const StockManagement: React.FC = () => {
                 <span>+ Add Stock OUT</span>
               </button>
               <span className="rounded-full bg-white border border-purple-200 px-3 py-1 font-mono text-xs font-bold text-purple-700">
-                {filteredGroupedDeliveries.length} Shipments &bull; {groupedDeliveries.reduce((s, g) => s + g.totalPairs, 0).toLocaleString()} Pairs Out
+                {filteredGroupedDeliveries.length} Shipments &bull; {groupedDeliveries.reduce((s, g) => s + (g.entryType === 'return_inward' ? -g.totalPairs : g.totalPairs), 0).toLocaleString()} Pairs Out
               </span>
               {canDeleteRecords && stockOutSubView === 'shipments' && (
                 <button
@@ -5398,7 +5682,7 @@ export const StockManagement: React.FC = () => {
           {stockOutSubView === 'articles' ? (
             selectedOutArticle ? (
               (() => {
-                const outSizes = getArticleSizeBreakdown(selectedOutArticle).filter(s => s.totalOut > 0);
+                const outSizes = getArticleSizeBreakdown(selectedOutArticle).filter(s => s.totalOut !== 0);
                 const outEntries = getStockOutHistory(selectedOutArticle);
                 const totalOutForArt = outEntries.reduce((s, e) => s + (Number(e.quantity) || 0), 0);
                 const normSz = (s?: string) =>
@@ -5463,8 +5747,10 @@ export const StockManagement: React.FC = () => {
                                         <span>Size {sz.size}</span>
                                       </span>
                                     </td>
-                                    <td className="px-4 py-3 text-right font-mono font-black text-purple-800">
-                                      -{sz.totalOut.toLocaleString()} Pairs
+                                    <td className={`px-4 py-3 text-right font-mono font-black ${sz.totalOut < 0 ? 'text-emerald-700' : 'text-purple-800'}`}>
+                                      {sz.totalOut < 0
+                                        ? `+${Math.abs(sz.totalOut).toLocaleString()} Pairs (Return)`
+                                        : `-${sz.totalOut.toLocaleString()} Pairs`}
                                     </td>
                                     <td className="px-4 py-3 text-center font-mono font-bold text-slate-700">
                                       {szEntries.length}
@@ -5501,6 +5787,7 @@ export const StockManagement: React.FC = () => {
                                               ) : (
                                                 szEntries.map(entry => {
                                                   const raw = deliveryHistory.find(d => d.id === entry.id);
+                                                  const isRetEntry = entry.quantity < 0 || entry.entryType === 'return_inward' || isReturnInwardEntry(raw);
                                                   return (
                                                     <tr key={entry.id} className="hover:bg-slate-50">
                                                       <td className="px-3.5 py-2.5 font-mono text-slate-800">{formatDate(entry.date)}</td>
@@ -5509,10 +5796,12 @@ export const StockManagement: React.FC = () => {
                                                         {entry.orderNo && entry.orderNo !== '-' ? `#${entry.orderNo}` : 'Direct'}
                                                       </td>
                                                       <td className="px-3.5 py-2.5 font-mono text-slate-500">
-                                                        {raw?.gatePassNo || raw?.billNo || (raw as any)?.referenceNo || '—'}
+                                                        {raw?.returnNo || raw?.gatePassNo || raw?.billNo || (raw as any)?.referenceNo || '—'}
                                                       </td>
-                                                      <td className="px-3.5 py-2.5 text-right font-mono font-black text-rose-700">
-                                                        -{entry.quantity.toLocaleString()} Pairs
+                                                      <td className={`px-3.5 py-2.5 text-right font-mono font-black ${isRetEntry ? 'text-orange-700' : 'text-rose-700'}`}>
+                                                        {isRetEntry
+                                                          ? `${Math.abs(entry.quantity).toLocaleString()} Pairs (Return)`
+                                                          : `-${Math.abs(entry.quantity).toLocaleString()} Pairs`}
                                                       </td>
                                                       <td className="px-3.5 py-2.5 text-center">
                                                         <div className="inline-flex items-center gap-1.5">
@@ -5721,9 +6010,14 @@ export const StockManagement: React.FC = () => {
                             <span className="font-bold text-slate-900 text-sm sm:text-base">
                               {delivery.customerName}
                             </span>
+                            {delivery.entryType === 'return_inward' && (
+                              <span className="rounded-md bg-orange-600 px-2 py-0.5 text-[10px] font-black uppercase text-white">
+                                RETURN INWARD
+                              </span>
+                            )}
                             {delivery.referenceNo && delivery.referenceNo !== '—' && (
-                              <span className="rounded-md bg-purple-50 px-2 py-0.5 font-mono text-[11px] font-bold text-purple-700 border border-purple-200">
-                                Ref: {delivery.referenceNo}
+                              <span className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold border ${delivery.entryType === 'return_inward' ? 'bg-orange-50 text-orange-800 border-orange-200' : 'bg-purple-50 text-purple-700 border-purple-200'}`}>
+                                {delivery.referenceNo}
                               </span>
                             )}
                           </div>
@@ -5742,11 +6036,11 @@ export const StockManagement: React.FC = () => {
 
                       <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 shrink-0 pl-11 sm:pl-0">
                         <div className="text-left sm:text-right mr-1">
-                          <span className="text-[10px] uppercase tracking-wider font-bold text-purple-700 block">
-                            Delivered Quantity
+                          <span className={`text-[10px] uppercase tracking-wider font-bold block ${delivery.entryType === 'return_inward' ? 'text-orange-700' : 'text-purple-700'}`}>
+                            {delivery.entryType === 'return_inward' ? 'Returned Quantity' : 'Delivered Quantity'}
                           </span>
-                          <span className="font-mono text-base sm:text-lg font-black text-purple-900">
-                            {delivery.totalPairs.toLocaleString()} <span className="text-xs font-normal text-purple-700">Pairs</span>
+                          <span className={`font-mono text-base sm:text-lg font-black ${delivery.entryType === 'return_inward' ? 'text-orange-700' : 'text-purple-900'}`}>
+                            {delivery.totalPairs.toLocaleString()} <span className={`text-xs font-normal ${delivery.entryType === 'return_inward' ? 'text-orange-600' : 'text-purple-700'}`}>Pairs</span>
                           </span>
                         </div>
                         {/* 3 Action Buttons requested: [ View Items ], [ Edit ], [ Delete ] */}

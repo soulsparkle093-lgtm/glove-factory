@@ -48,6 +48,7 @@ export interface DeduplicatedOrderDeliveryEntry {
   date: string;
   gatePassNo: string;
   returnNo?: string;
+  hasExplicitPassNo?: boolean;
   billNo: string;
   article: string;
   /** Raw trimmed size; empty string means unspecified (never guessed as '10') */
@@ -164,16 +165,28 @@ export function getOrderDeliveryBreakdown(params: {
   });
 
   if (matchingStock.length > 0) {
-    // Propagate return_inward across sibling lines of the exact same return batch (deliveryGroupId or return pass on same date)
+    // Propagate return_inward across sibling lines of the exact same return batch (deliveryGroupId or return pass)
+    const outwardExplicitPasses = new Set<string>();
+    matchingStock.forEach(d => {
+      if (normalizeTextKey(d.entryType) === 'delivery' && !d.returnNo && !isReturnInwardEntry(d)) {
+        const gpTok = normalizeTextKey(d.gatePassNo);
+        if (gpTok && gpTok !== '-') outwardExplicitPasses.add(gpTok);
+      }
+    });
+
     const returnGroupIds = new Set<string>();
     const returnPassDateTokens = new Set<string>();
+    const returnUnambiguousPassTokens = new Set<string>();
     matchingStock.forEach(d => {
       if (!isReturnInwardEntry(d)) return;
       if (d.deliveryGroupId) returnGroupIds.add(d.deliveryGroupId);
       const tok = normalizeTextKey(d.returnNo || d.gatePassNo);
       const dt = toPlainDateYMD(d.date || d.deliveryDate || d.createdAt) || '';
-      if (tok && dt && d.returnNo) {
-        returnPassDateTokens.add(`${tok}___${dt}`);
+      if (tok && tok !== '-') {
+        if (dt) returnPassDateTokens.add(`${tok}___${dt}`);
+        if (!outwardExplicitPasses.has(tok) || Boolean(d.returnNo)) {
+          returnUnambiguousPassTokens.add(tok);
+        }
       }
     });
 
@@ -182,13 +195,17 @@ export function getOrderDeliveryBreakdown(params: {
       const qty = Math.abs(Number(d.quantity) || 0);
       if (qty <= 0) return;
 
-      const explicitDelivery = normalizeTextKey(d.entryType) === 'delivery';
+      const explicitDelivery = normalizeTextKey(d.entryType) === 'delivery' && !d.returnNo;
       const tok = normalizeTextKey(d.returnNo || d.gatePassNo);
       const dt = toPlainDateYMD(d.date || d.deliveryDate || d.createdAt) || '';
+      const hasNoBill = !d.billNo || d.billNo === '-' || normalizeTextKey(d.billNo) === 'n/a';
       const matchesReturnSibling =
         !explicitDelivery &&
         ((d.deliveryGroupId && returnGroupIds.has(d.deliveryGroupId)) ||
-          (!d.entryType && Boolean(tok && dt && returnPassDateTokens.has(`${tok}___${dt}`)) && (!d.billNo || d.billNo === '-')));
+          (!d.entryType &&
+            hasNoBill &&
+            ((Boolean(tok && dt && returnPassDateTokens.has(`${tok}___${dt}`))) ||
+              (Boolean(tok && returnUnambiguousPassTokens.has(tok))))));
 
       const entryType: 'delivery' | 'return_inward' =
         isReturnInwardEntry(d) || matchesReturnSibling ? 'return_inward' : 'delivery';
@@ -203,6 +220,10 @@ export function getOrderDeliveryBreakdown(params: {
 
       const dateStr =
         toPlainDateYMD(d.date || d.deliveryDate || d.createdAt) || getTodayKarachiDate();
+      const rawExplicitPass = String(
+        entryType === 'return_inward' ? (d.returnNo || d.gatePassNo || '') : (d.gatePassNo || '')
+      ).trim();
+      const hasExplicitPassNo = rawExplicitPass.length > 0 && rawExplicitPass !== '-';
       const gatePassNo =
         entryType === 'return_inward'
           ? (d.returnNo || d.gatePassNo || `RT-${String(idx + 1).padStart(2, '0')}`)
@@ -225,6 +246,7 @@ export function getOrderDeliveryBreakdown(params: {
         date: dateStr,
         gatePassNo,
         returnNo: entryType === 'return_inward' ? (d.returnNo || d.gatePassNo || gatePassNo) : d.returnNo,
+        hasExplicitPassNo,
         billNo,
         article,
         size: cleanSize || 'Not Size-wise',
@@ -264,6 +286,8 @@ export function getOrderDeliveryBreakdown(params: {
         const hasExplicitSize = normSz.length > 0 && normSz !== 'standard' && normSz !== 'all';
         const article = (entry.article || order.items?.[0]?.title || order.items?.[0]?.article || 'Glove Article').trim();
         const dateStr = toPlainDateYMD(entry.date || entry.createdAt) || getTodayKarachiDate();
+        const rawExplicitPass = String((entry as any).returnNo || (entry as any).gatePassNo || '').trim();
+        const hasExplicitPassNo = rawExplicitPass.length > 0 && rawExplicitPass !== '-';
         const gatePassNo = (entry as any).gatePassNo || (isReturnFallback ? `RT-${String(idx + 1).padStart(2, '0')}` : `GP-${String(idx + 1).padStart(3, '0')}`);
         const billNo = (entry as any).billNo || '-';
 
@@ -277,6 +301,7 @@ export function getOrderDeliveryBreakdown(params: {
           date: dateStr,
           gatePassNo,
           returnNo: isReturnFallback ? gatePassNo : undefined,
+          hasExplicitPassNo,
           billNo,
           article,
           size: sizeFromSizes || 'Not Size-wise',
@@ -801,7 +826,7 @@ export function getOrderDerivedMetrics(params: {
   const billRemaining = Math.max(0, delivered - billCompleted);
   const remainingToDeliver = orderedQty - delivered;
   const fulfilledPct =
-    orderedQty > 0 ? Math.min(100, Math.round((delivered / orderedQty) * 100)) : 0;
+    orderedQty > 0 ? Math.max(0, Math.min(100, Math.round((delivered / orderedQty) * 100))) : 0;
   const extraDelivered = Math.max(0, delivered - orderedQty);
 
   return {

@@ -1032,7 +1032,7 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
         d.gatePassNo || '-',
         d.article || '-',
         d.size || '-',
-        isReturn ? `-${qtyNum.toLocaleString()} Pairs` : `${qtyNum.toLocaleString()} Pairs`,
+        `${qtyNum.toLocaleString()} Pairs`,
         d.deliveredTo || order.customerName || '-',
         d.vehicleNo || '-',
         d.driverName || '-',

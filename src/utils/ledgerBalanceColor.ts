@@ -79,3 +79,43 @@ export const YOU_GAVE_TEXT_CLASS = 'text-[#DC2626]';
 export const YOU_GOT_TEXT_CLASS = 'text-[#16A34A]';
 export const YOU_GAVE_BTN_CLASS = 'bg-[#DC2626] hover:bg-red-700 text-white';
 export const YOU_GOT_BTN_CLASS = 'bg-[#16A34A] hover:bg-green-700 text-white';
+
+/**
+ * Display-only cleaner for ledger descriptions/details:
+ * Strips Urdu/Arabic script, Roman-Urdu words (e.g. "Cash Wusooli", "cash wasool"),
+ * and verbose cash/bank filler labels (e.g. "Cash at Home", "Cash in Hand", "(Cash / Bank)")
+ * without modifying any persisted Firestore records or financial amounts.
+ */
+export const sanitizeLedgerText = (raw?: string | null, fallback = ''): string => {
+  if (!raw) return fallback;
+  let cleaned = String(raw)
+    // Remove Arabic/Urdu Unicode script ranges
+    .replace(/[\u0600-\u06FF\uFB50-\uFEFF\u0750-\u077F]+/g, ' ')
+    // Remove extra cash/bank/Roman-Urdu phrases
+    .replace(/\bdirect\s+cash\s*\/\s*bank\s*entry\b/gi, ' ')
+    .replace(/\bquick\s+cash\s*\/\s*bank\s+given\b/gi, ' ')
+    .replace(/\bgeneral\s+account\s+payment\b/gi, ' ')
+    .replace(/\bcash\s+w[uao]s[oo]l[iy]*\b/gi, ' ')
+    .replace(/\bcash\s+v[uao]s[oo]l[iy]*\b/gi, ' ')
+    .replace(/\b[wv][uao]s[oo]l[iy]+\b/gi, ' ')
+    .replace(/\bwasool\b/gi, ' ')
+    .replace(/\bcash\s+at\s+home\b/gi, ' ')
+    .replace(/\bcash\s+in\s+hand\b/gi, ' ')
+    .replace(/\bpetty\s+cash\b/gi, ' ')
+    .replace(/\(\s*cash\s*\/\s*bank\s*\)/gi, ' ')
+    .replace(/\(\s*cash\s*\/\s*transfer\s*\)/gi, ' ')
+    .replace(/\bcash\s*\/\s*bank\b/gi, ' ')
+    .replace(/\bcash\s*\/\s*transfer\b/gi, ' ');
+
+  // Clean up empty parentheses and stray leading/trailing/repeated separators
+  cleaned = cleaned
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/\s*[-•·|:]+\s*([-•·|:]+)\s*/g, ' - ')
+    .replace(/^\s*[-•·|:,/]+\s*/g, '')
+    .replace(/\s*[-•·|:,/]+\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return cleaned || fallback;
+};
+

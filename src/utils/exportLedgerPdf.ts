@@ -6,6 +6,7 @@ import { formatGloveItemName } from './formHelpers';
 
 import { toPlainDateYMD } from './factoryFormatters';
 import { openPdfInViewer } from './pdfViewerBus';
+import { sanitizeLedgerText } from './ledgerBalanceColor';
 
 const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -21,7 +22,7 @@ export const formatDDMMYYYY = (dateStr?: string): string => {
   return dateStr;
 };
 
-export const formatKhataDateTime = (dateStr?: string, timestampStr?: string): string => {
+export const formatKhataDateTime = (dateStr?: unknown, timestampStr?: unknown): string => {
   const baseDate =
     dateStr && dateStr !== '-'
       ? toPlainDateYMD(dateStr)
@@ -40,17 +41,42 @@ export const formatKhataDateTime = (dateStr?: string, timestampStr?: string): st
   const yr = String(y).slice(-2);
 
   let timePart = '';
-  if (timestampStr && timestampStr.includes('T')) {
-    const ts = new Date(timestampStr);
-    if (!Number.isNaN(ts.getTime())) {
-      const karachiTime = ts.toLocaleTimeString('en-US', {
-        timeZone: 'Asia/Karachi',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true
-      });
-      timePart = ` - ${karachiTime}`;
+  let parsedTs: Date | null = null;
+  if (typeof timestampStr === 'string' && timestampStr.includes('T')) {
+    const d = new Date(timestampStr);
+    if (!Number.isNaN(d.getTime())) parsedTs = d;
+  } else if (timestampStr instanceof Date && !Number.isNaN(timestampStr.getTime())) {
+    parsedTs = timestampStr;
+  } else if (timestampStr && typeof timestampStr === 'object') {
+    const obj = timestampStr as { toDate?: () => Date; toMillis?: () => number; seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      try {
+        const d = obj.toDate();
+        if (!Number.isNaN(d.getTime())) parsedTs = d;
+      } catch {
+        // ignore
+      }
+    } else if (typeof obj.toMillis === 'function') {
+      try {
+        const d = new Date(obj.toMillis());
+        if (!Number.isNaN(d.getTime())) parsedTs = d;
+      } catch {
+        // ignore
+      }
+    } else if (typeof obj.seconds === 'number') {
+      const d = new Date(obj.seconds * 1000);
+      if (!Number.isNaN(d.getTime())) parsedTs = d;
     }
+  }
+
+  if (parsedTs) {
+    const karachiTime = parsedTs.toLocaleTimeString('en-US', {
+      timeZone: 'Asia/Karachi',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+    timePart = ` - ${karachiTime}`;
   }
 
   return `${weekday}, ${day} ${month} ${yr}${timePart}`;
@@ -213,7 +239,7 @@ export const downloadExportPartyKhataPdf = (params: {
     theme: 'grid',
     head: [['Date & Time', 'Bill No.', 'Description / Comment', 'You Gave', 'You Got', 'Balance']],
     body: chronological.map(r => {
-      const cleanDesc = formatGloveItemName(r.description);
+      const cleanDesc = sanitizeLedgerText(formatGloveItemName(r.description), 'Entry');
       const gaveAmt = Number(r.youGave ?? r.billAmount ?? 0);
       const gotAmt = Number(r.youGot ?? r.paymentReceived ?? 0);
       return [

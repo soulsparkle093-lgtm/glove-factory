@@ -89,6 +89,7 @@ import {
   getDeliveredQty,
   getOrderDeliveryBreakdown,
   getOrderDerivedMetrics,
+  isReturnInwardEntry,
   OrderDerivedMetrics,
   verifyOrderSyncConsistency
 } from '../utils/deliveryCalculations';
@@ -1027,13 +1028,14 @@ interface FactoryContextType {
     name: string;
     phone: string;
     category: string;
+    entityKind?: 'party' | 'banda';
     address?: string;
     openingBalance?: number;
     note?: string;
   }) => Promise<AdvanceParty>;
   updateAdvanceParty: (
     id: string,
-    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'address' | 'note' | 'linkedTargetType' | 'linkedTargetId' | 'linkedTargetName' | 'linkedAt'>>
+    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'entityKind' | 'address' | 'note' | 'linkedTargetType' | 'linkedTargetId' | 'linkedTargetName' | 'linkedAt'>>
   ) => Promise<void>;
   linkAdvancePartyTarget: (
     partyId: string,
@@ -8697,6 +8699,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     name: string;
     phone: string;
     category: string;
+    entityKind?: 'party' | 'banda';
     address?: string;
     openingBalance?: number;
     note?: string;
@@ -8717,6 +8720,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       name: cleanName,
       phone: (data.phone || '').trim(),
       category: (data.category || 'other').trim() || 'other',
+      entityKind: data.entityKind,
       address: (data.address || '').trim() || undefined,
       note: (data.note || '').trim() || undefined,
       openingBalance: openingAmt,
@@ -8800,7 +8804,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateAdvanceParty = async (
     id: string,
-    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'address' | 'note' | 'linkedTargetType' | 'linkedTargetId' | 'linkedTargetName' | 'linkedAt'>>
+    updates: Partial<Pick<AdvanceParty, 'name' | 'phone' | 'category' | 'entityKind' | 'address' | 'note' | 'linkedTargetType' | 'linkedTargetId' | 'linkedTargetName' | 'linkedAt'>>
   ): Promise<void> => {
     assertOnlineForAdvance();
     const existing = advanceParties.find(p => p.id === id);
@@ -8810,6 +8814,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
       ...(updates.phone !== undefined ? { phone: updates.phone.trim() } : {}),
       ...(updates.category !== undefined ? { category: updates.category.trim() || 'other' } : {}),
+      ...(updates.entityKind !== undefined ? { entityKind: updates.entityKind } : {}),
       ...(updates.address !== undefined ? { address: updates.address.trim() || undefined } : {}),
       ...(updates.note !== undefined ? { note: updates.note.trim() || undefined } : {}),
       ...(updates.linkedTargetType !== undefined ? { linkedTargetType: updates.linkedTargetType } : {}),
@@ -17763,19 +17768,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!art) return;
       const norm = art.toLowerCase();
       if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
-      const qty = Math.abs(Number(del.quantity) || 0);
-      if (qty <= 0) return;
+      const absQty = Math.abs(Number(del.quantity) || 0);
+      if (absQty <= 0) return;
+      const isRet = isReturnInwardEntry(del);
+      const signedQty = isRet ? -absQty : absQty;
       const size = (del.size || 'Standard').trim() || 'Standard';
       const artRec = ensureArticleAgg(art);
       const sizeRec = ensureSizeAgg(art, size);
-      artRec.outQty += qty;
-      sizeRec.outQty += qty;
+      artRec.outQty += signedQty;
+      sizeRec.outQty += signedQty;
       sizeRec.deliveryIds.push(del.id);
       artRec.deliveryHistory.push({
         date: del.date || del.deliveryDate || now.slice(0, 10),
         orderNo: del.orderNo || '',
         customerName: del.customerName || del.partyName || 'Customer',
-        pairs: qty,
+        pairs: signedQty,
         remainingAfter: artRec.inQty - artRec.outQty,
         deliveryId: del.id,
         deliveryGroupId: del.deliveryGroupId,
@@ -17856,14 +17863,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
         return { ...itm, cuttingGivenQty: givenSum, stockReceivedQty: recSum };
       });
-      const deliveredSum = deliveryHistory
-        .filter(d =>
-          !deletedDeliveryIdsRef.current.has(d.id) &&
-          (d.orderId === ord.id ||
-          d.customerOrderId === ord.id ||
-          (!d.orderId && !d.customerOrderId && ord.orderNo && d.orderNo === ord.orderNo && (d.customerName || d.partyName || '').trim().toLowerCase() === ordNormCust))
-        )
-        .reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
+      const deliveredSum = getOrderDeliveryBreakdown({
+        order: ord,
+        deliveryHistory,
+        orderDispatchHistory,
+        deletedDeliveryIds: deletedDeliveryIdsRef.current
+      }).netDeliveredPairs;
       const totalOrdPairs = ord.totalPairs || ord.totalQty || 0;
       const nextRem = Math.max(0, totalOrdPairs - deliveredSum);
       const totG = updatedItems.reduce((s, it) => s + (Number(it.cuttingGivenQty) || 0), 0);
@@ -18564,21 +18569,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (art === target) {
         if (!seenIds.has(entry.id)) {
           seenIds.add(entry.id);
-          const orderLabel = entry.isExtraSale
-            ? `Extra Cutting Sold - ${entry.customerName || 'Customer'}`
-            : entry.orderNo
-              ? `Order #${entry.orderNo}${entry.customerName ? ` - ${entry.customerName}` : ''}`
-              : (entry.customerName || 'Direct Delivery');
+          const isRet = isReturnInwardEntry(entry);
+          const absQty = Math.abs(Number(entry.quantity || 0));
+          const orderLabel = isRet
+            ? `Return Inward${entry.orderNo ? ` (#${entry.orderNo})` : ''}${entry.customerName ? ` - ${entry.customerName}` : ''}`
+            : entry.isExtraSale
+              ? `Extra Cutting Sold - ${entry.customerName || 'Customer'}`
+              : entry.orderNo
+                ? `Order #${entry.orderNo}${entry.customerName ? ` - ${entry.customerName}` : ''}`
+                : (entry.customerName || 'Direct Delivery');
           items.push({
             id: entry.id,
             date: entry.date,
             orderName: orderLabel,
             orderNo: entry.orderNo || '',
             customerName: entry.customerName || '',
-            quantity: Math.abs(Number(entry.quantity || 0)),
-            destination: entry.isExtraSale
-              ? `Extra Stock Sold to ${entry.customerName || 'Customer'}`
-              : (entry.customerName ? `Delivered to ${entry.customerName}` : 'Customer Dispatched'),
+            quantity: isRet ? -absQty : absQty,
+            entryType: isRet ? 'return_inward' : 'delivery',
+            destination: isRet
+              ? `Returned from ${entry.customerName || 'Customer'} (+Stock)`
+              : entry.isExtraSale
+                ? `Extra Stock Sold to ${entry.customerName || 'Customer'}`
+                : (entry.customerName ? `Delivered to ${entry.customerName}` : 'Customer Dispatched'),
             size: entry.size || 'Standard',
             notes: entry.notes,
             isExtraSale: entry.isExtraSale,
@@ -18603,6 +18615,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           orderNo: '',
           customerName: sale.customerName,
           quantity: Math.abs(Number(sale.qty) || 0),
+          entryType: 'delivery',
           destination: `Extra Stock Sold to ${sale.customerName}`,
           size: sale.size || 'Standard',
           notes: `Sold from Extra Cutting Stock (${sale.sourceOrderNo})`,
@@ -18621,17 +18634,25 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if ((hist as any).orderId && deletedOrderIdSet.has((hist as any).orderId)) return;
           if (!seenIds.has(delId)) {
             seenIds.add(delId);
-            const orderLabel = hist.orderNo
-              ? `Order #${hist.orderNo}${hist.customerName ? ` - ${hist.customerName}` : ''}`
-              : (hist.customerName || 'Direct Delivery');
+            const rawPairs = Number(hist.pairs || 0);
+            const isRet = rawPairs < 0 || isReturnInwardEntry(hist as any);
+            const absQty = Math.abs(rawPairs);
+            const orderLabel = isRet
+              ? `Return Inward${hist.orderNo ? ` (#${hist.orderNo})` : ''}${hist.customerName ? ` - ${hist.customerName}` : ''}`
+              : hist.orderNo
+                ? `Order #${hist.orderNo}${hist.customerName ? ` - ${hist.customerName}` : ''}`
+                : (hist.customerName || 'Direct Delivery');
             items.push({
               id: delId,
               date: hist.date,
               orderName: orderLabel,
               orderNo: hist.orderNo || '',
               customerName: hist.customerName || '',
-              quantity: Math.abs(Number(hist.pairs || 0)),
-              destination: hist.customerName ? `Delivered to ${hist.customerName}` : 'Customer Dispatched',
+              quantity: isRet ? -absQty : absQty,
+              entryType: isRet ? 'return_inward' : 'delivery',
+              destination: isRet
+                ? `Returned from ${hist.customerName || 'Customer'} (+Stock)`
+                : (hist.customerName ? `Delivered to ${hist.customerName}` : 'Customer Dispatched'),
               size: (hist as any).size || 'Standard',
               rawEntry: hist
             });
@@ -18877,7 +18898,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const outHistory = getStockOutHistory(displayName);
 
       const totalIn = Math.max(0, inHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0));
-      const totalOut = outHistory.reduce((sum, item) => sum + Math.abs(Number(item.quantity) || 0), 0);
+      // Return Inward entries carry negative quantity so they subtract from OUT and add back (+Stock) to availableStock
+      const totalOut = outHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
       const availableStock = totalIn - totalOut;
 
       let unitRate = sampleRate || 0;
@@ -19014,7 +19036,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     outHistory.forEach(item => {
       const rec = ensureSize(item.size);
-      rec.totalOut += Math.abs(Number(item.quantity) || 0);
+      rec.totalOut += Number(item.quantity) || 0;
     });
 
     return Array.from(sizeMap.values())
@@ -19106,22 +19128,26 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     outItems.forEach(o => {
-      const qtyVal = Math.abs(Number(o.quantity) || 0);
+      const rawQty = Number(o.quantity) || 0;
+      const isReturnInward = rawQty < 0 || o.entryType === 'return_inward' || isReturnInwardEntry(o.rawEntry);
+      const qtyVal = Math.abs(rawQty);
       chronological.push({
         id: o.id,
-        direction: 'OUT',
-        entryCategory: 'STOCK_OUT',
+        direction: isReturnInward ? 'IN' : 'OUT',
+        entryCategory: isReturnInward ? 'RETURN_INWARD' : 'STOCK_OUT',
         date: o.date || '',
-        typeLabel: o.isExtraSale
-          ? 'STOCK OUT (Extra Sold)'
-          : (o.isExtraDeliveryConfirmed ? 'STOCK OUT (Extra)' : 'STOCK OUT'),
+        typeLabel: isReturnInward
+          ? 'WAPSI / RETURN (+Stock)'
+          : o.isExtraSale
+            ? 'STOCK OUT (Extra Sold)'
+            : (o.isExtraDeliveryConfirmed ? 'STOCK OUT (Extra)' : 'STOCK OUT'),
         orderNo: o.orderNo || '-',
         orderId: (o.rawEntry as any)?.orderId,
         customerName: o.customerName || 'Direct Delivery',
-        cutterOrSender: (o.rawEntry as any)?.gatePassNo || (o.rawEntry as any)?.billNo || '-',
+        cutterOrSender: (o.rawEntry as any)?.returnNo || (o.rawEntry as any)?.gatePassNo || (o.rawEntry as any)?.billNo || '-',
         qty: qtyVal,
         balanceAfter: 0,
-        balanceDelta: -qtyVal,
+        balanceDelta: isReturnInward ? qtyVal : -qtyVal,
         notes: o.notes,
         rawEntry: o.rawEntry || o,
         sortKey: `${o.date || ''}__1__${o.id}`
@@ -19136,7 +19162,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     const totalIn = Math.max(0, inItems.reduce((s, i) => s + (Number(i.quantity) || 0), 0));
-    const totalOut = outItems.reduce((s, o) => s + Math.abs(Number(o.quantity) || 0), 0);
+    const totalOut = outItems.reduce((s, o) => s + (Number(o.quantity) || 0), 0);
 
     const reversed = [...chronological].reverse();
     return {
@@ -19658,9 +19684,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const completedOrders = allOrders.filter(o => isOrderInactiveStatus(o.status));
 
       const getOrderTotalPairsOnce = (o: CustomerOrder): number => {
-        const explicit = Number(o.originalTotalPairs) || Number(o.totalPairs) || Number(o.totalQty) || 0;
-        if (explicit > 0) return explicit;
-        return (o.items || []).reduce((s, item) => s + (Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0), 0);
+        return getOrderDerivedMetricsFn(o).orderedQty;
       };
 
       const activeOrderedPairs = activeOrders.reduce((sum, o) => sum + getOrderTotalPairsOnce(o), 0);

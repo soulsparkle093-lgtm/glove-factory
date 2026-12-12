@@ -98,6 +98,24 @@ const FactoryAppContent: React.FC = () => {
   } = useFactory();
 
   const [splashDone, setSplashDone] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('erp_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleSidebarCollapse = () => {
+    setIsSidebarCollapsed(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('erp_sidebar_collapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -486,10 +504,12 @@ const FactoryAppContent: React.FC = () => {
       <FactorySidebar
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
+        isCollapsed={isSidebarCollapsed}
+        onToggleCollapse={handleToggleSidebarCollapse}
       />
 
       {/* Main Content Area */}
-      <div className="lg:pl-72 flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 lg:pb-0">
+      <div className={`${isSidebarCollapsed ? 'lg:pl-20' : 'lg:pl-72'} flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 lg:pb-0 transition-all duration-200`}>
         <FactoryHeader
           onOpenMobileMenu={() => setIsSidebarOpen(true)}
           onOpenNewOrder={handleOpenNewOrder}

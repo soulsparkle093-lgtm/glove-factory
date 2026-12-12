@@ -7,7 +7,6 @@ import {
   Building2,
   CheckCircle2,
   Coins,
-  Download,
   Edit,
   FileSpreadsheet,
   FileText,
@@ -16,9 +15,9 @@ import {
   Layers,
   Link2,
   Loader2,
+  Maximize2,
   MoreVertical,
   Pencil,
-  Phone,
   Plus,
   Printer,
   RefreshCw,
@@ -51,6 +50,7 @@ import {
 } from '../../utils/advanceLedger';
 import {
   getBalanceColor,
+  sanitizeLedgerText,
   YOU_GAVE_BTN_CLASS,
   YOU_GAVE_TEXT_CLASS,
   YOU_GOT_BTN_CLASS,
@@ -58,6 +58,9 @@ import {
 } from '../../utils/ledgerBalanceColor';
 import { CombineDataModal } from './CombineDataModal';
 import { DeleteCategoryConfirmModal } from './DeleteCategoryConfirmModal';
+import { OrangeViewReportModal } from './OrangeViewReportModal';
+import { JobHolderReportModal } from './JobHolderReportModal';
+import { PartyFullScreenLedgerModal } from './PartyFullScreenLedgerModal';
 import { AdminDeleteCodeModal } from '../common/AdminDeleteCodeModal';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
 import { exportStyledExcelTable } from '../../utils/styledExcelExport';
@@ -73,6 +76,8 @@ interface AdvanceLedgerViewProps {
   onBackHome: () => void;
   onSwitchLocal: () => void;
   onSwitchExport: () => void;
+  initialPartyId?: string | null;
+  onBackToAllList?: () => void;
 }
 
 const COLOR_DOT_MAP: Record<CustomCategoryColor, string> = {
@@ -89,7 +94,9 @@ const COLOR_DOT_MAP: Record<CustomCategoryColor, string> = {
 export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   onBackHome,
   onSwitchLocal,
-  onSwitchExport
+  onSwitchExport,
+  initialPartyId,
+  onBackToAllList
 }) => {
   const {
     advanceParties = [],
@@ -144,8 +151,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const longPressTimerRef = React.useRef<number | null>(null);
   const longPressTriggeredRef = React.useRef(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
+  const [selectedPartyId, setSelectedPartyId] = useState<string | null>(initialPartyId || null);
   const [khataSearch, setKhataSearch] = useState('');
+  const [isOrangeReportOpen, setIsOrangeReportOpen] = useState(false);
+  const [isJobHolderReportOpen, setIsJobHolderReportOpen] = useState(false);
+  const [isFullScreenOpen, setIsFullScreenOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialPartyId) {
+      setSelectedPartyId(initialPartyId);
+    }
+  }, [initialPartyId]);
 
   // Add / Edit Advance Party Modal
   const [isPartyModalOpen, setIsPartyModalOpen] = useState(false);
@@ -153,6 +169,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [partyNameInput, setPartyNameInput] = useState('');
   const [partyPhoneInput, setPartyPhoneInput] = useState('');
   const [partyCategoryInput, setPartyCategoryInput] = useState('cutter');
+  const [partyEntityKind, setPartyEntityKind] = useState<'party' | 'banda'>('banda');
   const [partyAddressInput, setPartyAddressInput] = useState('');
   const [partyOpeningInput, setPartyOpeningInput] = useState('');
   const [partyNoteInput, setPartyNoteInput] = useState('');
@@ -375,7 +392,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       r =>
         r.refNo.toLowerCase().includes(q) ||
         r.detail.toLowerCase().includes(q) ||
-        r.date.toLowerCase().includes(q)
+        r.date.toLowerCase().includes(q) ||
+        formatKhataDateTime(r.date, r.createdAt).toLowerCase().includes(q)
     );
   }, [selectedParty, advanceEntries, khataSearch]);
 
@@ -457,6 +475,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     }
   };
 
+  const defaultKindForAdvCategory = (cat: string): 'party' | 'banda' => {
+    const key = normalizeAdvanceCategoryKey(cat);
+    return key === 'cutter' || key === 'maker' || key === 'job_holder' || key === 'packing'
+      ? 'banda'
+      : 'party';
+  };
+
   const openAddPartyModal = (partyToEdit?: AdvanceParty) => {
     if (!isOnline) {
       showToast('OFFLINE - Advance Entry Not Allowed', 'error');
@@ -466,7 +491,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       setEditingParty(partyToEdit);
       setPartyNameInput(partyToEdit.name);
       setPartyPhoneInput(partyToEdit.phone || '');
-      setPartyCategoryInput(partyToEdit.category || 'cutter');
+      const cat = partyToEdit.category || 'cutter';
+      setPartyCategoryInput(cat);
+      setPartyEntityKind(partyToEdit.entityKind || defaultKindForAdvCategory(cat));
       setPartyAddressInput(partyToEdit.address || '');
       setPartyOpeningInput('');
       setPartyNoteInput(partyToEdit.note || '');
@@ -474,7 +501,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       setEditingParty(null);
       setPartyNameInput('');
       setPartyPhoneInput('');
-      setPartyCategoryInput(activeCategory !== 'all' ? activeCategory : 'cutter');
+      const cat = activeCategory !== 'all' ? activeCategory : 'cutter';
+      setPartyCategoryInput(cat);
+      setPartyEntityKind(defaultKindForAdvCategory(cat));
       setPartyAddressInput('');
       setPartyOpeningInput('');
       setPartyNoteInput('');
@@ -499,6 +528,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           name: partyNameInput.trim(),
           phone: partyPhoneInput.trim(),
           category: partyCategoryInput,
+          entityKind: partyEntityKind,
           address: partyAddressInput.trim(),
           note: partyNoteInput.trim()
         });
@@ -507,6 +537,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           name: partyNameInput.trim(),
           phone: partyPhoneInput.trim(),
           category: partyCategoryInput,
+          entityKind: partyEntityKind,
           address: partyAddressInput.trim(),
           openingBalance: Number(partyOpeningInput) || 0,
           note: partyNoteInput.trim()
@@ -800,55 +831,83 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       : categoryTabs.find(c => c.key === activeCategory)?.name || 'Category';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2.5">
       {/* OFFLINE BLOCK BANNER */}
       {!isOnline && (
-        <div className="rounded-2xl border-2 border-rose-600 bg-rose-600 text-white px-4 py-3 shadow-md flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div className="flex items-center gap-2.5">
-            <WifiOff className="w-5 h-5 shrink-0" />
-            <div>
-              <div className="text-sm font-black tracking-wide uppercase">
-                OFFLINE - Advance Entry Not Allowed
-              </div>
-              <div className="text-xs text-rose-100 font-semibold">
-                Internet connection required for Advance Given, Recovery, and Bill Cuts to prevent double entry across computers.
-              </div>
-            </div>
+        <div className="rounded-xl border-2 border-rose-600 bg-rose-600 text-white px-3.5 py-2 shadow-sm flex flex-wrap items-center justify-between gap-2 print:hidden">
+          <div className="flex items-center gap-2">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span className="text-xs font-black tracking-wide uppercase">
+              OFFLINE - Advance Entry Not Allowed
+            </span>
           </div>
-          <span className="px-3 py-1 rounded-lg bg-white/20 text-xs font-black uppercase">
+          <span className="px-2.5 py-0.5 rounded-md bg-white/20 text-[11px] font-black uppercase">
             Write Locked
           </span>
         </div>
       )}
 
-      {/* TOP TITLE & SYNC BAR (Blue/White ERP Header) */}
-      <div className="bg-white rounded-2xl border border-blue-200 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
-            <Coins className="w-5 h-5" />
+      {/* SINGLE COMPACT TOP BAR (~15% screen height cap) */}
+      <div className="bg-white rounded-xl border border-slate-200 px-3 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2 print:hidden w-full min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {onBackToAllList ? (
+            <button
+              type="button"
+              onClick={onBackToAllList}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-900 text-[11px] font-black text-white hover:bg-slate-800 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>All Parties List</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedPartyId(null);
+                onBackHome();
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>Back</span>
+            </button>
+          )}
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 gap-0.5 max-w-full overflow-x-auto">
+            <button
+              type="button"
+              onClick={onSwitchLocal}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+            >
+              <Building2 className="w-3 h-3" />
+              <span>Local</span>
+            </button>
+            <button
+              type="button"
+              onClick={onSwitchExport}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+            >
+              <Globe2 className="w-3 h-3" />
+              <span>Export</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedPartyId(null)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-600 text-white text-[11px] font-bold shadow-xs cursor-pointer whitespace-nowrap"
+            >
+              <Coins className="w-3 h-3" />
+              <span>Advance Ledger</span>
+            </button>
           </div>
-          <div>
-            <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
-              Advance Ledger
-            </h2>
-            <p className="text-[11px] font-semibold text-slate-500">
-              Cutter, Maker &amp; Staff Advances &bull; Real-Time Multi-Computer Sync &bull; Automatic Bill Recovery
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
           {isOnline ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
-              <ShieldCheck className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+              <ShieldCheck className="w-3 h-3" />
               <span>
-                Synced - Server Time
-                {advanceLedgerSyncedAt ? ` (${new Date(advanceLedgerSyncedAt).toLocaleTimeString()})` : ''}
+                Synced{advanceLedgerSyncedAt ? ` ${new Date(advanceLedgerSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
               </span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-700 text-xs font-bold">
-              <WifiOff className="w-3.5 h-3.5" />
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-300 text-rose-700 text-[11px] font-bold">
+              <WifiOff className="w-3 h-3" />
               <span>Offline</span>
             </span>
           )}
@@ -856,91 +915,49 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             type="button"
             disabled={!isOnline || isSyncing}
             onClick={handleManualSync}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 border border-blue-200 text-xs font-bold text-blue-700 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-[11px] font-bold text-blue-700 cursor-pointer disabled:opacity-50"
+            title="Sync Server"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>{isSyncing ? 'Syncing...' : 'Sync Server'}</span>
+            <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
+            <span className="hidden md:inline">{isSyncing ? 'Syncing...' : 'Sync'}</span>
           </button>
           <button
             type="button"
             onClick={() => setIsAuditModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-800 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-bold text-blue-800 cursor-pointer"
           >
-            <History className="w-3.5 h-3.5" />
-            <span>Audit Log ({auditLogs.length})</span>
+            <History className="w-3 h-3" />
+            <span>Audit ({auditLogs.length})</span>
           </button>
         </div>
-      </div>
 
-      {/* PERSISTENT TOP READY BUTTONS BAR */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3 print:hidden w-full min-w-0">
-        <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedPartyId(null);
-              onBackHome();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4 shrink-0" />
-            <span>Back to Choose Ledger Workspace</span>
-          </button>
-          <div className="flex flex-wrap sm:inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5 gap-0.5 max-w-full">
-            <button
-              type="button"
-              onClick={onSwitchLocal}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>Local Ledger</span>
-            </button>
-            <button
-              type="button"
-              onClick={onSwitchExport}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
-            >
-              <Globe2 className="w-3.5 h-3.5" />
-              <span>Export Ledger</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedPartyId(null)}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold shadow-xs cursor-pointer whitespace-nowrap"
-            >
-              <Coins className="w-3.5 h-3.5" />
-              <span>Advance Ledger</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={!isOnline}
             onClick={() => openAddPartyModal()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Advance Party</span>
+            <Plus className="w-3 h-3" />
+            <span>Add Party</span>
           </button>
           <button
             type="button"
             disabled={!isOnline}
             onClick={() => openEntryModal('advance_given', selectedParty?.id)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
           >
-            <ArrowUpRight className="w-3.5 h-3.5" />
-            <span>Add Advance Bill</span>
+            <ArrowUpRight className="w-3 h-3" />
+            <span>Advance Given</span>
           </button>
           <button
             type="button"
             disabled={!isOnline}
             onClick={() => openEntryModal('advance_recovered', selectedParty?.id)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
           >
-            <ArrowDownLeft className="w-3.5 h-3.5" />
-            <span>Add Advance Recovery</span>
+            <ArrowDownLeft className="w-3 h-3" />
+            <span>Recovery</span>
           </button>
           <button
             type="button"
@@ -950,90 +967,95 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   party: selectedParty,
                   categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
                   stats: selectedPartyStats,
-                  rows: selectedPartyKhataRows,
+                  rows: buildAdvancePartyKhataRows(selectedParty.id, advanceEntries),
                   settings
                 });
               } else {
                 downloadAdvancePartyListPdf({
                   tabLabel: activeCategoryName,
+                  categoryKey: activeCategory,
                   rows: filteredPartyRows,
                   totalBalance: dashboardTotals.totalBalance,
                   settings
                 });
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 shadow-xs transition cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-black bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 shadow-xs transition cursor-pointer whitespace-nowrap"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print / PDF</span>
+            <Printer className="w-3 h-3" />
+            <span>PDF</span>
           </button>
         </div>
       </div>
 
       {/* =====================================================================
-          MASTER-DETAIL SPLIT VIEW (Blue/White Mobile-App Design)
+          MASTER-DETAIL SPLIT VIEW (~85% Screen Area, Enlarged Customer Fonts)
           ===================================================================== */}
-      <div className="flex flex-col lg:flex-row gap-4 items-start w-full min-w-0">
-        {/* LEFT PANE: PARTY LIST (< lg visible only when no party selected; lg+ always visible) */}
+      <div className="flex flex-col lg:flex-row gap-3 items-start w-full min-w-0">
+        {/* LEFT PANE: FULL-SCREEN LIST WHEN UNSELECTED; ENLARGED LEFT LIST WHEN PARTY OPEN */}
         <div
-          className={`w-full lg:w-[370px] xl:w-[410px] shrink-0 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col lg:sticky lg:top-[84px] lg:max-h-[calc(100vh-110px)] print:hidden ${
-            selectedParty ? 'hidden lg:flex' : 'flex'
+          className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col print:hidden ${
+            selectedParty
+              ? 'hidden lg:flex lg:flex-1 min-w-0 lg:sticky lg:top-[76px] lg:h-[calc(100vh-145px)] min-h-[540px]'
+              : 'flex w-full lg:h-[calc(100vh-145px)] min-h-[540px]'
           }`}
         >
-          {/* Sticky Top Net Summary (Blue/White) */}
-          <div className="bg-blue-600 text-white px-4 py-3 shrink-0 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="text-sm sm:text-base font-black tracking-tight truncate">
+          {/* Compact Top Net Summary Card (Small height, preserves Customer space) */}
+          <div className="bg-blue-600 text-white px-3.5 py-2 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 className="text-xs sm:text-sm font-black tracking-tight truncate">
                   {activeCategoryName}
                 </h3>
-                <span className="text-[11px] font-semibold text-blue-100">
-                  {filteredPartyRows.length} {filteredPartyRows.length === 1 ? 'Party' : 'Parties'}
+                <span className="text-[11px] font-semibold text-blue-100 whitespace-nowrap">
+                  ({filteredPartyRows.length})
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadAdvancePartyListPdf({
-                    tabLabel: activeCategoryName,
-                    rows: filteredPartyRows,
-                    totalBalance: dashboardTotals.totalBalance,
-                    settings
-                  })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-[11px] font-bold text-white cursor-pointer shrink-0"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>View Report</span>
-              </button>
-            </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div className="bg-white rounded-xl px-3 py-2">
-                <span className="text-[10px] font-bold uppercase text-slate-500 block">You will get</span>
-                <span className={`text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
-                  {formatCurrency(dashboardTotals.totalWillGet, settings.currency)}
-                </span>
-              </div>
-              <div className="bg-white rounded-xl px-3 py-2">
-                <span className="text-[10px] font-bold uppercase text-slate-500 block">You will give</span>
-                <span className={`text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
-                  {formatCurrency(dashboardTotals.totalWillGive, settings.currency)}
-                </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="bg-white rounded-lg px-2.5 py-1 flex items-center gap-1.5 shadow-2xs">
+                  <span className="text-[10px] font-extrabold uppercase text-slate-500">You will get</span>
+                  <span className={`text-xs sm:text-sm font-black font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
+                    {formatCurrency(dashboardTotals.totalWillGet, settings.currency)}
+                  </span>
+                </div>
+                <div className="bg-white rounded-lg px-2.5 py-1 flex items-center gap-1.5 shadow-2xs">
+                  <span className="text-[10px] font-extrabold uppercase text-slate-500">You will give</span>
+                  <span className={`text-xs sm:text-sm font-black font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
+                    {formatCurrency(dashboardTotals.totalWillGive, settings.currency)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const isJobHolder =
+                      activeCategory === 'job_holder' ||
+                      activeCategoryName.toLowerCase().includes('job holder');
+                    if (isJobHolder) {
+                      setIsJobHolderReportOpen(true);
+                    } else {
+                      setIsOrangeReportOpen(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-600 border border-orange-300 text-[11px] font-black text-white cursor-pointer shrink-0 shadow-2xs"
+                >
+                  <FileText className="w-3 h-3" />
+                  <span>View Report</span>
+                </button>
               </div>
             </div>
           </div>
 
-          {/* Category Filters + Add Category + Combine + Search */}
-          <div className="p-3 border-b border-slate-200 space-y-2.5 bg-blue-50/40 shrink-0">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* Compact Category Strip + Search */}
+          <div className="px-3 py-2 border-b border-slate-200 space-y-2 bg-blue-50/40 shrink-0">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => {
                   setCombinedCategoryKeys(null);
                   setActiveCategory('all');
                 }}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap border ${
+                className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition cursor-pointer whitespace-nowrap border ${
                   !isCombineActive && activeCategory === 'all'
                     ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
@@ -1051,7 +1073,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     onPointerUp={clearCatLongPress}
                     onPointerLeave={clearCatLongPress}
                     onPointerCancel={clearCatLongPress}
-                    className={`group relative inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-bold transition ${
+                    className={`group relative inline-flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[11px] font-bold transition ${
                       isActive
                         ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
@@ -1067,9 +1089,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         setCombinedCategoryKeys(null);
                         setActiveCategory(cat.key);
                       }}
-                      className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${isActive ? 'bg-white' : cat.colorDotClass}`} />
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-white' : cat.colorDotClass}`} />
                       <span>{cat.name} ({categoryCounts[cat.key] || 0})</span>
                     </button>
                     <button
@@ -1084,7 +1106,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         isActive ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200/80 text-slate-500 hover:text-slate-800'
                       }`}
                     >
-                      <MoreVertical className="w-3 h-3" />
+                      <MoreVertical className="w-2.5 h-2.5" />
                     </button>
                     {isMenuOpen && (
                       <div
@@ -1115,7 +1137,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <button
                 type="button"
                 onClick={handleOpenAddCategory}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-xs font-bold text-blue-700 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-[11px] font-bold text-blue-700 cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3 h-3" />
                 <span>Add Category</span>
@@ -1123,7 +1145,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsCombineModalOpen(true)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap transition ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold cursor-pointer whitespace-nowrap transition ${
                   isCombineActive
                     ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                     : 'bg-white hover:bg-blue-50 border-blue-200 text-blue-700'
@@ -1135,15 +1157,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             </div>
 
             {isCombineActive && (
-              <div className="rounded-xl bg-white border border-blue-200 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <div className="rounded-lg bg-white border border-blue-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
                 <div className="min-w-0">
-                  <span className="font-black text-blue-700 block truncate">{activeCategoryName}</span>
-                  <span className="text-[11px] text-slate-500">{filteredPartyRows.length} Parties sorted A–Z</span>
+                  <span className="font-black text-blue-700 truncate">{activeCategoryName}</span>
+                  <span className="text-[11px] text-slate-500 ml-2">{filteredPartyRows.length} Parties A–Z</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setCombinedCategoryKeys(null)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-rose-50 border border-blue-200 text-[11px] font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-rose-50 border border-blue-200 text-[11px] font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
                 >
                   <X className="w-3 h-3" />
                   <span>Clear</span>
@@ -1159,16 +1181,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 placeholder="Search party name, phone or bill no..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
+                className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Scrollable Party Rows */}
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-200 bg-white min-h-[220px]">
+          {/* Enlarged Scrollable Party Rows */}
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-200 bg-white min-h-[280px]">
             {filteredPartyRows.length === 0 ? (
-              <div className="py-12 px-4 text-center text-slate-400 text-xs">
-                <Coins className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+              <div className="py-14 px-4 text-center text-slate-400 text-sm">
+                <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                 <p>No advance parties found in this section.</p>
               </div>
             ) : (
@@ -1192,16 +1214,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       setSelectedPartyId(row.party.id);
                       setKhataSearch('');
                     }}
-                    className={`px-3.5 py-3 transition cursor-pointer flex items-center justify-between gap-2.5 ${
+                    className={`px-4 py-3.5 transition cursor-pointer flex items-center justify-between gap-3 ${
                       isSelected
                         ? 'bg-blue-50 border-l-4 border-l-blue-600'
                         : 'hover:bg-blue-50/40'
                     }`}
                   >
-                    {/* Left: Monogram + Name + Date · Category */}
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    {/* Left: Big Monogram + Large Name + Timestamp · Category */}
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <div
-                        className={`w-9 h-9 rounded-full font-black text-xs flex items-center justify-center shrink-0 border ${
+                        className={`w-11 h-11 rounded-full font-black text-sm flex items-center justify-center shrink-0 border ${
                           isSelected
                             ? 'bg-blue-600 text-white border-blue-600'
                             : 'bg-blue-50 text-blue-700 border-blue-200'
@@ -1210,31 +1232,31 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         {getMonogram(row.party.name)}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span className="font-bold text-sm text-slate-900 truncate">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-black text-base sm:text-[17px] text-slate-900 truncate">
                             {row.party.name}
                           </span>
                           {row.party.linkedTargetName && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
-                              <Link2 className="w-2.5 h-2.5" />
-                              <span className="truncate max-w-[90px]">{row.party.linkedTargetName}</span>
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
+                              <Link2 className="w-3 h-3" />
+                              <span className="truncate max-w-[100px]">{row.party.linkedTargetName}</span>
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                        <div className="text-xs sm:text-[13px] text-slate-500 mt-0.5 truncate">
                           {formatKhataDateTime(row.lastActivityDate, row.lastActivityTs)} &bull;{' '}
-                          <span className="font-semibold text-blue-700">{row.categoryLabel}</span>
+                          <span className="font-bold text-blue-700">{row.categoryLabel}</span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Right: Balance + 3-Dot Menu */}
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    {/* Right: Large Bold Balance + 3-Dot Menu */}
+                    <div className="flex items-center gap-2 shrink-0">
                       <div className="text-right">
-                        <div className={`text-sm font-black font-mono tabular-nums ${rowBalColor.textClass}`}>
+                        <div className={`text-base sm:text-lg font-black font-mono tabular-nums ${rowBalColor.textClass}`}>
                           {formatCurrency(Math.abs(row.balance), settings.currency)}
                         </div>
-                        <div className={`text-[10px] font-bold ${rowBalColor.textClass}`}>
+                        <div className={`text-[11px] font-bold ${rowBalColor.textClass}`}>
                           {rowBalColor.shortHint}
                         </div>
                       </div>
@@ -1245,7 +1267,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           onClick={() =>
                             setOpenPartyActionMenuId(prev => (prev === row.party.id ? null : row.party.id))
                           }
-                          className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
                           title="Party Options"
                           aria-label={`Options for ${row.party.name}`}
                         >
@@ -1300,12 +1322,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
 
           {/* Sticky Bottom Add Party Button */}
-          <div className="p-3 bg-white border-t border-slate-200 shrink-0">
+          <div className="p-2.5 bg-white border-t border-slate-200 shrink-0">
             <button
               type="button"
               disabled={!isOnline}
               onClick={() => openAddPartyModal()}
-              className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-black shadow-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Plus className="w-4 h-4" />
               <span>Add Advance Party</span>
@@ -1313,108 +1335,84 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
         </div>
 
-        {/* RIGHT PANE: SELECTED PARTY LEDGER OR EMPTY PLACEHOLDER */}
-        <div
-          className={`flex-1 min-w-0 w-full bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col ${
-            selectedParty ? 'flex' : 'hidden lg:flex'
-          }`}
-        >
-          {selectedParty && selectedPartyStats ? (
-            <>
-              {/* Blue/White Party Header */}
-              <div className="px-4 sm:px-5 py-4 bg-blue-600 text-white flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5 min-w-0">
+        {/* RIGHT PANE: ENLARGED DETAIL SHEET (Mobile Reference Style) */}
+        {selectedParty && selectedPartyStats && (() => {
+          const catKey = normalizeAdvanceCategoryKey(selectedParty.category);
+          const linkBtnLabel = selectedParty.linkedTargetName
+            ? 'Linked'
+            : catKey === 'maker'
+              ? 'Link Maker'
+              : catKey === 'job_holder'
+                ? 'Link Staff'
+                : 'Link Cutter';
+          return (
+            <div className="w-full lg:w-[50%] xl:w-[52%] lg:max-w-[660px] lg:min-w-[460px] shrink-0 bg-white rounded-2xl border border-slate-200 shadow-lg overflow-hidden flex flex-col lg:sticky lg:top-[76px] lg:h-[calc(100vh-145px)] min-h-[540px]">
+              {/* Enlarged Blue/White Header */}
+              <div className="px-4 py-3 bg-blue-600 text-white flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedPartyId(null);
                       setKhataSearch('');
                     }}
-                    className="lg:hidden mt-0.5 p-2 rounded-xl bg-white/15 border border-white/20 text-white hover:bg-white/25 cursor-pointer shrink-0 print:hidden"
+                    className="p-1.5 rounded-lg bg-white/15 border border-white/20 text-white hover:bg-white/25 cursor-pointer shrink-0 print:hidden"
                     title="Back to Party List"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
-                  <div className="w-10 h-10 rounded-full bg-white text-blue-700 font-black text-xs flex items-center justify-center shrink-0 shadow-xs">
-                    {getMonogram(selectedParty.name)}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <h2 className="text-base sm:text-lg font-black text-white truncate">
-                        {selectedParty.name}
-                      </h2>
-                      <span className="px-2 py-0.5 rounded-md bg-white/20 border border-white/30 text-[10px] font-bold uppercase text-white">
-                        {getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta)}
-                      </span>
-                      {selectedParty.linkedTargetName && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-black uppercase">
-                          <Link2 className="w-3 h-3" />
-                          <span>Linked: {selectedParty.linkedTargetName}</span>
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 mt-1 text-xs text-blue-100">
-                      {selectedParty.phone && (
-                        <span className="inline-flex items-center gap-1 font-mono font-semibold">
-                          <Phone className="w-3 h-3" />
-                          {selectedParty.phone}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        disabled={!isOnline}
-                        onClick={() => openAddPartyModal(selectedParty)}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-white hover:underline cursor-pointer print:hidden disabled:opacity-50"
-                      >
-                        <Edit className="w-3 h-3" />
-                        <span>Edit Party</span>
-                      </button>
-                    </div>
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <h2 className="text-base sm:text-xl font-black text-white truncate">
+                      {selectedParty.name}
+                    </h2>
+                    <button
+                      type="button"
+                      disabled={!isOnline}
+                      onClick={() => openAddPartyModal(selectedParty)}
+                      className="p-1 rounded-md text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer print:hidden disabled:opacity-50 shrink-0"
+                      title="Edit Party"
+                    >
+                      <Edit className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
 
                 {(() => {
                   const partyColor = getBalanceColor(selectedPartyStats.balance);
                   return (
-                    <div className="text-right rounded-xl px-3.5 py-2 bg-white shadow-xs shrink-0">
-                      <div className={`text-lg sm:text-xl font-black font-mono tabular-nums ${partyColor.textClass}`}>
-                        {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
-                      </div>
-                      <div className={`text-[11px] font-black ${partyColor.textClass}`}>
-                        {partyColor.englishFull}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setIsFullScreenOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-black cursor-pointer print:hidden"
+                        title="Open Full Screen Debit / Credit / Balance Statement"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Full Screen</span>
+                      </button>
+                      <div className="text-right rounded-xl px-3 py-1.5 bg-white shadow-xs shrink-0">
+                        <div className={`text-base sm:text-xl font-black font-mono tabular-nums ${partyColor.textClass}`}>
+                          {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
+                        </div>
+                        <div className={`text-[11px] font-bold ${partyColor.textClass}`}>
+                          {partyColor.englishFull}
+                        </div>
                       </div>
                     </div>
                   );
                 })()}
               </div>
 
-              {/* Totals Strip */}
-              <div className="px-4 sm:px-5 py-2 bg-blue-50/70 border-b border-blue-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <span className="text-slate-500 font-semibold">Advance Given: </span>
-                  <span className={`font-black font-mono ${YOU_GAVE_TEXT_CLASS}`}>
-                    {formatCurrency(selectedPartyStats.totalGiven, settings.currency)}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 font-semibold">Recovered / Cut: </span>
-                  <span className={`font-black font-mono ${YOU_GOT_TEXT_CLASS}`}>
-                    {formatCurrency(selectedPartyStats.totalRecovered, settings.currency)}
-                  </span>
-                </div>
-              </div>
-
               {/* Auto-Match Prompt Banner */}
               {selectedPartyAutoMatch && (
-                <div className="px-4 sm:px-5 py-3 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3 print:hidden">
-                  <div className="flex items-center gap-2 text-xs">
-                    <Link2 className="w-4 h-4 text-blue-600 shrink-0" />
+                <div className="px-3.5 py-2 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 print:hidden shrink-0">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                     <span className="font-bold text-slate-800">
-                      Link <strong>{selectedParty.name}</strong> to {selectedPartyAutoMatch.moduleLabel}{' '}
-                      <strong>{selectedPartyAutoMatch.targetName}</strong> for automatic two-way sync?
+                      Link to <strong>{selectedPartyAutoMatch.targetName}</strong>?
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={isSavingLink || !isOnline}
@@ -1430,14 +1428,14 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           setIsSavingLink(false);
                         }
                       }}
-                      className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                      className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-black cursor-pointer disabled:opacity-50"
                     >
-                      Yes, Link
+                      Link
                     </button>
                     <button
                       type="button"
                       onClick={() => declineAutoMatch(selectedParty.id)}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+                      className="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
                     >
                       No
                     </button>
@@ -1445,8 +1443,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
               )}
 
-              {/* Quick Action Strip (Link / Report / Excel / Print / Delete) */}
-              <div className="px-4 sm:px-5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center gap-2 print:hidden">
+              {/* 4 Action Buttons: [ Link Cutter/Maker/Staff ] [ Report PDF ] [ Excel ] [ Print ] */}
+              <div className="px-3 py-2 bg-white border-b border-slate-200 grid grid-cols-4 gap-1.5 print:hidden shrink-0">
                 <button
                   type="button"
                   disabled={!isOnline}
@@ -1454,145 +1452,111 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     setLinkSearch('');
                     setLinkingParty(selectedParty);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-700 cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50 whitespace-nowrap truncate"
                 >
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span>
-                    {selectedParty.linkedTargetName
-                      ? `Linked: ${selectedParty.linkedTargetName}`
-                      : normalizeAdvanceCategoryKey(selectedParty.category) === 'maker'
-                        ? 'Link to Maker'
-                        : normalizeAdvanceCategoryKey(selectedParty.category) === 'job_holder'
-                          ? 'Link to Staff'
-                          : 'Link to Cutter'}
-                  </span>
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{linkBtnLabel}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() =>
                     downloadAdvancePartyKhataPdf({
                       party: selectedParty,
-                      categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories),
+                      categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
                       stats: selectedPartyStats,
-                      rows: selectedPartyKhataRows,
+                      rows: buildAdvancePartyKhataRows(selectedParty.id, advanceEntries),
                       settings
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-xs font-bold text-blue-700 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-700 cursor-pointer whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
                   <span>Report PDF</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportPartyKhataExcel}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 text-xs font-bold text-emerald-700 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-emerald-700 cursor-pointer whitespace-nowrap"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
                   <span>Excel</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
                 >
-                  <Printer className="w-3.5 h-3.5" />
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
                   <span>Print</span>
                 </button>
-                {canDeleteRecords && (
-                  <button
-                    type="button"
-                    disabled={!isOnline}
-                    onClick={() => setPartyToDelete(selectedParty)}
-                    className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-xs font-bold text-red-700 cursor-pointer disabled:opacity-50"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Party</span>
-                  </button>
-                )}
               </div>
 
-              {/* Search inside Ledger */}
-              <div className="px-4 sm:px-5 py-2.5 bg-slate-50/70 border-b border-slate-200 print:hidden">
+              {/* Search */}
+              <div className="px-3.5 py-2 bg-slate-50/70 border-b border-slate-200 print:hidden shrink-0">
                 <div className="relative">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                   <input
                     type="text"
-                    placeholder="Search by Bill No / Ref No, Detail, or Date"
+                    placeholder="Search by Bill No / Ref No / Detail..."
                     value={khataSearch}
                     onChange={e => setKhataSearch(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
+                    className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
                   />
                 </div>
               </div>
 
-              {/* Clean 3-Column Mobile-App Ledger View: Entries | Advance Given | Recovered / Cut */}
-              <div className="bg-white flex-1">
-                <div className="px-4 sm:px-5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              {/* Mobile Reference Style Entries List */}
+              <div className="bg-white flex-1 overflow-y-auto min-h-[280px]">
+                <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 sticky top-0 z-10">
                   <div className="min-w-0 flex-1">Entries</div>
-                  <div className={`w-[86px] sm:w-[115px] text-right shrink-0 ${YOU_GAVE_TEXT_CLASS}`}>You Gave</div>
-                  <div className={`w-[86px] sm:w-[115px] text-right shrink-0 ${YOU_GOT_TEXT_CLASS}`}>You Got</div>
-                  <div className="w-[54px] sm:w-[82px] text-right shrink-0 print:hidden">Action</div>
+                  <div className={`w-[88px] sm:w-[104px] text-right shrink-0 ${YOU_GAVE_TEXT_CLASS}`}>You Gave</div>
+                  <div className={`w-[88px] sm:w-[104px] text-right shrink-0 ${YOU_GOT_TEXT_CLASS}`}>You Got</div>
+                  <div className="w-[52px] text-right shrink-0 print:hidden"></div>
                 </div>
 
                 {selectedPartyKhataRows.length === 0 ? (
-                  <div className="py-14 px-4 text-center text-slate-400 text-xs sm:text-sm">
-                    <Coins className="w-9 h-9 text-slate-300 mx-auto mb-2" />
-                    <p>No advance entries recorded for {selectedParty.name} yet.</p>
+                  <div className="py-14 px-4 text-center text-slate-400 text-sm">
+                    <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    <p>No entries yet.</p>
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-200">
                     {selectedPartyKhataRows.map(row => {
                       const rowColor = getBalanceColor(row.balance);
+                      const cleanDetail = sanitizeLedgerText(row.detail);
                       return (
                         <div
                           key={row.entry.id}
-                          className="px-4 sm:px-5 py-3 bg-white hover:bg-blue-50/40 transition flex items-center justify-between gap-2"
+                          className="px-3.5 py-3 bg-white hover:bg-blue-50/40 transition flex items-start justify-between gap-2"
                         >
-                          {/* Left: Date & Time + Ref + Detail + Running Bal */}
                           <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px] font-mono text-slate-500">
-                                {formatKhataDateTime(row.date, row.createdAt)}
-                              </span>
-                              {row.refNo && row.refNo !== '-' && (
-                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-mono text-[10px] font-bold">
-                                  {row.refNo}
-                                </span>
-                              )}
-                              {row.entry.type === 'correction' && (
-                                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-[9px] font-bold text-blue-800">
-                                  Correction
-                                </span>
-                              )}
+                            <div className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">
+                              {formatKhataDateTime(row.date, row.createdAt)}
                             </div>
-                            <div className="text-xs sm:text-sm font-bold text-slate-900 mt-0.5 break-words">
-                              {row.detail}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 mt-1">
-                              <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold ${rowColor.badgeClass}`}>
-                                Bal. {formatCurrency(Math.abs(row.balance), settings.currency)} ({rowColor.shortHint})
-                              </span>
-                              {row.entry.createdBy && (
-                                <span className="text-[10px] text-slate-400">
-                                  By {row.entry.createdBy}
-                                </span>
-                              )}
+                            {row.refNo && row.refNo !== '-' && (
+                              <div className="text-xs sm:text-[13px] font-extrabold text-blue-700 mt-0.5 truncate">
+                                {row.refNo}
+                              </div>
+                            )}
+                            {cleanDetail && (
+                              <div className="text-sm sm:text-[15px] font-bold text-slate-900 mt-0.5 truncate">
+                                {cleanDetail}
+                              </div>
+                            )}
+                            <div className={`text-xs sm:text-[13px] font-mono font-bold mt-1 ${rowColor.textClass}`}>
+                              Bal: {formatCurrency(Math.abs(row.balance), settings.currency)} ({rowColor.shortHint})
                             </div>
                           </div>
 
-                          {/* Middle: You Gave (Red) */}
-                          <div className={`w-[86px] sm:w-[115px] text-right font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${YOU_GAVE_TEXT_CLASS}`}>
-                            {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
+                          <div className={`w-[88px] sm:w-[104px] text-right font-mono tabular-nums text-sm sm:text-base font-black shrink-0 pt-0.5 ${YOU_GAVE_TEXT_CLASS}`}>
+                            {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : ''}
                           </div>
 
-                          {/* Right: You Got (Green) */}
-                          <div className={`w-[86px] sm:w-[115px] text-right font-mono tabular-nums text-xs sm:text-sm font-black shrink-0 ${YOU_GOT_TEXT_CLASS}`}>
-                            {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
+                          <div className={`w-[88px] sm:w-[104px] text-right font-mono tabular-nums text-sm sm:text-base font-black shrink-0 pt-0.5 ${YOU_GOT_TEXT_CLASS}`}>
+                            {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : ''}
                           </div>
 
-                          {/* Actions: Adjust / Delete */}
-                          <div className="w-[54px] sm:w-[82px] flex items-center justify-end gap-1 shrink-0 print:hidden">
+                          <div className="w-[52px] flex items-center justify-end gap-0.5 shrink-0 print:hidden pt-0.5">
                             <button
                               type="button"
                               disabled={!isOnline}
@@ -1603,17 +1567,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                 setCorrectionReason('');
                                 setCorrectionDate(getTodayKarachiDate());
                               }}
-                              className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[10px] font-bold text-blue-700 cursor-pointer disabled:opacity-50"
+                              className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-[11px] font-bold text-blue-700 cursor-pointer disabled:opacity-50"
                               title="Adjust Entry"
                             >
-                              Adjust
+                              Edit
                             </button>
                             {canDeleteRecords && (
                               <button
                                 type="button"
                                 disabled={!isOnline}
                                 onClick={() => setEntryToDelete(row.entry)}
-                                className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer disabled:opacity-50"
+                                className="p-0.5 rounded text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-50"
                                 title="Delete Entry"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1627,50 +1591,28 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 )}
               </div>
 
-              {/* Sticky Bottom YOU GAVE / YOU GOT Action Bar */}
-              <div className="sticky bottom-0 z-20 px-4 sm:px-5 py-3 bg-white border-t border-slate-200 grid grid-cols-2 gap-3 print:hidden shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
+              {/* Pinned Bottom 2 Big Buttons: [ YOU GAVE Rs. ] [ YOU GOT Rs. ] */}
+              <div className="p-3 bg-white border-t border-slate-200 grid grid-cols-2 gap-2.5 print:hidden shrink-0">
                 <button
                   type="button"
                   disabled={!isOnline}
                   onClick={() => openEntryModal('advance_given', selectedParty.id)}
-                  className={`py-3 px-4 rounded-xl font-black text-xs sm:text-sm shadow-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
+                  className={`py-3 px-4 rounded-xl font-black text-xs sm:text-sm shadow-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
                 >
-                  <ArrowUpRight className="w-4 h-4" />
                   <span>YOU GAVE {settings.currency}</span>
                 </button>
                 <button
                   type="button"
                   disabled={!isOnline}
                   onClick={() => openEntryModal('advance_recovered', selectedParty.id)}
-                  className={`py-3 px-4 rounded-xl font-black text-xs sm:text-sm shadow-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
+                  className={`py-3 px-4 rounded-xl font-black text-xs sm:text-sm shadow-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
                 >
-                  <ArrowDownLeft className="w-4 h-4" />
                   <span>YOU GOT {settings.currency}</span>
                 </button>
               </div>
-            </>
-          ) : (
-            /* Desktop Empty State when no party selected yet */
-            <div className="py-24 px-6 text-center flex flex-col items-center justify-center">
-              <div className="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center mb-4">
-                <Coins className="w-8 h-8" />
-              </div>
-              <h3 className="text-lg font-black text-slate-900">Select an Advance Party</h3>
-              <p className="text-xs sm:text-sm text-slate-500 max-w-sm mt-1">
-                Click any Cutter, Maker, or Staff party from the left list to view their ledger and record advances or recoveries.
-              </p>
-              <button
-                type="button"
-                disabled={!isOnline}
-                onClick={() => openAddPartyModal()}
-                className="mt-5 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-xs cursor-pointer disabled:opacity-50"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add New Advance Party</span>
-              </button>
             </div>
-          )}
-        </div>
+          );
+        })()}
       </div>
 
       {/* =====================================================================
@@ -1723,6 +1665,26 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   onChange={e => setPartyPhoneInput(e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300"
                 />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Ye Party hai ya Banda hai? *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['party', 'banda'] as const).map(kind => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => setPartyEntityKind(kind)}
+                      className={`py-2 px-3 rounded-xl text-xs font-black border transition cursor-pointer ${
+                        partyEntityKind === kind
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {kind === 'party' ? 'Party' : 'Banda'}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div>
@@ -2570,6 +2532,53 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           }
         }}
       />
+
+      {/* Orange View Report Modal (All Advance Categories except Job Holder Adv) */}
+      <OrangeViewReportModal
+        isOpen={isOrangeReportOpen}
+        title={`${activeCategoryName} — Advance Report`}
+        currency={settings.currency}
+        companyName={settings.factoryName}
+        rows={filteredPartyRows.map(r => ({
+          id: r.party.id,
+          partyName: r.party.name,
+          youGave: r.totalGiven,
+          youGot: r.totalRecovered
+        }))}
+        onClose={() => setIsOrangeReportOpen(false)}
+      />
+
+      {/* JOB HOLDER ADV Specific Report Modal (ONLY when Job Holder Adv is active) */}
+      <JobHolderReportModal
+        isOpen={isJobHolderReportOpen}
+        tabLabel={activeCategoryName}
+        rows={filteredPartyRows}
+        settings={settings}
+        onClose={() => setIsJobHolderReportOpen(false)}
+      />
+
+      {/* Full Screen Debit / Credit / Balance Party Statement */}
+      {selectedParty && selectedPartyStats && (
+        <PartyFullScreenLedgerModal
+          isOpen={isFullScreenOpen}
+          partyName={selectedParty.name}
+          categoryLabel={getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta)}
+          currentBalance={selectedPartyStats.balance}
+          chronologicalRows={[...buildAdvancePartyKhataRows(selectedParty.id, advanceEntries)]
+            .reverse()
+            .map(r => ({
+              id: r.id,
+              date: r.date,
+              detail: sanitizeLedgerText(r.detail, r.refNo || 'Entry'),
+              debit: r.debit,
+              credit: r.credit,
+              balance: r.balance
+            }))}
+          currency={settings.currency}
+          companyName={settings.factoryName}
+          onClose={() => setIsFullScreenOpen(false)}
+        />
+      )}
     </div>
   );
 };

@@ -210,9 +210,45 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
 
   const wrapperVisibilityClass = className.includes('erp-desktop-only') ? 'erp-desktop-only' : '';
 
+  const handleStripMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const bodyEl = ref.current;
+    if (!bodyEl || e.button !== 0) return;
+    e.preventDefault();
+    const stripEl = e.currentTarget;
+    const startX = e.pageX;
+    const initialScrollLeft = bodyEl.scrollLeft;
+    stripEl.style.cursor = 'grabbing';
+
+    const onMove = (moveEvent: MouseEvent) => {
+      const walkX = moveEvent.pageX - startX;
+      bodyEl.scrollLeft = initialScrollLeft - walkX;
+    };
+    const onUp = () => {
+      stripEl.style.cursor = 'grab';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   return React.createElement(
     'div',
     { className: `relative w-full max-w-full min-w-0 ${wrapperVisibilityClass}`.trim() },
+    hasHorizontalOverflow
+      ? React.createElement(
+          'div',
+          {
+            onMouseDown: handleStripMouseDown,
+            title: 'Drag horizontally or use scrollbar to scroll Left / Right',
+            className:
+              'mb-1.5 flex items-center justify-between gap-2 px-3 py-1 rounded-lg bg-slate-100 border border-slate-300/80 text-[11px] font-bold text-slate-600 select-none cursor-grab active:cursor-grabbing print:hidden'
+          },
+          React.createElement('span', { className: 'font-mono text-slate-500' }, '<'),
+          React.createElement('span', { className: 'truncate' }, 'Drag karke Left-Right karo'),
+          React.createElement('span', { className: 'font-mono text-slate-500' }, '>')
+        )
+      : null,
     !hideTopScrollbar
       ? React.createElement(
           'div',

@@ -29,6 +29,7 @@ export interface Party {
   phone: string;
   address?: string;
   type: PartyType;
+  entityKind?: 'party' | 'banda';
   ledgerScope?: 'local' | 'export';
   exportCategory?: ExportPartyCategory;
   customCategory?: string;
@@ -1008,6 +1009,7 @@ export interface StockOutHistoryItem {
   quantity: number;
   destination: string;
   size?: string;
+  entryType?: 'delivery' | 'return_inward';
   notes?: string;
   isExtraSale?: boolean;
   isExtraDeliveryConfirmed?: boolean;
@@ -1026,7 +1028,7 @@ export interface ArticleSizeStockSummary {
 export interface SizeLedgerEntry {
   id: string;
   direction: 'IN' | 'OUT';
-  entryCategory?: 'RECEIVE' | 'EXTRA_TRANSFER' | 'STOCK_IN' | 'STOCK_OUT';
+  entryCategory?: 'RECEIVE' | 'EXTRA_TRANSFER' | 'STOCK_IN' | 'STOCK_OUT' | 'RETURN_INWARD';
   date: string;
   typeLabel: string;
   orderNo: string;
@@ -1324,6 +1326,7 @@ export interface AdvanceParty {
   name: string;
   phone: string;
   category: string; // 'cutter' | 'maker' | 'job_holder' | 'leather_supplier' | 'packing' | 'other' | custom category id/name
+  entityKind?: 'party' | 'banda';
   address?: string;
   openingBalance: number;
   note?: string;

@@ -147,10 +147,20 @@ export const GlobalPdfViewerModal: React.FC = () => {
       }
     };
 
-    void loadPdf();
+    const timeoutId = window.setTimeout(() => {
+      if (!cancelled) {
+        setRenderError('Preview canvas took too long. Showing native PDF preview.');
+        setIsLoading(false);
+      }
+    }, 6000);
+
+    void loadPdf().finally(() => {
+      window.clearTimeout(timeoutId);
+    });
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timeoutId);
       if (loadedDoc) {
         loadedDoc.cleanup().catch(() => {});
       }
@@ -462,6 +472,12 @@ export const GlobalPdfViewerModal: React.FC = () => {
               title={request.fileName}
               className="w-full flex-1 min-h-[70vh] rounded-xl bg-white border border-slate-600 shadow-2xl"
             />
+          </div>
+        )}
+
+        {renderError && !blobUrl && (
+          <div className="my-auto max-w-md rounded-xl bg-rose-500/20 border border-rose-400/40 px-5 py-4 text-xs text-rose-100 font-semibold text-center">
+            {renderError}
           </div>
         )}
 

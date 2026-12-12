@@ -151,6 +151,7 @@ export interface OrderDeliveryRow {
   deliveryGroupId?: string;
   entryType: 'delivery' | 'return_inward';
   returnNo?: string;
+  hasExplicitPassNo?: boolean;
   returnReason?: string;
   returnNote?: string;
   date: string;
@@ -773,19 +774,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     });
   }, [order?.items]);
 
-  // --- 1. SECTION A DATA: IMMUTABLE ORIGINAL ORDER VALUES ---
-  // Sum of originalQty across all items (Never subtracts)
-  const totalOriginalPairs = validOrderItems.reduce((sum, item) => {
-    const orig = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
-    return sum + orig;
-  }, 0) || Number(order?.totalPairs) || 0;
-
   const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
 
   const orderDerivedMetrics = useMemo(
     () => (order ? getOrderDerivedMetricsFromContext(order) : null),
     [order, getOrderDerivedMetricsFromContext]
   );
+
+  // --- 1. SECTION A DATA: IMMUTABLE ORIGINAL ORDER VALUES ---
+  // Single Source of Truth matching OrdersPage & Company stats
+  const totalOriginalPairs =
+    orderDerivedMetrics?.orderedQty ??
+    (validOrderItems.reduce((sum, item) => {
+      const orig = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
+      return sum + orig;
+    }, 0) || Number(order?.totalPairs) || 0);
 
   // --- 2. SECTION B DATA: LIVE CALCULATED FROM LIVE cuttingEntries (Single Source of Truth) ---
   const liveOrderCuttingEntries = useMemo(() => {
@@ -1181,6 +1184,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         deliveryGroupId: entry.deliveryGroupId,
         entryType: entry.entryType,
         returnNo: entry.returnNo,
+        hasExplicitPassNo: entry.hasExplicitPassNo,
         returnReason: entry.returnReason,
         returnNote: entry.returnNote,
         date: entry.date,
@@ -1341,16 +1345,21 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
   }, [validOrderItems, orderDeliveryRecords]);
 
-  const openGatePassSlipForRow = (row: OrderDeliveryRow) => {
-    const targetToken = (row.entryType === 'return_inward' ? (row.returnNo || row.gatePassNo) : row.gatePassNo || '').trim().toLowerCase();
-    const matchingRows = orderDeliveryRecords.filter(r => {
-      if (r.entryType !== row.entryType) return false;
-      const tok = (r.entryType === 'return_inward' ? (r.returnNo || r.gatePassNo) : r.gatePassNo || '').trim().toLowerCase();
-      if (targetToken && targetToken !== '-') return tok === targetToken;
-      if (row.deliveryGroupId && r.deliveryGroupId) return r.deliveryGroupId === row.deliveryGroupId;
-      return r.id === row.id;
-    });
-    const rowsToUse = matchingRows.length > 0 ? matchingRows : [row];
+  const openGatePassSlipForRow = (row: OrderDeliveryRow, explicitGroupItems?: OrderDeliveryRow[]) => {
+    let rowsToUse: OrderDeliveryRow[] = [];
+    if (explicitGroupItems && explicitGroupItems.length > 0) {
+      rowsToUse = explicitGroupItems;
+    } else {
+      const targetToken = (row.entryType === 'return_inward' ? (row.returnNo || row.gatePassNo) : row.gatePassNo || '').trim().toLowerCase();
+      const matchingRows = orderDeliveryRecords.filter(r => {
+        if (r.entryType !== row.entryType) return false;
+        const tok = (r.entryType === 'return_inward' ? (r.returnNo || r.gatePassNo) : r.gatePassNo || '').trim().toLowerCase();
+        if (targetToken && targetToken !== '-') return tok === targetToken;
+        if (row.deliveryGroupId && r.deliveryGroupId) return r.deliveryGroupId === row.deliveryGroupId;
+        return r.id === row.id;
+      });
+      rowsToUse = matchingRows.length > 0 ? matchingRows : [row];
+    }
     const totalSlipQty = rowsToUse.reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
     const totalSlipAmt = rowsToUse.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     const uniqueArts = Array.from(new Set(rowsToUse.map(r => r.article)));
@@ -1472,7 +1481,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
     const groups: PassGroup[] = [];
     const outwardByKey = new Map<string, PassGroup>();
-    const outwardGpLookup = new Map<string, PassGroup>();
     const returnByKey = new Map<string, PassGroup>();
 
     const normalizeGpToken = (gp?: string) => (gp || '').trim().toLowerCase();
@@ -1482,8 +1490,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       .filter(r => r.entryType === 'delivery')
       .forEach(row => {
         const gpNorm = normalizeGpToken(row.gatePassNo);
+        const canGroupByPass = Boolean(row.hasExplicitPassNo ?? (gpNorm && gpNorm !== '-' && !/^gp-\d+$/i.test(gpNorm)));
         const key =
-          gpNorm && gpNorm !== '-'
+          canGroupByPass && gpNorm && gpNorm !== '-'
             ? `gp:${gpNorm}`
             : row.deliveryGroupId
               ? `grp:${row.deliveryGroupId}`
@@ -1491,8 +1500,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         const existing = outwardByKey.get(key);
         if (existing) {
           existing.items.push(row);
-          existing.totalQty += row.qty;
-          existing.totalAmount += row.amount;
           existing.isBulk = existing.items.length > 1 || Boolean(row.deliveryGroupId);
         } else {
           const created: PassGroup = {
@@ -1503,44 +1510,36 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             billNo: row.billNo,
             date: row.date,
             deliveredTo: row.deliveredTo,
-            totalQty: row.qty,
-            totalAmount: row.amount,
+            totalQty: Math.abs(Number(row.qty) || 0),
+            totalAmount: Number(row.amount) || 0,
             balanceRemaining: row.balanceRemaining,
             items: [row],
             returnItems: [],
             primaryRow: row
           };
           outwardByKey.set(key, created);
-          if (gpNorm && gpNorm !== '-') {
-            outwardGpLookup.set(gpNorm, created);
-          }
           groups.push(created);
         }
       });
 
-    // 2. Keep Return Inward Gate Passes standalone so multi-line returns (e.g. GP 075 / 418) ALWAYS display with RETURN INWARD status and full summed lines
+    // 2. Group all Return Inward Gate Passes by Pass Token (never split multi-line return passes across lines or dates)
     orderDeliveryRecords
       .filter(r => r.entryType === 'return_inward')
       .forEach(row => {
         const rawReturnToken = normalizeGpToken(row.returnNo || row.gatePassNo);
-        const dateKey = toPlainDateYMD(row.date) || row.date || '';
-        const isSyntheticToken = /^rt-\d+$/i.test(rawReturnToken);
+        const canGroupByReturnPass = Boolean(
+          row.hasExplicitPassNo ?? (rawReturnToken && rawReturnToken !== '-' && !/^rt-\d+$/i.test(rawReturnToken))
+        );
         const rKey =
-          rawReturnToken && rawReturnToken !== '-' && !isSyntheticToken
-            ? `ret-gp:${rawReturnToken}::${dateKey}`
+          canGroupByReturnPass && rawReturnToken && rawReturnToken !== '-'
+            ? `ret-gp:${rawReturnToken}`
             : row.deliveryGroupId
               ? `ret-grp:${row.deliveryGroupId}`
               : `ret-id:${row.id}`;
         const existingRet = returnByKey.get(rKey);
         if (existingRet) {
           existingRet.items.push(row);
-          existingRet.totalQty += row.qty;
-          existingRet.totalAmount += row.amount;
           existingRet.isBulk = existingRet.items.length > 1 || Boolean(row.deliveryGroupId);
-          // Keep earliest chronological running balance for the group's last/newest item accurately
-          if (row.balanceRemaining !== undefined) {
-            existingRet.balanceRemaining = row.balanceRemaining;
-          }
         } else {
           const createdRet: PassGroup = {
             key: rKey,
@@ -1550,8 +1549,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             billNo: row.billNo,
             date: row.date,
             deliveredTo: row.deliveredTo,
-            totalQty: row.qty,
-            totalAmount: row.amount,
+            totalQty: Math.abs(Number(row.qty) || 0),
+            totalAmount: Number(row.amount) || 0,
             balanceRemaining: row.balanceRemaining,
             items: [row],
             returnItems: [],
@@ -1561,6 +1560,33 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           groups.push(createdRet);
         }
       });
+
+    // Always recompute totalQty and totalAmount across ALL lines in each pass group
+    groups.forEach(grp => {
+      grp.items.sort((a, b) => {
+        const artCmp = (a.article || '').localeCompare(b.article || '');
+        if (artCmp !== 0) return artCmp;
+        return (a.size || '').localeCompare(b.size || '', undefined, { numeric: true });
+      });
+      grp.totalQty = grp.items.reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
+      grp.totalAmount = grp.items.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+      grp.isBulk = grp.items.length > 1 || Boolean(grp.primaryRow.deliveryGroupId);
+    });
+
+    // Compute exact chronological post-pass Balance Remaining across all grouped passes
+    groups.sort((a, b) => {
+      const dateA = toPlainDateYMD(a.date) || a.date || '';
+      const dateB = toPlainDateYMD(b.date) || b.date || '';
+      if (dateA !== dateB) return dateA.localeCompare(dateB);
+      const gpCmp = (a.gatePassNo || '').localeCompare(b.gatePassNo || '', undefined, { numeric: true });
+      if (gpCmp !== 0) return gpCmp;
+      return safeStringCompare(a.primaryRow.id, b.primaryRow.id);
+    });
+    let runningNet = 0;
+    groups.forEach(grp => {
+      runningNet += grp.entryType === 'return_inward' ? -grp.totalQty : grp.totalQty;
+      grp.balanceRemaining = totalOriginalPairs - runningNet;
+    });
 
     // Keep newest Date first, then Gate Pass No descending
     groups.sort((a, b) => {
@@ -1572,7 +1598,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       return safeStringCompare(b.primaryRow.id, a.primaryRow.id);
     });
     return groups;
-  }, [orderDeliveryRecords, deliveryEntryFilter]);
+  }, [orderDeliveryRecords, totalOriginalPairs]);
 
   const deliveryPassGroups = useMemo(() => {
     const q = deliverySearch.trim().toLowerCase();
@@ -2026,15 +2052,15 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   // Progress Percentages
   const dispatchedPct = totalOriginalPairs > 0 
-    ? Math.min(100, Math.round((dispatchedPairs / totalOriginalPairs) * 100)) 
+    ? Math.max(0, Math.min(100, Math.round((dispatchedPairs / totalOriginalPairs) * 100))) 
     : 0;
 
   const cuttingPct = totalOriginalPairs > 0 
-    ? Math.min(100, Math.round((cuttingReceivedPairs / totalOriginalPairs) * 100)) 
+    ? Math.max(0, Math.min(100, Math.round((cuttingReceivedPairs / totalOriginalPairs) * 100))) 
     : 0;
 
   const stockPct = totalOriginalPairs > 0 
-    ? Math.min(100, Math.round((stockReceivedPairs / totalOriginalPairs) * 100)) 
+    ? Math.max(0, Math.min(100, Math.round((stockReceivedPairs / totalOriginalPairs) * 100))) 
     : 0;
 
   const statusBadge = getOrderStatusBadge(order.status);
@@ -5041,7 +5067,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             const articleTotalDelivered = getArticleDelivered(itemArticle);
             const articleTotalRemaining = articleTotalOrdered - articleTotalDelivered;
             const articleFulfilledPct = articleTotalOrdered > 0
-              ? Math.min(100, Math.round((articleTotalDelivered / articleTotalOrdered) * 100))
+              ? Math.max(0, Math.min(100, Math.round((articleTotalDelivered / articleTotalOrdered) * 100)))
               : 0;
             const articleHasUnspecified = (orderDeliveryBreakdown.unspecifiedSizeByArticle.get(normalizeArt(itemArticle)) || 0) !== 0;
 
@@ -7032,7 +7058,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               </div>
                             </div>
                             <span className={`font-mono font-black text-sm shrink-0 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                              {isReturn ? `-${grp.totalQty.toLocaleString()}` : grp.totalQty.toLocaleString()} Pairs
+                              {grp.totalQty.toLocaleString()} Pairs
                             </span>
                           </div>
 
@@ -7045,7 +7071,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             </span>
                             {returnedInGrp > 0 && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-800">
-                                Returned: -{returnedInGrp.toLocaleString()}
+                                Returned: {returnedInGrp.toLocaleString()} Pairs
                               </span>
                             )}
                           </div>
@@ -7121,7 +7147,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               onMouseDown={e => e.stopPropagation()}
                               onClick={e => {
                                 e.stopPropagation();
-                                openGatePassSlipForRow(grp.primaryRow);
+                                openGatePassSlipForRow(grp.primaryRow, grp.items);
                               }}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border border-blue-200 bg-blue-50 text-blue-700 cursor-pointer"
                             >
@@ -7193,7 +7219,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         <td className="py-1.5 px-2.5 font-bold text-slate-900">{item.article}</td>
                                         <td className="py-1.5 px-2.5 font-mono text-slate-700">{item.size}</td>
                                         <td className={`py-1.5 px-2.5 text-right font-mono font-bold ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                                          {isReturn ? `-${Math.abs(item.qty).toLocaleString()}` : Math.abs(item.qty).toLocaleString()} Pairs
+                                          {Math.abs(item.qty).toLocaleString()} Pairs
                                         </td>
                                       </tr>
                                     ))}
@@ -7204,7 +7230,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         </td>
                                         <td className="py-1.5 px-2.5 font-mono text-orange-800">{ret.size}</td>
                                         <td className="py-1.5 px-2.5 text-right font-mono font-bold text-orange-700">
-                                          -{Math.abs(ret.qty).toLocaleString()} Pairs
+                                          {Math.abs(ret.qty).toLocaleString()} Pairs (Return)
                                         </td>
                                       </tr>
                                     ))}
@@ -7320,10 +7346,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   {uniqueSizes.join(', ')}
                                 </td>
                                 <td className={`py-2.5 px-3 text-right font-mono font-black whitespace-nowrap ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                                  <div>{isReturn ? `-${grp.totalQty.toLocaleString()}` : grp.totalQty.toLocaleString()} Pairs</div>
+                                  <div>{grp.totalQty.toLocaleString()} Pairs</div>
                                   {returnedInGrp > 0 && (
                                     <div className="text-[10px] font-bold text-orange-700">
-                                      Returned: -{returnedInGrp.toLocaleString()}
+                                      Returned: {returnedInGrp.toLocaleString()} Pairs
                                     </div>
                                   )}
                                 </td>
@@ -7420,7 +7446,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       onMouseDown={e => e.stopPropagation()}
                                       onClick={e => {
                                         e.stopPropagation();
-                                        openGatePassSlipForRow(grp.primaryRow);
+                                        openGatePassSlipForRow(grp.primaryRow, grp.items);
                                       }}
                                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-bold cursor-pointer"
                                       title={`Print Gate Pass ${grp.gatePassNo}`}
@@ -7476,7 +7502,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             type="button"
                                             onClick={e => {
                                               e.stopPropagation();
-                                              openGatePassSlipForRow(grp.primaryRow);
+                                              openGatePassSlipForRow(grp.primaryRow, grp.items);
                                             }}
                                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
                                           >
@@ -7543,7 +7569,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                               <td className="py-2 px-4 font-bold text-slate-900">{item.article}</td>
                                               <td className="py-2 px-4 font-mono text-slate-700">{item.size}</td>
                                               <td className={`py-2 px-4 text-right font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
-                                                {isReturn ? `-${Math.abs(item.qty).toLocaleString()}` : Math.abs(item.qty).toLocaleString()} Pairs
+                                                {Math.abs(item.qty).toLocaleString()} Pairs
                                               </td>
                                             </tr>
                                           ))}
@@ -7556,7 +7582,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                               </td>
                                               <td className="py-2 px-4 font-mono text-orange-800">{ret.size}</td>
                                               <td className="py-2 px-4 text-right font-mono font-bold text-orange-700">
-                                                -{Math.abs(ret.qty).toLocaleString()} Pairs
+                                                {Math.abs(ret.qty).toLocaleString()} Pairs (Return)
                                               </td>
                                             </tr>
                                           ))}
