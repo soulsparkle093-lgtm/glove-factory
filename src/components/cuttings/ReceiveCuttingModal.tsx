@@ -973,9 +973,9 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                 const cutterAdv = getCutterAdvanceSummary(selectedCutter, advanceParties, advanceEntries);
                 const maxDeduct = Math.max(0, cutterAdv.balance);
                 return (
-                  <div className="rounded-xl border border-orange-200 bg-orange-50/70 p-3 space-y-2">
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-black text-orange-950">
+                      <span className="text-xs font-black text-blue-950">
                         Advance Balance: <span className={`font-mono ${maxDeduct > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {maxDeduct.toLocaleString()}</span>
                       </span>
                       <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
@@ -996,14 +996,14 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                             }
                             if (!checked) setAdvanceDeductAmount('');
                           }}
-                          className="h-4 w-4 rounded border-orange-400 text-orange-600 focus:ring-orange-500 cursor-pointer disabled:opacity-50"
+                          className="h-4 w-4 rounded border-blue-400 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
                         />
                         <span>Deduct from Advance</span>
                       </label>
                     </div>
                     {deductFromAdvance && (
                       <div>
-                        <label className="block text-[11px] font-bold text-orange-900 mb-1">
+                        <label className="block text-[11px] font-bold text-blue-900 mb-1">
                           Deduct Amount (Max Rs. {maxDeduct.toLocaleString()})
                         </label>
                         <input
@@ -1015,7 +1015,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                           value={advanceDeductAmount}
                           onFocus={e => e.target.select()}
                           onChange={e => setAdvanceDeductAmount(e.target.value)}
-                          className="w-full px-3 py-2 text-xs rounded-xl border border-orange-300 bg-white font-mono font-bold text-rose-700"
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-blue-300 bg-white font-mono font-bold text-rose-700"
                         />
                       </div>
                     )}
@@ -1096,9 +1096,9 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
       {/* Wrong Article Confirmation Popup */}
       {wrongArticleConfirm && (
         <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-orange-200 bg-white p-6 shadow-2xl space-y-4">
+          <div className="w-full max-w-md rounded-2xl border border-amber-200 bg-white p-6 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
@@ -1111,13 +1111,13 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-sm font-bold text-orange-950 leading-relaxed">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm font-bold text-amber-950 leading-relaxed">
               This Order only requires {wrongArticleConfirm.requiredArticles.join(', ')}. You are adding {wrongArticleConfirm.article}, which is not part of this Order. Do you still want to add it?
             </div>
 
             <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700">
               Order Articles: <span className="text-emerald-700">{wrongArticleConfirm.requiredArticles.join(', ')}</span> | You Are Adding:{' '}
-              <span className="text-orange-700">
+              <span className="text-amber-700">
                 {wrongArticleConfirm.article}{wrongArticleConfirm.qtyPreview > 0 ? ` - ${wrongArticleConfirm.qtyPreview} Pairs` : ''}
               </span>
             </div>
@@ -1153,7 +1153,7 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                     });
                   }
                 }}
-                className="px-4 py-2.5 rounded-xl bg-orange-600 text-xs font-black text-white hover:bg-orange-700 shadow-sm cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-rose-600 text-xs font-black text-white hover:bg-rose-700 shadow-sm cursor-pointer"
               >
                 YES / OK - Add Anyway
               </button>

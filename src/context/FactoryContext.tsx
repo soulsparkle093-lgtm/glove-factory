@@ -20120,7 +20120,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         entryCategory: isReturnInward ? 'RETURN_INWARD' : 'STOCK_OUT',
         date: o.date || '',
         typeLabel: isReturnInward
-          ? 'WAPSI / RETURN (+Stock)'
+          ? 'RETURN INWARD (+Stock)'
           : o.isExtraSale
             ? 'STOCK OUT (Extra Sold)'
             : (o.isExtraDeliveryConfirmed ? 'STOCK OUT (Extra)' : 'STOCK OUT'),

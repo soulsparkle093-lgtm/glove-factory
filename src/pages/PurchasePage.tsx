@@ -279,7 +279,7 @@ export const PurchasePage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-4 sm:space-y-6 w-full min-w-0">
       {/* Top Metrics Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
         <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-blue-100 shadow-xs min-w-0">

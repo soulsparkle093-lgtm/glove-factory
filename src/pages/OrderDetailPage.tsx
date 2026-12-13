@@ -4097,13 +4097,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 w-full min-w-0 pb-16">
       {/* =========================================================================
           STICKY TOP HEADER: AUTO-ADJUSTS FROM FULL HEADER TO <=40PX SINGLE LINE ON SCROLL
           ========================================================================= */}
       <div
         ref={headerCardRef}
-        className={`sticky top-[73px] z-20 bg-white/95 backdrop-blur-md border border-slate-200/90 transition-all duration-200 ease-out ${
+        className={`sticky top-[var(--erp-header-h,72px)] z-20 bg-white/95 backdrop-blur-md border border-slate-200/90 transition-all duration-200 ease-out ${
           isHeaderCompact
             ? 'rounded-xl shadow-sm px-2.5 sm:px-4 py-0 max-h-[40px]'
             : 'rounded-2xl shadow-md p-4 sm:p-5'
@@ -4539,7 +4539,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     <span className="text-slate-300">|</span>
                     <span className="text-[11px] text-slate-600">Gross: {totalGrossDeliveredPairs.toLocaleString()}</span>
                     <span className="text-slate-300">|</span>
-                    <span className="text-[11px] text-orange-700">Return: -{totalReturnInwardPairs.toLocaleString()}</span>
+                    <span className="text-[11px] text-rose-700">Return: -{totalReturnInwardPairs.toLocaleString()}</span>
                   </>
                 )}
               </div>
@@ -4547,7 +4547,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <div
                 className={`${itemBase} ${
                   orderBalanceNet > 0
-                    ? 'border-orange-300 bg-orange-50 text-orange-800'
+                    ? 'border-amber-300 bg-amber-50 text-amber-800'
                     : orderBalanceNet === 0
                       ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
                       : 'border-red-300 bg-red-50 text-red-700'
@@ -4776,7 +4776,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 {dispatchedPairs.toLocaleString()} <span className="text-[11px] sm:text-xs font-medium text-slate-500">pairs</span>
               </div>
               {totalReturnInwardPairs > 0 && (
-                <div className="mt-0.5 text-[11px] font-mono font-bold text-orange-700">
+                <div className="mt-0.5 text-[11px] font-mono font-bold text-rose-700">
                   Gross {totalGrossDeliveredPairs.toLocaleString()} &minus; Return {totalReturnInwardPairs.toLocaleString()}
                 </div>
               )}
@@ -5244,7 +5244,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 <div
                                   className={`text-[11px] font-bold leading-tight mt-0.5 ${
                                     remainingForSize > 0
-                                      ? 'text-orange-600'
+                                      ? 'text-amber-700'
                                       : remainingForSize === 0
                                         ? 'text-emerald-600'
                                         : 'text-red-600'
@@ -5403,7 +5403,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => handleOpenDirectExtraTransfer(itemArticle, sr.size, extraStockRow.available)}
-                                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-orange-600 text-white cursor-pointer"
+                                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
                                 >
                                   <ArrowRightLeft className="w-3 h-3" />
                                   <span>Transfer Extra ({extraStockRow.available})</span>
@@ -5462,7 +5462,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         <div
                           className={`text-right font-mono text-[11px] font-bold ${
                             articleTotalRemaining > 0
-                              ? 'text-orange-600'
+                              ? 'text-amber-700'
                               : articleTotalRemaining === 0
                                 ? 'text-emerald-600'
                                 : 'text-red-600'
@@ -5537,7 +5537,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   <div
                                     className={`text-[11px] font-bold leading-tight mt-0.5 ${
                                       remainingForSize > 0
-                                        ? 'text-orange-600'
+                                        ? 'text-amber-700'
                                         : remainingForSize === 0
                                           ? 'text-emerald-600'
                                           : 'text-red-600'
@@ -5703,7 +5703,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                           e.stopPropagation();
                                           handleOpenDirectExtraTransfer(itemArticle, sr.size, extraStockRow.available);
                                         }}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-orange-600 hover:bg-orange-700 text-white cursor-pointer"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
                                         title={`Transfer ${extraStockRow.available} pairs Extra Cutting`}
                                       >
                                         <ArrowRightLeft className="w-2.5 h-2.5" />
@@ -5784,7 +5784,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   <div
                                     className={`text-[11px] font-bold mt-0.5 ${
                                       articleTotalRemaining > 0
-                                        ? 'text-orange-600'
+                                        ? 'text-amber-700'
                                         : articleTotalRemaining === 0
                                           ? 'text-emerald-600'
                                           : 'text-red-600'
@@ -5911,10 +5911,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           <td className="py-2.5 px-4 font-bold text-slate-900">{cas.article}</td>
                           <td className="py-2.5 px-4 font-mono font-bold text-slate-700">Size {cas.size}</td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-500">0 Pairs</td>
-                          <td className={`py-2.5 px-4 text-right font-mono font-bold ${deliveredZero < 0 ? 'text-orange-700' : 'text-emerald-700'}`}>
+                          <td className={`py-2.5 px-4 text-right font-mono font-bold ${deliveredZero < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
                             {deliveredZero.toLocaleString()} Pairs
                           </td>
-                          <td className={`py-2.5 px-4 text-right font-mono font-black ${deliveredZero > 0 ? 'text-amber-700' : deliveredZero < 0 ? 'text-orange-700' : 'text-slate-600'}`}>
+                          <td className={`py-2.5 px-4 text-right font-mono font-black ${deliveredZero > 0 ? 'text-amber-700' : deliveredZero < 0 ? 'text-rose-700' : 'text-slate-600'}`}>
                             {deliveredZero > 0
                               ? `Extra Delivered: ${deliveredZero.toLocaleString()} Pairs`
                               : deliveredZero < 0
@@ -6186,7 +6186,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     type="button"
                     onClick={() => setCuttingTypeFilter('mismatch')}
                     className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                      cuttingTypeFilter === 'mismatch' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-orange-50'
+                      cuttingTypeFilter === 'mismatch' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:bg-amber-50'
                     }`}
                   >
                     Show Mismatch Cutting
@@ -6215,7 +6215,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     <button
                       type="button"
                       onClick={handleOpenTransferExtraModal}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-700 shadow-xs cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 shadow-xs cursor-pointer"
                     >
                       <ArrowRightLeft className="h-3.5 w-3.5" />
                       <span>Transfer Extra</span>
@@ -6395,7 +6395,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       };
 
                       return (
-                        <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${hasMismatch ? 'border-orange-300' : isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
+                        <div key={group.key} className={`overflow-hidden rounded-xl border bg-white ${hasMismatch ? 'border-amber-300' : isOverCut ? 'border-rose-300' : 'border-slate-200'}`}>
                           <div
                             role="button"
                             tabIndex={0}
@@ -6427,12 +6427,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 <span className="flex flex-wrap items-center gap-1.5">
                                   <span className="truncate text-sm font-black text-slate-900">{group.article}</span>
                                   {hasMismatch && (
-                                    <span className="px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-black text-orange-800">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-black text-amber-800">
                                       MISMATCH
                                     </span>
                                   )}
                                   {totalTransferredOutInGroup > 0 && (
-                                    <span className="px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-black text-orange-800">
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 border border-indigo-300 text-[10px] font-black text-indigo-800">
                                       Transferred Out: {totalTransferredOutInGroup.toLocaleString()}
                                     </span>
                                   )}
@@ -6545,7 +6545,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                 </div>
                                                 <span className={`text-[15px] font-mono font-bold shrink-0 ${
                                                   isMismatchRow
-                                                    ? 'text-orange-700'
+                                                    ? 'text-amber-700'
                                                     : isExtra
                                                       ? 'text-rose-700'
                                                       : 'text-black'
@@ -6558,7 +6558,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                               </div>
                                               <div className="flex items-center justify-between gap-2 pt-0.5">
                                                 {isMismatchRow ? (
-                                                  <div className="text-[11px] font-bold text-orange-700">
+                                                  <div className="text-[11px] font-bold text-amber-700">
                                                     Extra Cutting + MISMATCH - Wrong Article Cutting Added
                                                   </div>
                                                 ) : (
@@ -6663,7 +6663,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                       <td className="border border-slate-200 px-3 py-2">
                                                         <div className="font-bold text-black">{row.article}</div>
                                                         {isMismatchRow && (
-                                                          <div className="text-[11px] font-bold text-orange-700 mt-0.5">
+                                                          <div className="text-[11px] font-bold text-amber-700 mt-0.5">
                                                             {row.mismatchNote ||
                                                               `${row.article} - ${row.qty.toLocaleString()} Pairs - This article was not part of this Order - Order required ${row.orderArticlesAtTime?.join(', ') || '-'} - Confirmed and added by user`}
                                                           </div>
@@ -6672,7 +6672,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                       <td className="border border-slate-200 px-3 py-2 text-black">{row.size}</td>
                                                       <td className={`border border-slate-200 px-3 py-2 text-right font-mono font-bold ${
                                                         isMismatchRow
-                                                          ? 'text-orange-700'
+                                                          ? 'text-amber-700'
                                                           : isExtra
                                                             ? 'text-rose-700'
                                                             : 'text-black'
@@ -6681,7 +6681,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                                       </td>
                                                       <td className="border border-slate-200 px-3 py-2">
                                                         {isMismatchRow ? (
-                                                          <span className="inline-block px-2 py-0.5 rounded border border-orange-300 bg-white text-[10px] font-bold text-orange-700">
+                                                          <span className="inline-block px-2 py-0.5 rounded border border-amber-300 bg-white text-[10px] font-bold text-amber-700">
                                                             Extra Cutting + MISMATCH - Wrong Article Cutting Added
                                                           </span>
                                                         ) : (
@@ -6743,48 +6743,48 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               {/* PART 2: TRANSFER HISTORY INSIDE THIS ARTICLE+SIZE (BOTTOM PART — SEPARATE SUB-TABLES) */}
                               {group.showTransferTables && (
                                 <div className="space-y-3">
-                                  {/* TRANSFER OUT SUB-TABLE (LIGHT ORANGE) */}
-                                  <div className="rounded-xl border border-orange-200 bg-orange-50/60 overflow-hidden">
-                                    <div className="px-3.5 py-2 bg-orange-100/80 border-b border-orange-200 flex flex-wrap items-center justify-between gap-2">
-                                      <span className="text-[11px] font-black uppercase tracking-wider text-orange-950 flex items-center gap-1.5">
-                                        <ArrowRightLeft className="w-3.5 h-3.5 text-orange-700" />
+                                  {/* TRANSFER OUT SUB-TABLE (INDIGO THEME) */}
+                                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 overflow-hidden">
+                                    <div className="px-3.5 py-2 bg-indigo-100/80 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[11px] font-black uppercase tracking-wider text-indigo-950 flex items-center gap-1.5">
+                                        <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700" />
                                         <span>TRANSFER HISTORY - CUTTING TRANSFERRED TO OTHER ORDERS</span>
                                       </span>
-                                      <span className="text-[11px] font-mono font-black text-orange-900">
+                                      <span className="text-[11px] font-mono font-black text-indigo-900">
                                         Total Transferred Out: {totalTransferredOutInGroup.toLocaleString()} Pairs
                                       </span>
                                     </div>
                                     {group.transferOutRows.length === 0 ? (
-                                      <div className="px-3.5 py-3 text-xs font-semibold text-orange-800/80 text-center bg-orange-50/40">
+                                      <div className="px-3.5 py-3 text-xs font-semibold text-indigo-800/80 text-center bg-indigo-50/40">
                                         No Transfer History - No Cutting Transferred Yet
                                       </div>
                                     ) : (
                                       <DragScrollDiv className="overflow-x-auto">
-                                        <table className="w-full min-w-[820px] border-collapse text-left text-[11px] bg-orange-50/30">
+                                        <table className="w-full min-w-[820px] border-collapse text-left text-[11px] bg-indigo-50/30">
                                           <thead>
-                                            <tr className="bg-orange-100/70 text-orange-950 font-bold border-b border-orange-200 uppercase text-[10px]">
-                                              <th className="px-3 py-2 border-r border-orange-200/70 sticky left-0 z-10 bg-orange-100 w-[100px] min-w-[100px]">Date</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70 sticky left-[100px] z-10 bg-orange-100 w-[110px] min-w-[110px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">From Order</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70">From Article</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70">From Size</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70 text-right">Transfer Qty</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70">To Order / To PO</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70">To Article</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70">To Size</th>
-                                              <th className="px-3 py-2 border-r border-orange-200/70">Note</th>
+                                            <tr className="bg-indigo-100/70 text-indigo-950 font-bold border-b border-indigo-200 uppercase text-[10px]">
+                                              <th className="px-3 py-2 border-r border-indigo-200/70 sticky left-0 z-10 bg-indigo-100 w-[100px] min-w-[100px]">Date</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70 sticky left-[100px] z-10 bg-indigo-100 w-[110px] min-w-[110px] shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">From Order</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70">From Article</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70">From Size</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70 text-right">Transfer Qty</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70">To Order / To PO</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70">To Article</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70">To Size</th>
+                                              <th className="px-3 py-2 border-r border-indigo-200/70">Note</th>
                                               <th className="px-3 py-2">Transferred By</th>
                                             </tr>
                                           </thead>
-                                          <tbody className="divide-y divide-orange-200/60">
+                                          <tbody className="divide-y divide-indigo-200/60">
                                             {group.transferOutRows.map(tr => (
-                                              <tr key={tr.id} className="group hover:bg-orange-100/40 text-slate-900">
-                                                <td className="px-3 py-2 font-mono whitespace-nowrap sticky left-0 z-10 bg-orange-50 group-hover:bg-orange-100 border-r border-orange-200/70">{formatDate(tr.date)}</td>
-                                                <td className="px-3 py-2 font-mono font-bold text-slate-800 sticky left-[100px] z-10 bg-orange-50 group-hover:bg-orange-100 border-r border-orange-200/70 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                                              <tr key={tr.id} className="group hover:bg-indigo-100/40 text-slate-900">
+                                                <td className="px-3 py-2 font-mono whitespace-nowrap sticky left-0 z-10 bg-indigo-50 group-hover:bg-indigo-100 border-r border-indigo-200/70">{formatDate(tr.date)}</td>
+                                                <td className="px-3 py-2 font-mono font-bold text-slate-800 sticky left-[100px] z-10 bg-indigo-50 group-hover:bg-indigo-100 border-r border-indigo-200/70 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                                                   #{tr.fromOrderNo || order.orderNo}
                                                 </td>
                                                 <td className="px-3 py-2 font-semibold">{tr.fromArticle}</td>
                                                 <td className="px-3 py-2 font-mono">{tr.fromSize}</td>
-                                                <td className="px-3 py-2 text-right font-mono font-black text-orange-800">
+                                                <td className="px-3 py-2 text-right font-mono font-black text-indigo-800">
                                                   {tr.qty.toLocaleString()} Pairs
                                                 </td>
                                                 <td className="px-3 py-2 font-bold">
@@ -6830,7 +6830,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                             ))}
                                           </tbody>
                                           <tfoot>
-                                            <tr className="bg-orange-100/90 border-t border-orange-300 font-black text-orange-950">
+                                            <tr className="bg-indigo-100/90 border-t border-indigo-300 font-black text-indigo-950">
                                               <td colSpan={4} className="px-3 py-2">Total Transferred Out:</td>
                                               <td className="px-3 py-2 text-right font-mono">{totalTransferredOutInGroup.toLocaleString()} Pairs</td>
                                               <td colSpan={5} className="px-3 py-2" />
@@ -6974,7 +6974,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       type="button"
                       onClick={() => setDeliveryEntryFilter('return_inward')}
                       className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
-                        deliveryEntryFilter === 'return_inward' ? 'bg-orange-600 text-white' : 'text-slate-600 hover:bg-orange-50'
+                        deliveryEntryFilter === 'return_inward' ? 'bg-rose-600 text-white' : 'text-slate-600 hover:bg-rose-50'
                       }`}
                     >
                       Return Inward
@@ -7013,7 +7013,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       <button
                         type="button"
                         onClick={() => handleOpenReturnModal()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition active:scale-95"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>Add Return Inward</span>
@@ -7079,7 +7079,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       const returnedInGrp = grp.returnItems.reduce((s, r) => s + Math.abs(Number(r.qty) || 0), 0);
 
                       return (
-                        <div key={`${grp.key}-mob`} className={`p-3.5 space-y-2.5 ${isReturn ? 'bg-orange-50/50' : 'bg-white'}`}>
+                        <div key={`${grp.key}-mob`} className={`p-3.5 space-y-2.5 ${isReturn ? 'bg-rose-50/50' : 'bg-white'}`}>
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-start gap-2 min-w-0">
                               <input
@@ -7098,7 +7098,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   <span
                                     className={`font-mono font-black text-xs px-2 py-0.5 rounded border ${
                                       isReturn
-                                        ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                        ? 'bg-rose-100 text-rose-900 border-rose-300'
                                         : 'bg-emerald-100 text-emerald-900 border-emerald-300'
                                     }`}
                                   >
@@ -7110,7 +7110,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 </div>
                               </div>
                             </div>
-                            <span className={`font-mono font-black text-sm shrink-0 ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                            <span className={`font-mono font-black text-sm shrink-0 ${isReturn ? 'text-rose-700' : 'text-emerald-700'}`}>
                               {grp.totalQty.toLocaleString()} Pairs
                             </span>
                           </div>
@@ -7119,11 +7119,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             <span>Party: <strong>{grp.deliveredTo || order.customerName}</strong></span>
                             {grp.primaryRow.vehicleNo && <span>&bull; Vehicle: <strong>{grp.primaryRow.vehicleNo}</strong></span>}
                             {grp.primaryRow.driverName && <span>&bull; Driver: <strong>{grp.primaryRow.driverName}</strong></span>}
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isReturn ? 'bg-orange-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isReturn ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
                               {isReturn ? 'RETURN INWARD' : 'DELIVERED'}
                             </span>
                             {returnedInGrp > 0 && (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-800">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800">
                                 Returned: {returnedInGrp.toLocaleString()} Pairs
                               </span>
                             )}
@@ -7131,7 +7131,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                           <div className="text-[11px] font-mono font-bold text-slate-700">
                             Balance Remaining:{' '}
-                            <span className={grp.balanceRemaining > 0 ? 'text-orange-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                            <span className={grp.balanceRemaining > 0 ? 'text-amber-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
                               {grp.balanceRemaining > 0
                                 ? `${grp.balanceRemaining.toLocaleString()} Pairs`
                                 : grp.balanceRemaining === 0
@@ -7271,18 +7271,18 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       <tr key={item.id}>
                                         <td className="py-1.5 px-2.5 font-bold text-slate-900">{item.article}</td>
                                         <td className="py-1.5 px-2.5 font-mono text-slate-700">{item.size}</td>
-                                        <td className={`py-1.5 px-2.5 text-right font-mono font-bold ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                        <td className={`py-1.5 px-2.5 text-right font-mono font-bold ${isReturn ? 'text-rose-700' : 'text-emerald-700'}`}>
                                           {Math.abs(item.qty).toLocaleString()} Pairs
                                         </td>
                                       </tr>
                                     ))}
                                     {grp.returnItems.map(ret => (
-                                      <tr key={ret.id} className="bg-orange-50/70">
-                                        <td className="py-1.5 px-2.5 font-bold text-orange-900">
+                                      <tr key={ret.id} className="bg-rose-50/70">
+                                        <td className="py-1.5 px-2.5 font-bold text-rose-900">
                                           {ret.article} ({ret.returnNo || ret.gatePassNo})
                                         </td>
-                                        <td className="py-1.5 px-2.5 font-mono text-orange-800">{ret.size}</td>
-                                        <td className="py-1.5 px-2.5 text-right font-mono font-bold text-orange-700">
+                                        <td className="py-1.5 px-2.5 font-mono text-rose-800">{ret.size}</td>
+                                        <td className="py-1.5 px-2.5 text-right font-mono font-bold text-rose-700">
                                           {Math.abs(ret.qty).toLocaleString()} Pairs (Return)
                                         </td>
                                       </tr>
@@ -7292,7 +7292,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               </div>
                               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 font-mono font-black text-slate-900">
                                 <span>Total: {grp.totalQty.toLocaleString()} Pairs</span>
-                                <span className={grp.balanceRemaining > 0 ? 'text-orange-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                                <span className={grp.balanceRemaining > 0 ? 'text-amber-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
                                   Balance Remaining:{' '}
                                   {grp.balanceRemaining >= 0
                                     ? `${grp.balanceRemaining.toLocaleString()} Pairs`
@@ -7353,14 +7353,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 className={`group transition ${
                                   isExpanded
                                     ? isReturn
-                                      ? 'bg-orange-50'
+                                      ? 'bg-rose-50'
                                       : 'bg-emerald-50/50'
                                     : isReturn
-                                      ? 'bg-orange-50/50 hover:bg-orange-50'
+                                      ? 'bg-rose-50/50 hover:bg-rose-50'
                                       : 'bg-white hover:bg-slate-50'
                                 }`}
                               >
-                                <td className={`py-2.5 px-2.5 text-center sticky left-0 z-10 ${isReturn ? 'bg-orange-50' : 'bg-white group-hover:bg-slate-50'}`}>
+                                <td className={`py-2.5 px-2.5 text-center sticky left-0 z-10 ${isReturn ? 'bg-rose-50' : 'bg-white group-hover:bg-slate-50'}`}>
                                   <input
                                     type="checkbox"
                                     checked={selectedDeliveryPassKeys.includes(grp.key)}
@@ -7373,14 +7373,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     aria-label={`Select gate pass ${grp.gatePassNo}`}
                                   />
                                 </td>
-                                <td className={`py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap sticky left-[40px] z-10 border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${isReturn ? 'bg-orange-50' : 'bg-white group-hover:bg-slate-50'}`}>
+                                <td className={`py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap sticky left-[40px] z-10 border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${isReturn ? 'bg-rose-50' : 'bg-white group-hover:bg-slate-50'}`}>
                                   {formatDate(grp.date)}
                                 </td>
                                 <td className="py-2.5 px-3 whitespace-nowrap">
                                   <span
                                     className={`inline-flex items-center gap-1 font-mono font-black px-2 py-0.5 rounded border ${
                                       isReturn
-                                        ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                        ? 'bg-rose-100 text-rose-900 border-rose-300'
                                         : 'bg-emerald-50 text-emerald-800 border-emerald-300'
                                     }`}
                                   >
@@ -7398,10 +7398,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 <td className="py-2.5 px-3 font-mono font-semibold text-slate-700">
                                   {uniqueSizes.join(', ')}
                                 </td>
-                                <td className={`py-2.5 px-3 text-right font-mono font-black whitespace-nowrap ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                <td className={`py-2.5 px-3 text-right font-mono font-black whitespace-nowrap ${isReturn ? 'text-rose-700' : 'text-emerald-700'}`}>
                                   <div>{grp.totalQty.toLocaleString()} Pairs</div>
                                   {returnedInGrp > 0 && (
-                                    <div className="text-[10px] font-bold text-orange-700">
+                                    <div className="text-[10px] font-bold text-rose-700">
                                       Returned: {returnedInGrp.toLocaleString()} Pairs
                                     </div>
                                   )}
@@ -7413,7 +7413,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   <span
                                     className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
                                       isReturn
-                                        ? 'bg-orange-600 text-white'
+                                        ? 'bg-rose-600 text-white'
                                         : 'bg-emerald-100 text-emerald-800'
                                     }`}
                                   >
@@ -7423,7 +7423,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 <td
                                   className={`py-2.5 px-3 text-right font-mono font-black whitespace-nowrap ${
                                     grp.balanceRemaining > 0
-                                      ? 'text-orange-700'
+                                      ? 'text-amber-700'
                                       : grp.balanceRemaining === 0
                                         ? 'text-emerald-700'
                                         : 'text-rose-700'
@@ -7593,7 +7593,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         <span className="text-slate-300">|</span>
                                         <span>Driver Name: <strong className="text-slate-900">{grp.primaryRow.driverName || '-'}</strong></span>
                                         <span className="text-slate-300">|</span>
-                                        <span>Status: <strong className={isReturn ? 'text-orange-700' : 'text-emerald-700'}>{isReturn ? 'RETURN INWARD' : 'DELIVERED'}</strong></span>
+                                        <span>Status: <strong className={isReturn ? 'text-rose-700' : 'text-emerald-700'}>{isReturn ? 'RETURN INWARD' : 'DELIVERED'}</strong></span>
                                         <span className="text-slate-300">|</span>
                                         <span>Bill No: <strong className="font-mono text-slate-900">{grp.billNo || '-'}</strong></span>
                                         <span className="text-slate-300">|</span>
@@ -7621,20 +7621,20 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                               <td className="py-2 px-4 font-mono text-slate-500">{idx + 1}</td>
                                               <td className="py-2 px-4 font-bold text-slate-900">{item.article}</td>
                                               <td className="py-2 px-4 font-mono text-slate-700">{item.size}</td>
-                                              <td className={`py-2 px-4 text-right font-mono font-black ${isReturn ? 'text-orange-700' : 'text-emerald-700'}`}>
+                                              <td className={`py-2 px-4 text-right font-mono font-black ${isReturn ? 'text-rose-700' : 'text-emerald-700'}`}>
                                                 {Math.abs(item.qty).toLocaleString()} Pairs
                                               </td>
                                             </tr>
                                           ))}
                                           {grp.returnItems.map(ret => (
-                                            <tr key={ret.id} className="bg-orange-50/60">
-                                              <td className="py-2 px-4 font-mono text-orange-700">RT</td>
-                                              <td className="py-2 px-4 font-bold text-orange-900">
+                                            <tr key={ret.id} className="bg-rose-50/60">
+                                              <td className="py-2 px-4 font-mono text-rose-700">RT</td>
+                                              <td className="py-2 px-4 font-bold text-rose-900">
                                                 {ret.article} ({ret.returnNo || ret.gatePassNo})
                                                 {ret.returnReason ? ` — ${ret.returnReason}` : ''}
                                               </td>
-                                              <td className="py-2 px-4 font-mono text-orange-800">{ret.size}</td>
-                                              <td className="py-2 px-4 text-right font-mono font-bold text-orange-700">
+                                              <td className="py-2 px-4 font-mono text-rose-800">{ret.size}</td>
+                                              <td className="py-2 px-4 text-right font-mono font-bold text-rose-700">
                                                 {Math.abs(ret.qty).toLocaleString()} Pairs (Return)
                                               </td>
                                             </tr>
@@ -7644,7 +7644,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                                       <div className="px-4 py-2.5 bg-emerald-50 border-t border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs font-mono font-black text-emerald-950">
                                         <span>Total: {grp.totalQty.toLocaleString()} Pairs</span>
-                                        <span className={grp.balanceRemaining > 0 ? 'text-orange-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                                        <span className={grp.balanceRemaining > 0 ? 'text-amber-700' : grp.balanceRemaining === 0 ? 'text-emerald-700' : 'text-rose-700'}>
                                           Balance Remaining:{' '}
                                           {grp.balanceRemaining >= 0
                                             ? `${grp.balanceRemaining.toLocaleString()} Pairs`
@@ -7684,7 +7684,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             <span className="text-black">
               Net Delivered: <span className="text-black font-bold">{totalDeliveredPairs.toLocaleString()}</span>
               {totalReturnInwardPairs > 0 && (
-                <span className="text-orange-700 text-xs ml-1">
+                <span className="text-rose-700 text-xs ml-1">
                   (Gross {totalGrossDeliveredPairs.toLocaleString()} &minus; Ret {totalReturnInwardPairs.toLocaleString()})
                 </span>
               )}
@@ -7693,7 +7693,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             <span
               className={`font-black ${
                 remainingToDeliverPairs > 0
-                  ? 'text-orange-600'
+                  ? 'text-amber-700'
                   : remainingToDeliverPairs === 0
                     ? 'text-emerald-600'
                     : 'text-red-600'
@@ -8192,9 +8192,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           <form
             onClick={e => e.stopPropagation()}
             onSubmit={handleSaveReturnInward}
-            className="w-full max-w-4xl rounded-2xl bg-white shadow-2xl my-auto max-h-[92vh] overflow-hidden flex flex-col border border-orange-200"
+            className="w-full max-w-4xl rounded-2xl bg-white shadow-2xl my-auto max-h-[92vh] overflow-hidden flex flex-col border border-rose-200"
           >
-            <div className="flex items-start justify-between gap-3 bg-orange-600 px-5 py-4 text-white shrink-0">
+            <div className="flex items-start justify-between gap-3 bg-rose-600 px-5 py-4 text-white shrink-0">
               <div>
                 <h3 className="text-base font-black flex items-center gap-2">
                   <RotateCcw className="w-5 h-5" />
@@ -8204,7 +8204,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       : 'Return Inward Entry - Goods Returned'}
                   </span>
                 </h3>
-                <p className="mt-0.5 text-xs text-orange-100">
+                <p className="mt-0.5 text-xs text-rose-100">
                   Record customer returned goods (#{order.orderNo} &bull; {order.customerName}). Stock and Order Remaining Balance adjust automatically.
                 </p>
               </div>
@@ -8224,7 +8224,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             </div>
 
             <div className="p-5 space-y-5 overflow-y-auto flex-1 text-xs">
-              <div className="grid gap-3 sm:grid-cols-4 bg-orange-50/60 p-3.5 rounded-xl border border-orange-200">
+              <div className="grid gap-3 sm:grid-cols-4 bg-rose-50/60 p-3.5 rounded-xl border border-rose-200">
                 <label className="font-bold text-slate-700">
                   Return No. *
                   <input
@@ -8232,7 +8232,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     readOnly={Boolean(editingReturnMeta)}
                     value={returnForm.returnNo}
                     onChange={e => setReturnForm({ ...returnForm, returnNo: e.target.value })}
-                    className={`mt-1 w-full rounded-xl border border-orange-300 font-mono font-black text-orange-800 px-3 py-2 text-xs focus:border-orange-600 focus:outline-none ${
+                    className={`mt-1 w-full rounded-xl border border-rose-300 font-mono font-black text-rose-800 px-3 py-2 text-xs focus:border-rose-600 focus:outline-none ${
                       editingReturnMeta ? 'bg-slate-100 text-slate-700' : 'bg-white'
                     }`}
                     placeholder="RT-01"
@@ -8246,7 +8246,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     type="date"
                     value={returnForm.date}
                     onChange={e => setReturnForm({ ...returnForm, date: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:border-orange-600 focus:outline-none"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:border-rose-600 focus:outline-none"
                   />
                 </label>
 
@@ -8255,7 +8255,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <select
                     value={returnForm.reason}
                     onChange={e => setReturnForm({ ...returnForm, reason: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-orange-600 focus:outline-none"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-rose-600 focus:outline-none"
                   >
                     <option value="Defective / Rejected">Defective / Rejected</option>
                     <option value="Wrong Size">Wrong Size</option>
@@ -8318,16 +8318,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <button
                     type="button"
                     onClick={handleAddReturnArticleRow}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-300 text-xs font-black cursor-pointer transition shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-black cursor-pointer transition shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>+ Add Article</span>
                   </button>
                 </div>
 
-                <DragScrollDiv className="overflow-x-auto rounded-xl border border-orange-200">
+                <DragScrollDiv className="overflow-x-auto rounded-xl border border-rose-200">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-orange-50 text-orange-950 font-black uppercase text-[10px] tracking-wider border-b border-orange-200">
+                    <thead className="bg-rose-50 text-rose-950 font-black uppercase text-[10px] tracking-wider border-b border-rose-200">
                       <tr>
                         <th className="py-2.5 px-3 w-52">Article *</th>
                         <th className="py-2.5 px-3">Sizes &amp; Returned Quantities (Pairs)</th>
@@ -8349,13 +8349,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         );
 
                         return (
-                          <tr key={rRow.rowId} className="align-top hover:bg-orange-50/30">
+                          <tr key={rRow.rowId} className="align-top hover:bg-rose-50/30">
                             <td className="py-3 px-3">
                               <select
                                 required
                                 value={rRow.article}
                                 onChange={e => handleChangeReturnRowArticle(rRow.rowId, e.target.value)}
-                                className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-black text-slate-900 bg-white focus:border-orange-600 focus:outline-none"
+                                className="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-black text-slate-900 bg-white focus:border-rose-600 focus:outline-none"
                               >
                                 {orderArticleCatalog.length > 0 ? (
                                   orderArticleCatalog.map(artOpt => (
@@ -8378,7 +8378,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       key={szMeta.size}
                                       className={`rounded-xl border px-2.5 py-2 min-w-[115px] ${
                                         entered > 0
-                                          ? 'border-orange-400 bg-orange-50/70'
+                                          ? 'border-rose-400 bg-rose-50/70'
                                           : 'border-slate-200 bg-slate-50/70'
                                       }`}
                                     >
@@ -8395,14 +8395,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         onFocus={e => e.target.select()}
                                         onChange={e => handleChangeReturnSizeQty(rRow.rowId, szMeta.size, e.target.value)}
                                         placeholder="Qty"
-                                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono font-black text-xs text-orange-800 focus:border-orange-600 focus:outline-none"
+                                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono font-black text-xs text-rose-800 focus:border-rose-600 focus:outline-none"
                                       />
                                     </div>
                                   );
                                 })}
                               </div>
                             </td>
-                            <td className="py-3 px-3 text-right font-mono font-black text-orange-700 text-sm whitespace-nowrap">
+                            <td className="py-3 px-3 text-right font-mono font-black text-rose-700 text-sm whitespace-nowrap">
                               {rowTotal.toLocaleString()} <span className="text-[10px] font-normal text-slate-400 block">Pairs</span>
                             </td>
                             <td className="py-3 px-3 text-center">
@@ -8442,7 +8442,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <button
                 type="submit"
                 disabled={isSavingReturn || isSaveLocked}
-                className="rounded-xl bg-orange-600 hover:bg-orange-700 px-5 py-2 text-xs font-black text-white disabled:opacity-60 cursor-pointer flex items-center gap-1.5 shadow-sm"
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-5 py-2 text-xs font-black text-white disabled:opacity-60 cursor-pointer flex items-center gap-1.5 shadow-sm"
               >
                 {(isSavingReturn || isSaveLocked) ? (
                   <>
@@ -8721,7 +8721,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 return (
                   <>
                     {/* Company Header */}
-                    <div className={`text-center border-b-2 pb-4 ${isReturnSlip ? 'border-orange-700' : 'border-slate-900'}`}>
+                    <div className={`text-center border-b-2 pb-4 ${isReturnSlip ? 'border-rose-700' : 'border-slate-900'}`}>
                       <h1 className="text-2xl font-black text-slate-900 uppercase tracking-wider">
                         {settings.factoryName || 'GLOVE FACTORY ERP'}
                       </h1>
@@ -8730,7 +8730,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </p>
                       <div
                         className={`inline-block mt-2 px-4 py-1 rounded-md text-white font-black text-xs uppercase tracking-widest ${
-                          isReturnSlip ? 'bg-orange-600' : 'bg-slate-900'
+                          isReturnSlip ? 'bg-rose-600' : 'bg-slate-900'
                         }`}
                       >
                         {isReturnSlip ? 'INWARD RETURN GATE PASS - Goods Returned' : 'OUTWARD GATE PASS'}
@@ -8740,14 +8740,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     {/* Meta Grid */}
                     <div
                       className={`grid grid-cols-2 gap-4 mt-6 text-xs border rounded-xl p-4 ${
-                        isReturnSlip ? 'border-orange-300 bg-orange-50/40' : 'border-slate-300 bg-slate-50/50'
+                        isReturnSlip ? 'border-rose-300 bg-rose-50/40' : 'border-slate-300 bg-slate-50/50'
                       }`}
                     >
                       <div>
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                           {isReturnSlip ? 'Return Slip Number' : 'Gate Pass Number'}
                         </span>
-                        <span className={`text-lg font-black font-mono ${isReturnSlip ? 'text-orange-700' : 'text-emerald-700'}`}>
+                        <span className={`text-lg font-black font-mono ${isReturnSlip ? 'text-rose-700' : 'text-emerald-700'}`}>
                           {selectedGatePass.gatePassNo}
                         </span>
                       </div>
@@ -8765,7 +8765,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                           {isReturnSlip ? 'Return Reason' : 'Delivery / Bill No.'}
                         </span>
-                        <span className={`text-sm font-black font-mono ${isReturnSlip ? 'text-orange-700' : 'text-blue-700'}`}>
+                        <span className={`text-sm font-black font-mono ${isReturnSlip ? 'text-rose-700' : 'text-blue-700'}`}>
                           {isReturnSlip ? selectedGatePass.returnReason || 'Goods Returned' : selectedGatePass.billNo}
                         </span>
                       </div>
@@ -8784,10 +8784,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     </div>
 
                     {/* Items Table */}
-                    <div className={`mt-5 border rounded-xl overflow-hidden ${isReturnSlip ? 'border-orange-700' : 'border-slate-900'}`}>
+                    <div className={`mt-5 border rounded-xl overflow-hidden ${isReturnSlip ? 'border-rose-700' : 'border-slate-900'}`}>
                       <table className="w-full text-left text-xs border-collapse">
                         <thead>
-                          <tr className={`${isReturnSlip ? 'bg-orange-700' : 'bg-slate-900'} text-white font-bold text-[10px] uppercase tracking-wider`}>
+                          <tr className={`${isReturnSlip ? 'bg-rose-700' : 'bg-slate-900'} text-white font-bold text-[10px] uppercase tracking-wider`}>
                             <th className="py-2.5 px-3">#</th>
                             <th className="py-2.5 px-3">Article Description</th>
                             <th className="py-2.5 px-3">Size</th>
@@ -8818,11 +8818,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           )}
                         </tbody>
                         <tfoot>
-                          <tr className={`font-black border-t-2 ${isReturnSlip ? 'bg-orange-50 border-orange-700' : 'bg-slate-100 border-slate-900'}`}>
+                          <tr className={`font-black border-t-2 ${isReturnSlip ? 'bg-rose-50 border-rose-700' : 'bg-slate-100 border-slate-900'}`}>
                             <td colSpan={3} className="py-2.5 px-3 uppercase text-[10px] tracking-wider text-right">
                               {isReturnSlip ? 'Total Quantity Returned:' : 'Total Quantity Dispatched:'}
                             </td>
-                            <td className={`py-2.5 px-3 text-right font-mono text-sm ${isReturnSlip ? 'text-orange-800' : 'text-emerald-800'}`}>
+                            <td className={`py-2.5 px-3 text-right font-mono text-sm ${isReturnSlip ? 'text-rose-800' : 'text-emerald-800'}`}>
                               {selectedGatePass.qty.toLocaleString()} Pairs
                             </td>
                           </tr>
@@ -10279,8 +10279,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   onClick={() => setUnifiedTransferChoice('extra')}
                   className={`px-3.5 py-3 rounded-xl border-2 text-left transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     unifiedTransferChoice === 'extra'
-                      ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
-                      : 'bg-orange-50/70 text-orange-950 border-orange-200 hover:bg-orange-100/70'
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                      : 'bg-indigo-50/70 text-indigo-950 border-indigo-200 hover:bg-indigo-100/70'
                   }`}
                 >
                   <div className="text-[10px] font-black uppercase tracking-wider opacity-85">Option 1</div>
@@ -10313,7 +10313,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     Which transfer do you want to perform? Choose an option above.
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Extra Cutting: <strong className="text-orange-700">{totalAvailableExtraPairs.toLocaleString()} Pairs</strong> &bull; Balance Stock: <strong className="text-blue-700">{totalAvailableBalancePairs.toLocaleString()} Pairs</strong>
+                    Extra Cutting: <strong className="text-indigo-700">{totalAvailableExtraPairs.toLocaleString()} Pairs</strong> &bull; Balance Stock: <strong className="text-blue-700">{totalAvailableBalancePairs.toLocaleString()} Pairs</strong>
                   </p>
                 </div>
               )}
@@ -10420,10 +10420,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       const transferNum = Math.max(0, Math.round(Number(transferExtraQty) || 0));
                       const remAfter = Math.max(0, maxAvailable - transferNum);
                       return (
-                        <div className="grid grid-cols-3 gap-2 rounded-xl border border-orange-200 bg-orange-50/70 p-2.5 text-center">
+                        <div className="grid grid-cols-3 gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-center">
                           <div>
                             <span className="block text-[10px] font-bold uppercase text-slate-500">Available Extra</span>
-                            <span className="font-mono text-xs font-black text-orange-800">{maxAvailable.toLocaleString()}</span>
+                            <span className="font-mono text-xs font-black text-indigo-800">{maxAvailable.toLocaleString()}</span>
                           </div>
                           <div>
                             <span className="block text-[10px] font-bold uppercase text-blue-600">Transferring</span>
@@ -10461,7 +10461,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           onClick={() => setTransferTargetMode('new')}
                           className={`px-3 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
                             transferTargetMode === 'new'
-                              ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                               : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                           }`}
                         >
@@ -10472,7 +10472,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           onClick={() => setTransferTargetMode('existing')}
                           className={`px-3 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
                             transferTargetMode === 'existing'
-                              ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                               : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                           }`}
                         >
@@ -10864,7 +10864,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   type="submit"
                   disabled={isTransferringExtra || isTransferringBalance || isSaveLocked}
                   className={`px-5 py-2 rounded-xl text-xs font-black text-white shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5 ${
-                    unifiedTransferChoice === 'balance' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-orange-600 hover:bg-orange-700'
+                    unifiedTransferChoice === 'balance' ? 'bg-blue-600 hover:bg-blue-700' : 'bg-indigo-600 hover:bg-indigo-700'
                   }`}
                 >
                   {(isTransferringExtra || isTransferringBalance || isSaveLocked) ? (

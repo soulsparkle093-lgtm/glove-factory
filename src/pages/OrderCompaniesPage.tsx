@@ -255,7 +255,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 w-full min-w-0 pb-16">
       {/* Top Header Bar */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 transition-all">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -331,8 +331,8 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
             <p className="text-[11px] text-blue-600 mt-0.5">Active orders only</p>
           </div>
 
-          <div className="bg-orange-50/80 border border-orange-200 rounded-xl p-3.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-orange-700 block">
+          <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
               Fulfilled / Pending (Active)
             </span>
             <div className="text-xl sm:text-2xl font-black text-emerald-800 font-mono mt-1">
@@ -578,8 +578,8 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                       </span>
                     </div>
 
-                    <div className="bg-orange-50 p-2.5 rounded-xl border border-orange-300">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-orange-700 block">
+                    <div className="bg-amber-50 p-2.5 rounded-xl border border-amber-300">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
                         Pending
                       </span>
                       <span className="text-sm font-mono font-black text-red-700">

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Boxes, 
   Search, 
@@ -27,7 +27,8 @@ import {
   AlertTriangle,
   RefreshCw,
   ArrowRightLeft,
-  Download
+  Download,
+  Printer
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -181,6 +182,39 @@ export const StockManagement: React.FC = () => {
   const [stockOutSubView, setStockOutSubView] = useState<'articles' | 'shipments'>('articles');
   const [selectedOutArticle, setSelectedOutArticle] = useState<string | null>(null);
   const [expandedOutSizeKey, setExpandedOutSizeKey] = useState<string | null>(null);
+  const [activeStockReport, setActiveStockReport] = useState<'available' | 'all' | 'in' | 'out' | null>(null);
+  const [isReportDropdownOpen, setIsReportDropdownOpen] = useState(false);
+  const reportDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutsideDropdown = (e: MouseEvent) => {
+      if (reportDropdownRef.current && !reportDropdownRef.current.contains(e.target as Node)) {
+        setIsReportDropdownOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsReportDropdownOpen(false);
+        setActiveStockReport(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideDropdown);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideDropdown);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, []);
+
+  useEffect(() => {
+    const hasDetail = Boolean(selectedArticleName);
+    window.dispatchEvent(new CustomEvent('factory:auto-shrink-sidebar', { detail: { collapsed: hasDetail } }));
+    return () => {
+      if (hasDetail) {
+        window.dispatchEvent(new CustomEvent('factory:auto-shrink-sidebar', { detail: { collapsed: false } }));
+      }
+    };
+  }, [selectedArticleName]);
 
   // Action modals on the article full page
   const [isInModalOpen, setIsInModalOpen] = useState(false);
@@ -1017,7 +1051,7 @@ export const StockManagement: React.FC = () => {
         transferDate: raw?.transferDate || '',
         formattedDateTime: formatDate(item.date),
         source: isReturnInward
-          ? `Wapsi / Returned from ${customer || 'Customer'} (+Stock)`
+          ? `Returned from ${customer || 'Customer'} (+Stock)`
           : (customer ? `Dispatched to ${customer}` : 'Dispatched to Customer'),
         cutter: '-',
         customer,
@@ -1029,7 +1063,7 @@ export const StockManagement: React.FC = () => {
         qtyOut: isReturnInward ? undefined : absQty,
         type: isReturnInward ? 'IN' : 'OUT',
         isReturnInward,
-        typeLabel: isReturnInward ? 'WAPSI / RETURN (+Stock)' : 'OUT - Dispatched',
+        typeLabel: isReturnInward ? 'RETURN (+Stock)' : 'OUT - Dispatched',
         balance: 0,
         billNo: raw?.returnNo || raw?.gatePassNo || raw?.billNo || '—',
         canTransfer: false,
@@ -2595,8 +2629,924 @@ export const StockManagement: React.FC = () => {
       .sort((a, b) => safeStringCompare(b.lastDispatchDate, a.lastDispatchDate) || safeStringCompare(a.articleName, b.articleName));
   }, [distinctArticles, deliveryHistory, exportBills, deletedDeliveryIdsList, searchQuery]);
 
+  const stockReportsData = useMemo(() => {
+    const rateByKey = new Map<string, number>();
+    distinctArticles.forEach(a => {
+      rateByKey.set(a.articleName.trim().toLowerCase(), Number(a.unitRate) || 0);
+    });
+
+    // 1. Available Stock Report — STRICT: exclude availableStock === 0
+    const availableRows = distinctArticles.filter(a => a.availableStock !== 0);
+    const availTotalIn = availableRows.reduce((s, a) => s + a.totalIn, 0);
+    const availTotalOut = availableRows.reduce((s, a) => s + a.totalOut, 0);
+    const availTotalPlus = availableRows.filter(a => a.availableStock > 0).reduce((s, a) => s + a.availableStock, 0);
+    const availTotalMinus = availableRows.filter(a => a.availableStock < 0).reduce((s, a) => s + Math.abs(a.availableStock), 0);
+    const availNetPairs = availTotalPlus - availTotalMinus;
+    const availTotalVal = availableRows.reduce((s, a) => s + a.stockValue, 0);
+
+    // 2. All Stock Report — ALL articles (Plus, Minus & Zero)
+    const allTotalIn = distinctArticles.reduce((s, a) => s + a.totalIn, 0);
+    const allTotalOut = distinctArticles.reduce((s, a) => s + a.totalOut, 0);
+    const allTotalPlus = distinctArticles.filter(a => a.availableStock > 0).reduce((s, a) => s + a.availableStock, 0);
+    const allTotalMinus = distinctArticles.filter(a => a.availableStock < 0).reduce((s, a) => s + Math.abs(a.availableStock), 0);
+    const allNetPairs = allTotalPlus - allTotalMinus;
+    const allTotalVal = distinctArticles.reduce((s, a) => s + a.stockValue, 0);
+
+    // 3. Stock In Report — ONLY IN entries (newest first)
+    const seenInIds = new Set<string>();
+    const inRows: Array<{
+      id: string;
+      date: string;
+      articleName: string;
+      qty: number;
+      rate: number;
+      totalValue: number;
+      detail: string;
+    }> = [];
+    distinctArticles.forEach(art => {
+      const history = getStockInHistory(art.articleName);
+      history.forEach(item => {
+        if (seenInIds.has(item.id)) return;
+        const qty = Number(item.quantity) || 0;
+        if (qty <= 0) return;
+        seenInIds.add(item.id);
+        const artName = item.article || art.articleName;
+        const rate = Number(item.rate) || rateByKey.get(artName.trim().toLowerCase()) || 0;
+        const detailParts = [
+          item.source || 'Cutting / Stock Entry',
+          item.size && item.size !== 'Standard' ? `Size ${item.size}` : '',
+          item.orderNo && item.orderNo !== '-' ? `Order #${item.orderNo}` : '',
+          item.customerName && !item.customerName.includes('Direct Stock IN') ? item.customerName : ''
+        ].filter(Boolean);
+        inRows.push({
+          id: item.id,
+          date: item.date || '',
+          articleName: artName,
+          qty,
+          rate,
+          totalValue: qty * rate,
+          detail: detailParts.join(' • ')
+        });
+      });
+    });
+    inRows.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.id, a.id));
+    const totalInQty = inRows.reduce((s, r) => s + r.qty, 0);
+    const totalInValue = inRows.reduce((s, r) => s + r.totalValue, 0);
+
+    // 4. Stock Out Report — ONLY OUT entries (exclude return inward, newest first)
+    const seenOutIds = new Set<string>();
+    const outRows: Array<{
+      id: string;
+      date: string;
+      articleName: string;
+      qty: number;
+      rate: number;
+      totalValue: number;
+      detail: string;
+    }> = [];
+    distinctArticles.forEach(art => {
+      const history = getStockOutHistory(art.articleName);
+      history.forEach(item => {
+        if (seenOutIds.has(item.id)) return;
+        if (item.entryType === 'return_inward') return;
+        const qty = Number(item.quantity) || 0;
+        if (qty <= 0) return;
+        seenOutIds.add(item.id);
+        const raw = item.rawEntry as any;
+        const artName = (raw?.article as string) || art.articleName;
+        const rate = Number(raw?.rate) || rateByKey.get(artName.trim().toLowerCase()) || 0;
+        const detailParts = [
+          item.destination || item.orderName || item.customerName || 'Delivered',
+          item.size && item.size !== 'Standard' ? `Size ${item.size}` : '',
+          item.orderNo ? `Order #${item.orderNo}` : '',
+          raw?.gatePassNo ? `GP #${raw.gatePassNo}` : ''
+        ].filter(Boolean);
+        outRows.push({
+          id: item.id,
+          date: item.date || '',
+          articleName: artName,
+          qty,
+          rate,
+          totalValue: qty * rate,
+          detail: detailParts.join(' • ')
+        });
+      });
+    });
+    outRows.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.id, a.id));
+    const totalOutQty = outRows.reduce((s, r) => s + r.qty, 0);
+    const totalOutValue = outRows.reduce((s, r) => s + r.totalValue, 0);
+
+    return {
+      available: {
+        rows: availableRows,
+        totalIn: availTotalIn,
+        totalOut: availTotalOut,
+        totalPlus: availTotalPlus,
+        totalMinus: availTotalMinus,
+        netPairs: availNetPairs,
+        totalVal: availTotalVal
+      },
+      all: {
+        rows: distinctArticles,
+        totalIn: allTotalIn,
+        totalOut: allTotalOut,
+        totalPlus: allTotalPlus,
+        totalMinus: allTotalMinus,
+        netPairs: allNetPairs,
+        totalVal: allTotalVal
+      },
+      in: {
+        rows: inRows,
+        totalQty: totalInQty,
+        totalValue: totalInValue
+      },
+      out: {
+        rows: outRows,
+        totalQty: totalOutQty,
+        totalValue: totalOutValue
+      }
+    };
+  }, [distinctArticles, getStockInHistory, getStockOutHistory]);
+
+  const handleDownloadActiveStockReportPdf = (reportType: 'available' | 'all' | 'in' | 'out') => {
+    try {
+      const factoryTitle = settings.factoryName || 'HIGH AIMS ENTERPRISES';
+      const docPdf = new jsPDF({ orientation: reportType === 'available' ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
+      const pageW = docPdf.internal.pageSize.getWidth();
+      const titleMap = {
+        available: 'Available Stock Report',
+        all: 'All Stock Report',
+        in: 'Stock In Report',
+        out: 'Stock Out Report'
+      } as const;
+      const reportTitle = titleMap[reportType];
+
+      docPdf.setFillColor(29, 78, 216);
+      docPdf.rect(0, 0, pageW, 27, 'F');
+      docPdf.setTextColor(255, 255, 255);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFontSize(13.5);
+      docPdf.text(`${factoryTitle} - ${reportTitle}`, 14, 12);
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(8.5);
+      docPdf.text(`Generated: ${formatDate(getTodayKarachiDate())}`, pageW - 14, 12, { align: 'right' });
+
+      if (reportType === 'available') {
+        const d = stockReportsData.available;
+        const netPrefix = d.netPairs > 0 ? '+ ' : d.netPairs < 0 ? '- ' : '';
+        docPdf.setFontSize(9);
+        docPdf.text(
+          `Available Articles: ${d.rows.length}   |   Plus Stock: +${d.totalPlus.toLocaleString()}   |   Minus Stock: -${d.totalMinus.toLocaleString()}   |   Net Available: ${netPrefix}${Math.abs(d.netPairs).toLocaleString()} Pairs`,
+          14,
+          20
+        );
+
+        autoTable(docPdf, {
+          head: [['#', 'Article Name', 'Stock In', 'Stock Out', 'Plus (+)', 'Minus (-)', 'Available Stock', 'Rate / Pair', 'Total Value']],
+          body:
+            d.rows.length > 0
+              ? d.rows.map((art, i) => [
+                  String(i + 1),
+                  art.articleName,
+                  art.totalIn.toLocaleString(),
+                  art.totalOut.toLocaleString(),
+                  art.availableStock > 0 ? `+ ${art.availableStock.toLocaleString()} Pairs` : '-',
+                  art.availableStock < 0 ? `- ${Math.abs(art.availableStock).toLocaleString()} Pairs` : '-',
+                  `${art.availableStock > 0 ? '+ ' : '- '}${Math.abs(art.availableStock).toLocaleString()} Pairs`,
+                  art.unitRate > 0 ? formatCurrency(art.unitRate, settings.currency) : '-',
+                  formatCurrency(art.stockValue, settings.currency)
+                ])
+              : [['-', 'No available stock articles', '0', '0', '-', '-', '0 Pairs', '-', formatCurrency(0, settings.currency)]],
+          foot: [
+            [
+              '',
+              `TOTAL (${d.rows.length} Available Articles)`,
+              d.totalIn.toLocaleString(),
+              d.totalOut.toLocaleString(),
+              `+ ${d.totalPlus.toLocaleString()}`,
+              `- ${d.totalMinus.toLocaleString()}`,
+              `${netPrefix}${Math.abs(d.netPairs).toLocaleString()} Pairs`,
+              '',
+              formatCurrency(d.totalVal, settings.currency)
+            ]
+          ],
+          startY: 33,
+          styles: { fontSize: 8.2, cellPadding: 2.3 },
+          headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold' },
+          footStyles: { fillColor: [239, 246, 255], textColor: [30, 58, 138], fontStyle: 'bold' },
+          columnStyles: {
+            0: { halign: 'center', cellWidth: 10 },
+            2: { halign: 'right' },
+            3: { halign: 'right' },
+            4: { halign: 'right', textColor: [4, 120, 87], fontStyle: 'bold' },
+            5: { halign: 'right', textColor: [220, 38, 38], fontStyle: 'bold' },
+            6: { halign: 'right', fontStyle: 'bold' },
+            7: { halign: 'right' },
+            8: { halign: 'right', fontStyle: 'bold' }
+          },
+          didParseCell: data => {
+            if (data.section === 'body' && data.column.index === 6) {
+              const rowItem = d.rows[data.row.index];
+              if (rowItem) {
+                data.cell.styles.textColor = rowItem.availableStock > 0 ? [4, 120, 87] : [220, 38, 38];
+              }
+            }
+          }
+        });
+      } else if (reportType === 'all') {
+        const d = stockReportsData.all;
+        const netPrefix = d.netPairs > 0 ? '+ ' : d.netPairs < 0 ? '- ' : '';
+        docPdf.setFontSize(9);
+        docPdf.text(
+          `Total Articles: ${d.rows.length}   |   Net Stock Pairs: ${netPrefix}${Math.abs(d.netPairs).toLocaleString()} Pairs   |   Total Value: ${formatCurrency(d.totalVal, settings.currency)}`,
+          14,
+          20
+        );
+
+        autoTable(docPdf, {
+          head: [['#', 'Article Name', 'Stock In', 'Stock Out', 'Available Stock', 'Rate / Pair', 'Value']],
+          body:
+            d.rows.length > 0
+              ? d.rows.map((art, i) => [
+                  String(i + 1),
+                  art.articleName,
+                  art.totalIn.toLocaleString(),
+                  art.totalOut.toLocaleString(),
+                  art.availableStock === 0
+                    ? '0 - Out of Stock'
+                    : `${art.availableStock > 0 ? '+ ' : '- '}${Math.abs(art.availableStock).toLocaleString()} Pairs`,
+                  art.unitRate > 0 ? formatCurrency(art.unitRate, settings.currency) : '-',
+                  formatCurrency(art.stockValue, settings.currency)
+                ])
+              : [['-', 'No articles found', '0', '0', '0 - Out of Stock', '-', formatCurrency(0, settings.currency)]],
+          foot: [
+            [
+              '',
+              `GRAND TOTAL (${d.rows.length} Articles)`,
+              d.totalIn.toLocaleString(),
+              d.totalOut.toLocaleString(),
+              `${netPrefix}${Math.abs(d.netPairs).toLocaleString()} Pairs`,
+              '',
+              formatCurrency(d.totalVal, settings.currency)
+            ]
+          ],
+          startY: 33,
+          styles: { fontSize: 8.5, cellPadding: 2.4 },
+          headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold' },
+          footStyles: { fillColor: [239, 246, 255], textColor: [30, 58, 138], fontStyle: 'bold' },
+          columnStyles: {
+            0: { halign: 'center', cellWidth: 10 },
+            2: { halign: 'right', textColor: [4, 120, 87], fontStyle: 'bold' },
+            3: { halign: 'right', textColor: [220, 38, 38], fontStyle: 'bold' },
+            4: { halign: 'right', fontStyle: 'bold' },
+            5: { halign: 'right' },
+            6: { halign: 'right', fontStyle: 'bold' }
+          },
+          didParseCell: data => {
+            if (data.section === 'body' && data.column.index === 4) {
+              const rowItem = d.rows[data.row.index];
+              if (rowItem) {
+                if (rowItem.availableStock === 0) data.cell.styles.textColor = [100, 116, 139];
+                else if (rowItem.availableStock > 0) data.cell.styles.textColor = [4, 120, 87];
+                else data.cell.styles.textColor = [220, 38, 38];
+              }
+            }
+          }
+        });
+      } else if (reportType === 'in') {
+        const d = stockReportsData.in;
+        docPdf.setFontSize(9);
+        docPdf.text(
+          `Entries: ${d.rows.length}   |   Total Stock In: ${d.totalQty.toLocaleString()} Pairs   |   Total Value: ${formatCurrency(d.totalValue, settings.currency)}`,
+          14,
+          20
+        );
+
+        autoTable(docPdf, {
+          head: [['Date', 'Article Name', 'Stock In Qty', 'Rate', 'Total Value', 'Supplier / Detail']],
+          body:
+            d.rows.length > 0
+              ? d.rows.map(r => [
+                  r.date ? formatDate(r.date) : '-',
+                  r.articleName,
+                  `+ ${r.qty.toLocaleString()} Pairs`,
+                  r.rate > 0 ? formatCurrency(r.rate, settings.currency) : '-',
+                  r.totalValue > 0 ? formatCurrency(r.totalValue, settings.currency) : '-',
+                  r.detail || '-'
+                ])
+              : [['-', 'No Stock In entries found', '0 Pairs', '-', '-', '-']],
+          foot: [
+            [
+              'TOTAL Stock In',
+              `${d.rows.length} Entries`,
+              `+ ${d.totalQty.toLocaleString()} Pairs`,
+              '',
+              formatCurrency(d.totalValue, settings.currency),
+              ''
+            ]
+          ],
+          startY: 33,
+          styles: { fontSize: 8.2, cellPadding: 2.3 },
+          headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold' },
+          footStyles: { fillColor: [239, 246, 255], textColor: [30, 58, 138], fontStyle: 'bold' },
+          columnStyles: {
+            0: { cellWidth: 24 },
+            2: { halign: 'right', textColor: [4, 120, 87], fontStyle: 'bold' },
+            3: { halign: 'right' },
+            4: { halign: 'right', fontStyle: 'bold' }
+          }
+        });
+      } else {
+        const d = stockReportsData.out;
+        docPdf.setFontSize(9);
+        docPdf.text(
+          `Entries: ${d.rows.length}   |   Total Stock Out: ${d.totalQty.toLocaleString()} Pairs   |   Total Value: ${formatCurrency(d.totalValue, settings.currency)}`,
+          14,
+          20
+        );
+
+        autoTable(docPdf, {
+          head: [['Date', 'Article Name', 'Stock Out Qty', 'Rate', 'Total Value', 'Detail']],
+          body:
+            d.rows.length > 0
+              ? d.rows.map(r => [
+                  r.date ? formatDate(r.date) : '-',
+                  r.articleName,
+                  `- ${r.qty.toLocaleString()} Pairs`,
+                  r.rate > 0 ? formatCurrency(r.rate, settings.currency) : '-',
+                  r.totalValue > 0 ? formatCurrency(r.totalValue, settings.currency) : '-',
+                  r.detail || '-'
+                ])
+              : [['-', 'No Stock Out entries found', '0 Pairs', '-', '-', '-']],
+          foot: [
+            [
+              'TOTAL Stock Out',
+              `${d.rows.length} Entries`,
+              `- ${d.totalQty.toLocaleString()} Pairs`,
+              '',
+              formatCurrency(d.totalValue, settings.currency),
+              ''
+            ]
+          ],
+          startY: 33,
+          styles: { fontSize: 8.2, cellPadding: 2.3 },
+          headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold' },
+          footStyles: { fillColor: [239, 246, 255], textColor: [30, 58, 138], fontStyle: 'bold' },
+          columnStyles: {
+            0: { cellWidth: 24 },
+            2: { halign: 'right', textColor: [220, 38, 38], fontStyle: 'bold' },
+            3: { halign: 'right' },
+            4: { halign: 'right', fontStyle: 'bold' }
+          }
+        });
+      }
+
+      const fileSlug = reportTitle.replace(/\s+/g, '_');
+      openPdfInViewer(docPdf, `${fileSlug}_${getTodayKarachiDate()}.pdf`, {
+        title: `${factoryTitle} - ${reportTitle}`
+      });
+    } catch (err) {
+      console.error('Stock report PDF error:', err);
+      showToast('Could not generate Stock Report PDF.', 'error');
+    }
+  };
+
   const sharedModalsJSX = (
     <>
+      {/* Unified Blue Stock Reports Modal (Available | All | Stock In | Stock Out) */}
+      {activeStockReport && (() => {
+        const factoryTitle = settings.factoryName || 'HIGH AIMS ENTERPRISES';
+        const reportMeta = {
+          available: {
+            title: `${factoryTitle} - Available Stock Report`,
+            subtitle: 'Only articles with active positive or negative stock balance (0 balance hidden)'
+          },
+          all: {
+            title: `${factoryTitle} - All Stock Report`,
+            subtitle: 'Complete inventory listing including Plus, Minus and Out of Stock (0) articles'
+          },
+          in: {
+            title: `${factoryTitle} - Stock In Report`,
+            subtitle: 'All Stock In entries sorted newest first'
+          },
+          out: {
+            title: `${factoryTitle} - Stock Out Report`,
+            subtitle: 'All Stock Out dispatches sorted newest first'
+          }
+        }[activeStockReport];
+
+        const fmtSignedPairs = (val: number) =>
+          val > 0
+            ? `+ ${val.toLocaleString()} Pairs`
+            : val < 0
+              ? `- ${Math.abs(val).toLocaleString()} Pairs`
+              : '0 Pairs';
+
+        return (
+          <div
+            onClick={e => {
+              if (e.target === e.currentTarget) setActiveStockReport(null);
+            }}
+            className="fixed inset-0 z-[95] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:block"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-[1440px] max-h-[94vh] flex flex-col overflow-hidden print:max-h-none print:shadow-none print:border-0 print:rounded-none"
+            >
+              {/* Blue Header Bar */}
+              <div className="bg-blue-700 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveStockReport(null)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-bold cursor-pointer transition print:hidden"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Back</span>
+                  </button>
+                  <div className="min-w-0">
+                    <h3 className="text-base sm:text-xl font-black tracking-tight truncate">
+                      {reportMeta.title}
+                    </h3>
+                    <p className="text-xs text-blue-100 truncate">
+                      {reportMeta.subtitle} • {formatDate(getTodayKarachiDate())}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-bold cursor-pointer transition"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Print</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadActiveStockReportPdf(activeStockReport)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-xs sm:text-sm font-black shadow-xs cursor-pointer transition"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveStockReport(null)}
+                    className="p-2 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                    aria-label="Close stock report"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Report 1: AVAILABLE STOCK REPORT (Strict zero-stock exclusion + Plus/Minus columns + 3 totals) */}
+              {activeStockReport === 'available' && (() => {
+                const d = stockReportsData.available;
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Available Articles
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                          {d.rows.length}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Available Pairs
+                        </span>
+                        <div className={`mt-1 font-mono text-xl sm:text-2xl font-black ${d.netPairs >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {fmtSignedPairs(d.netPairs)}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-bold">
+                          <span className="text-emerald-700">Plus: + {d.totalPlus.toLocaleString()}</span>
+                          <span className="text-slate-300">|</span>
+                          <span className="text-rose-600">Minus: - {d.totalMinus.toLocaleString()}</span>
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Available Value
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                          {formatCurrency(d.totalVal, settings.currency)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
+                      <table className="w-full min-w-[920px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                          <tr>
+                            <th className="py-3 px-3 text-center w-12">#</th>
+                            <th className="py-3 px-4">Article Name</th>
+                            <th className="py-3 px-4 text-right">Stock In</th>
+                            <th className="py-3 px-4 text-right">Stock Out</th>
+                            <th className="py-3 px-4 text-right">Plus (+)</th>
+                            <th className="py-3 px-4 text-right">Minus (-)</th>
+                            <th className="py-3 px-4 text-right">Available Stock</th>
+                            <th className="py-3 px-4 text-right">Rate / Pair</th>
+                            <th className="py-3 px-4 text-right">Total Value</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {d.rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={9} className="py-10 text-center text-slate-400">
+                                No non-zero available stock articles found.
+                              </td>
+                            </tr>
+                          ) : (
+                            d.rows.map((art, idx) => {
+                              const isPlus = art.availableStock > 0;
+                              return (
+                                <tr key={art.articleName} className="hover:bg-blue-50/40">
+                                  <td className="py-3 px-3 text-center font-mono font-bold text-slate-500">{idx + 1}</td>
+                                  <td className="py-3 px-4 font-bold text-slate-900">{art.articleName}</td>
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-700">
+                                    {art.totalIn.toLocaleString()}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-700">
+                                    {art.totalOut.toLocaleString()}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono font-black text-emerald-700">
+                                    {isPlus ? `+ ${art.availableStock.toLocaleString()} Pairs` : '—'}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono font-black text-rose-600">
+                                    {!isPlus ? `- ${Math.abs(art.availableStock).toLocaleString()} Pairs` : '—'}
+                                  </td>
+                                  <td className={`py-3 px-4 text-right font-mono font-black ${isPlus ? 'text-emerald-700' : 'text-rose-600'}`}>
+                                    {fmtSignedPairs(art.availableStock)}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                    {art.unitRate > 0 ? formatCurrency(art.unitRate, settings.currency) : '—'}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
+                                    {formatCurrency(art.stockValue, settings.currency)}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                        <tfoot className="bg-blue-50 border-t-2 border-blue-200 text-xs sm:text-sm font-black text-blue-950">
+                          <tr>
+                            <td className="py-3.5 px-3 text-center">—</td>
+                            <td className="py-3.5 px-4 uppercase tracking-wider">
+                              TOTAL ({d.rows.length} Available Articles)
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono">{d.totalIn.toLocaleString()}</td>
+                            <td className="py-3.5 px-4 text-right font-mono">{d.totalOut.toLocaleString()}</td>
+                            <td className="py-3.5 px-4 text-right font-mono text-emerald-700">
+                              + {d.totalPlus.toLocaleString()} Pairs
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-rose-600">
+                              - {d.totalMinus.toLocaleString()} Pairs
+                            </td>
+                            <td className={`py-3.5 px-4 text-right font-mono ${d.netPairs >= 0 ? 'text-blue-900' : 'text-rose-700'}`}>
+                              {fmtSignedPairs(d.netPairs)}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">—</td>
+                            <td className="py-3.5 px-4 text-right font-mono">
+                              {formatCurrency(d.totalVal, settings.currency)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+
+                      {/* Explicit 3-Total Summary Bar */}
+                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex items-center justify-between">
+                          <span className="text-xs font-black uppercase text-emerald-800">Total Plus Stock</span>
+                          <span className="font-mono text-base font-black text-emerald-700">
+                            + {d.totalPlus.toLocaleString()} Pairs
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3 flex items-center justify-between">
+                          <span className="text-xs font-black uppercase text-rose-800">Total Minus Stock</span>
+                          <span className="font-mono text-base font-black text-rose-600">
+                            - {d.totalMinus.toLocaleString()} Pairs
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 flex items-center justify-between">
+                          <span className="text-xs font-black uppercase text-blue-900">Net Available Stock</span>
+                          <span className={`font-mono text-base font-black ${d.netPairs >= 0 ? 'text-blue-800' : 'text-rose-700'}`}>
+                            {fmtSignedPairs(d.netPairs)}
+                          </span>
+                        </div>
+                      </div>
+                    </DragScrollDiv>
+                  </>
+                );
+              })()}
+
+              {/* Report 2: ALL STOCK REPORT (Plus, Minus, AND 0 - Out of Stock) */}
+              {activeStockReport === 'all' && (() => {
+                const d = stockReportsData.all;
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Articles
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                          {d.rows.length}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Net Stock Pairs
+                        </span>
+                        <div className={`mt-1 font-mono text-xl sm:text-2xl font-black ${d.netPairs < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          {fmtSignedPairs(d.netPairs)}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Stock Value
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                          {formatCurrency(d.totalVal, settings.currency)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
+                      <table className="w-full min-w-[820px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                          <tr>
+                            <th className="py-3 px-3 text-center w-12">#</th>
+                            <th className="py-3 px-4">Article Name</th>
+                            <th className="py-3 px-4 text-right">Stock In</th>
+                            <th className="py-3 px-4 text-right">Stock Out</th>
+                            <th className="py-3 px-4 text-right">Available Stock</th>
+                            <th className="py-3 px-4 text-right">Rate / Pair</th>
+                            <th className="py-3 px-4 text-right">Value</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {d.rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={7} className="py-10 text-center text-slate-400">
+                                No stock articles found.
+                              </td>
+                            </tr>
+                          ) : (
+                            d.rows.map((art, idx) => {
+                              const isZero = art.availableStock === 0;
+                              const isPlus = art.availableStock > 0;
+                              return (
+                                <tr key={art.articleName} className="hover:bg-blue-50/40">
+                                  <td className="py-3 px-3 text-center font-mono font-bold text-slate-500">{idx + 1}</td>
+                                  <td className="py-3 px-4 font-bold text-slate-900">{art.articleName}</td>
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
+                                    {art.totalIn.toLocaleString()}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-rose-700">
+                                    {art.totalOut.toLocaleString()}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono font-black">
+                                    {isZero ? (
+                                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-500 text-xs font-bold">
+                                        0 - Out of Stock
+                                      </span>
+                                    ) : (
+                                      <span className={isPlus ? 'text-emerald-700' : 'text-rose-600'}>
+                                        {fmtSignedPairs(art.availableStock)}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                    {art.unitRate > 0 ? formatCurrency(art.unitRate, settings.currency) : '—'}
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
+                                    {formatCurrency(art.stockValue, settings.currency)}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                        <tfoot className="bg-blue-50 border-t-2 border-blue-200 text-xs sm:text-sm font-black text-blue-950">
+                          <tr>
+                            <td className="py-3.5 px-3 text-center">—</td>
+                            <td className="py-3.5 px-4 uppercase tracking-wider">
+                              GRAND TOTAL ({d.rows.length} Articles)
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-emerald-800">
+                              {d.totalIn.toLocaleString()}
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-rose-800">
+                              {d.totalOut.toLocaleString()}
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-blue-900">
+                              {fmtSignedPairs(d.netPairs)}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">—</td>
+                            <td className="py-3.5 px-4 text-right font-mono">
+                              {formatCurrency(d.totalVal, settings.currency)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </DragScrollDiv>
+                  </>
+                );
+              })()}
+
+              {/* Report 3: STOCK IN REPORT (Only Stock In entries, newest first) */}
+              {activeStockReport === 'in' && (() => {
+                const d = stockReportsData.in;
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Stock In Entries
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                          {d.rows.length}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Stock In Qty
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-emerald-700">
+                          + {d.totalQty.toLocaleString()} Pairs
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Stock In Value
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                          {formatCurrency(d.totalValue, settings.currency)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
+                      <table className="w-full min-w-[820px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                          <tr>
+                            <th className="py-3 px-4 whitespace-nowrap">Date</th>
+                            <th className="py-3 px-4">Article Name</th>
+                            <th className="py-3 px-4 text-right">Stock In Qty</th>
+                            <th className="py-3 px-4 text-right">Rate</th>
+                            <th className="py-3 px-4 text-right">Total Value</th>
+                            <th className="py-3 px-4">Supplier / Detail</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {d.rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="py-10 text-center text-slate-400">
+                                No Stock In entries found.
+                              </td>
+                            </tr>
+                          ) : (
+                            d.rows.map(row => (
+                              <tr key={row.id} className="hover:bg-blue-50/40">
+                                <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                                  {row.date ? formatDate(row.date) : '—'}
+                                </td>
+                                <td className="py-3 px-4 font-bold text-slate-900">{row.articleName}</td>
+                                <td className="py-3 px-4 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
+                                  + {row.qty.toLocaleString()} Pairs
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                  {row.rate > 0 ? formatCurrency(row.rate, settings.currency) : '—'}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
+                                  {row.totalValue > 0 ? formatCurrency(row.totalValue, settings.currency) : '—'}
+                                </td>
+                                <td className="py-3 px-4 text-slate-700">{row.detail}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                        <tfoot className="bg-blue-50 border-t-2 border-blue-200 text-xs sm:text-sm font-black text-blue-950">
+                          <tr>
+                            <td className="py-3.5 px-4 uppercase tracking-wider">TOTAL Stock In</td>
+                            <td className="py-3.5 px-4 font-mono">{d.rows.length} Entries</td>
+                            <td className="py-3.5 px-4 text-right font-mono text-emerald-800 whitespace-nowrap">
+                              + {d.totalQty.toLocaleString()} Pairs
+                            </td>
+                            <td className="py-3.5 px-4 text-right">—</td>
+                            <td className="py-3.5 px-4 text-right font-mono">
+                              {formatCurrency(d.totalValue, settings.currency)}
+                            </td>
+                            <td className="py-3.5 px-4">—</td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </DragScrollDiv>
+                  </>
+                );
+              })()}
+
+              {/* Report 4: STOCK OUT REPORT (Only Stock Out entries, newest first) */}
+              {activeStockReport === 'out' && (() => {
+                const d = stockReportsData.out;
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Stock Out Entries
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                          {d.rows.length}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Stock Out Qty
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-rose-600">
+                          - {d.totalQty.toLocaleString()} Pairs
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                          Total Stock Out Value
+                        </span>
+                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                          {formatCurrency(d.totalValue, settings.currency)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
+                      <table className="w-full min-w-[820px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                          <tr>
+                            <th className="py-3 px-4 whitespace-nowrap">Date</th>
+                            <th className="py-3 px-4">Article Name</th>
+                            <th className="py-3 px-4 text-right">Stock Out Qty</th>
+                            <th className="py-3 px-4 text-right">Rate</th>
+                            <th className="py-3 px-4 text-right">Total Value</th>
+                            <th className="py-3 px-4">Detail</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {d.rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="py-10 text-center text-slate-400">
+                                No Stock Out entries found.
+                              </td>
+                            </tr>
+                          ) : (
+                            d.rows.map(row => (
+                              <tr key={row.id} className="hover:bg-blue-50/40">
+                                <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                                  {row.date ? formatDate(row.date) : '—'}
+                                </td>
+                                <td className="py-3 px-4 font-bold text-slate-900">{row.articleName}</td>
+                                <td className="py-3 px-4 text-right font-mono font-black text-rose-600 whitespace-nowrap">
+                                  - {row.qty.toLocaleString()} Pairs
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                  {row.rate > 0 ? formatCurrency(row.rate, settings.currency) : '—'}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
+                                  {row.totalValue > 0 ? formatCurrency(row.totalValue, settings.currency) : '—'}
+                                </td>
+                                <td className="py-3 px-4 text-slate-700">{row.detail}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                        <tfoot className="bg-blue-50 border-t-2 border-blue-200 text-xs sm:text-sm font-black text-blue-950">
+                          <tr>
+                            <td className="py-3.5 px-4 uppercase tracking-wider">TOTAL Stock Out</td>
+                            <td className="py-3.5 px-4 font-mono">{d.rows.length} Entries</td>
+                            <td className="py-3.5 px-4 text-right font-mono text-rose-700 whitespace-nowrap">
+                              - {d.totalQty.toLocaleString()} Pairs
+                            </td>
+                            <td className="py-3.5 px-4 text-right">—</td>
+                            <td className="py-3.5 px-4 text-right font-mono">
+                              {formatCurrency(d.totalValue, settings.currency)}
+                            </td>
+                            <td className="py-3.5 px-4">—</td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </DragScrollDiv>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        );
+      })()}
+
       <AdminDeleteCodeModal
         isOpen={Boolean(deletingArticleName)}
         title="Delete Entire Article?"
@@ -3774,7 +4724,7 @@ export const StockManagement: React.FC = () => {
         docPdf.setFont('helvetica', 'normal');
         docPdf.setTextColor(71, 85, 105);
         docPdf.text(
-          `Aaj Ka: ${formatDate(localTodayIso)}   |   Total IN: ${matrixTotalIn.toLocaleString()}   |   Total OUT: ${matrixTotalOut.toLocaleString()}   |   Balance: ${matrixTotalBal.toLocaleString()} Pairs`,
+          `Today: ${formatDate(localTodayIso)}   |   Total IN: ${matrixTotalIn.toLocaleString()}   |   Total OUT: ${matrixTotalOut.toLocaleString()}   |   Balance: ${matrixTotalBal.toLocaleString()} Pairs`,
           14,
           28
         );
@@ -3847,7 +4797,8 @@ export const StockManagement: React.FC = () => {
     };
 
     return (
-      <div className="space-y-5 animate-in fade-in duration-200">
+      <>
+      <div className={`space-y-5 animate-in fade-in duration-200 ${activeStockReport ? 'print:hidden' : ''}`}>
         {/* Header: View All Stock Button, Article Name & Actions */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -3921,11 +4872,11 @@ export const StockManagement: React.FC = () => {
           </div>
         </div>
 
-        {/* Aaj Ka Strip */}
+        {/* Today's Strip */}
         <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 font-black text-blue-900">
             <Calendar className="h-4 w-4 text-blue-600" />
-            <span>Aaj Ka - {formatDate(localTodayIso)}</span>
+            <span>Today - {formatDate(localTodayIso)}</span>
           </div>
           <div className="flex flex-wrap items-center gap-3 font-mono font-bold">
             <span className="text-emerald-700">Today IN: +{todayIn.toLocaleString()}</span>
@@ -4113,7 +5064,7 @@ export const StockManagement: React.FC = () => {
                 setWapsiCustomSize('');
                 setIsWapsiModalOpen(true);
               }}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 to-rose-600 hover:from-orange-600 hover:to-rose-700 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md shadow-orange-500/25 transition active:scale-95 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md shadow-rose-600/20 transition active:scale-95 cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
               <span>ADD STOCK RETURN</span>
@@ -4832,7 +5783,7 @@ export const StockManagement: React.FC = () => {
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>Cancel / Back</span>
                   </button>
-                  <button type="submit" disabled={isSavingWapsi || isSaveLocked} className="rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 px-5 py-2 text-xs font-bold text-white hover:from-orange-700 hover:to-rose-700 disabled:opacity-50 transition cursor-pointer">
+                  <button type="submit" disabled={isSavingWapsi || isSaveLocked} className="rounded-xl bg-rose-600 px-5 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50 transition cursor-pointer">
                     {(isSavingWapsi || isSaveLocked) ? 'Saving...' : 'Add Return'}
                   </button>
                 </div>
@@ -5155,9 +6106,9 @@ export const StockManagement: React.FC = () => {
             </div>
           </div>
         )}
-
-        {sharedModalsJSX}
       </div>
+      {sharedModalsJSX}
+      </>
     );
   }
 
@@ -5165,7 +6116,8 @@ export const StockManagement: React.FC = () => {
   // MAIN DIRECTORY VIEW (When No Article is Selected)
   // =========================================================================
   return (
-    <div className="space-y-6">
+    <>
+    <div className={`space-y-6 ${activeStockReport ? 'print:hidden' : ''}`}>
       {/* Top Section - Total Stock Report Card (Light Theme) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-100 pb-5">
@@ -5183,6 +6135,61 @@ export const StockManagement: React.FC = () => {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+            <div className="relative" ref={reportDropdownRef}>
+              <button
+                type="button"
+                onClick={() => setIsReportDropdownOpen(prev => !prev)}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 hover:bg-blue-800 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md shadow-blue-700/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
+                title="Open Stock Report Menu"
+                aria-expanded={isReportDropdownOpen}
+              >
+                <FileText className="h-4 w-4 shrink-0" />
+                <span>View Report</span>
+                <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${isReportDropdownOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {isReportDropdownOpen && (
+                <div className="absolute left-0 sm:right-0 sm:left-auto mt-2 w-64 rounded-2xl border border-blue-200 bg-white shadow-2xl py-1.5 z-50 overflow-hidden">
+                  {(
+                    [
+                      {
+                        key: 'available',
+                        label: 'Available Stock Report',
+                        desc: 'Only non-zero available articles'
+                      },
+                      {
+                        key: 'all',
+                        label: 'All Stock Report',
+                        desc: 'All articles including 0 - Out of Stock'
+                      },
+                      {
+                        key: 'in',
+                        label: 'Stock In Report',
+                        desc: 'All Stock In entries (newest first)'
+                      },
+                      {
+                        key: 'out',
+                        label: 'Stock Out Report',
+                        desc: 'All Stock Out dispatches (newest first)'
+                      }
+                    ] as const
+                  ).map(opt => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => {
+                        setActiveStockReport(opt.key);
+                        setIsReportDropdownOpen(false);
+                      }}
+                      className="w-full px-4 py-2.5 text-left hover:bg-blue-50 transition cursor-pointer border-b border-slate-100 last:border-b-0 flex flex-col"
+                    >
+                      <span className="text-xs sm:text-sm font-black text-blue-800">{opt.label}</span>
+                      <span className="text-[11px] text-slate-500 font-medium">{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setIsSyncCheckModalOpen(true)}
@@ -5241,7 +6248,7 @@ export const StockManagement: React.FC = () => {
               {stockBoxTotals.totalStock.toLocaleString()} <span className="text-xs font-bold text-blue-700">Pairs</span>
             </div>
             <p className="mt-1 text-[11px] text-blue-700/80">
-              In Hand + In Factory + Baqi ({totalArticlesCount} Articles)
+              In Hand + In Factory + Pending ({totalArticlesCount} Articles)
             </p>
           </button>
 
@@ -5303,7 +6310,7 @@ export const StockManagement: React.FC = () => {
             </p>
           </button>
 
-          {/* 4. STOCK IN FACTORY BAQI */}
+          {/* 4. STOCK IN FACTORY PENDING */}
           <button
             type="button"
             onClick={() => {
@@ -5318,7 +6325,7 @@ export const StockManagement: React.FC = () => {
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-black uppercase tracking-wider text-rose-800">
-                STOCK IN FACTORY BAQI
+                FACTORY PENDING CUTTING
               </span>
               {stockBoxFilter === 'factory_baqi' && (
                 <span className="text-[10px] font-bold text-rose-700">Filtered</span>
@@ -5328,7 +6335,7 @@ export const StockManagement: React.FC = () => {
               {stockBoxTotals.factoryBaqi.toLocaleString()} <span className="text-xs font-bold text-rose-700">Pairs</span>
             </div>
             <p className="mt-1 text-[11px] text-rose-700/80">
-              Active order cutting pending baqi
+              Active order cutting pending
             </p>
           </button>
 
@@ -5360,11 +6367,11 @@ export const StockManagement: React.FC = () => {
                 ? `+${Math.abs(stockBoxTotals.sentToCustomer).toLocaleString()} `
                 : `${stockBoxTotals.sentToCustomer.toLocaleString()} `}
               <span className={`text-xs font-bold ${stockBoxTotals.sentToCustomer < 0 ? 'text-emerald-700' : 'text-purple-700'}`}>
-                {stockBoxTotals.sentToCustomer < 0 ? 'Pairs (Wapsi)' : 'Pairs'}
+                {stockBoxTotals.sentToCustomer < 0 ? 'Pairs (Return)' : 'Pairs'}
               </span>
             </div>
             <p className="mt-1 text-[11px] text-purple-700/80">
-              Net dispatched (Gross - Wapsi)
+              Net dispatched (Gross - Return)
             </p>
           </button>
         </div>
@@ -5516,7 +6523,7 @@ export const StockManagement: React.FC = () => {
                     <th className="px-4 py-3">Article</th>
                     <th className="px-4 py-3 text-right">In Hand</th>
                     <th className="px-4 py-3 text-right">In Factory</th>
-                    <th className="px-4 py-3 text-right">Factory Baqi</th>
+                    <th className="px-4 py-3 text-right">Factory Pending</th>
                     <th className="px-4 py-3 text-right">Sent to Customer</th>
                     <th className="px-4 py-3 text-right">Total</th>
                     <th className="px-4 py-3 text-center">Actions</th>
@@ -5597,7 +6604,7 @@ export const StockManagement: React.FC = () => {
                           sentToCustomer < 0 ? 'text-emerald-700' : 'text-purple-700'
                         }`}>
                           {sentToCustomer < 0
-                            ? `+${Math.abs(sentToCustomer).toLocaleString()} (Wapsi)`
+                            ? `+${Math.abs(sentToCustomer).toLocaleString()} (Return)`
                             : sentToCustomer.toLocaleString()}
                         </td>
                         <td className={`px-4 py-3 text-right font-mono font-black text-sm whitespace-nowrap ${
@@ -5686,7 +6693,7 @@ export const StockManagement: React.FC = () => {
                           dirTotals.sentToCustomer < 0 ? 'text-emerald-800' : 'text-purple-800'
                         }`}>
                           {dirTotals.sentToCustomer < 0
-                            ? `+${Math.abs(dirTotals.sentToCustomer).toLocaleString()} (Wapsi)`
+                            ? `+${Math.abs(dirTotals.sentToCustomer).toLocaleString()} (Return)`
                             : dirTotals.sentToCustomer.toLocaleString()}
                         </td>
                         <td className={`px-4 py-3 text-right font-mono text-sm whitespace-nowrap ${
@@ -5810,7 +6817,7 @@ export const StockManagement: React.FC = () => {
                 {(() => {
                   const netShipOut = groupedDeliveries.reduce((s, g) => s + (g.entryType === 'return_inward' ? -g.totalPairs : g.totalPairs), 0);
                   return netShipOut < 0
-                    ? `${filteredGroupedDeliveries.length} Shipments • +${Math.abs(netShipOut).toLocaleString()} Pairs (Net Wapsi)`
+                    ? `${filteredGroupedDeliveries.length} Shipments • +${Math.abs(netShipOut).toLocaleString()} Pairs (Net Return)`
                     : `${filteredGroupedDeliveries.length} Shipments • ${netShipOut.toLocaleString()} Pairs Out`;
                 })()}
               </span>
@@ -5863,7 +6870,7 @@ export const StockManagement: React.FC = () => {
                           : 'bg-purple-100 border-purple-200 text-purple-900'
                       }`}>
                         {totalOutForArt < 0
-                          ? `Net Wapsi: +${Math.abs(totalOutForArt).toLocaleString()} Pairs`
+                          ? `Net Return: +${Math.abs(totalOutForArt).toLocaleString()} Pairs`
                           : `Total OUT: ${totalOutForArt.toLocaleString()} Pairs`}
                       </span>
                     </div>
@@ -5957,7 +6964,7 @@ export const StockManagement: React.FC = () => {
                                                       <td className="px-3.5 py-2.5 font-mono text-slate-500">
                                                         {raw?.returnNo || raw?.gatePassNo || raw?.billNo || (raw as any)?.referenceNo || '—'}
                                                       </td>
-                                                      <td className={`px-3.5 py-2.5 text-right font-mono font-black ${isRetEntry ? 'text-orange-700' : 'text-rose-700'}`}>
+                                                      <td className={`px-3.5 py-2.5 text-right font-mono font-black ${isRetEntry ? 'text-emerald-700' : 'text-rose-700'}`}>
                                                         {isRetEntry
                                                           ? `${Math.abs(entry.quantity).toLocaleString()} Pairs (Return)`
                                                           : `-${Math.abs(entry.quantity).toLocaleString()} Pairs`}
@@ -6085,13 +7092,13 @@ export const StockManagement: React.FC = () => {
                           <span className={`text-[10px] font-bold uppercase block ${
                             art.totalOut < 0 ? 'text-emerald-700' : 'text-purple-700'
                           }`}>
-                            {art.totalOut < 0 ? 'Net Wapsi' : 'Total OUT'}
+                            {art.totalOut < 0 ? 'Net Return' : 'Total OUT'}
                           </span>
                           <span className={`font-mono text-base font-black ${
                             art.totalOut < 0 ? 'text-emerald-800' : 'text-purple-900'
                           }`}>
                             {art.totalOut < 0
-                              ? `+${Math.abs(art.totalOut).toLocaleString()} Pairs (Wapsi)`
+                              ? `+${Math.abs(art.totalOut).toLocaleString()} Pairs (Return)`
                               : art.totalOut === 0
                                 ? '0 Pairs'
                                 : `-${art.totalOut.toLocaleString()} Pairs`}
@@ -6180,12 +7187,12 @@ export const StockManagement: React.FC = () => {
                               {delivery.customerName}
                             </span>
                             {delivery.entryType === 'return_inward' && (
-                              <span className="rounded-md bg-orange-600 px-2 py-0.5 text-[10px] font-black uppercase text-white">
+                              <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-black uppercase text-white">
                                 RETURN INWARD
                               </span>
                             )}
                             {delivery.referenceNo && delivery.referenceNo !== '—' && (
-                              <span className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold border ${delivery.entryType === 'return_inward' ? 'bg-orange-50 text-orange-800 border-orange-200' : 'bg-purple-50 text-purple-700 border-purple-200'}`}>
+                              <span className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold border ${delivery.entryType === 'return_inward' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-purple-50 text-purple-700 border-purple-200'}`}>
                                 {delivery.referenceNo}
                               </span>
                             )}
@@ -6205,11 +7212,11 @@ export const StockManagement: React.FC = () => {
 
                       <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 shrink-0 pl-11 sm:pl-0">
                         <div className="text-left sm:text-right mr-1">
-                          <span className={`text-[10px] uppercase tracking-wider font-bold block ${delivery.entryType === 'return_inward' ? 'text-orange-700' : 'text-purple-700'}`}>
+                          <span className={`text-[10px] uppercase tracking-wider font-bold block ${delivery.entryType === 'return_inward' ? 'text-emerald-700' : 'text-purple-700'}`}>
                             {delivery.entryType === 'return_inward' ? 'Returned Quantity' : 'Delivered Quantity'}
                           </span>
-                          <span className={`font-mono text-base sm:text-lg font-black ${delivery.entryType === 'return_inward' ? 'text-orange-700' : 'text-purple-900'}`}>
-                            {delivery.totalPairs.toLocaleString()} <span className={`text-xs font-normal ${delivery.entryType === 'return_inward' ? 'text-orange-600' : 'text-purple-700'}`}>Pairs</span>
+                          <span className={`font-mono text-base sm:text-lg font-black ${delivery.entryType === 'return_inward' ? 'text-emerald-700' : 'text-purple-900'}`}>
+                            {delivery.totalPairs.toLocaleString()} <span className={`text-xs font-normal ${delivery.entryType === 'return_inward' ? 'text-emerald-600' : 'text-purple-700'}`}>Pairs</span>
                           </span>
                         </div>
                         {/* 3 Action Buttons requested: [ View Items ], [ Edit ], [ Delete ] */}
@@ -7760,8 +8767,8 @@ export const StockManagement: React.FC = () => {
           </div>
         </div>
       )}
-
-      {sharedModalsJSX}
     </div>
+    {sharedModalsJSX}
+    </>
   );
 };

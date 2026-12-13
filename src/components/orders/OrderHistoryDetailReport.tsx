@@ -351,7 +351,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                                     availableExtra: transferableExtra
                                   })
                                 }
-                                className="mt-1 inline-flex items-center gap-1 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                                className="mt-1 inline-flex items-center gap-1 rounded bg-indigo-600 hover:bg-indigo-700 px-1.5 py-0.5 text-[10px] font-bold text-white cursor-pointer"
                               >
                                 <ArrowRightLeft className="w-2.5 h-2.5" />
                                 <span>Transfer Extra ({transferableExtra})</span>
@@ -563,7 +563,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     {totals.delivered.toLocaleString()}
                   </span>
                   {derivedMetrics && derivedMetrics.returnInward > 0 && (
-                    <span className="block text-[10px] font-mono font-bold text-orange-700">
+                    <span className="block text-[10px] font-mono font-bold text-rose-700">
                       Gross {derivedMetrics.grossDelivered.toLocaleString()} &minus; Ret {derivedMetrics.returnInward.toLocaleString()}
                     </span>
                   )}
@@ -734,7 +734,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                                 availableExtra: transferableExtra
                               })
                             }
-                            className="mt-1 inline-flex items-center gap-1 rounded border border-orange-300 bg-orange-50 hover:bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800 cursor-pointer"
+                            className="mt-1 inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800 cursor-pointer"
                             title={`Transfer ${transferableExtra} Pairs of Extra Cutting`}
                           >
                             <ArrowRightLeft className="w-2.5 h-2.5" />
@@ -952,7 +952,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-bold text-black">
                   <span className="block">{totals.delivered.toLocaleString()}</span>
                   {derivedMetrics && derivedMetrics.returnInward > 0 && (
-                    <span className="block text-[10px] font-bold text-orange-700 mt-0.5">
+                    <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
                       Gross {derivedMetrics.grossDelivered.toLocaleString()} &minus; Ret {derivedMetrics.returnInward.toLocaleString()}
                     </span>
                   )}

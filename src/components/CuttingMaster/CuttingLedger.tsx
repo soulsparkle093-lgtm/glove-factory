@@ -275,14 +275,14 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
       doc.setFontSize(9);
       doc.text(`Filter: ${dateFilter} | Total Entries: ${visibleEntries.length} | Pending: ${pendingPairs} Pairs`, 14, 21);
 
-      doc.setDrawColor(234, 88, 12);
-      doc.setFillColor(255, 247, 237);
+      doc.setDrawColor(37, 99, 235);
+      doc.setFillColor(239, 246, 255);
       doc.roundedRect(14, 24, pageWidth - 28, 9, 1.5, 1.5, 'FD');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9);
-      doc.setTextColor(124, 45, 18);
+      doc.setTextColor(30, 58, 138);
       doc.text(
-        `Total Advance: Rs. ${advSummary.totalAdvance.toLocaleString()}   |   Total Cutting Deducted: Rs. ${advSummary.used.toLocaleString()}   |   Baqaya Advance: Rs. ${advSummary.balance.toLocaleString()}`,
+        `Total Advance: Rs. ${advSummary.totalAdvance.toLocaleString()}   |   Total Cutting Deducted: Rs. ${advSummary.used.toLocaleString()}   |   Remaining Advance: Rs. ${advSummary.balance.toLocaleString()}`,
         18,
         29.8
       );
@@ -321,7 +321,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
       });
 
       autoTable(doc, {
-        head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'CUTTING AMOUNT', 'ADVANCE SE KATA', 'BAQAYA ADVANCE', 'BALANCE']],
+        head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'CUTTING AMOUNT', 'ADVANCE DEDUCTED', 'REMAINING ADVANCE', 'BALANCE']],
         body: tableRows,
         foot: [[
           'TOTAL',
@@ -408,7 +408,7 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
               <button
                 type="button"
                 onClick={onOpenReturnCutting}
-                className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-500 to-rose-600 hover:from-orange-600 hover:to-rose-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-95"
+                className="flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-95"
               >
                 <RotateCcw className="h-4 w-4" />
                 Return Cutting
@@ -473,17 +473,17 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
           </div>
         </div>
 
-        <div className="mt-4 rounded-xl border border-orange-200 bg-orange-50/80 px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-black">
-          <span className="text-orange-900">
+        <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-black">
+          <span className="text-blue-900">
             Total Advance: <span className="font-mono text-slate-900">Rs. {advSummary.totalAdvance.toLocaleString()}</span>
           </span>
-          <span className="text-orange-300">|</span>
-          <span className="text-orange-900">
+          <span className="text-blue-300">|</span>
+          <span className="text-blue-900">
             Total Cutting Deducted: <span className="font-mono text-emerald-700">Rs. {advSummary.used.toLocaleString()}</span>
           </span>
-          <span className="text-orange-300">|</span>
-          <span className="text-orange-900">
-            Baqaya Advance: <span className={`font-mono ${advSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {advSummary.balance.toLocaleString()}</span>
+          <span className="text-blue-300">|</span>
+          <span className="text-blue-900">
+            Remaining Advance: <span className={`font-mono ${advSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {advSummary.balance.toLocaleString()}</span>
           </span>
         </div>
       </div>
@@ -615,10 +615,10 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                             {(advInfo.deducted > 0 || advInfo.advBalanceAfter !== undefined) && (
                               <div className="text-[10px] font-mono">
                                 {advInfo.deducted > 0 && (
-                                  <span className="font-bold text-violet-700">Advance se Kata: -Rs. {advInfo.deducted.toLocaleString()} &bull; </span>
+                                  <span className="font-bold text-violet-700">Advance Deducted: -Rs. {advInfo.deducted.toLocaleString()} &bull; </span>
                                 )}
                                 {advInfo.advBalanceAfter !== undefined && (
-                                  <span className="font-bold text-slate-700">Baqaya Advance: Rs. {advInfo.advBalanceAfter.toLocaleString()}</span>
+                                  <span className="font-bold text-slate-700">Remaining Advance: Rs. {advInfo.advBalanceAfter.toLocaleString()}</span>
                                 )}
                               </div>
                             )}
@@ -716,8 +716,8 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
                     <th className="px-4 py-3 text-right">6. Pairs</th>
                     <th className="px-4 py-3 text-right">7. Rate</th>
                     <th className="px-4 py-3 text-right">8. Cutting Amount</th>
-                    <th className="px-4 py-3 text-right bg-violet-50/70 text-violet-900">Advance se Kata</th>
-                    <th className="px-4 py-3 text-right bg-amber-50/70 text-amber-900">Baqaya Advance</th>
+                    <th className="px-4 py-3 text-right bg-violet-50/70 text-violet-900">Advance Deducted</th>
+                    <th className="px-4 py-3 text-right bg-amber-50/70 text-amber-900">Remaining Advance</th>
                     <th className="px-4 py-3 text-right">9. Running Balance</th>
                     {(onEditEntry || (canDeleteRecords && onDeleteEntry) || onReturnCutting) && (
                       <th className="px-4 py-3 text-center">10. Actions</th>

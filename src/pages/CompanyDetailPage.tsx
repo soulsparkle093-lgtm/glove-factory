@@ -292,7 +292,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                             <div
                               className={`text-[11px] font-bold leading-tight mt-0.5 ${
                                 sizeRemDiff > 0
-                                  ? 'text-orange-600'
+                                  ? 'text-amber-700'
                                   : sizeRemDiff === 0
                                     ? 'text-emerald-600'
                                     : 'text-rose-600'
@@ -329,7 +329,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
               <div
                 className={`text-[11px] font-bold mb-1 ${
                   rawRemaining > 0
-                    ? 'text-orange-600'
+                    ? 'text-amber-700'
                     : rawRemaining === 0
                       ? 'text-emerald-600'
                       : 'text-rose-600'
@@ -393,7 +393,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 w-full min-w-0 pb-16">
       {/* Top Breadcrumb & Company Header */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 transition-all">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">

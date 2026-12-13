@@ -6,6 +6,7 @@ import {
   buildCompanyActiveOrdersPreviewRows,
   generateCompanyActiveOrdersPdf
 } from '../../utils/orderPdfExport';
+import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
 interface CompanyActiveOrdersPreviewModalProps {
   isOpen: boolean;
@@ -93,7 +94,7 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white rounded-2xl w-full max-w-7xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="bg-white rounded-2xl w-full max-w-[96vw] border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Top Action Bar */}
         <div className="px-4 sm:px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="text-xs sm:text-sm font-black tracking-tight">
@@ -153,7 +154,7 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
               No active orders with pending balance (&gt; 0) for {companyName}.
             </div>
           ) : (
-            <div className="border border-slate-300 rounded-xl overflow-x-auto">
+            <DragScrollDiv className="border border-slate-300 rounded-xl overflow-x-auto">
               <table className="w-full min-w-[1140px] border-collapse text-left text-xs">
                 <thead className="bg-slate-100 text-slate-900 uppercase tracking-wider text-[11px] border-b border-slate-400">
                   <tr>
@@ -264,7 +265,7 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
                   </tr>
                 </tfoot>
               </table>
-            </div>
+            </DragScrollDiv>
           )}
         </div>
       </div>

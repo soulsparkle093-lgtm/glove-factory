@@ -257,6 +257,22 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     return () => window.removeEventListener('factory:reset-orders-view', handleReset);
   }, []);
 
+  useEffect(() => {
+    const isDetailOpen = Boolean(selectedOrderId && (activeModule === 'order_detail' || activeModule === 'orders'));
+    window.dispatchEvent(
+      new CustomEvent('factory:auto-shrink-sidebar', {
+        detail: { collapsed: isDetailOpen }
+      })
+    );
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent('factory:auto-shrink-sidebar', {
+          detail: { collapsed: false }
+        })
+      );
+    };
+  }, [selectedOrderId, activeModule]);
+
   // Helper: Live deduplicated cutting entries per order (Single Source of Truth)
   const liveCuttingByOrderId = useMemo(() => {
     const map = new Map<string, CuttingEntry[]>();
@@ -610,7 +626,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         <span
           className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-bold leading-tight whitespace-nowrap ${
             wf.isStockTransferDone
-              ? 'bg-orange-100 text-orange-900 border-orange-300'
+              ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
               : pendingCls
           }`}
         >
@@ -1020,7 +1036,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     const activeCompanyLabel = selectedCompanyName || activeOrder?.customerName || 'Customer';
 
     return (
-      <div className="space-y-4 max-w-7xl mx-auto">
+      <div className="space-y-4 w-full min-w-0">
         {/* Clean Step 4 Breadcrumb Bar */}
         <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -1115,7 +1131,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     });
 
     return (
-      <div className="space-y-5 max-w-7xl mx-auto pb-16">
+      <div className="space-y-5 w-full min-w-0 pb-16">
         {/* Step 2 Header Bar */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1165,7 +1181,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 <span className="text-slate-300">&middot;</span>
                 <span><strong className="text-emerald-700">{(compStats?.activeDeliveredPairs ?? 0).toLocaleString()}</strong> Fulfilled</span>
                 <span className="text-slate-300">&middot;</span>
-                <span><strong className="text-orange-700">{(compStats?.activePendingPairs ?? 0).toLocaleString()}</strong> Pending</span>
+                <span><strong className="text-amber-700">{(compStats?.activePendingPairs ?? 0).toLocaleString()}</strong> Pending</span>
               </div>
             </div>
 
@@ -1543,7 +1559,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           <button
                             type="button"
                             onClick={() => onEditOrder?.(ord)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer"
                             title="Edit Order"
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -1950,7 +1966,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // DUAL VIEW: ALL ORDERS MIXED (DEFAULT) OR BY COMPANIES
   // =========================================================================
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 w-full min-w-0 pb-16">
       {/* Top KPI Summary — 2x2 on Mobile/Tablet, 4 Columns on Laptop */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs min-w-0">
@@ -1986,7 +2002,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           <div className="text-lg sm:text-2xl font-black text-slate-900 mt-1 font-mono tabular-nums">
             {grandDispatchedPairs.toLocaleString()}
           </div>
-          <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[11px] font-black text-orange-700 font-mono">
+          <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-black text-amber-800 font-mono">
             Pending: {grandPendingPairs.toLocaleString()} Pairs
           </span>
         </div>
@@ -2360,8 +2376,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                   className={`text-[11px] font-bold leading-tight ${
                                     live.remainingToSend > 0
                                       ? isClosed
-                                        ? 'text-orange-300'
-                                        : 'text-orange-600'
+                                        ? 'text-amber-300'
+                                        : 'text-amber-700'
                                       : live.remainingToSend === 0
                                         ? isClosed
                                           ? 'text-emerald-300'
@@ -2576,7 +2592,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                           <div
                                             className={`text-[11px] font-bold leading-none truncate ${
                                               remDiff > 0
-                                                ? 'text-orange-600'
+                                                ? 'text-amber-700'
                                                 : remDiff === 0
                                                   ? 'text-emerald-600'
                                                   : 'text-rose-600'
@@ -2638,6 +2654,42 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                               );
                             })}
                           </tbody>
+                          {visibleAllOrders.length > 0 && (() => {
+                            let sumOriginal = 0;
+                            let sumDispatched = 0;
+                            let sumCutting = 0;
+                            let activeCount = 0;
+                            let closedCount = 0;
+                            visibleAllOrders.forEach(o => {
+                              const m = getOrderLiveMetrics(o);
+                              sumOriginal += m.totalOriginal;
+                              sumDispatched += m.dispatched;
+                              sumCutting += m.cuttingReceived;
+                              if (m.rowStage === 'closed') closedCount += 1;
+                              else activeCount += 1;
+                            });
+                            const sumRemaining = sumOriginal - sumDispatched;
+                            return (
+                              <tfoot>
+                                <tr className="bg-blue-50/90 border-t-2 border-blue-200 text-xs font-black text-blue-950">
+                                  <td className="px-2.5 py-3 text-center">&Sigma;</td>
+                                  <td className="px-3 py-3 whitespace-nowrap">TOTAL ({visibleAllOrders.length} Orders)</td>
+                                  <td className="px-3 py-3 text-blue-800">&mdash;</td>
+                                  <td className="px-3 py-3 text-blue-800">&mdash;</td>
+                                  <td className="px-3 py-3 text-right font-mono whitespace-nowrap">
+                                    {sumOriginal.toLocaleString()} Pairs
+                                  </td>
+                                  <td className="px-3 py-3 whitespace-nowrap">
+                                    Active: {activeCount} / Closed: {closedCount}
+                                  </td>
+                                  <td className="px-3 py-3 font-mono whitespace-nowrap">
+                                    Del: {sumDispatched.toLocaleString()} | Cut: {sumCutting.toLocaleString()} | Rem: {sumRemaining.toLocaleString()}
+                                  </td>
+                                  <td className="px-3 py-3 text-center">&mdash;</td>
+                                </tr>
+                              </tfoot>
+                            );
+                          })()}
                         </table>
                       </DragScrollDiv>
                     </>
@@ -2794,8 +2846,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             {comp.activeDeliveredPairs.toLocaleString()} Pairs
                           </span>
                         </div>
-                        <div className="rounded-lg bg-orange-50 border border-orange-300 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-orange-700 block">Pending</span>
+                        <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2">
+                          <span className="text-[10px] font-bold uppercase text-amber-800 block">Pending</span>
                           <span className="font-mono font-black text-sm text-red-700">
                             Pending: {comp.activePendingPairs.toLocaleString()} Pairs
                           </span>
@@ -3060,9 +3112,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               setOpenOrderMenu(null);
               onEditOrder?.(ord);
             }}
-            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-bold text-slate-700 hover:bg-orange-50 hover:text-orange-700 cursor-pointer"
+            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
           >
-            <Pencil className="w-3.5 h-3.5 text-orange-500" />
+            <Pencil className="w-3.5 h-3.5 text-blue-600" />
             <span>Edit</span>
           </button>
 

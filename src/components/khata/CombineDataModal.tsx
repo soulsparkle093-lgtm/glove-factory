@@ -77,7 +77,7 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
   const canApply = selectedKeys.length >= 2;
   const headerGradient =
     accentTheme === 'orange'
-      ? 'bg-gradient-to-r from-orange-500 to-purple-600'
+      ? 'bg-blue-700'
       : 'bg-blue-600';
   const showCategoryMenu = Boolean(onEditCategory || onDeleteCategory);
 
@@ -100,7 +100,7 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
             <Layers className="w-5 h-5 shrink-0" />
             <div className="min-w-0">
               <h3 className="font-black text-sm sm:text-base truncate">
-                Kin Categories ka Combine Data dekhna hai?
+                Select Categories to Combine
               </h3>
               <p className="text-[11px] text-white/85 truncate">{ledgerTitle} — View / Filter Only</p>
             </div>

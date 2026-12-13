@@ -176,7 +176,7 @@ export const ExpensePage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-4 sm:space-y-6 w-full min-w-0">
       {/* Top Banner */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-rose-100 shadow-xs min-w-0">

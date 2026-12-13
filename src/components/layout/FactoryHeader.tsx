@@ -15,11 +15,16 @@ import {
   Eye,
   EyeOff,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Minus,
+  Maximize2,
+  Minimize2,
+  RotateCcw
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { resolveUserPermissions } from '../../utils/permissions';
+import { ZoomLevel } from '../../hooks/useAppZoom';
 import {
   getUserAppLockState,
   setUserAppLockPassword,
@@ -36,6 +41,16 @@ interface FactoryHeaderProps {
   onLockApp?: () => void;
   userLockMode?: 'lock' | 'unlock';
   onOpenModCircle?: () => void;
+  zoomPercent?: ZoomLevel;
+  zoomLevels?: readonly ZoomLevel[];
+  onSelectZoom?: (level: ZoomLevel) => void;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
+  onResetZoom?: () => void;
+  canZoomIn?: boolean;
+  canZoomOut?: boolean;
+  isFullScreen?: boolean;
+  onToggleFullScreen?: () => void;
 }
 
 export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
@@ -46,7 +61,17 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   onOpenNewStitching,
   onLockApp,
   userLockMode = 'lock',
-  onOpenModCircle
+  onOpenModCircle,
+  zoomPercent = 100,
+  zoomLevels = [75, 90, 100, 110, 125, 150],
+  onSelectZoom,
+  onZoomIn,
+  onZoomOut,
+  onResetZoom,
+  canZoomIn = true,
+  canZoomOut = true,
+  isFullScreen = false,
+  onToggleFullScreen
 }) => {
   const {
     activeModule,
@@ -81,8 +106,29 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   const [appPwdSuccess, setAppPwdSuccess] = useState('');
   const [isSavingAppPwd, setIsSavingAppPwd] = useState(false);
 
+  const [isZoomMenuOpen, setIsZoomMenuOpen] = useState(false);
+
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const zoomMenuRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const updateHeaderVar = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height || 68);
+      document.documentElement.style.setProperty('--erp-header-h', `${h}px`);
+    };
+    updateHeaderVar();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateHeaderVar);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateHeaderVar);
+    return () => window.removeEventListener('resize', updateHeaderVar);
+  }, []);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -91,6 +137,9 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
       }
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setIsProfileOpen(false);
+      }
+      if (zoomMenuRef.current && !zoomMenuRef.current.contains(e.target as Node)) {
+        setIsZoomMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -233,10 +282,13 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
 
   return (
     <>
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-md border-b border-slate-200 print:hidden"
+      >
+        <div className="px-3 sm:px-5 lg:px-7 min-h-14 sm:min-h-16 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 min-w-0">
           {/* Left: Mobile Toggle & Page Title */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-[180px] flex-1">
             <button
               onClick={onOpenMobileMenu}
               className="md:hidden p-1.5 sm:p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0 cursor-pointer"
@@ -263,28 +315,127 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
 
             <div className="min-w-0">
               <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-sm sm:text-lg font-black text-slate-900 tracking-tight truncate">
+                <h2 className="text-[16px] sm:text-[18px] font-bold text-slate-900 tracking-tight truncate">
                   {title.en}
                 </h2>
-                <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100 hidden sm:inline-block shrink-0">
+                <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100 hidden xl:inline-block shrink-0">
                   {title.sub}
                 </span>
               </div>
               {activeModule !== 'settings' && activeModule !== 'users' && (
-                <p className="text-[10px] sm:text-[11px] text-slate-500 font-medium truncate">
+                <p className="text-xs text-slate-500 font-medium truncate">
                   Leather Gloves Manufacturing ERP System
                 </p>
               )}
             </div>
           </div>
 
-          {/* Right: Actions + Bell + User Profile */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* Right: YouTube-Style Zoom Bar + Actions + Bell + User Profile */}
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 max-w-full">
+            {/* YouTube-style Top-Right Zoom Bar: [ - ] [ 100% ] [ + ] [ Full Screen ] [ Reset ] */}
+            <div
+              className="inline-flex items-center rounded-xl border border-blue-200 bg-blue-50/70 p-0.5 shadow-2xs shrink-0"
+              role="group"
+              aria-label="Screen Zoom Controls"
+            >
+              <button
+                type="button"
+                onClick={onZoomOut}
+                disabled={!canZoomOut}
+                title="Zoom Out (Ctrl + -)"
+                aria-label="Zoom Out"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="relative" ref={zoomMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsZoomMenuOpen(prev => !prev)}
+                  title="Select Zoom Level (75% - 150%)"
+                  className="px-2 h-7 rounded-lg font-mono text-xs font-black text-blue-900 hover:bg-blue-100 cursor-pointer transition min-w-[50px] text-center"
+                >
+                  {zoomPercent}%
+                </button>
+                {isZoomMenuOpen && (
+                  <div className="absolute right-0 mt-1.5 w-32 rounded-xl border border-blue-200 bg-white shadow-xl py-1 z-50">
+                    {zoomLevels.map(lvl => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => {
+                          onSelectZoom?.(lvl);
+                          setIsZoomMenuOpen(false);
+                        }}
+                        className={`w-full px-3 py-1.5 text-left text-xs font-mono font-bold flex items-center justify-between cursor-pointer ${
+                          zoomPercent === lvl
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-700 hover:bg-blue-50 hover:text-blue-700'
+                        }`}
+                      >
+                        <span>{lvl}%</span>
+                        {lvl === 100 && (
+                          <span className={`text-[10px] font-sans font-bold ${zoomPercent === lvl ? 'text-blue-100' : 'text-blue-600'}`}>
+                            Medium
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={onZoomIn}
+                disabled={!canZoomIn}
+                title="Zoom In (Ctrl + +)"
+                aria-label="Zoom In"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+
+              <span className="w-px h-4 bg-blue-200 mx-0.5" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={onToggleFullScreen}
+                title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+                aria-label={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+                className={`inline-flex items-center gap-1 px-2 h-7 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap ${
+                  isFullScreen
+                    ? 'bg-blue-700 text-white hover:bg-blue-800'
+                    : 'text-blue-800 hover:bg-blue-100'
+                }`}
+              >
+                {isFullScreen ? (
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="hidden sm:inline">{isFullScreen ? 'Exit Full' : 'Full Screen'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onResetZoom}
+                disabled={zoomPercent === 100}
+                title="Reset Zoom to 100% Medium (Ctrl + 0)"
+                aria-label="Reset Zoom to 100%"
+                className="inline-flex items-center gap-1 px-2 h-7 rounded-lg text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" />
+                <span className="hidden sm:inline">Reset</span>
+              </button>
+            </div>
+
             <PWAInstallButton compact />
             {activeModule === 'stitching' && canEditStitching && (
               <button
                 onClick={onOpenNewStitching}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition active:scale-95 cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[14px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition active:scale-95 cursor-pointer"
                 title="Give Stitching to a Stitcher"
               >
                 <Scissors className="w-3.5 h-3.5" />
@@ -295,7 +446,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
             {canEditOrders && (
               <button
                 onClick={onOpenNewOrder}
-                className="inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-[13px] sm:text-[14px] font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 whitespace-nowrap cursor-pointer"
                 title="Create Customer Order"
               >
                 <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />

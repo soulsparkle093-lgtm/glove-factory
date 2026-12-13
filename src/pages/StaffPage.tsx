@@ -53,6 +53,13 @@ export const StaffPage: React.FC = () => {
   const [activeStaffId, setActiveStaffId] = useState<string | null>(null);
   const [ledgerSearch, setLedgerSearch] = useState('');
 
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('factory:auto-shrink-sidebar', { detail: { collapsed: Boolean(activeStaffId) } }));
+    return () => {
+      window.dispatchEvent(new CustomEvent('factory:auto-shrink-sidebar', { detail: { collapsed: false } }));
+    };
+  }, [activeStaffId]);
+
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
   const [isPayWageOpen, setIsPayWageOpen] = useState(false);
@@ -504,7 +511,7 @@ export const StaffPage: React.FC = () => {
   if (activeStaff) {
     const { rawSalaryUnpaid, salaryCredited, salaryPaidCash, advSummary, remainingSalaryPayable, netBalance } = activeStaffFinancials;
     return (
-      <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto pb-20">
+      <div className="space-y-4 sm:space-y-6 w-full min-w-0 pb-20">
         {/* Header Card */}
         <div className="bg-white rounded-2xl border border-blue-200 shadow-xs overflow-hidden">
           <div className="bg-blue-600 text-white px-4 py-3.5 sm:px-6 flex flex-wrap items-center justify-between gap-3">
@@ -1313,7 +1320,7 @@ export const StaffPage: React.FC = () => {
   // LIST VIEW: BLUE/WHITE COMPACT ROSTER
   // ============================================================================
   return (
-    <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-4 sm:space-y-6 w-full min-w-0 pb-16">
       {/* Sticky Blue/White Summary Header */}
       <div className="rounded-2xl overflow-hidden border border-blue-200 bg-white shadow-xs">
         <div className="bg-blue-600 text-white px-4 py-3 sm:px-6 grid grid-cols-3 gap-2 text-center sm:text-left">

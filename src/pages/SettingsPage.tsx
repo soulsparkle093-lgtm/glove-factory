@@ -19,6 +19,7 @@ import {
 import { useFactory } from '../context/FactoryContext';
 import { SecurityKeyId } from '../types/factory';
 import { changeUserAppPassword, getUserAppLockState, hasCustomAppPassword } from '../utils/appLock';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
 
 interface SecurityKeyDefinition {
   id: SecurityKeyId;
@@ -1007,7 +1008,7 @@ export const SettingsPage: React.FC = () => {
                     No key changes recorded yet. Date and time will appear here whenever Admin updates a key.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                  <DragScrollDiv className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-100 text-[11px] font-black uppercase text-slate-600">
                         <tr>
@@ -1032,7 +1033,7 @@ export const SettingsPage: React.FC = () => {
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </DragScrollDiv>
                 )}
               </div>
             </section>

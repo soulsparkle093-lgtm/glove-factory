@@ -553,15 +553,22 @@ export const formatJobHolderDateNoTime = (dateStr?: string, ts?: string): string
 export const resolveJobHolderAdvanceAmounts = (row: {
   party: AdvanceParty;
   totalGiven: number;
+  totalRecovered?: number;
   balance: number;
-}): { advanceDiya: number; balance: number } => {
+}): { advanceGiven: number; advanceReceived: number; advanceDiya: number; balance: number } => {
   const given = Number(row.totalGiven) || 0;
+  const received = Number(row.totalRecovered) || 0;
   const opening = Math.max(0, Number(row.party.openingBalance) || 0);
-  const posBal = Math.max(0, Number(row.balance) || 0);
-  const advanceDiya = given > 0 ? given : opening > 0 ? opening : posBal;
+  const advanceGiven = given > 0 ? given : opening;
+  const rawBalance = Number.isFinite(Number(row.balance))
+    ? Number(row.balance)
+    : advanceGiven - received;
+  const cleanBalance = Math.abs(rawBalance) < 0.005 ? 0 : rawBalance;
   return {
-    advanceDiya: Number(advanceDiya.toFixed(2)),
-    balance: Number(advanceDiya.toFixed(2))
+    advanceGiven: Number(advanceGiven.toFixed(2)),
+    advanceReceived: Number(received.toFixed(2)),
+    advanceDiya: Number(advanceGiven.toFixed(2)),
+    balance: Number(cleanBalance.toFixed(2))
   };
 };
 
@@ -592,42 +599,80 @@ export const downloadAdvancePartyListPdf = (params: {
 
   if (isJobHolderReport) {
     const jobRows = rows.map((r, idx) => {
-      const { advanceDiya, balance } = resolveJobHolderAdvanceAmounts(r);
+      const { advanceGiven, advanceReceived, balance } = resolveJobHolderAdvanceAmounts(r);
       return {
         idx: idx + 1,
         name: r.party.name || '-',
-        category: 'JOB HOLDER ADV',
+        category: r.categoryLabel || 'JOB HOLDER ADV',
         date: formatJobHolderDateNoTime(r.lastActivityDate, r.lastActivityTs),
-        advanceDiya,
+        advanceGiven,
+        advanceReceived,
         balance
       };
     });
-    const totalAdvanceDiya = jobRows.reduce((sum, r) => sum + r.advanceDiya, 0);
-    const totalJobBalance = totalAdvanceDiya;
+    const totalAdvanceGiven = jobRows.reduce((sum, r) => sum + r.advanceGiven, 0);
+    const totalAdvanceReceived = jobRows.reduce((sum, r) => sum + r.advanceReceived, 0);
+    const totalJobBalance = jobRows.reduce((sum, r) => sum + r.balance, 0);
 
-    // Top Header Box
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(0, 0, 0);
-    doc.rect(14, 12, pageWidth - 28, 16, 'S');
+    // Blue Header Banner
+    doc.setFillColor(29, 78, 216);
+    doc.rect(0, 0, pageWidth, 24, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
-    doc.setTextColor(0, 0, 0);
-    doc.text(sellerName, 18, 22);
+    doc.setTextColor(255, 255, 255);
+    doc.text(sellerName, 14, 11);
     doc.setFontSize(10);
-    doc.text('JOB HOLDER ADV REPORT', pageWidth - 18, 22, { align: 'right' });
-
-    // Summary Box: ONLY Total Parties | Total Advance Diya | Total Balance
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(0, 0, 0);
-    doc.rect(14, 31, pageWidth - 28, 14, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.setTextColor(0, 0, 0);
+    doc.text(`${tabLabel || 'JOB HOLDER ADV'} — Advance Report`, 14, 18.5);
+    doc.setFontSize(8.5);
     doc.text(
-      `Total Parties: ${jobRows.length}   |   Total Advance Diya: ${formatRs(totalAdvanceDiya, currency)}   |   Total Balance: ${formatRs(totalJobBalance, currency)}`,
-      18,
-      40
+      new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      pageWidth - 14,
+      18.5,
+      { align: 'right' }
     );
+
+    // 4 Summary Boxes
+    const boxY = 29;
+    const gap = 3;
+    const boxW = (pageWidth - 28 - gap * 3) / 4;
+
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(14, boxY, boxW, 17, 2, 2, 'FD');
+    doc.setFontSize(7.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text('TOTAL PARTIES', 16.5, boxY + 6);
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text(String(jobRows.length), 16.5, boxY + 13.5);
+
+    doc.setFillColor(254, 242, 242);
+    doc.setDrawColor(220, 38, 38);
+    doc.roundedRect(14 + (boxW + gap), boxY, boxW, 17, 2, 2, 'FD');
+    doc.setFontSize(7.2);
+    doc.setTextColor(185, 28, 28);
+    doc.text('ADVANCE GIVEN', 16.5 + (boxW + gap), boxY + 6);
+    doc.setFontSize(10);
+    doc.text(formatRs(totalAdvanceGiven, currency), 16.5 + (boxW + gap), boxY + 13.5);
+
+    doc.setFillColor(240, 253, 244);
+    doc.setDrawColor(22, 163, 74);
+    doc.roundedRect(14 + (boxW + gap) * 2, boxY, boxW, 17, 2, 2, 'FD');
+    doc.setFontSize(7.2);
+    doc.setTextColor(21, 128, 61);
+    doc.text('ADVANCE RECEIVED', 16.5 + (boxW + gap) * 2, boxY + 6);
+    doc.setFontSize(10);
+    doc.text(formatRs(totalAdvanceReceived, currency), 16.5 + (boxW + gap) * 2, boxY + 13.5);
+
+    doc.setFillColor(239, 246, 255);
+    doc.setDrawColor(37, 99, 235);
+    doc.roundedRect(14 + (boxW + gap) * 3, boxY, boxW, 17, 2, 2, 'FD');
+    doc.setFontSize(7.2);
+    doc.setTextColor(29, 78, 216);
+    doc.text('TOTAL BALANCE', 16.5 + (boxW + gap) * 3, boxY + 6);
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(formatRs(totalJobBalance, currency), 16.5 + (boxW + gap) * 3, boxY + 13.5);
 
     const body =
       jobRows.length > 0
@@ -636,57 +681,58 @@ export const downloadAdvancePartyListPdf = (params: {
             r.name,
             r.category,
             r.date,
-            formatRs(r.advanceDiya, currency),
-            formatRs(r.balance, currency)
+            formatRs(r.advanceGiven, currency),
+            formatRs(r.advanceReceived, currency),
+            r.balance === 0
+              ? `${currency} 0 (Settled)`
+              : `${formatRs(r.balance, currency)} (${r.balance > 0 ? 'You Will Get' : 'You Will Give'})`
           ])
-        : [['-', 'No job holder parties found', 'JOB HOLDER ADV', '-', formatRs(0, currency), formatRs(0, currency)]];
+        : [['-', 'No job holder parties found', 'JOB HOLDER ADV', '-', formatRs(0, currency), formatRs(0, currency), `${currency} 0`]];
 
     autoTable(doc, {
-      startY: 49,
+      startY: 51,
       margin: { left: 14, right: 14, bottom: 18 },
       theme: 'grid',
-      head: [['#', 'Party Name', 'Category', 'Date', 'Advance Diya', 'Balance']],
+      head: [['#', 'Party Name', 'Category', 'Date', 'Advance Given', 'Advance Received', 'Balance']],
       body,
       foot: [[
         '',
         'GRAND TOTAL',
         `${jobRows.length} Parties`,
         '',
-        formatRs(totalAdvanceDiya, currency),
+        formatRs(totalAdvanceGiven, currency),
+        formatRs(totalAdvanceReceived, currency),
         formatRs(totalJobBalance, currency)
       ]],
       styles: {
-        fontSize: 8.5,
-        cellPadding: 2.5,
+        fontSize: 8.2,
+        cellPadding: 2.3,
         fillColor: [255, 255, 255],
-        textColor: [0, 0, 0],
-        lineColor: [0, 0, 0],
-        fontStyle: 'bold'
+        textColor: [15, 23, 42]
       },
       headStyles: {
-        fillColor: [241, 245, 249],
-        textColor: [0, 0, 0],
-        lineColor: [0, 0, 0],
+        fillColor: [29, 78, 216],
+        textColor: [255, 255, 255],
         fontStyle: 'bold'
       },
       footStyles: {
-        fillColor: [241, 245, 249],
-        textColor: [0, 0, 0],
-        lineColor: [0, 0, 0],
+        fillColor: [239, 246, 255],
+        textColor: [15, 23, 42],
         fontStyle: 'bold',
-        fontSize: 9
+        fontSize: 8.5
       },
       columnStyles: {
         0: { halign: 'center', cellWidth: 9 },
-        2: { cellWidth: 32 },
-        3: { cellWidth: 28 },
-        4: { halign: 'right', cellWidth: 30 },
-        5: { halign: 'right', fontStyle: 'bold', cellWidth: 30 }
+        2: { cellWidth: 26 },
+        3: { cellWidth: 24 },
+        4: { halign: 'right', cellWidth: 26, textColor: [220, 38, 38], fontStyle: 'bold' },
+        5: { halign: 'right', cellWidth: 26, textColor: [22, 163, 74], fontStyle: 'bold' },
+        6: { halign: 'right', fontStyle: 'bold', cellWidth: 32 }
       }
     });
 
     openPdfInViewer(doc, 'job-holder-adv-report.pdf', {
-      title: 'JOB HOLDER ADV Report'
+      title: `${tabLabel || 'JOB HOLDER ADV'} — Advance Report`
     });
     return;
   }

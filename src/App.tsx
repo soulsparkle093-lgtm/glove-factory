@@ -16,6 +16,7 @@ import { SplashScreen } from './components/common/SplashScreen';
 import { AuthFlow } from './components/auth/AuthFlow';
 import { AppLockSetupModal } from './components/auth/AppLockSetupModal';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
+import { useAppZoom } from './hooks/useAppZoom';
 import {
   canAccessModule,
   getFirstAllowedModule,
@@ -98,6 +99,19 @@ const FactoryAppContent: React.FC = () => {
   } = useFactory();
 
   const [splashDone, setSplashDone] = useState(false);
+  const {
+    zoomPercent,
+    zoomLevels,
+    setZoomPercent,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+    canZoomIn,
+    canZoomOut,
+    isFullScreen,
+    isWorkspaceFullScreen,
+    toggleFullScreen
+  } = useAppZoom();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('erp_sidebar_collapsed') === 'true';
@@ -105,9 +119,12 @@ const FactoryAppContent: React.FC = () => {
       return false;
     }
   });
+  const manualSidebarPrefRef = React.useRef<boolean>(isSidebarCollapsed);
+
   const handleToggleSidebarCollapse = () => {
     setIsSidebarCollapsed(prev => {
       const next = !prev;
+      manualSidebarPrefRef.current = next;
       try {
         localStorage.setItem('erp_sidebar_collapsed', String(next));
       } catch {
@@ -116,6 +133,20 @@ const FactoryAppContent: React.FC = () => {
       return next;
     });
   };
+
+  useEffect(() => {
+    const onAutoShrink = (event: Event) => {
+      const custom = event as CustomEvent<{ collapsed?: boolean }>;
+      const shouldCollapse = Boolean(custom?.detail?.collapsed);
+      if (shouldCollapse) {
+        setIsSidebarCollapsed(true);
+      } else {
+        setIsSidebarCollapsed(manualSidebarPrefRef.current);
+      }
+    };
+    window.addEventListener('factory:auto-shrink-sidebar', onAutoShrink);
+    return () => window.removeEventListener('factory:auto-shrink-sidebar', onAutoShrink);
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -489,7 +520,7 @@ const FactoryAppContent: React.FC = () => {
   const addPartyTargetModule = 'khata' as const;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-hidden w-full max-w-full">
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-clip w-full max-w-full">
       {/* Cloud Restore Overlay */}
       {isRestoringCloudBackup && (
         <div className="fixed inset-0 z-[200] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -501,15 +532,25 @@ const FactoryAppContent: React.FC = () => {
       )}
 
       {/* Sidebar Navigation */}
-      <FactorySidebar
-        isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
-        isCollapsed={isSidebarCollapsed}
-        onToggleCollapse={handleToggleSidebarCollapse}
-      />
+      {!isWorkspaceFullScreen && (
+        <FactorySidebar
+          isOpen={isSidebarOpen}
+          onClose={() => setIsSidebarOpen(false)}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={handleToggleSidebarCollapse}
+        />
+      )}
 
       {/* Main Content Area */}
-      <div className={`${isSidebarCollapsed ? 'md:pl-20' : 'md:pl-72'} flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 md:pb-0 transition-all duration-200`}>
+      <div
+        className={`${
+          isWorkspaceFullScreen
+            ? 'pl-0'
+            : isSidebarCollapsed
+              ? 'md:pl-20'
+              : 'md:pl-72'
+        } flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 md:pb-0 transition-all duration-200`}
+      >
         <FactoryHeader
           onOpenMobileMenu={() => setIsSidebarOpen(true)}
           isSidebarCollapsed={isSidebarCollapsed}
@@ -520,9 +561,19 @@ const FactoryAppContent: React.FC = () => {
           onLockApp={handleLockApp}
           userLockMode={userLockMode}
           onOpenModCircle={handleOpenModCircle}
+          zoomPercent={zoomPercent}
+          zoomLevels={zoomLevels}
+          onSelectZoom={setZoomPercent}
+          onZoomIn={zoomIn}
+          onZoomOut={zoomOut}
+          onResetZoom={resetZoom}
+          canZoomIn={canZoomIn}
+          canZoomOut={canZoomOut}
+          isFullScreen={isFullScreen}
+          onToggleFullScreen={toggleFullScreen}
         />
 
-        <main className="flex-1 p-3 sm:p-6 lg:p-8 min-w-0 w-full max-w-full overflow-x-hidden">
+        <main className="flex-1 p-2 sm:p-3 lg:p-4 min-w-0 w-full max-w-full overflow-x-clip">
           {activeModule === 'settings' && isManager ? (
             <AccessDeniedView
               title="Access Denied - Admin Only"

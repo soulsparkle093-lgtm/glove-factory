@@ -1,15 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ArrowLeft, Download, Printer, Search, Users } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, Printer, Search, Users } from 'lucide-react';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { getExportSellerName } from '../../utils/exportLedgerPdf';
+import { DragScrollDiv } from '../../hooks/useDragToScroll';
+import { formatJobHolderDateNoTime } from '../../utils/advanceLedger';
 
 export interface DigiKhataPartyRow {
   id: string;
   scope: 'local' | 'export' | 'advance';
   name: string;
   phone?: string;
+  category?: string;
+  lastActivity?: string;
   entityKind: 'party' | 'banda';
   /** Positive => You Will Get (Green), Negative => You Will Give (Red), 0 => Settled */
   balance: number;
@@ -47,7 +51,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
         return (
           r.name.toLowerCase().includes(q) ||
           (r.phone || '').toLowerCase().includes(q) ||
-          (r.entityKind === 'banda' ? 'banda' : 'party').includes(q)
+          (r.category || '').toLowerCase().includes(q) ||
+          (r.entityKind === 'banda' ? 'individual' : 'party').includes(q)
         );
       })
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
@@ -61,7 +66,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
       if (bal < 0) totalGive += Math.abs(bal);
       else if (bal > 0) totalGet += bal;
     });
-    return { totalGive, totalGet };
+    const netBalance = totalGet - totalGive;
+    return { totalGive, totalGet, netBalance };
   }, [filteredRows]);
 
   const sellerName = getExportSellerName(companyName || 'HIGH AIMS ENTERPRISES');
@@ -70,95 +76,102 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
 
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(15, 23, 42);
-    doc.rect(14, 12, pageWidth - 28, 22, 'S');
+    doc.setFillColor(29, 78, 216);
+    doc.rect(0, 0, pageWidth, 26, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`${sellerName} - All Parties List`, 18, 20);
+    doc.setFontSize(14);
+    doc.setTextColor(255, 255, 255);
+    doc.text(`${sellerName} — All Parties List`, 14, 12);
     doc.setFontSize(9.5);
-    doc.setTextColor(51, 65, 85);
     doc.text(
-      `No. of Parties: ${filteredRows.length}   |   You Will Give: ${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}   |   You Will Get: ${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
-      18,
-      29
+      `Parties: ${filteredRows.length}   |   You Will Give: ${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}   |   You Will Get: ${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
+      14,
+      20
     );
 
     autoTable(doc, {
-      startY: 38,
+      startY: 32,
       margin: { left: 14, right: 14, bottom: 16 },
       theme: 'grid',
-      head: [['Party / Banda Name', 'Type', 'You Will Give', 'You Will Get']],
+      head: [['Party / Individual Name', 'Category / Type', 'Last Activity', 'You Will Give', 'You Will Get', 'Balance']],
       body:
         filteredRows.length > 0
           ? filteredRows.map(r => {
               const bal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
               const give = bal < 0 ? Math.abs(bal) : 0;
               const get = bal > 0 ? bal : 0;
+              const typeStr = r.category || (r.entityKind === 'banda' ? 'Individual' : 'Party');
+              const lastAct = r.lastActivity ? formatJobHolderDateNoTime(r.lastActivity, r.lastActivity) : '-';
+              const balLabel = bal === 0 ? '0 (Settled)' : `${fmtAmt(bal, currency)} (${bal > 0 ? 'Get' : 'Give'})`;
               return [
                 r.name,
-                r.entityKind === 'banda' ? 'Banda' : 'Party',
+                typeStr,
+                lastAct,
                 give > 0 ? `${currency} ${Math.round(give).toLocaleString('en-US')}` : '0',
-                get > 0 ? `${currency} ${Math.round(get).toLocaleString('en-US')}` : '0'
+                get > 0 ? `${currency} ${Math.round(get).toLocaleString('en-US')}` : '0',
+                balLabel
               ];
             })
-          : [['No parties found', '-', '0', '0']],
+          : [['No parties found', '-', '-', '0', '0', '0']],
       foot: [
         [
-          `TOTAL (${filteredRows.length})`,
-          filterKind === 'all' ? 'All' : filterKind === 'banda' ? 'Sirf Bande' : 'Sirf Parties',
+          `GRAND TOTAL (${filteredRows.length})`,
+          filterKind === 'all' ? 'All' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only',
+          '',
           `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`,
-          `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`
+          `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
+          `${fmtAmt(totals.netBalance, currency)} (${totals.netBalance >= 0 ? 'Get' : 'Give'})`
         ]
       ],
-      styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [15, 23, 42] },
-      headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
-      footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+      styles: { fontSize: 8.2, cellPadding: 2.3, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold' },
+      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold' },
       columnStyles: {
-        1: { halign: 'center', cellWidth: 26 },
-        2: { halign: 'right', cellWidth: 40, fontStyle: 'bold', textColor: [220, 38, 38] },
-        3: { halign: 'right', cellWidth: 40, fontStyle: 'bold', textColor: [22, 163, 74] }
+        1: { cellWidth: 28 },
+        2: { cellWidth: 24 },
+        3: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [220, 38, 38] },
+        4: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [22, 163, 74] },
+        5: { halign: 'right', cellWidth: 30, fontStyle: 'bold' }
       }
     });
 
     openPdfInViewer(doc, 'all-parties-list.pdf', {
-      title: `${sellerName} - All Parties List`
+      title: `${sellerName} — All Parties List`
     });
   };
 
   return (
     <div className="space-y-4 w-full min-w-0">
-      {/* Top DigiKhata-style Header Card */}
+      {/* Top Blue Header Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="bg-slate-900 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-blue-700 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-black text-white cursor-pointer shrink-0 print:hidden"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs sm:text-sm font-black text-white cursor-pointer shrink-0 print:hidden"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Back</span>
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-emerald-400 shrink-0" />
-                <h1 className="text-base sm:text-xl font-black tracking-tight truncate">
-                  {sellerName} - All Parties List
+                <Users className="w-4 h-4 text-blue-200 shrink-0" />
+                <h1 className="text-[18px] font-bold tracking-tight truncate">
+                  {sellerName} — All Parties List
                 </h1>
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs sm:text-sm font-bold">
-                <span className="text-slate-300">
-                  No. of Parties: <strong className="text-white font-mono">{filteredRows.length}</strong>
+                <span className="text-blue-100">
+                  Total Parties: <strong className="text-white font-mono">{filteredRows.length}</strong>
                 </span>
-                <span className="text-red-400">
+                <span className="bg-white/95 text-red-600 px-2 py-0.5 rounded-md">
                   You Will Give:{' '}
                   <strong className="font-mono">
                     {currency} {Math.round(totals.totalGive).toLocaleString('en-US')}
                   </strong>
                 </span>
-                <span className="text-emerald-400">
+                <span className="bg-white/95 text-green-700 px-2 py-0.5 rounded-md">
                   You Will Get:{' '}
                   <strong className="font-mono">
                     {currency} {Math.round(totals.totalGet).toLocaleString('en-US')}
@@ -172,17 +185,17 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs sm:text-sm font-bold text-white cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5" />
+              <Printer className="w-4 h-4" />
               <span>Print</span>
             </button>
             <button
               type="button"
               onClick={handleDownloadPdf}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-xs font-black text-white shadow-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-blue-800 hover:bg-blue-50 text-xs sm:text-sm font-black shadow-xs cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-4 h-4" />
               <span>Download PDF</span>
             </button>
           </div>
@@ -193,19 +206,19 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { key: 'all', label: 'Sab' },
-                { key: 'party', label: 'Sirf Parties' },
-                { key: 'banda', label: 'Sirf Bande' }
+                { key: 'all', label: 'All' },
+                { key: 'party', label: 'Parties Only' },
+                { key: 'banda', label: 'Individuals Only' }
               ] as const
             ).map(chip => (
               <button
                 key={chip.key}
                 type="button"
                 onClick={() => setFilterKind(chip.key)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition cursor-pointer border ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-black transition cursor-pointer border ${
                   filterKind === chip.key
-                    ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50'
                 }`}
               >
                 {chip.label}
@@ -213,33 +226,36 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
             ))}
           </div>
 
-          <div className="relative w-full sm:w-72">
+          <div className="relative w-full sm:w-80">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Search Party or Banda..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
+              placeholder="Search Party or Individual..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
         </div>
 
-        {/* Clean 4-Column DigiKhata Table ONLY */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+        {/* Unified Clean Table with DragScrollDiv */}
+        <DragScrollDiv className="overflow-x-auto">
+          <table className="w-full min-w-[780px] text-left border-collapse text-[14px]">
             <thead>
-              <tr className="bg-slate-100 border-b border-slate-200 text-xs font-black uppercase tracking-wider text-slate-600">
-                <th className="px-4 sm:px-6 py-3">Party / Banda Name</th>
-                <th className="px-4 py-3 text-center">Type [ Party / Banda ]</th>
-                <th className="px-4 py-3 text-right text-red-700">You Will Give</th>
-                <th className="px-4 sm:px-6 py-3 text-right text-green-700">You Will Get</th>
+              <tr className="bg-blue-700 text-white text-[13px] font-bold uppercase tracking-wider">
+                <th className="px-4 sm:px-6 py-3.5">Party / Individual Name</th>
+                <th className="px-4 py-3.5">Category / Type</th>
+                <th className="px-4 py-3.5 whitespace-nowrap">Last Activity</th>
+                <th className="px-4 py-3.5 text-right">You Will Give</th>
+                <th className="px-4 py-3.5 text-right">You Will Get</th>
+                <th className="px-4 sm:px-6 py-3.5 text-right">Balance</th>
+                <th className="px-3 py-3.5 w-14 text-center"></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody className="divide-y divide-slate-100 text-[14px]">
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-6 py-10 text-center text-slate-400 font-semibold">
+                  <td colSpan={7} className="px-6 py-10 text-center text-slate-400 font-semibold">
                     No parties matched your filter.
                   </td>
                 </tr>
@@ -248,6 +264,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                   const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
                   const giveAmt = cleanBal < 0 ? Math.abs(cleanBal) : 0;
                   const getAmt = cleanBal > 0 ? cleanBal : 0;
+                  const lastAct = row.lastActivity
+                    ? formatJobHolderDateNoTime(row.lastActivity, row.lastActivity)
+                    : '-';
                   return (
                     <tr
                       key={`${row.scope}-${row.id}`}
@@ -257,30 +276,77 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                       <td className="px-4 sm:px-6 py-3.5 font-extrabold text-slate-900 text-sm sm:text-base">
                         {row.name}
                       </td>
-                      <td className="px-4 py-3.5 text-center">
+                      <td className="px-4 py-3.5">
                         <span
                           className={`inline-block px-2.5 py-0.5 rounded-md text-xs font-black ${
                             row.entityKind === 'banda'
-                              ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                              : 'bg-blue-100 text-blue-800 border border-blue-200'
+                              ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                              : 'bg-blue-50 text-blue-800 border border-blue-200'
                           }`}
                         >
-                          {row.entityKind === 'banda' ? 'Banda' : 'Party'}
+                          {row.category || (row.entityKind === 'banda' ? 'Individual' : 'Party')}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-red-600">
+                      <td className="px-4 py-3.5 font-mono text-xs sm:text-sm font-semibold text-slate-600 whitespace-nowrap">
+                        {lastAct}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-red-600 whitespace-nowrap">
                         {giveAmt > 0 ? fmtAmt(giveAmt, currency) : <span className="text-slate-300">0</span>}
                       </td>
-                      <td className="px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-green-600">
+                      <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-green-600 whitespace-nowrap">
                         {getAmt > 0 ? fmtAmt(getAmt, currency) : <span className="text-slate-300">0</span>}
+                      </td>
+                      <td className="px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums font-black text-[14px] whitespace-nowrap">
+                        {cleanBal === 0 ? (
+                          <span className="text-slate-500 font-bold">0 (Settled)</span>
+                        ) : cleanBal > 0 ? (
+                          <span className="text-green-600">{fmtAmt(cleanBal, currency)}</span>
+                        ) : (
+                          <span className="text-red-600">{fmtAmt(cleanBal, currency)}</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <span
+                          aria-label={`Open ${row.name}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-blue-200 bg-blue-50 text-blue-700"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </span>
                       </td>
                     </tr>
                   );
                 })
               )}
             </tbody>
+            <tfoot>
+              <tr className="bg-blue-50 border-t-2 border-blue-300 font-black text-[14px] text-slate-900">
+                <td className="px-4 sm:px-6 py-3.5">GRAND TOTAL ({filteredRows.length})</td>
+                <td className="px-4 py-3.5 text-[13px] text-blue-800">
+                  {filterKind === 'all' ? 'All Accounts' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only'}
+                </td>
+                <td className="px-4 py-3.5"></td>
+                <td className="px-4 py-3.5 text-right font-mono tabular-nums text-red-700 whitespace-nowrap">
+                  {currency} {Math.round(totals.totalGive).toLocaleString('en-US')}
+                </td>
+                <td className="px-4 py-3.5 text-right font-mono tabular-nums text-green-700 whitespace-nowrap">
+                  {currency} {Math.round(totals.totalGet).toLocaleString('en-US')}
+                </td>
+                <td
+                  className={`px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${
+                    Math.abs(totals.netBalance) < 0.005
+                      ? 'text-slate-600'
+                      : totals.netBalance > 0
+                        ? 'text-green-700'
+                        : 'text-red-700'
+                  }`}
+                >
+                  {fmtAmt(totals.netBalance, currency)} ({Math.abs(totals.netBalance) < 0.005 ? 'Settled' : totals.netBalance > 0 ? 'You Will Get' : 'You Will Give'})
+                </td>
+                <td className="px-3 py-3.5"></td>
+              </tr>
+            </tfoot>
           </table>
-        </div>
+        </DragScrollDiv>
       </div>
     </div>
   );

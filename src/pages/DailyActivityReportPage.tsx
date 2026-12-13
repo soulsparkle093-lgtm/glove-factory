@@ -110,7 +110,7 @@ const DIARY_MODULE_META: Record<
   },
   cutting_out: {
     label: 'Cutting Out',
-    badgeClass: 'bg-orange-100 text-orange-900 border-orange-300',
+    badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
     order: 2
   },
   stitching_in: {
@@ -225,6 +225,21 @@ export const DailyActivityReportPage: React.FC = () => {
   const [diaryModuleFilter, setDiaryModuleFilter] = useState<DiaryModuleFilter>('all');
   const [searchText, setSearchText] = useState<string>('');
   const [selectedDiaryDate, setSelectedDiaryDate] = useState<string | null>(null);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('factory:auto-shrink-sidebar', {
+        detail: { collapsed: Boolean(mainTab === 'register' && selectedDiaryDate) }
+      })
+    );
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent('factory:auto-shrink-sidebar', {
+          detail: { collapsed: false }
+        })
+      );
+    };
+  }, [mainTab, selectedDiaryDate]);
   const [openInlineBoxes, setOpenInlineBoxes] = useState<Record<string, string[]>>({});
   const [customEntryToDelete, setCustomEntryToDelete] = useState<{ id: string; label: string } | null>(null);
 
@@ -1948,7 +1963,7 @@ export const DailyActivityReportPage: React.FC = () => {
                                         <X className="w-3.5 h-3.5" />
                                       </button>
                                     </div>
-                                    <div className="overflow-x-auto">
+                                    <DragScrollDiv className="overflow-x-auto">
                                       <table className="w-full min-w-[740px] text-left text-xs border-collapse">
                                         <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-600 border-b border-slate-200">
                                           <tr>
@@ -2017,7 +2032,7 @@ export const DailyActivityReportPage: React.FC = () => {
                                           ))}
                                         </tbody>
                                       </table>
-                                    </div>
+                                    </DragScrollDiv>
                                     <div className="bg-slate-50 border-t border-slate-200 px-3.5 py-2 text-[11px] font-black text-slate-700 flex items-center justify-between">
                                       <span>Total Rows: {modItems.length} - Total Pairs: {modTotalPairs.toLocaleString()}</span>
                                     </div>

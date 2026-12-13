@@ -195,6 +195,21 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   // Active cutter selected for ledger view (Step B)
   const [activeCutterId, setActiveCutterId] = useState<string | null>(null);
 
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('factory:auto-shrink-sidebar', {
+        detail: { collapsed: Boolean(activeCutterId) }
+      })
+    );
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent('factory:auto-shrink-sidebar', {
+          detail: { collapsed: false }
+        })
+      );
+    };
+  }, [activeCutterId]);
+
   // Search filter
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -2281,14 +2296,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     doc.text(`${rangeLabel} | Total Entries: ${rows.length}`, 14, 20);
 
     // Advance Cutting Summary Box at top of Full Ledger PDF
-    doc.setDrawColor(234, 88, 12);
-    doc.setFillColor(255, 247, 237);
+    doc.setDrawColor(37, 99, 235);
+    doc.setFillColor(239, 246, 255);
     doc.roundedRect(14, 23.5, pageWidth - 28, 9, 1.5, 1.5, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
-    doc.setTextColor(124, 45, 18);
+    doc.setTextColor(30, 58, 138);
     doc.text(
-      `Total Advance: Rs. ${activeCutterAdvanceSummary.totalAdvance.toLocaleString()}   |   Total Cutting Deducted: Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}   |   Baqaya Advance: Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
+      `Total Advance: Rs. ${activeCutterAdvanceSummary.totalAdvance.toLocaleString()}   |   Total Cutting Deducted: Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}   |   Remaining Advance: Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
       18,
       29.3
     );
@@ -2296,7 +2311,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     doc.setFont('helvetica', 'normal');
 
     autoTable(doc, {
-      head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'CUTTING AMOUNT', 'ADVANCE SE KATA', 'BAQAYA ADVANCE', 'BALANCE']],
+      head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'CUTTING AMOUNT', 'ADVANCE DEDUCTED', 'REMAINING ADVANCE', 'BALANCE']],
       body: tableRows,
       foot: [[
         'TOTAL',
@@ -2459,8 +2474,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
           { header: 'Average', width: 10, align: 'center' },
           { header: 'Rate', width: 12, align: 'center' },
           { header: 'Cutting Amount', width: 15, align: 'center' },
-          { header: 'Advance se Kata', width: 15, align: 'center' },
-          { header: 'Baqaya Advance', width: 15, align: 'center' },
+          { header: 'Advance Deducted', width: 15, align: 'center' },
+          { header: 'Remaining Advance', width: 15, align: 'center' },
           { header: 'Balance', width: 14, align: 'center' }
         ],
         rows: excelRows,
@@ -2545,14 +2560,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     doc.text(`${rangeLabel} | Total Transactions: ${combinedCashRows.length}`, 14, 20);
 
     // Advance Cutting Summary Box at top of Cashbook PDF
-    doc.setDrawColor(234, 88, 12);
-    doc.setFillColor(255, 247, 237);
+    doc.setDrawColor(37, 99, 235);
+    doc.setFillColor(239, 246, 255);
     doc.roundedRect(14, 23.5, pageWidth - 28, 9, 1.5, 1.5, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
-    doc.setTextColor(124, 45, 18);
+    doc.setTextColor(30, 58, 138);
     doc.text(
-      `Total Advance: Rs. ${activeCutterAdvanceSummary.totalAdvance.toLocaleString()}   |   Total Cutting Deducted: Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}   |   Baqaya Advance: Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
+      `Total Advance: Rs. ${activeCutterAdvanceSummary.totalAdvance.toLocaleString()}   |   Total Cutting Deducted: Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}   |   Remaining Advance: Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
       18,
       29.3
     );
@@ -3120,7 +3135,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const catMeta = getCategoryTitle(selectedCategory);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16">
+    <div className="space-y-6 w-full min-w-0 pb-16">
       {/* =========================================================================
           TOP SELECTOR: 3 OPTIONS (Cutting Man | Cutting Maker | Product / Purchase)
           ========================================================================= */}
@@ -3538,7 +3553,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   type="button"
                   onClick={handleOpenReturnCuttingModal}
                   disabled={activeCutter.isActive === false}
-                  className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-gradient-to-r from-orange-500 to-rose-600 hover:from-orange-600 hover:to-rose-700 text-white shadow-md shadow-rose-500/25 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md shadow-rose-500/25 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   title="Return Cutting Entry"
                 >
                   <RotateCcw className="w-4 h-4" />
@@ -3604,7 +3619,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 </span>
                 <span className="text-blue-300">|</span>
                 <span className="text-blue-900">
-                  Baqaya Advance: <span className={`font-mono font-black ${activeCutterAdvanceSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {activeCutterAdvanceSummary.balance.toLocaleString()}</span>
+                  Remaining Advance: <span className={`font-mono font-black ${activeCutterAdvanceSummary.balance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {activeCutterAdvanceSummary.balance.toLocaleString()}</span>
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -3666,7 +3681,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button onClick={handleDateWisePdf} className="rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer">Date-Range Ledger PDF</button>
+                <button onClick={handleDateWisePdf} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer">Date-Range Ledger PDF</button>
                 <button onClick={handleFullLedgerPdf} className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer">Full Ledger PDF</button>
                 <button onClick={() => void handleFullLedgerExcel()} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"><Download className="w-3.5 h-3.5" />Excel</button>
                 <button onClick={handleCashbookPdf} className="rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer">Cashbook PDF</button>
@@ -3764,7 +3779,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                 Advance: +Rs. {Math.abs(row.amount).toLocaleString()}
                               </div>
                               <div className="text-[11px] font-mono font-bold text-blue-900">
-                                Baqaya Advance: Rs. {(row.advRunningBal ?? 0).toLocaleString()}
+                                Remaining Advance: Rs. {(row.advRunningBal ?? 0).toLocaleString()}
                               </div>
                             </div>
                           </div>
@@ -3807,7 +3822,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                               </div>
                               {row.advBalanceAfter !== undefined && (
                                 <div className="text-[10px] font-mono font-bold text-amber-900">
-                                  Baqaya Advance: Rs. {row.advBalanceAfter.toLocaleString()}
+                                  Remaining Advance: Rs. {row.advBalanceAfter.toLocaleString()}
                                 </div>
                               )}
                             </div>
@@ -3891,10 +3906,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                             {(row.advanceDeducted > 0 || row.advBalanceAfter !== undefined) && (
                               <div className="text-[10px]">
                                 {row.advanceDeducted > 0 && (
-                                  <span className="font-bold text-violet-700">Advance se Kata: -Rs. {row.advanceDeducted.toLocaleString()} &bull; </span>
+                                  <span className="font-bold text-violet-700">Advance Deducted: -Rs. {row.advanceDeducted.toLocaleString()} &bull; </span>
                                 )}
                                 {row.advBalanceAfter !== undefined && (
-                                  <span className="font-bold text-slate-700">Baqaya Advance: Rs. {row.advBalanceAfter.toLocaleString()}</span>
+                                  <span className="font-bold text-slate-700">Remaining Advance: Rs. {row.advBalanceAfter.toLocaleString()}</span>
                                 )}
                               </div>
                             )}
@@ -3991,10 +4006,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                         <th className="py-3 px-3 text-right">8. Rate</th>
                         <th className="py-3 px-3 text-right">9. Cutting Amount</th>
                         <th className="py-3 px-3 text-right bg-violet-50/70 border-l border-violet-100 text-violet-900">
-                          Advance se Kata
+                          Advance Deducted
                         </th>
                         <th className="py-3 px-3 text-right bg-amber-50/70 border-l border-amber-100 text-amber-900">
-                          Baqaya Advance
+                          Remaining Advance
                         </th>
                         <th className="py-3 px-3 text-right bg-blue-50/70 border-l border-blue-100 font-black text-blue-900">
                           10. Balance
@@ -5337,9 +5352,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 const cutterAdv = getCutterAdvanceSummary(activeCutter, advanceParties, advanceEntries);
                 const maxDeduct = Math.max(0, cutterAdv.balance);
                 return (
-                  <div className="rounded-xl border border-orange-200 bg-orange-50/70 p-3 space-y-2.5">
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-black text-orange-950">
+                      <span className="text-xs font-black text-blue-950">
                         Advance Balance: <span className={`font-mono ${maxDeduct > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>Rs. {maxDeduct.toLocaleString()}</span>
                       </span>
                       <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
@@ -5360,14 +5375,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                             }
                             if (!checked) setAdvanceDeductAmount('');
                           }}
-                          className="h-4 w-4 rounded border-orange-400 text-orange-600 focus:ring-orange-500 cursor-pointer disabled:opacity-50"
+                          className="h-4 w-4 rounded border-blue-400 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
                         />
                         <span>Deduct from Advance</span>
                       </label>
                     </div>
                     {deductFromAdvance && (
                       <div>
-                        <label className="block text-[11px] font-bold text-orange-900 mb-1">
+                        <label className="block text-[11px] font-bold text-blue-900 mb-1">
                           Deduct Amount (Max Rs. {maxDeduct.toLocaleString()})
                         </label>
                         <input
@@ -5379,7 +5394,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                           value={advanceDeductAmount}
                           onFocus={e => e.target.select()}
                           onChange={e => setAdvanceDeductAmount(e.target.value)}
-                          className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-orange-300 bg-white font-mono font-bold text-rose-700 focus:outline-none focus:ring-2 focus:ring-orange-500/20"
+                          className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-blue-300 bg-white font-mono font-bold text-rose-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                         />
                       </div>
                     )}
@@ -5530,10 +5545,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-orange-200 bg-white p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-md rounded-2xl border border-amber-200 bg-white p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div className="space-y-1">
@@ -5546,7 +5561,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </div>
             </div>
 
-            <div className="rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-sm font-bold text-orange-950 leading-relaxed">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm font-bold text-amber-950 leading-relaxed">
               This Order only requires {wrongArticleConfirm.requiredArticles.join(', ')}. You are adding {wrongArticleConfirm.article}, which is not part of this Order. Do you still want to add it?
             </div>
 
@@ -5554,7 +5569,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               Order Articles:{' '}
               <span className="text-emerald-700">{wrongArticleConfirm.requiredArticles.join(', ')}</span>
               {' | '}You Are Adding:{' '}
-              <span className="text-orange-700">
+              <span className="text-amber-700">
                 {wrongArticleConfirm.article}
                 {wrongArticleConfirm.qtyPreview > 0 ? ` - ${wrongArticleConfirm.qtyPreview.toLocaleString()} Pairs` : ''}
               </span>
@@ -5612,7 +5627,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     }
                   }
                 }}
-                className="px-4 py-2.5 rounded-xl bg-orange-600 text-xs font-black text-white hover:bg-orange-700 shadow-sm transition cursor-pointer whitespace-nowrap"
+                className="px-4 py-2.5 rounded-xl bg-rose-600 text-xs font-black text-white hover:bg-rose-700 shadow-sm transition cursor-pointer whitespace-nowrap"
               >
                 YES / OK - Add Anyway
               </button>
@@ -5968,7 +5983,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <button
                 type="submit"
                 disabled={isSavingReturn || isSaveLocked || !returnCuttingArticle || !returnCuttingPairs || Number(returnCuttingPairs) <= 0}
-                className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-700 hover:to-rose-700 px-5 py-2 text-sm font-bold text-white shadow-md shadow-rose-600/25 transition disabled:opacity-50"
+                className="flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 px-5 py-2 text-sm font-bold text-white shadow-md shadow-rose-600/25 transition disabled:opacity-50"
               >
                 {(isSavingReturn || isSaveLocked) && <Loader2 className="h-4 w-4 animate-spin" />}
                 <span>{(isSavingReturn || isSaveLocked) ? 'Saving...' : 'Submit Return Cutting'}</span>

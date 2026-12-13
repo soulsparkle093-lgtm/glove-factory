@@ -147,7 +147,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const canViewFinance = perms.canViewBills || perms.canViewExpenses || perms.canViewExportLedger || perms.canViewLocalLedger;
 
   return (
-    <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-4 sm:space-y-6 w-full min-w-0">
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-blue-700 via-blue-800 to-indigo-900 rounded-2xl p-4 sm:p-6 text-white shadow-md relative overflow-hidden">
         <div className="absolute right-0 top-0 translate-x-12 -translate-y-12 w-64 h-64 bg-white/10 rounded-full blur-3xl pointer-events-none" />
@@ -309,8 +309,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           return (
             <div className={`bg-white rounded-2xl p-3.5 sm:p-4 border ${recColor.borderClass} shadow-xs transition min-w-0 flex flex-col justify-between`}>
               <div className="flex items-center justify-between gap-1">
-                <span className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider ${recColor.textClass} truncate`}>
-                  Receivables (Lena Hai)
+                <span className={`text-xs font-bold uppercase tracking-wider ${recColor.textClass} truncate`}>
+                  Receivables (You Will Get)
                 </span>
                 <div className={`w-7 h-7 rounded-lg ${recColor.bgClass} ${recColor.textClass} flex items-center justify-center shrink-0`}>
                   <ArrowDownLeft className="w-4 h-4" />
@@ -385,8 +385,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               }`}
             >
               <div className="flex items-center justify-between gap-1">
-                <span className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider ${payColor.textClass} truncate`}>
-                  Payable (Dena Hai)
+                <span className={`text-xs font-bold uppercase tracking-wider ${payColor.textClass} truncate`}>
+                  Payables (You Will Give)
                 </span>
                 <div className={`w-7 h-7 rounded-lg ${payColor.bgClass} ${payColor.textClass} flex items-center justify-center group-hover:scale-110 transition shrink-0`}>
                   <ArrowUpRight className="w-4 h-4" />

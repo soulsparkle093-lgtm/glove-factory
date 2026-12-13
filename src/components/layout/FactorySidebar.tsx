@@ -107,13 +107,13 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-40 md:hidden transition-opacity"
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-35 md:hidden transition-opacity"
         />
       )}
 
       {/* Sidebar container */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 bg-white border-r border-slate-200 flex flex-col transition-all duration-200 ease-in-out md:translate-x-0 ${
+        className={`fixed top-0 bottom-0 left-0 z-40 md:z-20 bg-white border-r border-slate-200 flex flex-col transition-all duration-200 ease-in-out md:translate-x-0 print:hidden ${
           isCollapsed ? 'w-20' : 'w-72'
         } ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >

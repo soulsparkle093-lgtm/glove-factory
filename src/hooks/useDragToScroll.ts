@@ -41,8 +41,8 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
       isDown = true;
       hasMoved = false;
       suppressNextClick = false;
-      startX = e.pageX - el.offsetLeft;
-      startY = e.pageY - el.offsetTop;
+      startX = e.clientX;
+      startY = e.clientY;
       initialScrollLeft = el.scrollLeft;
       initialScrollTop = el.scrollTop;
       el.style.cursor = 'grabbing';
@@ -51,10 +51,8 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
 
     const onMouseMove = (e: MouseEvent) => {
       if (!isDown) return;
-      const x = e.pageX - el.offsetLeft;
-      const y = e.pageY - el.offsetTop;
-      const walkX = x - startX;
-      const walkY = y - startY;
+      const walkX = e.clientX - startX;
+      const walkY = e.clientY - startY;
 
       // 5px threshold: only scroll if dragged > 5px
       if (Math.abs(walkX) > 5 || Math.abs(walkY) > 5) {
@@ -144,7 +142,7 @@ export interface DragScrollDivProps extends React.HTMLAttributes<HTMLDivElement>
 /**
  * Drop-in replacement for <div className="overflow-x-auto ..."> that gives every table:
  * 1. Click-and-drag horizontal/vertical scrolling without blocking inputs/buttons
- * 2. Top drag handle strip ("< Drag karke Left-Right karo >") + synced top horizontal scrollbar
+ * 2. Top drag handle strip ("< Drag Left or Right to Scroll >") + synced top horizontal scrollbar
  */
 export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
   disabled,
@@ -277,7 +275,7 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
               'mb-1.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-50/90 hover:bg-blue-100/90 border border-blue-200 text-[11px] font-black text-blue-800 select-none cursor-grab active:cursor-grabbing touch-none print:hidden'
           },
           React.createElement('span', { className: 'font-mono text-blue-600' }, '<'),
-          React.createElement('span', { className: 'truncate' }, '< Drag karke Left-Right karo >'),
+          React.createElement('span', { className: 'truncate' }, '< Drag Left or Right to Scroll >'),
           React.createElement('span', { className: 'font-mono text-blue-600' }, '>')
         )
       : null,

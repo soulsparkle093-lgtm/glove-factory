@@ -27,6 +27,7 @@ import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal'
 import { SearchablePartyDropdown } from '../components/common/SearchablePartyDropdown';
 import { normalizePartyName } from '../utils/partySimilarity';
 import { openPdfUrlInViewer } from '../utils/pdfViewerBus';
+import { DragScrollDiv } from '../hooks/useDragToScroll';
 
 const PO_FORM_STATUS_OPTIONS: POStatus[] = [
   'Pending',
@@ -891,7 +892,7 @@ export const POOrdersPage: React.FC = () => {
               </button>
             </div>
 
-            <div className="overflow-x-auto">
+            <DragScrollDiv className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 text-[11px] font-black uppercase tracking-wider text-slate-500 bg-white">
@@ -959,7 +960,7 @@ export const POOrdersPage: React.FC = () => {
                   })}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
 
             {/* Auto Totals Bar */}
             <div className="px-4 py-3 bg-indigo-50/70 border-t border-indigo-100 flex flex-wrap items-center justify-end gap-6 text-sm">
@@ -1151,7 +1152,7 @@ export const POOrdersPage: React.FC = () => {
         ) : (
           <>
             {/* Desktop Table */}
-            <div className="hidden md:block overflow-x-auto">
+            <DragScrollDiv className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-black uppercase tracking-wider text-slate-500">
@@ -1289,7 +1290,7 @@ export const POOrdersPage: React.FC = () => {
                   })}
                 </tbody>
               </table>
-            </div>
+            </DragScrollDiv>
 
             {/* Mobile Card Layout */}
             <div className="md:hidden divide-y divide-slate-100">

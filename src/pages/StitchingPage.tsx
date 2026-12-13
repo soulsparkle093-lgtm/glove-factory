@@ -2797,7 +2797,7 @@ export const StitchingPage: React.FC = () => {
         <button
           type="button"
           onClick={() => openGiveModal(preselectStitcherId)}
-          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-orange-500 ${pad} font-bold text-white shadow-md shadow-orange-500/20 transition hover:bg-orange-600 cursor-pointer`}
+          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-indigo-600 ${pad} font-bold text-white shadow-md shadow-indigo-500/20 transition hover:bg-indigo-700 cursor-pointer`}
         >
           <ArrowUpRight className="h-4 w-4 shrink-0" />
           Give Stitching
@@ -3261,7 +3261,7 @@ export const StitchingPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 pb-12 w-full min-w-0 overflow-x-hidden">
+    <div className="space-y-6 pb-12 w-full min-w-0 overflow-x-clip">
       {/* PLACE A: Clean top of Stitching Management page (no action buttons on main page) */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
@@ -3372,7 +3372,7 @@ export const StitchingPage: React.FC = () => {
                     const firstInCat = stitchers.find(s => belongsToStitcherCategory(s, stitcherCategory));
                     openGiveModal(firstInCat?.id);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 cursor-pointer"
                 >
                   <ArrowUpRight className="h-3.5 w-3.5" />+ Give
                 </button>
@@ -3487,7 +3487,7 @@ export const StitchingPage: React.FC = () => {
                           <td className="border border-slate-200 px-3 py-2 text-slate-600">{r.orderNo}</td>
                         )}
                         <td className="border border-slate-200 px-3 py-2 text-center">{r.size}</td>
-                        <td className="border border-slate-200 px-3 py-2 text-right font-mono font-bold text-orange-600">
+                        <td className="border border-slate-200 px-3 py-2 text-right font-mono font-bold text-indigo-700">
                           {r.sent > 0 ? r.sent.toLocaleString() : '-'}
                         </td>
                         <td className="border border-slate-200 px-3 py-2 text-right font-mono font-bold text-emerald-700">
@@ -3518,7 +3518,7 @@ export const StitchingPage: React.FC = () => {
                     <td colSpan={stitcherCategory === 'stitching_maker' ? 5 : 4} className="border border-slate-300 px-3 py-2.5 uppercase">
                       TOTAL ({paperRegisterData.rows.length} Entries)
                     </td>
-                    <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-orange-700">{paperRegisterData.totalSent.toLocaleString()}</td>
+                    <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-indigo-700">{paperRegisterData.totalSent.toLocaleString()}</td>
                     <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-emerald-700">{paperRegisterData.totalReceived.toLocaleString()}</td>
                     <td className="border border-slate-300 px-3 py-2.5 text-right font-mono text-blue-800">{paperRegisterData.totalPending.toLocaleString()}</td>
                     <td className="border border-slate-300 px-3 py-2.5"></td>
@@ -3847,8 +3847,8 @@ export const StitchingPage: React.FC = () => {
                     <td className="border-2 border-slate-900 px-3 py-2.5 text-right font-mono">
                       <div>{combinedSummaryData.totalGiving.toLocaleString()}</div>
                       {combinedSummaryData.totalReturn > 0 && (
-                        <div className="text-[11px] font-bold text-slate-700">
-                          Net Gaya: {Math.max(0, combinedSummaryData.totalGiving - combinedSummaryData.totalReturn).toLocaleString()}
+                        <div className="text-xs font-bold text-slate-700">
+                          Net Issued: {Math.max(0, combinedSummaryData.totalGiving - combinedSummaryData.totalReturn).toLocaleString()}
                         </div>
                       )}
                     </td>
@@ -3920,9 +3920,9 @@ export const StitchingPage: React.FC = () => {
                   <div className="mt-1 font-mono text-2xl font-black text-emerald-700">
                     {ledgerDisplayStats.totalReceived.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-600">
+                  <p className="mt-1 text-xs text-slate-600">
                     {ledgerDisplayStats.totalReturned > 0
-                      ? `Wapsi: ${ledgerDisplayStats.totalReturned.toLocaleString()} | Net Received: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`
+                      ? `Return: ${ledgerDisplayStats.totalReturned.toLocaleString()} | Net Received: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`
                       : `Net Received: ${ledgerDisplayStats.netReceived.toLocaleString()} Pairs`}
                   </p>
                 </button>
@@ -3936,7 +3936,7 @@ export const StitchingPage: React.FC = () => {
                   <div className="mt-1 font-mono text-2xl font-black text-blue-700">
                     {ledgerDisplayStats.pendingBalance.toLocaleString()} <span className="text-xs font-normal text-slate-500">Pairs</span>
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-600">Per-Article Net Gaya (Gaya - Wapsi) - Aayi</p>
+                  <p className="mt-1 text-xs text-slate-600">Per-Article (Issued - Returned) - Received</p>
                 </button>
 
                 <div className="rounded-xl border border-purple-200 bg-purple-50/80 p-4 text-left flex flex-col justify-between">
@@ -4066,7 +4066,7 @@ export const StitchingPage: React.FC = () => {
                     <p className="text-xs text-slate-500">Showing ONLY {selectedStitcher.name} entries. Returns appear inside their parent Receive row.</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <button onClick={() => setIsDatePdfModalOpen(true)} className="rounded-lg bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-600 cursor-pointer">Date-Range PDF</button>
+                    <button onClick={() => setIsDatePdfModalOpen(true)} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer">Date-Range PDF</button>
                     <button onClick={printKhata} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 cursor-pointer">Full Ledger PDF</button>
                     <button onClick={() => void exportKhata()} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"><Download className="h-3.5 w-3.5" />Excel</button>
                     <button
@@ -4104,7 +4104,7 @@ export const StitchingPage: React.FC = () => {
                             ? tab.id === 'RECEIVE'
                               ? 'bg-green-600 text-white'
                               : tab.id === 'ISSUE'
-                                ? 'bg-orange-500 text-white'
+                                ? 'bg-indigo-600 text-white'
                                 : 'bg-blue-600 text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
@@ -4233,7 +4233,7 @@ export const StitchingPage: React.FC = () => {
                               {row.type === 'receiving' ? (
                                 <div className="text-xs font-black font-mono text-emerald-700">+{displayQty.toLocaleString()} Rec</div>
                               ) : (
-                                <div className="text-xs font-black font-mono text-orange-600">+{displayQty.toLocaleString()} Out</div>
+                                <div className="text-xs font-black font-mono text-indigo-700">+{displayQty.toLocaleString()} Out</div>
                               )}
                               {row.amount ? (
                                 <div className="text-[11px] font-bold font-mono text-slate-900">{formatCurrency(row.amount)}</div>
@@ -4422,7 +4422,7 @@ export const StitchingPage: React.FC = () => {
                                   {row.type === 'receiving' ? (
                                     <span className="font-bold text-emerald-700">+{displayQty.toLocaleString()} Rec</span>
                                   ) : (
-                                    <span className="font-bold text-orange-600">+{displayQty.toLocaleString()} Out</span>
+                                    <span className="font-bold text-indigo-700">+{displayQty.toLocaleString()} Out</span>
                                   )}
                                   {attachedReturns.length > 0 && (
                                     <div className="mt-1 space-y-0.5">
@@ -4902,7 +4902,7 @@ export const StitchingPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={saving || isSaveLocked}
-                className="rounded-xl bg-orange-500 px-5 py-2 text-sm font-bold text-white hover:bg-orange-600 disabled:opacity-60 cursor-pointer"
+                className="rounded-xl bg-indigo-600 px-5 py-2 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
               >
                 {saving || isSaveLocked ? 'Saving...' : 'Save Give Stitching'}
               </button>
@@ -5326,7 +5326,7 @@ export const StitchingPage: React.FC = () => {
               <button type="button" onClick={() => setIsDatePdfModalOpen(false)} className="flex items-center gap-1 rounded-lg px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer">
                 <ArrowLeft className="w-3.5 h-3.5" />Cancel / Back
               </button>
-              <button className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-bold text-white hover:bg-orange-600 cursor-pointer">Generate PDF</button>
+              <button className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700 cursor-pointer">Generate PDF</button>
             </div>
           </form>
         </div>
