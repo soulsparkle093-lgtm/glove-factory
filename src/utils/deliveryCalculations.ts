@@ -41,6 +41,9 @@ export const isStrictSizeMatch = (a?: string | null, b?: string | null): boolean
   return na === nb;
 };
 
+export const canonicalSizeKey = (value?: string | null): string =>
+  normalizeStrictSize(value) || normalizeSizeKey(value);
+
 export interface DeduplicatedOrderDeliveryEntry {
   id: string;
   deliveryGroupId?: string;
@@ -337,7 +340,7 @@ export function getOrderDeliveryBreakdown(params: {
     const artK = normalizeTextKey(e.article);
     deliveredByArticle.set(artK, (deliveredByArticle.get(artK) || 0) + sign * e.qty);
     if (e.hasExplicitSize) {
-      const szK = normalizeSizeKey(e.size);
+      const szK = canonicalSizeKey(e.size);
       const key = `${artK}___${szK}`;
       deliveredByArtSize.set(key, (deliveredByArtSize.get(key) || 0) + sign * e.qty);
     } else {
@@ -462,7 +465,7 @@ export function getOrderDerivedMetrics(params: {
     const rawArt = (articleValue || '').trim();
     const article = rawArt && !rawArt.includes(',') ? rawArt : (order.items?.[0]?.title || order.items?.[0]?.article || 'Article').trim();
     const size = (sizeValue || '').trim() || '-';
-    const key = `${normalizeTextKey(article)}___${normalizeSizeKey(size)}`;
+    const key = `${normalizeTextKey(article)}___${canonicalSizeKey(size)}`;
     const existing = sizeMap.get(key);
     if (existing) return existing;
     const created: OrderDerivedSizeRow = {
@@ -848,7 +851,7 @@ export function getOrderDerivedMetrics(params: {
     sizeRows: finalSizeRows,
     sizeRowMap: finalSizeMap,
     getSizeMetrics: (article: string, size: string) =>
-      finalSizeMap.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`)
+      finalSizeMap.get(`${normalizeTextKey(article)}___${canonicalSizeKey(size)}`)
   };
 }
 

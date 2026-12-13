@@ -509,7 +509,7 @@ const FactoryAppContent: React.FC = () => {
       />
 
       {/* Main Content Area */}
-      <div className={`${isSidebarCollapsed ? 'lg:pl-20' : 'lg:pl-72'} flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 lg:pb-0 transition-all duration-200`}>
+      <div className={`${isSidebarCollapsed ? 'md:pl-20' : 'md:pl-72'} flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 md:pb-0 transition-all duration-200`}>
         <FactoryHeader
           onOpenMobileMenu={() => setIsSidebarOpen(true)}
           isSidebarCollapsed={isSidebarCollapsed}

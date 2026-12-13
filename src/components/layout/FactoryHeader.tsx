@@ -239,7 +239,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <button
               onClick={onOpenMobileMenu}
-              className="lg:hidden p-1.5 sm:p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0 cursor-pointer"
+              className="md:hidden p-1.5 sm:p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0 cursor-pointer"
               aria-label="Toggle Navigation"
             >
               <Menu className="w-5 h-5" />
@@ -250,7 +250,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                 onClick={onToggleSidebarCollapse}
                 title={isSidebarCollapsed ? 'Expand Menu (>)' : 'Collapse Menu (<)'}
                 aria-label={isSidebarCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-                className="hidden lg:inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 shrink-0 cursor-pointer transition"
+                className="hidden md:inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 shrink-0 cursor-pointer transition"
               >
                 <Menu className="w-4 h-4 shrink-0" />
                 {isSidebarCollapsed ? (

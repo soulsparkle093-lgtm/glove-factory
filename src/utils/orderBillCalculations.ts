@@ -88,7 +88,13 @@ export interface OrderBillSummaryResult {
 }
 
 const normArt = (s: string): string => (s || '').trim().toLowerCase();
-const normSz = (s: string): string => (s || '').trim().replace(/^size\s*/i, '').trim().toLowerCase();
+const normSz = (s: string): string => {
+  const cleaned = (s || '').trim().replace(/^size\s*/i, '').replace(/\s+/g, '').toLowerCase();
+  if (!cleaned || cleaned === '-' || cleaned === 'n/a' || cleaned === 'none') return '';
+  const digitsMatch = cleaned.match(/^(\d+)(?:\"|in|inch|inches)?$/i);
+  if (digitsMatch) return String(Number(digitsMatch[1]));
+  return cleaned;
+};
 
 export function computeOrderBillSummary(params: {
   orderExportBills: ExportBill[];

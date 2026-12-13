@@ -38,7 +38,9 @@ import {
   Tag,
   MoreVertical,
   Coins,
-  Layers
+  Layers,
+  Maximize2,
+  Users
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
@@ -62,6 +64,9 @@ import {
   UnifiedPartyCategoryOption
 } from '../components/khata/UnifiedPartyCategoryDropdown';
 import { AdvanceLedgerView } from '../components/khata/AdvanceLedgerView';
+import { AllPartiesDirectoryView, DigiKhataPartyRow } from '../components/khata/AllPartiesDirectoryView';
+import { OrangeViewReportModal } from '../components/khata/OrangeViewReportModal';
+import { PartyFullScreenLedgerModal } from '../components/khata/PartyFullScreenLedgerModal';
 import { CombineDataModal } from '../components/khata/CombineDataModal';
 import { DeleteCategoryConfirmModal } from '../components/khata/DeleteCategoryConfirmModal';
 import {
@@ -82,7 +87,7 @@ import {
 } from '../components/bills/LocalBillSummaryBox';
 import { CreateLocalPaperBillModal } from '../components/bills/CreateLocalPaperBillModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
-import { getAdvanceStatsForParty } from '../utils/advanceLedger';
+import { getAdvanceStatsForParty, normalizeAdvanceCategoryKey } from '../utils/advanceLedger';
 import {
   downloadAllExportBillsPdf,
   downloadExportBillPdf,
@@ -205,8 +210,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     showToast
   } = useFactory();
 
-  // Top-level Ledger Mode: Home (3 cards) -> Local Ledger / Export Ledger (Key Locked) / Advance Ledger
-  const [ledgerMode, setLedgerMode] = useState<'home' | 'local' | 'export' | 'advance'>(() =>
+  // Top-level Ledger Mode: Home -> Local Ledger / Export Ledger / Advance Ledger / All Parties List
+  const [ledgerMode, setLedgerMode] = useState<'home' | 'local' | 'export' | 'advance' | 'all_parties'>(() =>
     initialMode === 'local' ? 'local' : 'home'
   );
   const [isLocalUnlocked] = useState(true);
@@ -216,6 +221,11 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [showExportLockKey, setShowExportLockKey] = useState(false);
   const [exportLockError, setExportLockError] = useState('');
   const [pendingExportBillId, setPendingExportBillId] = useState<string | null>(null);
+  const [pendingAllPartiesExportId, setPendingAllPartiesExportId] = useState<string | null>(null);
+  const [returnToAllPartiesAfterDetail, setReturnToAllPartiesAfterDetail] = useState(false);
+  const [selectedAdvancePartyId, setSelectedAdvancePartyId] = useState<string | null>(null);
+  const [orangeReportScope, setOrangeReportScope] = useState<'local' | 'export' | null>(null);
+  const [fullScreenPartyScope, setFullScreenPartyScope] = useState<'local' | 'export' | null>(null);
 
   // Local Ledger State
   const [localMainTab, setLocalMainTab] = useState<'party' | 'bill'>('party');
@@ -250,6 +260,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [address, setAddress] = useState('');
   const [type, setType] = useState<PartyType>('customer');
   const [localCategoryKey, setLocalCategoryKey] = useState<string>('customer');
+  const [localEntityKind, setLocalEntityKind] = useState<'party' | 'banda'>('party');
   const [openingBalance, setOpeningBalance] = useState('');
   const [localPartyEntryMode, setLocalPartyEntryMode] = useState<'select' | 'create_new'>('select');
   const [localSelectedExistingPartyId, setLocalSelectedExistingPartyId] = useState<string | null>(null);
@@ -301,6 +312,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [editPartyPhone, setEditPartyPhone] = useState('');
   const [editPartyAddress, setEditPartyAddress] = useState('');
   const [editPartyCategoryKey, setEditPartyCategoryKey] = useState<string>('customer');
+  const [editPartyEntityKind, setEditPartyEntityKind] = useState<'party' | 'banda'>('party');
   const [editPartyDueDate, setEditPartyDueDate] = useState('');
   const [editPartyReminderNote, setEditPartyReminderNote] = useState('');
 
@@ -394,6 +406,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [expCompPhone, setExpCompPhone] = useState('');
   const [expCompAddress, setExpCompAddress] = useState('');
   const [expCompCategory, setExpCompCategory] = useState<string>('customer');
+  const [expCompEntityKind, setExpCompEntityKind] = useState<'party' | 'banda'>('party');
   const [expCompOpening, setExpCompOpening] = useState('');
   const [expPartyEntryMode, setExpPartyEntryMode] = useState<'select' | 'create_new'>('select');
   const [expSelectedExistingPartyId, setExpSelectedExistingPartyId] = useState<string | null>(null);
@@ -843,7 +856,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     let totalRecovered = 0;
     let totalBalance = 0;
     advanceParties.forEach(p => {
-      const st = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt);
+      const st = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt, p.openingBalance);
       totalGiven += st.totalGiven;
       totalRecovered += st.totalRecovered;
       totalBalance += st.balance;
@@ -855,6 +868,43 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       totalBalance: Number(totalBalance.toFixed(2))
     };
   }, [advanceParties, advanceEntries]);
+
+  // DigiKhata All Parties List combining Local + Export + Advance (including Cutter Advance & Job Holder Adv)
+  const allPartiesDirectoryRows = useMemo<DigiKhataPartyRow[]>(() => {
+    const localRows: DigiKhataPartyRow[] = localParties.map(p => ({
+      id: p.id,
+      scope: 'local',
+      name: p.name,
+      phone: p.phone,
+      entityKind: p.entityKind || (p.type === 'cutter_maker' ? 'banda' : 'party'),
+      balance: liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0)
+    }));
+    const exportRows: DigiKhataPartyRow[] = exportParties.map(p => ({
+      id: p.id,
+      scope: 'export',
+      name: p.name,
+      phone: p.phone,
+      entityKind: p.entityKind || 'party',
+      balance: liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0)
+    }));
+    const advRows: DigiKhataPartyRow[] = advanceParties.map(p => {
+      const st = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt, p.openingBalance);
+      const normCat = normalizeAdvanceCategoryKey(p.category);
+      const defaultKind: 'party' | 'banda' =
+        normCat === 'cutter' || normCat === 'maker' || normCat === 'job_holder' || normCat === 'packing'
+          ? 'banda'
+          : 'party';
+      return {
+        id: p.id,
+        scope: 'advance',
+        name: p.name,
+        phone: p.phone,
+        entityKind: p.entityKind || defaultKind,
+        balance: st.balance
+      };
+    });
+    return [...localRows, ...exportRows, ...advRows];
+  }, [localParties, exportParties, advanceParties, advanceEntries, liveBalanceByPartyId]);
 
 
   // All Export Companies enriched with category, totals & newest-first timestamp
@@ -1623,12 +1673,20 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   // Local Card Click Handler (Opens directly without key popup)
   const handleOpenLocalLedger = () => {
     setIsExportUnlocked(false);
+    setReturnToAllPartiesAfterDetail(false);
     setLedgerMode('local');
   };
 
   const handleOpenAdvanceLedger = () => {
     setIsExportUnlocked(false);
+    setReturnToAllPartiesAfterDetail(false);
+    setSelectedAdvancePartyId(null);
     setLedgerMode('advance');
+  };
+
+  const handleOpenAllPartiesDirectory = () => {
+    setReturnToAllPartiesAfterDetail(false);
+    setLedgerMode('all_parties');
   };
 
   const openExportLedgerView = (billIdToOpen?: string | null) => {
@@ -1653,6 +1711,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
 
   // Export Card Click Handler (Protected by Export Ledger Key / PIN)
   const handleOpenExportLedger = () => {
+    setReturnToAllPartiesAfterDetail(false);
     if (!isExportUnlocked) {
       setExportLockKeyInput('');
       setShowExportLockKey(false);
@@ -1671,12 +1730,22 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       return;
     }
     const pendingId = pendingExportBillId;
+    const pendingPartyId = pendingAllPartiesExportId;
     setIsExportUnlocked(true);
     setIsExportLockModalOpen(false);
     setExportLockKeyInput('');
     setShowExportLockKey(false);
     setExportLockError('');
     setPendingExportBillId(null);
+    setPendingAllPartiesExportId(null);
+    if (pendingPartyId) {
+      setReturnToAllPartiesAfterDetail(true);
+      setLedgerMode('export');
+      setExportTab('party');
+      setSelectedExportPartyId(pendingPartyId);
+      setExportView('party_khata');
+      return;
+    }
     openExportLedgerView(pendingId);
   };
 
@@ -1686,6 +1755,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     setShowExportLockKey(false);
     setExportLockError('');
     setPendingExportBillId(null);
+    setPendingAllPartiesExportId(null);
   };
 
   const ensurePartyRecordForSelection = (
@@ -1773,6 +1843,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       address: opt.address?.trim() || undefined,
       type: catFields.type,
       ledgerScope: 'local',
+      entityKind: localEntityKind,
       customCategory: catFields.customCategory,
       openingBalance: parseFloat(openingBalance) || 0
     });
@@ -1791,6 +1862,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       address: address.trim() || undefined,
       type: catFields.type,
       ledgerScope: 'local',
+      entityKind: localEntityKind,
       customCategory: catFields.customCategory,
       openingBalance: parseFloat(openingBalance) || 0
     });
@@ -1812,6 +1884,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       defaultCat === 'supplier' || defaultCat === 'cutter_maker' ? defaultCat : 'customer'
     );
     setLocalCategoryKey(defaultCat);
+    setLocalEntityKind(defaultCat === 'cutter_maker' ? 'banda' : 'party');
     setOpeningBalance('');
     setLocalPartyEntryMode('select');
     setLocalSelectedExistingPartyId(null);
@@ -1835,6 +1908,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             ? p.type
             : 'customer';
     setLocalCategoryKey(initialCat);
+    setLocalEntityKind(p.entityKind || (p.type === 'cutter_maker' ? 'banda' : 'party'));
     setOpeningBalance(p.openingBalance ? p.openingBalance.toString() : '');
     setLocalPartyEntryMode('create_new');
     setLocalSelectedExistingPartyId(p.id);
@@ -1856,6 +1930,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
           address: address.trim() || undefined,
           type: catFields.type,
           ledgerScope: 'local',
+          entityKind: localEntityKind,
           customCategory: catFields.customCategory
         });
         setIsAddOpen(false);
@@ -1992,6 +2067,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       address: opt.address?.trim() || undefined,
       type: exportCat === 'supplier' ? 'supplier' : 'buyer',
       ledgerScope: 'export',
+      entityKind: expCompEntityKind,
       exportCategory: exportCat,
       customCategory: !isBuiltin ? expCompCategory : undefined,
       openingBalance: parseFloat(expCompOpening) || 0
@@ -2013,6 +2089,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       address: expCompAddress.trim() || undefined,
       type: exportCat === 'supplier' ? 'supplier' : 'buyer',
       ledgerScope: 'export',
+      entityKind: expCompEntityKind,
       exportCategory: exportCat,
       customCategory: !isBuiltin ? expCompCategory : undefined,
       openingBalance: parseFloat(expCompOpening) || 0
@@ -2031,6 +2108,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       presetCategory ||
       (partyCategoryTab !== 'all' ? partyCategoryTab : exportCategoryOptions[0]?.key || 'customer');
     setExpCompCategory(fallbackCat);
+    setExpCompEntityKind('party');
     setExpCompOpening('');
     setExpPartyEntryMode('select');
     setExpSelectedExistingPartyId(null);
@@ -2222,6 +2300,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     } else {
       setEditPartyCategoryKey(getPartyExportCategory(party));
     }
+    setEditPartyEntityKind(party.entityKind || (party.type === 'cutter_maker' ? 'banda' : 'party'));
     setEditPartyDueDate(party.dueDate || '');
     setEditPartyReminderNote(party.reminderNote || '');
     setIsPartySettingsOpen(true);
@@ -2239,6 +2318,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         address: editPartyAddress.trim() || undefined,
         type: catFields.type,
         ledgerScope: 'local',
+        entityKind: editPartyEntityKind,
         customCategory: editPartyCategoryKey ? catFields.customCategory : '__all_only__',
         dueDate: editPartyDueDate || undefined,
         reminderNote: editPartyReminderNote.trim() || undefined
@@ -2250,6 +2330,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
         phone: editPartyPhone.trim(),
         address: editPartyAddress.trim() || undefined,
         ledgerScope: 'export',
+        entityKind: editPartyEntityKind,
         exportCategory: catFields.exportCategory,
         customCategory: editPartyCategoryKey ? catFields.customCategory : '__all_only__',
         type: catFields.type,
@@ -3967,17 +4048,82 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
               </button>
             </div>
 
-            <p className="mt-6 text-xs font-bold uppercase tracking-widest text-slate-400">
-              Select Local, Export or Advance to continue
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleOpenAllPartiesDirectory}
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-black shadow-md transition cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-emerald-400" />
+                <span>All Parties List — DigiKhata ({allPartiesDirectoryRows.length})</span>
+              </button>
+            </div>
+
+            <p className="mt-4 text-xs font-bold uppercase tracking-widest text-slate-400">
+              Select Local, Export, Advance or All Parties List to continue
             </p>
           </div>
         )}
 
+        {ledgerMode === 'all_parties' && (
+          <AllPartiesDirectoryView
+            rows={allPartiesDirectoryRows}
+            currency={settings.currency}
+            companyName={settings.factoryName}
+            onBack={() => setLedgerMode('home')}
+            onOpenParty={row => {
+              if (row.scope === 'local') {
+                setReturnToAllPartiesAfterDetail(true);
+                setLedgerMode('local');
+                setLocalMainTab('party');
+                setSelectedLocalPartyId(row.id);
+              } else if (row.scope === 'export') {
+                if (!isExportUnlocked) {
+                  setPendingAllPartiesExportId(row.id);
+                  setExportLockKeyInput('');
+                  setShowExportLockKey(false);
+                  setExportLockError('');
+                  setIsExportLockModalOpen(true);
+                  return;
+                }
+                setReturnToAllPartiesAfterDetail(true);
+                setLedgerMode('export');
+                setExportTab('party');
+                setSelectedExportPartyId(row.id);
+                setExportView('party_khata');
+              } else {
+                setReturnToAllPartiesAfterDetail(true);
+                setSelectedAdvancePartyId(row.id);
+                setLedgerMode('advance');
+              }
+            }}
+          />
+        )}
+
         {ledgerMode === 'advance' && (
           <AdvanceLedgerView
-            onBackHome={() => setLedgerMode('home')}
+            onBackHome={() => {
+              setSelectedAdvancePartyId(null);
+              setReturnToAllPartiesAfterDetail(false);
+              setLedgerMode('home');
+            }}
             onSwitchLocal={handleOpenLocalLedger}
             onSwitchExport={handleOpenExportLedger}
+            onSwitchAllParties={() => {
+              setSelectedAdvancePartyId(null);
+              setReturnToAllPartiesAfterDetail(false);
+              setLedgerMode('all_parties');
+            }}
+            initialPartyId={selectedAdvancePartyId}
+            onBackToAllList={
+              returnToAllPartiesAfterDetail
+                ? () => {
+                    setSelectedAdvancePartyId(null);
+                    setReturnToAllPartiesAfterDetail(false);
+                    setLedgerMode('all_parties');
+                  }
+                : undefined
+            }
           />
         )}
 
@@ -4024,6 +4170,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   >
                     <Coins className="w-3 h-3" />
                     <span>Advance</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAllPartiesDirectory}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-700 hover:text-slate-900 hover:bg-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Users className="w-3 h-3" />
+                    <span>All Parties</span>
                   </button>
                 </div>
 
@@ -4145,21 +4299,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          downloadExportPartyListPdf({
-                            tabLabel: isLocalCombineActive
-                              ? `Combined: ${localCombinedNames.join(' + ')}`
-                              : activeTab === 'all'
-                                ? 'All Local'
-                                : localCategoryOptions.find(c => c.key === activeTab)?.name || activeTab.replace('_', ' '),
-                            rows: localCompanyRows,
-                            netTotal: localCategoryStats.netTotal,
-                            settings,
-                            ledgerLabel: 'Local Ledger'
-                          });
-                          showToast('Opened Local Party List PDF');
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 border border-white/25 text-[10px] font-bold text-white cursor-pointer shrink-0 whitespace-nowrap"
+                        onClick={() => setOrangeReportScope('local')}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-orange-500 hover:bg-orange-600 border border-orange-300 text-[10px] font-black text-white cursor-pointer shrink-0 whitespace-nowrap shadow-2xs"
                       >
                         <FileText className="w-3 h-3" />
                         <span>View Report</span>
@@ -4490,17 +4631,21 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
 
                       return (
                         <>
-                          {/* Top Header: Back + Name + Settings | Balance Box */}
-                          <div className="px-4 py-3 bg-blue-600 text-white flex items-center justify-between gap-3 shrink-0">
+                          {/* Top Header: Back + Name + Settings | Full Screen + Close + Balance Box */}
+                          <div className="px-4 py-3 bg-blue-600 text-white flex items-center justify-between gap-2 shrink-0">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <button
                                 type="button"
                                 onClick={() => {
                                   setSelectedLocalPartyId(null);
                                   setLocalMainTab('party');
+                                  if (returnToAllPartiesAfterDetail) {
+                                    setReturnToAllPartiesAfterDetail(false);
+                                    setLedgerMode('all_parties');
+                                  }
                                 }}
                                 className="p-1.5 rounded-lg bg-white/15 border border-white/20 text-white hover:bg-white/25 cursor-pointer shrink-0"
-                                title="Back to Party List"
+                                title={returnToAllPartiesAfterDetail ? 'Back to All Parties List' : 'Back to Party List'}
                               >
                                 <ArrowLeft className="w-4 h-4" />
                               </button>
@@ -4519,12 +4664,39 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               </div>
                             </div>
 
-                            <div className="text-right rounded-xl px-3 py-1.5 bg-white shadow-xs shrink-0">
-                              <div className={`text-base sm:text-lg font-black font-mono tabular-nums leading-tight ${balColor.textClass}`}>
-                                {formatCurrency(Math.abs(localBal), settings.currency)}
-                              </div>
-                              <div className={`text-[11px] font-bold ${balColor.textClass}`}>
-                                {balColor.englishFull}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setFullScreenPartyScope('local')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-black cursor-pointer print:hidden"
+                                title="Open Full Screen Debit / Credit / Balance Statement"
+                              >
+                                <Maximize2 className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Full Screen</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedLocalPartyId(null);
+                                  setLocalMainTab('party');
+                                  if (returnToAllPartiesAfterDetail) {
+                                    setReturnToAllPartiesAfterDetail(false);
+                                    setLedgerMode('all_parties');
+                                  }
+                                }}
+                                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer print:hidden"
+                                title="Close Detail"
+                                aria-label="Close Detail"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                              <div className="text-right rounded-xl px-3 py-1.5 bg-white shadow-xs shrink-0">
+                                <div className={`text-base sm:text-lg font-black font-mono tabular-nums leading-tight ${balColor.textClass}`}>
+                                  {formatCurrency(Math.abs(localBal), settings.currency)}
+                                </div>
+                                <div className={`text-[11px] font-bold ${balColor.textClass}`}>
+                                  {balColor.englishFull}
+                                </div>
                               </div>
                             </div>
                           </div>
@@ -5552,6 +5724,14 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     <Coins className="w-3 h-3" />
                     <span>Advance</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAllPartiesDirectory}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-700 hover:text-slate-900 hover:bg-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Users className="w-3 h-3" />
+                    <span>All Parties</span>
+                  </button>
                 </div>
 
                 {(exportView === 'list' || exportView === 'party_khata') && (
@@ -5669,21 +5849,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              downloadExportPartyListPdf({
-                                tabLabel: isExportCombineActive
-                                  ? `Combined: ${exportCombinedNames.join(' + ')}`
-                                  : partyCategoryTab === 'all'
-                                    ? 'All Export'
-                                    : exportCategoryOptions.find(c => c.key === partyCategoryTab)?.name || partyCategoryTab,
-                                rows: exportCompanyRows,
-                                netTotal: categoryStats.netTotal,
-                                settings,
-                                ledgerLabel: 'Export Ledger'
-                              });
-                              showToast('Opened Export Party List PDF');
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 border border-white/25 text-[10px] font-bold text-white cursor-pointer shrink-0 whitespace-nowrap"
+                            onClick={() => setOrangeReportScope('export')}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-orange-500 hover:bg-orange-600 border border-orange-300 text-[10px] font-black text-white cursor-pointer shrink-0 whitespace-nowrap shadow-2xs"
                           >
                             <FileText className="w-3 h-3" />
                             <span>View Report</span>
@@ -6053,8 +6220,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
 
                           return (
                             <>
-                              {/* Top Header: Back + Name + Settings | Balance Box */}
-                              <div className="px-4 py-3 bg-blue-600 text-white flex items-center justify-between gap-3 shrink-0">
+                              {/* Top Header: Back + Name + Settings | Full Screen + Close + Balance Box */}
+                              <div className="px-4 py-3 bg-blue-600 text-white flex items-center justify-between gap-2 shrink-0">
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   <button
                                     type="button"
@@ -6062,9 +6229,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       setSelectedExportPartyId(null);
                                       setExportView('list');
                                       setExportTab('party');
+                                      if (returnToAllPartiesAfterDetail) {
+                                        setReturnToAllPartiesAfterDetail(false);
+                                        setLedgerMode('all_parties');
+                                      }
                                     }}
                                     className="p-1.5 rounded-lg bg-white/15 border border-white/20 text-white hover:bg-white/25 cursor-pointer shrink-0"
-                                    title="Back to Party List"
+                                    title={returnToAllPartiesAfterDetail ? 'Back to All Parties List' : 'Back to Party List'}
                                   >
                                     <ArrowLeft className="w-4 h-4" />
                                   </button>
@@ -6114,12 +6285,40 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   </div>
                                 </div>
 
-                                <div className="text-right rounded-xl px-3 py-1.5 bg-white shadow-xs shrink-0">
-                                  <div className={`text-base sm:text-lg font-black font-mono tabular-nums leading-tight ${balColor.textClass}`}>
-                                    {formatCurrency(Math.abs(partyBal), settings.currency)}
-                                  </div>
-                                  <div className={`text-[11px] font-bold ${balColor.textClass}`}>
-                                    {balColor.englishFull}
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setFullScreenPartyScope('export')}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-black cursor-pointer print:hidden"
+                                    title="Open Full Screen Debit / Credit / Balance Statement"
+                                  >
+                                    <Maximize2 className="w-3.5 h-3.5" />
+                                    <span className="hidden sm:inline">Full Screen</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedExportPartyId(null);
+                                      setExportView('list');
+                                      setExportTab('party');
+                                      if (returnToAllPartiesAfterDetail) {
+                                        setReturnToAllPartiesAfterDetail(false);
+                                        setLedgerMode('all_parties');
+                                      }
+                                    }}
+                                    className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer print:hidden"
+                                    title="Close Detail"
+                                    aria-label="Close Detail"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                  <div className="text-right rounded-xl px-3 py-1.5 bg-white shadow-xs shrink-0">
+                                    <div className={`text-base sm:text-lg font-black font-mono tabular-nums leading-tight ${balColor.textClass}`}>
+                                      {formatCurrency(Math.abs(partyBal), settings.currency)}
+                                    </div>
+                                    <div className={`text-[11px] font-bold ${balColor.textClass}`}>
+                                      {balColor.englishFull}
+                                    </div>
                                   </div>
                                 </div>
                               </div>
@@ -7766,6 +7965,33 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   />
                 </div>
                 <div>
+                  <label className="block font-bold text-slate-700 mb-1">Ye Party hai ya Banda hai?</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditPartyEntityKind('party')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-black transition cursor-pointer ${
+                        editPartyEntityKind === 'party'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Party
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditPartyEntityKind('banda')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-black transition cursor-pointer ${
+                        editPartyEntityKind === 'banda'
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Banda
+                    </button>
+                  </div>
+                </div>
+                <div>
                   <label className="block font-bold text-slate-700 mb-1">Phone / WhatsApp</label>
                   <input
                     type="text"
@@ -8112,6 +8338,33 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     required={true}
                     placeholder="-- Select Category --"
                   />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Ye Party hai ya Banda hai?</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExpCompEntityKind('party')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-black transition cursor-pointer ${
+                        expCompEntityKind === 'party'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Party
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExpCompEntityKind('banda')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-black transition cursor-pointer ${
+                        expCompEntityKind === 'banda'
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Banda
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -11225,13 +11478,46 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     label="Party Type / Category"
                     categories={localCategoryOptions}
                     value={localCategoryKey}
-                    onChange={key => setLocalCategoryKey(key)}
+                    onChange={key => {
+                      setLocalCategoryKey(key);
+                      if (!editingParty && key === 'cutter_maker') {
+                        setLocalEntityKind('banda');
+                      }
+                    }}
                     onAddCategory={() => handleOpenAddCustomCategory('local')}
                     onRenameCategory={key => handleOpenRenameCategory('local', key)}
                     onDeleteCategory={key => handleOpenDeleteCategory('local', key)}
                     required={true}
                     placeholder="-- Select Category --"
                   />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Ye Party hai ya Banda hai?</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setLocalEntityKind('party')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-black transition cursor-pointer ${
+                        localEntityKind === 'party'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Party
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLocalEntityKind('banda')}
+                      className={`py-2 px-3 rounded-xl border text-xs font-black transition cursor-pointer ${
+                        localEntityKind === 'banda'
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Banda
+                    </button>
+                  </div>
                 </div>
 
                 <div>
@@ -12749,6 +13035,100 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Orange View Report Modal (Local & Export Ledgers) */}
+      {orangeReportScope && (
+        <OrangeViewReportModal
+          isOpen={Boolean(orangeReportScope)}
+          title={
+            orangeReportScope === 'local'
+              ? `Local Ledger — ${
+                  isLocalCombineActive
+                    ? `Combined: ${localCombinedNames.join(' + ')}`
+                    : activeTab === 'all'
+                      ? 'All Local Parties'
+                      : localCategoryOptions.find(c => c.key === activeTab)?.name || activeTab
+                }`
+              : `Export Ledger — ${
+                  isExportCombineActive
+                    ? `Combined: ${exportCombinedNames.join(' + ')}`
+                    : partyCategoryTab === 'all'
+                      ? 'All Export Parties'
+                      : exportCategoryOptions.find(c => c.key === partyCategoryTab)?.name || partyCategoryTab
+                }`
+          }
+          currency={settings.currency}
+          companyName={settings.factoryName}
+          rows={(() => {
+            const dedupedTx = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
+            const sourceRows = orangeReportScope === 'local' ? localCompanyRows : exportCompanyRows;
+            return sourceRows.map(r => {
+              const opening = Number(r.party.openingBalance) || 0;
+              const pTxs = dedupedTx.filter(t => t.partyId === r.party.id);
+              const debits =
+                pTxs.filter(t => t.type === 'debit').reduce((s, t) => s + (Number(t.amount) || 0), 0) +
+                Math.max(0, opening);
+              const credits =
+                pTxs.filter(t => t.type !== 'debit').reduce((s, t) => s + (Number(t.amount) || 0), 0) +
+                Math.abs(Math.min(0, opening));
+              return {
+                id: r.party.id,
+                partyName: r.party.name,
+                youGave: debits,
+                youGot: credits
+              };
+            });
+          })()}
+          onClose={() => setOrangeReportScope(null)}
+        />
+      )}
+
+      {/* Full Screen Debit / Credit / Balance Party Statement (Local & Export) */}
+      {fullScreenPartyScope === 'local' && selectedLocalParty && (
+        <PartyFullScreenLedgerModal
+          isOpen={true}
+          partyName={selectedLocalParty.name}
+          categoryLabel={
+            allLocalCompanyRows.find(r => r.party.id === selectedLocalParty.id)?.categoryLabel || 'LOCAL LEDGER'
+          }
+          currentBalance={getLiveBal(selectedLocalParty)}
+          chronologicalRows={[...selectedLocalLedgerRows].reverse().map(r => ({
+            id: r.id,
+            date: r.date,
+            detail: sanitizeLedgerText(r.entryLabel || r.description, r.billNo && r.billNo !== '-' ? `Bill ${r.billNo}` : 'Entry'),
+            debit: r.youGave,
+            credit: r.youGot,
+            balance: r.balance,
+            isCancelled: r.isCancelled
+          }))}
+          currency={settings.currency}
+          companyName={settings.factoryName}
+          onClose={() => setFullScreenPartyScope(null)}
+        />
+      )}
+
+      {fullScreenPartyScope === 'export' && selectedExportParty && (
+        <PartyFullScreenLedgerModal
+          isOpen={true}
+          partyName={selectedExportParty.name}
+          categoryLabel={
+            allExportCompanyRows.find(r => r.party.id === selectedExportParty.id)?.categoryLabel || 'EXPORT LEDGER'
+          }
+          currentBalance={getLiveBal(selectedExportParty)}
+          chronologicalRows={[...selectedExportLedgerRows].reverse().map(r => ({
+            id: r.id,
+            date: r.date,
+            detail: sanitizeLedgerText(r.entryLabel || r.description, r.billNo && r.billNo !== '-' ? `Bill ${r.billNo}` : 'Entry'),
+            debit: r.billAmount,
+            credit: r.paymentReceived,
+            balance: r.balance,
+            isCancelled: r.isCancelled
+          }))}
+          currency={settings.currency}
+          companyName={settings.factoryName}
+          onClose={() => setFullScreenPartyScope(null)}
+        />
       )}
     </>
   );

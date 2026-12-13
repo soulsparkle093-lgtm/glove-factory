@@ -42,7 +42,7 @@ import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../common
 import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
-import { isReturnInwardEntry } from '../../utils/deliveryCalculations';
+import { canonicalSizeKey, isReturnInwardEntry, normalizeTextKey } from '../../utils/deliveryCalculations';
 import { 
   db, 
   collection, 
@@ -53,6 +53,11 @@ import {
   arrayUnion 
 } from '../../firebase';
 
+const normalizeStockSize = (rawSize?: string): string => {
+  const key = canonicalSizeKey(rawSize);
+  return !key || key === 'std' || key === 'standard' || key === 'unspecified' || key === '-' ? 'standard' : key;
+};
+
 export const StockManagement: React.FC = () => {
   const { 
     orders = [],
@@ -60,6 +65,7 @@ export const StockManagement: React.FC = () => {
     stockManagement = [],
     articleStock = [],
     deliveryHistory = [],
+    exportBills = [],
     cuttingEntries = [],
     cuttingTransactions = [],
     stockLedger = [],
@@ -502,7 +508,7 @@ export const StockManagement: React.FC = () => {
     const factoryBaqiMap = new Map<string, number>();
 
     (stitchingOrders || []).forEach(so => {
-      if ((so as any).isDeleted) return;
+      if ((so as any).isDeleted || so.status === 'Cancelled') return;
       const artKey = norm(so.article);
       if (!artKey) return;
       const issued = Number(so.qty) || 0;
@@ -517,6 +523,7 @@ export const StockManagement: React.FC = () => {
       if ((ord as any).isDeleted || isOrderInactiveStatus(ord.status)) return;
       if (!getOrderDerivedMetrics) return;
       const derived = getOrderDerivedMetrics(ord);
+      if (!derived) return;
       const byArt = new Map<string, { ordered: number; cuttingReceived: number }>();
       derived.sizeRows.forEach(sr => {
         const k = norm(sr.article);
@@ -663,6 +670,32 @@ export const StockManagement: React.FC = () => {
       histOutByArt.set(key, (histOutByArt.get(key) || 0) + signedQty);
     });
 
+    (exportBills || []).forEach(b => {
+      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
+      const bBillNoLow = norm(b.billNo || '');
+      (b.items || []).forEach((itm, idx) => {
+        const art = (itm.article || '').trim();
+        const key = norm(art);
+        if (!key) return;
+        const alreadyInDel = (deliveryHistory || []).some(
+          d =>
+            !deletedDeliverySet.has(d.id) &&
+            d.entryType !== 'return_inward' &&
+            norm(d.article || '') === key &&
+            ((bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
+              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
+        );
+        if (alreadyInDel) return;
+        const expId = `expbill-${b.id}-${idx}`;
+        if (deletedDeliverySet.has(expId)) return;
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty > 0) {
+          histOutByArt.set(key, (histOutByArt.get(key) || 0) + qty);
+        }
+      });
+    });
+
     // Order totals per article (cutting received & delivered linked to customer orders)
     const orderDisplayNameByArt = new Map<string, string>();
     (orders || []).forEach(ord => {
@@ -676,16 +709,16 @@ export const StockManagement: React.FC = () => {
 
     distinctArticles.forEach(artItem => {
       const key = norm(artItem.articleName);
-      const expectedIn = Math.max(0, histInByArt.get(key) || 0);
-      const expectedOut = Math.max(0, histOutByArt.get(key) || 0);
+      const expectedIn = histInByArt.get(key) || 0;
+      const expectedOut = histOutByArt.get(key) || 0;
       const docsForArt = (stockManagement || []).filter(
         s => !(s as any).isDeleted && norm(s.article || s.articleName || '') === key
       );
       const docPairsSum = docsForArt.reduce((s, d) => s + (Number(d.qty ?? d.balance) || 0), 0);
 
-      const inMismatch = expectedIn > 0 && artItem.totalIn < expectedIn;
-      const outMismatch = expectedOut > 0 && artItem.totalOut < expectedOut;
-      const sizeDocMismatch = docsForArt.length === 0 && (artItem.totalIn > 0 || artItem.totalOut > 0);
+      const inMismatch = expectedIn !== artItem.totalIn;
+      const outMismatch = expectedOut !== artItem.totalOut;
+      const sizeDocMismatch = docsForArt.length === 0 && (artItem.totalIn !== 0 || artItem.totalOut !== 0);
       const sizeSumMismatch = docsForArt.length > 0 && docPairsSum !== artItem.availableStock;
 
       if (inMismatch || outMismatch || sizeDocMismatch || sizeSumMismatch) {
@@ -703,7 +736,7 @@ export const StockManagement: React.FC = () => {
 
         mismatchMap.set(key, {
           articleName: artItem.articleName,
-          orderExpected: Math.max(expectedIn, expectedOut),
+          orderExpected: Math.max(Math.abs(expectedIn), Math.abs(expectedOut)),
           stockAvailable: artItem.availableStock,
           expectedIn,
           expectedOut,
@@ -726,9 +759,9 @@ export const StockManagement: React.FC = () => {
       const displayName = (delItem.displayName || delItem.name || delItem.id).trim();
       const key = norm(displayName);
       if (!key || activeArtSet.has(key)) return;
-      const cutIn = Math.max(0, histInByArt.get(key) || 0);
-      const delOut = Math.max(0, histOutByArt.get(key) || 0);
-      if (cutIn > 0 || delOut > 0 || orderDisplayNameByArt.has(key)) {
+      const cutIn = histInByArt.get(key) || 0;
+      const delOut = histOutByArt.get(key) || 0;
+      if (cutIn !== 0 || delOut !== 0 || orderDisplayNameByArt.has(key)) {
         deletedWithOrders.push({
           articleName: orderDisplayNameByArt.get(key) || displayName,
           cuttingIn: cutIn,
@@ -741,7 +774,7 @@ export const StockManagement: React.FC = () => {
       mismatchMap,
       deletedWithOrders
     };
-  }, [distinctArticles, cuttingEntries, cuttingTransactions, stockLedger, deliveryHistory, orders, stockManagement, deletedProductsList, deletedCuttingIdsList, deletedDeliveryIdsList]);
+  }, [distinctArticles, cuttingEntries, cuttingTransactions, stockLedger, deliveryHistory, exportBills, orders, stockManagement, deletedProductsList, deletedCuttingIdsList, deletedDeliveryIdsList]);
 
   const handleRebuildAllStock = async () => {
     if (!resyncStockFromHistory || isRebuildingStock) return;
@@ -782,14 +815,35 @@ export const StockManagement: React.FC = () => {
     return getStockOutHistory(selectedArticleName);
   }, [selectedArticleName, getStockOutHistory]);
 
-  // Summary numbers for the selected article
+  // Summary numbers for the selected article (consistent positive IN vs positive OUT across cards and matrix)
   const selectedArticleSummary = useMemo(() => {
     if (!selectedArticleName) return null;
     const found = distinctArticles.find(
-      a => a.articleName.trim().toLowerCase() === selectedArticleName.trim().toLowerCase()
+      a => normalizeTextKey(a.articleName) === normalizeTextKey(selectedArticleName)
     );
-    const totalIn = Math.max(0, selectedArticleInHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0));
-    const totalOut = selectedArticleOutHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+    let totalIn = 0;
+    let totalOut = 0;
+
+    selectedArticleInHistory.forEach(item => {
+      const raw = item.rawEntry as Record<string, any> | undefined;
+      const qty = Number(item.quantity) || 0;
+      if (raw?.type === 'RETURN' || qty < 0) {
+        totalOut += Math.abs(qty);
+      } else {
+        totalIn += qty;
+      }
+    });
+
+    selectedArticleOutHistory.forEach(item => {
+      const raw = item.rawEntry as Record<string, any> | undefined;
+      const qty = Number(item.quantity) || 0;
+      if (qty < 0 || item.entryType === 'return_inward' || isReturnInwardEntry(raw)) {
+        totalIn += Math.abs(qty);
+      } else {
+        totalOut += Math.abs(qty);
+      }
+    });
+
     const available = totalIn - totalOut;
     return {
       articleName: found?.articleName || selectedArticleName,
@@ -1076,8 +1130,8 @@ export const StockManagement: React.FC = () => {
       return;
     }
     const resolvedSource = inFormSource.trim() || 'Cutting Master (Manik)';
-    const norm = (v?: string) => (v || '').trim().toLowerCase();
-    const normSz = (v?: string) => (v || '').trim().replace(/^size\s+/i, '').toLowerCase() || 'standard';
+    const norm = (v?: string) => normalizeTextKey(v);
+    const normSz = (v?: string) => normalizeStockSize(v);
     const targetDate = (inFormDate || '').slice(0, 10);
     const dupInMatch = (selectedArticleInHistory || []).find(item => {
       if (Number(item.quantity) <= 0) return false;
@@ -1116,8 +1170,8 @@ export const StockManagement: React.FC = () => {
     quantity: number;
     billNo?: string;
   }) => {
-    const norm = (v?: string) => (v || '').trim().toLowerCase();
-    const normSz = (v?: string) => (v || '').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+    const norm = (v?: string) => normalizeTextKey(v);
+    const normSz = (v?: string) => normalizeStockSize(v);
     const targetDate = (params.date || '').slice(0, 10);
     const targetArt = norm(params.article);
     const targetSz = normSz(params.size);
@@ -1142,8 +1196,11 @@ export const StockManagement: React.FC = () => {
     await runSaveWithLock(async () => {
       setIsSavingOut(true);
       try {
+        const targetArtKey = normalizeTextKey(selectedArticleName);
+        const targetSizeKey = normalizeStockSize(resolvedSize);
         const matched = stockManagement.find(s =>
-          (s.article || s.articleName || '').trim().toLowerCase() === selectedArticleName.trim().toLowerCase()
+          normalizeTextKey(s.article || s.articleName) === targetArtKey &&
+          normalizeStockSize(s.size) === targetSizeKey
         );
         const chosenOrder = outFormOrderId ? orders.find(o => o.id === outFormOrderId) : undefined;
         await deliverFromStock({
@@ -1234,8 +1291,10 @@ export const StockManagement: React.FC = () => {
     await runSaveWithLock(async () => {
       setIsSavingAllocate(true);
       try {
-        const matched = stockManagement.find(s => 
-          (s.article || s.articleName || '').trim().toLowerCase() === selectedArticleName.trim().toLowerCase()
+        const targetArtKey = normalizeTextKey(selectedArticleName);
+        const matched = stockManagement.find(s =>
+          normalizeTextKey(s.article || s.articleName) === targetArtKey &&
+          normalizeStockSize(s.size) === 'standard'
         );
         await deliverFromStock({
           stockId: matched?.id,
@@ -1378,8 +1437,8 @@ export const StockManagement: React.FC = () => {
   const getOrderArticleRemaining = (orderId: string, articleName: string, sizeName?: string) => {
     const ord = orders.find(o => o.id === orderId);
     if (!ord) return { ordered: 0, delivered: 0, remaining: 0 };
-    const artKey = articleName.trim().toLowerCase();
-    const normSz = (s?: string) => String(s || '').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+    const artKey = normalizeTextKey(articleName);
+    const normSz = (s?: string) => normalizeStockSize(s);
     const targetSz = sizeName ? normSz(sizeName) : null;
 
     let ordered = 0;
@@ -1422,10 +1481,12 @@ export const StockManagement: React.FC = () => {
     await runSaveWithLock(async () => {
       setIsSavingDeliver(true);
       try {
+        const orderItem = order.items?.find(i => normalizeTextKey(i.title || i.gloveType || i.article) === normalizeTextKey(deliverTarget.articleName));
+        const resolvedSize = orderItem?.size || 'Standard';
         const matched = stockManagement.find(s =>
-          (s.article || s.articleName || '').trim().toLowerCase() === deliverTarget.articleName.trim().toLowerCase()
+          normalizeTextKey(s.article || s.articleName) === normalizeTextKey(deliverTarget.articleName) &&
+          normalizeStockSize(s.size) === normalizeStockSize(resolvedSize)
         );
-        const orderItem = order.items?.find(i => (i.title || i.gloveType || '').toLowerCase() === deliverTarget.articleName.toLowerCase());
         const rate = orderItem?.rate || 0;
         await deliverFromStock({
           stockId: matched?.id,
@@ -1915,8 +1976,11 @@ export const StockManagement: React.FC = () => {
 
       for (const item of deliveredItems) {
         const qty = item.qty;
+        const targetArtKey = normalizeTextKey(item.articleName);
+        const targetSizeKey = normalizeStockSize(item.size || 'Standard');
         const matched = stockManagement.find(s =>
-          (s.article || s.articleName || '').trim().toLowerCase() === item.articleName.trim().toLowerCase()
+          normalizeTextKey(s.article || s.articleName) === targetArtKey &&
+          normalizeStockSize(s.size) === targetSizeKey
         );
         const itemExtraQty = extraMeta?.breakdownMap?.get(item.articleName.trim().toLowerCase()) || 0;
 
@@ -2460,7 +2524,7 @@ export const StockManagement: React.FC = () => {
     });
 
     (deliveryHistory || []).forEach(d => {
-      if (deletedDeliverySet.has(d.id)) return;
+      if ((d as any).isDeleted || deletedDeliverySet.has(d.id)) return;
       const art = (d.article || '').trim();
       if (!art) return;
       const key = norm(art);
@@ -2485,11 +2549,51 @@ export const StockManagement: React.FC = () => {
       }
     });
 
+    (exportBills || []).forEach(b => {
+      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
+      const bBillNoLow = norm(b.billNo || '');
+      (b.items || []).forEach((itm, idx) => {
+        const art = (itm.article || '').trim();
+        if (!art) return;
+        const key = norm(art);
+        const alreadyInDel = (deliveryHistory || []).some(
+          d =>
+            !deletedDeliverySet.has(d.id) &&
+            d.entryType !== 'return_inward' &&
+            norm(d.article || '') === key &&
+            ((bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
+              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
+        );
+        if (alreadyInDel) return;
+        const expId = `expbill-${b.id}-${idx}`;
+        if (deletedDeliverySet.has(expId)) return;
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty <= 0) return;
+        const existing = map.get(key);
+        if (existing) {
+          existing.deliveriesCount += 1;
+          if (itm.size) existing.sizes.add(itm.size);
+          if (b.date && (!existing.lastDispatchDate || b.date > existing.lastDispatchDate)) {
+            existing.lastDispatchDate = b.date;
+          }
+        } else {
+          map.set(key, {
+            articleName: art,
+            totalOut: qty,
+            deliveriesCount: 1,
+            lastDispatchDate: b.date || '',
+            sizes: new Set(itm.size ? [itm.size] : ['Standard'])
+          });
+        }
+      });
+    });
+
     const q = searchQuery.trim().toLowerCase();
     return Array.from(map.values())
       .filter(a => !q || a.articleName.toLowerCase().includes(q))
       .sort((a, b) => safeStringCompare(b.lastDispatchDate, a.lastDispatchDate) || safeStringCompare(a.articleName, b.articleName));
-  }, [distinctArticles, deliveryHistory, deletedDeliveryIdsList, searchQuery]);
+  }, [distinctArticles, deliveryHistory, exportBills, deletedDeliveryIdsList, searchQuery]);
 
   const sharedModalsJSX = (
     <>
@@ -3145,7 +3249,7 @@ export const StockManagement: React.FC = () => {
               Total Stock OUT ({selectedSizeName})
             </span>
             <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-purple-900">
-              -{sizeDetailData.totalOut.toLocaleString()} <span className="text-sm font-semibold">Pairs</span>
+              {sizeDetailData.totalOut === 0 ? '0' : `-${sizeDetailData.totalOut.toLocaleString()}`} <span className="text-sm font-semibold">Pairs</span>
             </div>
             <p className="mt-1 text-[11px] text-purple-700">{sizeDetailData.outEntries.length} OUT entries</p>
           </div>
@@ -3430,7 +3534,7 @@ export const StockManagement: React.FC = () => {
                 </h3>
               </div>
               <span className="font-mono text-xs font-black text-purple-900">
-                -{sizeDetailData.totalOut.toLocaleString()} Pairs
+                {sizeDetailData.totalOut === 0 ? '0 Pairs' : `-${sizeDetailData.totalOut.toLocaleString()} Pairs`}
               </span>
             </div>
             {sizeDetailData.outEntries.length > 0 && (() => {
@@ -3688,8 +3792,8 @@ export const StockManagement: React.FC = () => {
           ],
           [
             'STOCK OUT',
-            ...articleSizeBreakdown.map(sz => `-${sz.totalOut.toLocaleString()}`),
-            `-${matrixTotalOut.toLocaleString()}`
+            ...articleSizeBreakdown.map(sz => (sz.totalOut === 0 ? '0' : `-${sz.totalOut.toLocaleString()}`)),
+            matrixTotalOut === 0 ? '0' : `-${matrixTotalOut.toLocaleString()}`
           ],
           [
             'BALANCE',
@@ -3826,7 +3930,7 @@ export const StockManagement: React.FC = () => {
           <div className="flex flex-wrap items-center gap-3 font-mono font-bold">
             <span className="text-emerald-700">Today IN: +{todayIn.toLocaleString()}</span>
             <span className="text-slate-300">|</span>
-            <span className="text-purple-700">Today OUT: -{todayOut.toLocaleString()}</span>
+            <span className="text-purple-700">Today OUT: {todayOut === 0 ? '0' : `-${todayOut.toLocaleString()}`}</span>
             <span className="text-slate-300">|</span>
             <span className="text-blue-900">Net Today: {(todayIn - todayOut) >= 0 ? '+' : ''}{(todayIn - todayOut).toLocaleString()} Pairs</span>
           </div>
@@ -4139,12 +4243,12 @@ export const StockManagement: React.FC = () => {
                             isActive ? 'bg-blue-50/70' : 'hover:bg-blue-50/40'
                           }`}
                         >
-                          -{sz.totalOut.toLocaleString()}
+                          {sz.totalOut === 0 ? '0' : `-${sz.totalOut.toLocaleString()}`}
                         </td>
                       );
                     })}
                     <td className="px-4 py-3 font-black text-purple-900 bg-blue-50/50">
-                      -{matrixTotalOut.toLocaleString()}
+                      {matrixTotalOut === 0 ? '0' : `-${matrixTotalOut.toLocaleString()}`}
                     </td>
                   </tr>
 
@@ -4229,11 +4333,9 @@ export const StockManagement: React.FC = () => {
 
         {/* Exclusive Inline Size Detail History (Opens below Matrix when a Size Column is clicked) */}
         {expandedSizeLedgerKey && (() => {
-          const normSzKey = (s?: string) =>
-            String(s || 'Standard').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
-          const targetSzKey = normSzKey(expandedSizeLedgerKey);
+          const targetSzKey = normalizeStockSize(expandedSizeLedgerKey);
           const sizeChronoRows = combinedArticleHistory
-            .filter(r => normSzKey(r.size) === targetSzKey)
+            .filter(r => normalizeStockSize(r.size) === targetSzKey)
             .slice()
             .reverse();
           let sizeBal = 0;
@@ -5251,8 +5353,15 @@ export const StockManagement: React.FC = () => {
                 <span className="text-[10px] font-bold text-purple-700">Filtered</span>
               )}
             </div>
-            <div className="mt-2 font-mono text-2xl sm:text-3xl font-black text-purple-950 whitespace-nowrap">
-              {stockBoxTotals.sentToCustomer.toLocaleString()} <span className="text-xs font-bold text-purple-700">Pairs</span>
+            <div className={`mt-2 font-mono text-2xl sm:text-3xl font-black whitespace-nowrap ${
+              stockBoxTotals.sentToCustomer < 0 ? 'text-emerald-800' : 'text-purple-950'
+            }`}>
+              {stockBoxTotals.sentToCustomer < 0
+                ? `+${Math.abs(stockBoxTotals.sentToCustomer).toLocaleString()} `
+                : `${stockBoxTotals.sentToCustomer.toLocaleString()} `}
+              <span className={`text-xs font-bold ${stockBoxTotals.sentToCustomer < 0 ? 'text-emerald-700' : 'text-purple-700'}`}>
+                {stockBoxTotals.sentToCustomer < 0 ? 'Pairs (Wapsi)' : 'Pairs'}
+              </span>
             </div>
             <p className="mt-1 text-[11px] text-purple-700/80">
               Net dispatched (Gross - Wapsi)
@@ -5484,8 +5593,12 @@ export const StockManagement: React.FC = () => {
                         <td className="px-4 py-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
                           {factoryBaqi.toLocaleString()}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono font-bold text-purple-700 whitespace-nowrap">
-                          {sentToCustomer.toLocaleString()}
+                        <td className={`px-4 py-3 text-right font-mono font-bold whitespace-nowrap ${
+                          sentToCustomer < 0 ? 'text-emerald-700' : 'text-purple-700'
+                        }`}>
+                          {sentToCustomer < 0
+                            ? `+${Math.abs(sentToCustomer).toLocaleString()} (Wapsi)`
+                            : sentToCustomer.toLocaleString()}
                         </td>
                         <td className={`px-4 py-3 text-right font-mono font-black text-sm whitespace-nowrap ${
                           rowTotal < 0 ? 'text-rose-700' : 'text-blue-900'
@@ -5533,6 +5646,59 @@ export const StockManagement: React.FC = () => {
                     );
                   })}
                 </tbody>
+                {(() => {
+                  const dirTotals = displayedArticles.reduce(
+                    (acc, article) => {
+                      const m = stockBreakdownByArticle.get(article.articleName.trim().toLowerCase());
+                      const h = m ? m.inHand : article.availableStock;
+                      const f = m ? m.inFactory : 0;
+                      const b = m ? m.factoryBaqi : 0;
+                      const s = m ? m.sentToCustomer : article.totalOut;
+                      acc.inHand += h;
+                      acc.inFactory += f;
+                      acc.factoryBaqi += b;
+                      acc.sentToCustomer += s;
+                      acc.total += h + f + b;
+                      return acc;
+                    },
+                    { inHand: 0, inFactory: 0, factoryBaqi: 0, sentToCustomer: 0, total: 0 }
+                  );
+                  return (
+                    <tfoot className="border-t-2 border-slate-300 bg-slate-100/90 text-xs font-black">
+                      <tr>
+                        <td className="px-3 py-3" />
+                        <td className="px-3 py-3 font-mono text-slate-500">—</td>
+                        <td className="px-4 py-3 text-slate-900 uppercase tracking-wider">
+                          Total ({displayedArticles.length} Articles)
+                        </td>
+                        <td className={`px-4 py-3 text-right font-mono whitespace-nowrap ${
+                          dirTotals.inHand < 0 ? 'text-rose-700' : 'text-emerald-800'
+                        }`}>
+                          {dirTotals.inHand.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-amber-800 whitespace-nowrap">
+                          {dirTotals.inFactory.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-rose-800 whitespace-nowrap">
+                          {dirTotals.factoryBaqi.toLocaleString()}
+                        </td>
+                        <td className={`px-4 py-3 text-right font-mono whitespace-nowrap ${
+                          dirTotals.sentToCustomer < 0 ? 'text-emerald-800' : 'text-purple-800'
+                        }`}>
+                          {dirTotals.sentToCustomer < 0
+                            ? `+${Math.abs(dirTotals.sentToCustomer).toLocaleString()} (Wapsi)`
+                            : dirTotals.sentToCustomer.toLocaleString()}
+                        </td>
+                        <td className={`px-4 py-3 text-right font-mono text-sm whitespace-nowrap ${
+                          dirTotals.total < 0 ? 'text-rose-700' : 'text-blue-950'
+                        }`}>
+                          {dirTotals.total.toLocaleString()}
+                        </td>
+                        <td className="px-4 py-3 text-center text-[10px] text-slate-500">Pairs</td>
+                      </tr>
+                    </tfoot>
+                  );
+                })()}
               </table>
             </DragScrollDiv>
           )}
@@ -5641,7 +5807,12 @@ export const StockManagement: React.FC = () => {
                 <span>+ Add Stock OUT</span>
               </button>
               <span className="rounded-full bg-white border border-purple-200 px-3 py-1 font-mono text-xs font-bold text-purple-700">
-                {filteredGroupedDeliveries.length} Shipments &bull; {groupedDeliveries.reduce((s, g) => s + (g.entryType === 'return_inward' ? -g.totalPairs : g.totalPairs), 0).toLocaleString()} Pairs Out
+                {(() => {
+                  const netShipOut = groupedDeliveries.reduce((s, g) => s + (g.entryType === 'return_inward' ? -g.totalPairs : g.totalPairs), 0);
+                  return netShipOut < 0
+                    ? `${filteredGroupedDeliveries.length} Shipments • +${Math.abs(netShipOut).toLocaleString()} Pairs (Net Wapsi)`
+                    : `${filteredGroupedDeliveries.length} Shipments • ${netShipOut.toLocaleString()} Pairs Out`;
+                })()}
               </span>
               {canDeleteRecords && stockOutSubView === 'shipments' && (
                 <button
@@ -5660,11 +5831,12 @@ export const StockManagement: React.FC = () => {
           {stockOutSubView === 'articles' ? (
             selectedOutArticle ? (
               (() => {
-                const outSizes = getArticleSizeBreakdown(selectedOutArticle).filter(s => s.totalOut !== 0);
+                const outSizes = getArticleSizeBreakdown(selectedOutArticle).filter(
+                  s => (s.netCustomerOut ?? s.totalOut) !== 0
+                );
                 const outEntries = getStockOutHistory(selectedOutArticle);
                 const totalOutForArt = outEntries.reduce((s, e) => s + (Number(e.quantity) || 0), 0);
-                const normSz = (s?: string) =>
-                  String(s || 'Standard').trim().replace(/^size\s+/i, '').trim().toLowerCase() || 'standard';
+                const normSz = (s?: string) => normalizeStockSize(s);
 
                 return (
                   <div className="p-4 sm:p-6 space-y-4">
@@ -5685,8 +5857,14 @@ export const StockManagement: React.FC = () => {
                           {selectedOutArticle} &mdash; Size-Wise Stock OUT
                         </h3>
                       </div>
-                      <span className="rounded-full bg-purple-100 border border-purple-200 px-3 py-1 font-mono text-xs font-black text-purple-900">
-                        Total OUT: {totalOutForArt.toLocaleString()} Pairs
+                      <span className={`rounded-full border px-3 py-1 font-mono text-xs font-black ${
+                        totalOutForArt < 0
+                          ? 'bg-emerald-100 border-emerald-200 text-emerald-900'
+                          : 'bg-purple-100 border-purple-200 text-purple-900'
+                      }`}>
+                        {totalOutForArt < 0
+                          ? `Net Wapsi: +${Math.abs(totalOutForArt).toLocaleString()} Pairs`
+                          : `Total OUT: ${totalOutForArt.toLocaleString()} Pairs`}
                       </span>
                     </div>
 
@@ -5713,6 +5891,7 @@ export const StockManagement: React.FC = () => {
                               const szEntries = outEntries.filter(e => normSz(e.size) === normSz(sz.size));
                               const lastDate = szEntries[0]?.date || '';
                               const isExpanded = expandedOutSizeKey === sz.size;
+                              const netSzOut = sz.netCustomerOut ?? sz.totalOut;
                               return (
                                 <React.Fragment key={sz.size}>
                                   <tr
@@ -5725,10 +5904,12 @@ export const StockManagement: React.FC = () => {
                                         <span>Size {sz.size}</span>
                                       </span>
                                     </td>
-                                    <td className={`px-4 py-3 text-right font-mono font-black ${sz.totalOut < 0 ? 'text-emerald-700' : 'text-purple-800'}`}>
-                                      {sz.totalOut < 0
-                                        ? `+${Math.abs(sz.totalOut).toLocaleString()} Pairs (Return)`
-                                        : `-${sz.totalOut.toLocaleString()} Pairs`}
+                                    <td className={`px-4 py-3 text-right font-mono font-black ${netSzOut < 0 ? 'text-emerald-700' : 'text-purple-800'}`}>
+                                      {netSzOut < 0
+                                        ? `+${Math.abs(netSzOut).toLocaleString()} Pairs (Return)`
+                                        : netSzOut === 0
+                                          ? '0 Pairs'
+                                          : `-${netSzOut.toLocaleString()} Pairs`}
                                     </td>
                                     <td className="px-4 py-3 text-center font-mono font-bold text-slate-700">
                                       {szEntries.length}
@@ -5889,7 +6070,7 @@ export const StockManagement: React.FC = () => {
                               Sizes: {Array.from(art.sizes).join(', ') || 'Standard'}
                             </span>
                             <span>&bull;</span>
-                            <span>{art.deliveriesCount} Delivery Entry{art.deliveriesCount === 1 ? '' : 's'}</span>
+                            <span>{art.deliveriesCount} Delivery {art.deliveriesCount === 1 ? 'Entry' : 'Entries'}</span>
                             {art.lastDispatchDate && (
                               <>
                                 <span>&bull;</span>
@@ -5901,9 +6082,19 @@ export const StockManagement: React.FC = () => {
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
                         <div className="text-right">
-                          <span className="text-[10px] font-bold uppercase text-purple-700 block">Total OUT</span>
-                          <span className="font-mono text-base font-black text-purple-900">
-                            -{art.totalOut.toLocaleString()} Pairs
+                          <span className={`text-[10px] font-bold uppercase block ${
+                            art.totalOut < 0 ? 'text-emerald-700' : 'text-purple-700'
+                          }`}>
+                            {art.totalOut < 0 ? 'Net Wapsi' : 'Total OUT'}
+                          </span>
+                          <span className={`font-mono text-base font-black ${
+                            art.totalOut < 0 ? 'text-emerald-800' : 'text-purple-900'
+                          }`}>
+                            {art.totalOut < 0
+                              ? `+${Math.abs(art.totalOut).toLocaleString()} Pairs (Wapsi)`
+                              : art.totalOut === 0
+                                ? '0 Pairs'
+                                : `-${art.totalOut.toLocaleString()} Pairs`}
                           </span>
                         </div>
                         <span className="inline-flex items-center gap-1 rounded-lg bg-purple-50 border border-purple-200 px-2.5 py-1 text-xs font-bold text-purple-700 group-hover:bg-purple-600 group-hover:text-white transition">

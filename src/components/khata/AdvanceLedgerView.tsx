@@ -77,6 +77,7 @@ interface AdvanceLedgerViewProps {
   onBackHome: () => void;
   onSwitchLocal: () => void;
   onSwitchExport: () => void;
+  onSwitchAllParties?: () => void;
   initialPartyId?: string | null;
   onBackToAllList?: () => void;
 }
@@ -96,6 +97,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   onBackHome,
   onSwitchLocal,
   onSwitchExport,
+  onSwitchAllParties,
   initialPartyId,
   onBackToAllList
 }) => {
@@ -282,10 +284,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     }
   }, [activeCategory, categoryTabs]);
 
-  // Stats per party computed purely from advance_entries (Single Source of Truth)
+  // Stats per party computed purely from advance_entries (with legacy openingBalance fallback)
   const partyRows = useMemo(() => {
     return advanceParties.map(party => {
-      const stats = getAdvanceStatsForParty(party.id, advanceEntries, party.createdAt);
+      const stats = getAdvanceStatsForParty(
+        party.id,
+        advanceEntries,
+        party.createdAt,
+        party.openingBalance
+      );
       const normCat = normalizeAdvanceCategoryKey(party.category);
       const customMatch = advanceCustomCategories.find(
         c => c.id === party.category || c.name.trim().toLowerCase() === (party.category || '').trim().toLowerCase()
@@ -381,12 +388,23 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
 
   const selectedPartyStats = useMemo(() => {
     if (!selectedParty) return null;
-    return getAdvanceStatsForParty(selectedParty.id, advanceEntries, selectedParty.createdAt);
+    return getAdvanceStatsForParty(
+      selectedParty.id,
+      advanceEntries,
+      selectedParty.createdAt,
+      selectedParty.openingBalance
+    );
   }, [selectedParty, advanceEntries]);
 
   const selectedPartyKhataRows = useMemo(() => {
     if (!selectedParty) return [];
-    const allRows = buildAdvancePartyKhataRows(selectedParty.id, advanceEntries);
+    const allRows = buildAdvancePartyKhataRows(
+      selectedParty.id,
+      advanceEntries,
+      selectedParty.openingBalance,
+      selectedParty.createdAt,
+      selectedParty.note
+    );
     const q = khataSearch.trim().toLowerCase();
     if (!q) return allRows;
     return allRows.filter(
@@ -898,6 +916,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <Coins className="w-3 h-3" />
               <span>Advance Ledger</span>
             </button>
+            {onSwitchAllParties && (
+              <button
+                type="button"
+                onClick={onSwitchAllParties}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+              >
+                <Layers className="w-3 h-3" />
+                <span>All Parties</span>
+              </button>
+            )}
           </div>
           {isOnline ? (
             <span className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
@@ -968,7 +996,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   party: selectedParty,
                   categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
                   stats: selectedPartyStats,
-                  rows: buildAdvancePartyKhataRows(selectedParty.id, advanceEntries),
+                  rows: buildAdvancePartyKhataRows(
+                    selectedParty.id,
+                    advanceEntries,
+                    selectedParty.openingBalance,
+                    selectedParty.createdAt,
+                    selectedParty.note
+                  ),
                   settings
                 });
               } else {
@@ -1477,7 +1511,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       party: selectedParty,
                       categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
                       stats: selectedPartyStats,
-                      rows: buildAdvancePartyKhataRows(selectedParty.id, advanceEntries),
+                      rows: buildAdvancePartyKhataRows(
+                        selectedParty.id,
+                        advanceEntries,
+                        selectedParty.openingBalance,
+                        selectedParty.createdAt,
+                        selectedParty.note
+                      ),
                       settings
                     })
                   }
@@ -1518,91 +1558,98 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
               </div>
 
-              {/* Mobile Reference Style Entries List */}
-              <div className="bg-white flex-1 overflow-y-auto min-h-[280px]">
-                <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 sticky top-0 z-10">
-                  <div className="min-w-0 flex-1">Entries</div>
-                  <div className={`w-[88px] sm:w-[104px] text-right shrink-0 ${YOU_GAVE_TEXT_CLASS}`}>You Gave</div>
-                  <div className={`w-[88px] sm:w-[104px] text-right shrink-0 ${YOU_GOT_TEXT_CLASS}`}>You Got</div>
-                  <div className="w-[52px] text-right shrink-0 print:hidden"></div>
+              {/* Draggable Entries Table */}
+              <DragScrollDiv className="bg-white flex-1 overflow-auto min-h-[280px]">
+                <div className="min-w-[680px]">
+                  <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 sticky top-0 z-10">
+                    <div className="min-w-[200px] flex-1">Entries</div>
+                    <div className={`w-[100px] sm:w-[112px] text-right shrink-0 ${YOU_GAVE_TEXT_CLASS}`}>You Gave</div>
+                    <div className={`w-[100px] sm:w-[112px] text-right shrink-0 ${YOU_GOT_TEXT_CLASS}`}>You Got</div>
+                    <div className="w-[64px] text-right shrink-0 print:hidden">Action</div>
+                  </div>
+
+                  {selectedPartyKhataRows.length === 0 ? (
+                    <div className="py-14 px-4 text-center text-slate-400 text-sm">
+                      <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                      <p>No entries yet.</p>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200">
+                      {selectedPartyKhataRows.map(row => {
+                        const rowColor = getBalanceColor(row.balance);
+                        const cleanDetail = sanitizeLedgerText(row.detail);
+                        const isSyntheticOpening = row.entry.id.startsWith('__opening_');
+                        return (
+                          <div
+                            key={row.entry.id}
+                            className="px-3.5 py-3 bg-white hover:bg-blue-50/40 transition flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-[200px] flex-1">
+                              <div className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">
+                                {formatKhataDateTime(row.date, row.createdAt)}
+                              </div>
+                              {row.refNo && row.refNo !== '-' && (
+                                <div className="text-xs sm:text-[13px] font-extrabold text-blue-700 mt-0.5 truncate">
+                                  {row.refNo}
+                                </div>
+                              )}
+                              {cleanDetail && (
+                                <div className="text-sm sm:text-[15px] font-bold text-slate-900 mt-0.5 truncate">
+                                  {cleanDetail}
+                                </div>
+                              )}
+                              <div className={`text-xs sm:text-[13px] font-mono font-bold mt-1 ${rowColor.textClass}`}>
+                                Bal: {formatCurrency(Math.abs(row.balance), settings.currency)} ({rowColor.shortHint})
+                              </div>
+                            </div>
+
+                            <div className={`w-[100px] sm:w-[112px] text-right font-mono tabular-nums text-sm sm:text-base font-black shrink-0 pt-0.5 ${YOU_GAVE_TEXT_CLASS}`}>
+                              {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : ''}
+                            </div>
+
+                            <div className={`w-[100px] sm:w-[112px] text-right font-mono tabular-nums text-sm sm:text-base font-black shrink-0 pt-0.5 ${YOU_GOT_TEXT_CLASS}`}>
+                              {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : ''}
+                            </div>
+
+                            <div className="w-[64px] flex items-center justify-end gap-0.5 shrink-0 print:hidden pt-0.5">
+                              {!isSyntheticOpening && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={!isOnline}
+                                    onClick={() => {
+                                      setCorrectionTarget(row.entry);
+                                      setCorrectionDirection(row.entry.amount >= 0 ? 'reduce' : 'add');
+                                      setCorrectionAmount('');
+                                      setCorrectionReason('');
+                                      setCorrectionDate(getTodayKarachiDate());
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-[11px] font-bold text-blue-700 cursor-pointer disabled:opacity-50"
+                                    title="Adjust Entry"
+                                  >
+                                    Edit
+                                  </button>
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      disabled={!isOnline}
+                                      onClick={() => setEntryToDelete(row.entry)}
+                                      className="p-0.5 rounded text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-50"
+                                      title="Delete Entry"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-
-                {selectedPartyKhataRows.length === 0 ? (
-                  <div className="py-14 px-4 text-center text-slate-400 text-sm">
-                    <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                    <p>No entries yet.</p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-200">
-                    {selectedPartyKhataRows.map(row => {
-                      const rowColor = getBalanceColor(row.balance);
-                      const cleanDetail = sanitizeLedgerText(row.detail);
-                      return (
-                        <div
-                          key={row.entry.id}
-                          className="px-3.5 py-3 bg-white hover:bg-blue-50/40 transition flex items-start justify-between gap-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] sm:text-xs font-medium text-slate-500 truncate">
-                              {formatKhataDateTime(row.date, row.createdAt)}
-                            </div>
-                            {row.refNo && row.refNo !== '-' && (
-                              <div className="text-xs sm:text-[13px] font-extrabold text-blue-700 mt-0.5 truncate">
-                                {row.refNo}
-                              </div>
-                            )}
-                            {cleanDetail && (
-                              <div className="text-sm sm:text-[15px] font-bold text-slate-900 mt-0.5 truncate">
-                                {cleanDetail}
-                              </div>
-                            )}
-                            <div className={`text-xs sm:text-[13px] font-mono font-bold mt-1 ${rowColor.textClass}`}>
-                              Bal: {formatCurrency(Math.abs(row.balance), settings.currency)} ({rowColor.shortHint})
-                            </div>
-                          </div>
-
-                          <div className={`w-[88px] sm:w-[104px] text-right font-mono tabular-nums text-sm sm:text-base font-black shrink-0 pt-0.5 ${YOU_GAVE_TEXT_CLASS}`}>
-                            {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : ''}
-                          </div>
-
-                          <div className={`w-[88px] sm:w-[104px] text-right font-mono tabular-nums text-sm sm:text-base font-black shrink-0 pt-0.5 ${YOU_GOT_TEXT_CLASS}`}>
-                            {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : ''}
-                          </div>
-
-                          <div className="w-[52px] flex items-center justify-end gap-0.5 shrink-0 print:hidden pt-0.5">
-                            <button
-                              type="button"
-                              disabled={!isOnline}
-                              onClick={() => {
-                                setCorrectionTarget(row.entry);
-                                setCorrectionDirection(row.entry.amount >= 0 ? 'reduce' : 'add');
-                                setCorrectionAmount('');
-                                setCorrectionReason('');
-                                setCorrectionDate(getTodayKarachiDate());
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-[11px] font-bold text-blue-700 cursor-pointer disabled:opacity-50"
-                              title="Adjust Entry"
-                            >
-                              Edit
-                            </button>
-                            {canDeleteRecords && (
-                              <button
-                                type="button"
-                                disabled={!isOnline}
-                                onClick={() => setEntryToDelete(row.entry)}
-                                className="p-0.5 rounded text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-50"
-                                title="Delete Entry"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              </DragScrollDiv>
 
               {/* Pinned Bottom 2 Big Buttons: [ YOU GAVE Rs. ] [ YOU GOT Rs. ] */}
               <div className="p-3 bg-white border-t border-slate-200 grid grid-cols-2 gap-2.5 print:hidden shrink-0">
@@ -2577,14 +2624,22 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           partyName={selectedParty.name}
           categoryLabel={getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta)}
           currentBalance={selectedPartyStats.balance}
-          chronologicalRows={[...buildAdvancePartyKhataRows(selectedParty.id, advanceEntries)]
+          chronologicalRows={[
+            ...buildAdvancePartyKhataRows(
+              selectedParty.id,
+              advanceEntries,
+              selectedParty.openingBalance,
+              selectedParty.createdAt,
+              selectedParty.note
+            )
+          ]
             .reverse()
             .map(r => ({
-              id: r.id,
+              id: r.entry.id,
               date: r.date,
               detail: sanitizeLedgerText(r.detail, r.refNo || 'Entry'),
-              debit: r.debit,
-              credit: r.credit,
+              debit: r.givenDebit,
+              credit: r.recoveredCredit,
               balance: r.balance
             }))}
           currency={settings.currency}

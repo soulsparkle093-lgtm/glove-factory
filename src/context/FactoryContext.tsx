@@ -82,17 +82,20 @@ import {
   FactorySettings, 
   GLOVE_TEMPLATE_PRESETS
 } from '../data/initialFactoryData';
-import { formatStockInDateTime, isOrderInactiveStatus, safeStringCompare, toComparableString } from '../utils/factoryFormatters';
+import { formatCurrency, formatStockInDateTime, isOrderInactiveStatus, safeStringCompare, toComparableString } from '../utils/factoryFormatters';
 import { cleanSize, computeEntryHash } from '../utils/cuttingLedger';
 import { getAdvanceBalance, formatComputerLabel } from '../utils/advanceLedger';
 import {
+  canonicalSizeKey,
   getDeliveredQty,
   getOrderDeliveryBreakdown,
   getOrderDerivedMetrics,
   isReturnInwardEntry,
+  normalizeTextKey,
   OrderDerivedMetrics,
   verifyOrderSyncConsistency
 } from '../utils/deliveryCalculations';
+import { doesBillBelongToOrder } from '../utils/orderBillCalculations';
 import {
   emailToDocKey,
   hashPasswordPBKDF2,
@@ -15471,16 +15474,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Size is compulsory when recording a delivery.');
     }
 
-    let stockItem = data.stockId ? stockManagement.find(item => item.id === data.stockId) : undefined;
+    const targetArt = normalizeTextKey(articleName);
+    const targetSz = canonicalSizeKey(sizeName) || 'standard';
+    let stockItem = data.stockId
+      ? stockManagement.find(
+          item =>
+            item.id === data.stockId &&
+            normalizeTextKey(item.article || item.articleName) === targetArt &&
+            (canonicalSizeKey(item.size) || 'standard') === targetSz
+        )
+      : undefined;
     if (!stockItem) {
-      stockItem = stockManagement.find(item => 
-        (item.article || item.articleName || '').trim().toLowerCase() === articleName.toLowerCase() &&
-        (item.size || '').trim().toLowerCase() === sizeName.toLowerCase()
-      );
-    }
-    if (!stockItem) {
-      stockItem = stockManagement.find(item => 
-        (item.article || item.articleName || '').trim().toLowerCase() === articleName.toLowerCase()
+      stockItem = stockManagement.find(
+        item =>
+          normalizeTextKey(item.article || item.articleName) === targetArt &&
+          (canonicalSizeKey(item.size) || 'standard') === targetSz
       );
     }
 
@@ -15702,7 +15710,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
         return prev.map((s, i) => i === idx ? updated : s);
       }
-      return prev;
+      return [
+        ...prev,
+        {
+          id: stockItemId,
+          article: articleName,
+          articleName,
+          size: sizeName,
+          qty: -data.quantity,
+          totalStock: 0,
+          totalCuttingReceived: 0,
+          totalDelivered: data.quantity,
+          balance: -data.quantity,
+          rate: finalRate,
+          receiveIds: [],
+          deliveryIds: [deliveryId],
+          updatedAt: now
+        }
+      ];
     });
   };
 
@@ -15772,14 +15797,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const articleAdjustments = new Map<string, { articleName: string; qty: number; histories: any[] }>();
 
     dedupedItems.forEach((itm, idx) => {
-      const matchedStock =
-        stockManagement.find(s =>
-          (s.article || s.articleName || '').trim().toLowerCase() === itm.article.toLowerCase() &&
-          (s.size || '').trim().toLowerCase() === itm.size.toLowerCase()
-        ) ||
-        stockManagement.find(s =>
-          (s.article || s.articleName || '').trim().toLowerCase() === itm.article.toLowerCase()
-        );
+      const targetArt = normalizeTextKey(itm.article);
+      const targetSz = canonicalSizeKey(itm.size);
+      const matchedStock = stockManagement.find(s =>
+        normalizeTextKey(s.article || s.articleName) === targetArt &&
+        canonicalSizeKey(s.size) === targetSz
+      );
 
       const stockItemId =
         matchedStock?.id ||
@@ -16010,10 +16033,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : o
       )
     );
-    setStockManagement(prev =>
-      prev.map(s => {
+    setStockManagement(prev => {
+      const updatedIds = new Set<string>();
+      const mapped = prev.map(s => {
         const adj = stockAdjustments.get(s.id);
         if (!adj) return s;
+        updatedIds.add(s.id);
         return {
           ...s,
           totalDelivered: (s.totalDelivered || 0) + adj.qty,
@@ -16021,8 +16046,27 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           deliveryIds: [...(s.deliveryIds || []), ...adj.delIds],
           updatedAt: now
         };
-      })
-    );
+      });
+      stockAdjustments.forEach((agg, stkId) => {
+        if (updatedIds.has(stkId)) return;
+        mapped.push({
+          id: stkId,
+          article: agg.articleName,
+          articleName: agg.articleName,
+          size: agg.sizeName,
+          qty: -agg.qty,
+          totalStock: 0,
+          totalCuttingReceived: 0,
+          totalDelivered: agg.qty,
+          balance: -agg.qty,
+          rate: 0,
+          receiveIds: [],
+          deliveryIds: agg.delIds,
+          updatedAt: now
+        });
+      });
+      return mapped;
+    });
     setArticleStock(prev =>
       prev.map(art => {
         const artId = toStockArticleDocId(art.articleName, activeCompanyIdRef.current);
@@ -16415,7 +16459,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       if (matchingOrdItem) {
         const csRate = (matchingOrdItem.customSizes || []).find(
-          cs => (cs.size || '').trim().toLowerCase() === szNorm && Number(cs.rate) > 0
+          cs => canonicalSizeKey(cs.size) === canonicalSizeKey(sizeName) && Number(cs.rate) > 0
         )?.rate;
         const itemRate = Number(csRate ?? matchingOrdItem.manualUnitRate ?? matchingOrdItem.rate) || 0;
         if (itemRate > 0) return itemRate;
@@ -16454,7 +16498,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     validItems.forEach((itm, idx) => {
-      const stockItemId = toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
+      const targetArt = normalizeTextKey(itm.article);
+      const targetSz = canonicalSizeKey(itm.size);
+      const matchedStock = stockManagement.find(
+        s => normalizeTextKey(s.article || s.articleName) === targetArt && canonicalSizeKey(s.size) === targetSz
+      );
+      const stockItemId = matchedStock?.id || toStockManagementDocId(itm.article, itm.size, activeCompanyIdRef.current);
       const artId = toStockArticleDocId(itm.article, activeCompanyIdRef.current);
       const id = uniqueId(`ret-${idx}`);
       const dispatchHistoryId = uniqueId(`disp-ret-${idx}`);
@@ -16653,18 +16702,39 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     setDeliveryHistory(nextDeliveries);
     setOrderDispatchHistory(prev => [...dispatchDocs, ...prev]);
-    setStockManagement(prev =>
-      prev.map(s => {
+    setStockManagement(prev => {
+      const seenStk = new Set<string>();
+      const mapped = prev.map(s => {
         const adj = stockAdds.get(s.id);
         if (!adj) return s;
+        seenStk.add(s.id);
         return {
           ...s,
-          totalDelivered: Math.max(0, (s.totalDelivered || 0) - adj.qty),
+          totalDelivered: (s.totalDelivered || 0) - adj.qty,
           balance: (s.balance || 0) + adj.qty,
           updatedAt: now
         };
-      })
-    );
+      });
+      stockAdds.forEach((adj, stkId) => {
+        if (seenStk.has(stkId)) return;
+        mapped.push({
+          id: stkId,
+          article: adj.article,
+          articleName: adj.article,
+          size: adj.size,
+          qty: adj.qty,
+          totalStock: 0,
+          totalCuttingReceived: 0,
+          totalDelivered: -adj.qty,
+          balance: adj.qty,
+          rate: 0,
+          receiveIds: [],
+          deliveryIds: [],
+          updatedAt: now
+        });
+      });
+      return mapped;
+    });
     setArticleStock(prev =>
       prev.map(a => {
         const artId = toStockArticleDocId(a.articleName, activeCompanyIdRef.current);
@@ -16742,9 +16812,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const stockDeltaMap = new Map<string, { article: string; size: string; delta: number }>();
     const articleDeltaMap = new Map<string, { article: string; delta: number }>();
 
-    const trackDelta = (article: string, size: string, returnDelta: number) => {
+    const trackDelta = (article: string, size: string, returnDelta: number, explicitStkId?: string) => {
       if (returnDelta === 0) return;
-      const stkId = toStockManagementDocId(article, size, activeCompanyIdRef.current);
+      const targetArt = normalizeTextKey(article);
+      const targetSz = canonicalSizeKey(size);
+      const matchedStk = stockManagement.find(
+        s => normalizeTextKey(s.article || s.articleName) === targetArt && canonicalSizeKey(s.size) === targetSz
+      );
+      const stkId = explicitStkId || matchedStk?.id || toStockManagementDocId(article, size, activeCompanyIdRef.current);
       const cur = stockDeltaMap.get(stkId) || { article, size, delta: 0 };
       cur.delta += returnDelta;
       stockDeltaMap.set(stkId, cur);
@@ -16760,8 +16835,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         existingRows.find(
           r =>
             !matchedIds.has(r.id) &&
-            r.article.trim().toLowerCase() === itm.article.toLowerCase() &&
-            r.size.trim().toLowerCase() === itm.size.toLowerCase()
+            normalizeTextKey(r.article) === normalizeTextKey(itm.article) &&
+            canonicalSizeKey(r.size) === canonicalSizeKey(itm.size)
         );
       if (matched) {
         matchedIds.add(matched.id);
@@ -16981,6 +17056,52 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
     setDeliveryHistory(nextDeliveries);
+    setStockManagement(prev => {
+      const seenStk = new Set<string>();
+      const mapped = prev.map(s => {
+        const adj = stockDeltaMap.get(s.id);
+        if (!adj) return s;
+        seenStk.add(s.id);
+        return {
+          ...s,
+          totalDelivered: (s.totalDelivered || 0) - adj.delta,
+          balance: (s.balance || 0) + adj.delta,
+          updatedAt: now
+        };
+      });
+      stockDeltaMap.forEach((adj, stkId) => {
+        if (seenStk.has(stkId) || adj.delta === 0) return;
+        mapped.push({
+          id: stkId,
+          article: adj.article,
+          articleName: adj.article,
+          size: adj.size,
+          qty: adj.delta,
+          totalStock: 0,
+          totalCuttingReceived: 0,
+          totalDelivered: -adj.delta,
+          balance: adj.delta,
+          rate: 0,
+          receiveIds: [],
+          deliveryIds: [],
+          updatedAt: now
+        });
+      });
+      return mapped;
+    });
+    setArticleStock(prev =>
+      prev.map(a => {
+        const artId = toStockArticleDocId(a.articleName, activeCompanyIdRef.current);
+        const adj = articleDeltaMap.get(artId);
+        if (!adj) return a;
+        return {
+          ...a,
+          totalDelivered: (Number(a.totalDelivered) || 0) - adj.delta,
+          totalAvailable: (Number(a.totalAvailable) || 0) + adj.delta,
+          lastUpdated: now
+        };
+      })
+    );
     setOrders(prev =>
       prev.map(o =>
         o.id === order.id
@@ -17017,7 +17138,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const targets = deliveryHistory.filter(d => cleanIds.includes(d.id));
     if (!opts?.skipRecycleBin && targets.length > 0) {
-      const isReturnPass = targets.every(t => t.entryType === 'return_inward');
+      const isReturnPass = targets.every(t => isReturnInwardEntry(t));
       const gpLabel = targets[0]?.returnNo || targets[0]?.gatePassNo || targets[0]?.billNo || cleanIds[0];
       const totalPairs = targets.reduce((s, d) => s + (Number(d.quantity) || 0), 0);
       await archiveToRecycleBin({
@@ -17044,11 +17165,25 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     targets.forEach(t => {
       // For delivery: deleting adds +qty back to stock and subtracts qty from order totalDelivered.
       // For return_inward: deleting subtracts -qty from stock and adds +qty back to order net delivered.
-      const sign = t.entryType === 'return_inward' ? -1 : 1;
+      const sign = isReturnInwardEntry(t) ? -1 : 1;
       const qty = sign * (Math.abs(Number(t.quantity) || 0));
       const art = (t.article || '').trim();
       const sz = (t.size || 'Standard').trim();
-      const stkId = t.linkedStockId || (art ? toStockManagementDocId(art, sz, activeCompanyIdRef.current) : '');
+      const artNorm = normalizeTextKey(art);
+      const szCanon = canonicalSizeKey(sz);
+      const matchedStk =
+        (t.linkedStockId ? stockManagement.find(s => s.id === t.linkedStockId) : undefined) ||
+        (art
+          ? stockManagement.find(
+              s =>
+                normalizeTextKey(s.article || s.articleName) === artNorm &&
+                canonicalSizeKey(s.size) === szCanon
+            )
+          : undefined);
+      const stkId =
+        matchedStk?.id ||
+        t.linkedStockId ||
+        (art ? toStockManagementDocId(art, sz, activeCompanyIdRef.current) : '');
       if (stkId) {
         const cur = stockRestores.get(stkId) || { qty: 0, ids: new Set<string>() };
         cur.qty += qty;
@@ -17056,7 +17191,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         stockRestores.set(stkId, cur);
       }
       if (art) {
-        const artId = toStockArticleDocId(art, activeCompanyIdRef.current);
+        const matchedArt = articleStock.find(a => normalizeTextKey(a.articleName) === artNorm);
+        const artId = matchedArt ? toStockArticleDocId(matchedArt.articleName, activeCompanyIdRef.current) : toStockArticleDocId(art, activeCompanyIdRef.current);
         const curArt = articleRestores.get(artId) || { qty: 0, ids: new Set<string>() };
         curArt.qty += qty;
         curArt.ids.add(t.id);
@@ -17069,8 +17205,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (t.dispatchHistoryId) dispatchIdsToRemove.add(t.dispatchHistoryId);
     });
 
+    const delIdSet = new Set(cleanIds);
+    const remainingDeliveries = deliveryHistory.filter(d => !delIdSet.has(d.id));
+    const remainingDispatch = orderDispatchHistory.filter(h => !dispatchIdsToRemove.has(h.id));
+    const derivedOrderUpdates = new Map<
+      string,
+      { delivered: number; remaining: number; status: CustomerOrder['status'] }
+    >();
+    orderRestores.forEach((_qty, oId) => {
+      const ord = orders.find(o => o.id === oId);
+      if (!ord) return;
+      const derived = getOrderDerivedMetrics({
+        order: ord,
+        deliveryHistory: remainingDeliveries,
+        orderDispatchHistory: remainingDispatch,
+        deletedDeliveryIds: deletedDeliveryIdsRef.current,
+        cuttingEntries,
+        cuttingTransactions,
+        cuttings,
+        deletedCuttingIds: deletedCuttingIdsRef.current,
+        extraCuttingTransfers,
+        cuttingStockTransfers,
+        extraCuttingSales,
+        exportBills
+      });
+      const nextStatus: CustomerOrder['status'] =
+        derived.remainingToDeliver <= 0
+          ? 'Completed'
+          : derived.delivered > 0
+            ? 'Partial-Billed'
+            : 'Pending';
+      derivedOrderUpdates.set(oId, {
+        delivered: derived.delivered,
+        remaining: Math.max(0, derived.remainingToDeliver),
+        status: nextStatus
+      });
+    });
+
     const returnGroupIdsToRemove = new Set(
-      targets.filter(t => t.entryType === 'return_inward' && t.deliveryGroupId).map(t => t.deliveryGroupId!)
+      targets.filter(t => isReturnInwardEntry(t) && t.deliveryGroupId).map(t => t.deliveryGroupId!)
     );
     const returnPtxsToRemove = returnGroupIdsToRemove.size > 0
       ? partyTransactions.filter(
@@ -17138,17 +17311,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
-      for (const [oId, qty] of orderRestores.entries()) {
-        const ord = orders.find(o => o.id === oId);
-        if (ord) {
-          ops.push(b =>
-            b.update(doc(db!, 'customer_orders', oId), {
-              dispatchedPairs: increment(-qty),
-              totalDelivered: increment(-qty),
-              updatedAt: now
-            })
-          );
-        }
+      for (const [oId, info] of derivedOrderUpdates.entries()) {
+        ops.push(b =>
+          b.update(doc(db!, 'customer_orders', oId), {
+            dispatchedPairs: info.delivered,
+            totalDelivered: info.delivered,
+            remaining: info.remaining,
+            status: info.status,
+            updatedAt: now
+          })
+        );
       }
 
       for (let i = 0; i < ops.length; i += 450) {
@@ -17170,16 +17342,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
       }
     }
-    const delIdSet = new Set(cleanIds);
-    setDeliveryHistory(prev => prev.filter(d => !delIdSet.has(d.id)));
-    setOrderDispatchHistory(prev => prev.filter(h => !dispatchIdsToRemove.has(h.id)));
+    setDeliveryHistory(remainingDeliveries);
+    setOrderDispatchHistory(remainingDispatch);
     setStockManagement(prev =>
       prev.map(s => {
         const agg = stockRestores.get(s.id);
         if (!agg) return s;
         return {
           ...s,
-          totalDelivered: Math.max(0, (s.totalDelivered || 0) - agg.qty),
+          totalDelivered: (s.totalDelivered || 0) - agg.qty,
           balance: (s.balance || 0) + agg.qty,
           deliveryIds: (s.deliveryIds || []).filter(did => !agg.ids.has(did)),
           updatedAt: now
@@ -17194,32 +17365,27 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return {
           ...art,
           totalAvailable: (Number(art.totalAvailable) || 0) + agg.qty,
-          totalDelivered: Math.max(0, (Number(art.totalDelivered) || 0) - agg.qty),
+          totalDelivered: (Number(art.totalDelivered) || 0) - agg.qty,
           deliveryHistory: (art.deliveryHistory || []).filter(h => !h.deliveryId || !agg.ids.has(h.deliveryId))
         };
       })
     );
     setOrders(prev =>
       prev.map(o => {
-        const qty = orderRestores.get(o.id);
-        if (!qty) return o;
-        const nextDelivered = Math.max(0, (o.totalDelivered || 0) - qty);
-        const totalOrderPairs = o.totalPairs || o.totalQty || 0;
-        const nextStatus: CustomerOrder['status'] =
-          nextDelivered <= 0 ? 'Pending' : (nextDelivered < totalOrderPairs ? 'Partial-Billed' : o.status);
+        const info = derivedOrderUpdates.get(o.id);
+        if (!info) return o;
         return {
           ...o,
-          totalDelivered: nextDelivered,
-          remaining: Math.max(0, totalOrderPairs - nextDelivered),
-          status: nextStatus,
+          totalDelivered: info.delivered,
+          remaining: info.remaining,
+          status: info.status,
           updatedAt: now
         };
       })
     );
 
-    const isOnlyReturnDeleted = targets.length > 0 && targets.every(t => t.entryType === 'return_inward');
+    const isOnlyReturnDeleted = targets.length > 0 && targets.every(t => isReturnInwardEntry(t));
     if (!isOnlyReturnDeleted) {
-      const remainingDeliveries = deliveryHistory.filter(d => !delIdSet.has(d.id));
       const affectedOrderIdsForBills = new Set<string>(Array.from(orderRestores.keys()));
       if (orderId) affectedOrderIdsForBills.add(orderId);
       const billsToCancelIds: string[] = [];
@@ -17232,7 +17398,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           (b.linkedDeliveryIds || []).every(lid => delIdSet.has(lid));
         if (bOrderId && affectedOrderIdsForBills.has(bOrderId)) {
           const remDelForOrd = remainingDeliveries
-            .filter(d => d.entryType !== 'return_inward' && (d.orderId === bOrderId || d.customerOrderId === bOrderId))
+            .filter(d => !isReturnInwardEntry(d) && (d.orderId === bOrderId || d.customerOrderId === bOrderId))
             .reduce((s, d) => s + (Number(d.quantity) || 0), 0);
           if (remDelForOrd <= 0 || allLinkedDelRemoved) {
             billsToCancelIds.push(b.id);
@@ -17257,7 +17423,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     source?: string;
   }): Promise<void> => {
     const articleName = data.article.trim();
-    const size = data.size.trim() || 'Unspecified';
+    const size = data.size.trim() || 'Standard';
     if (!articleName || !data.date || !Number.isFinite(data.quantity) || data.quantity <= 0) {
       throw new Error('Enter an article, date, and a valid positive pair quantity.');
     }
@@ -17265,32 +17431,39 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     await unmarkDeletedArticle(articleName);
 
-    const articleRef = doc(db, 'article_stock', toStockArticleDocId(articleName, activeCompanyIdRef.current));
-    const stockRef = doc(db, 'stock_management', toStockManagementDocId(articleName, size, activeCompanyIdRef.current));
+    const cid = activeCompanyIdRef.current;
+    const articleId = toStockArticleDocId(articleName, cid);
+    const stockItemId = toStockManagementDocId(articleName, size, cid);
+    const articleRef = doc(db, 'article_stock', articleId);
+    const stockRef = doc(db, 'stock_management', stockItemId);
     const receiveRef = data.receiveId ? doc(db, 'cuttingEntries', data.receiveId) : doc(collection(db, 'cuttingEntries'));
     const now = new Date().toISOString();
+    const historyEntry = {
+      date: data.date,
+      pairs: data.quantity,
+      receiveId: receiveRef.id,
+      totalBalance: Number(data.totalBalance) || 0,
+      source: data.source || 'Nasim',
+      article: articleName,
+      size
+    };
     await runTransaction(db, async transaction => {
       const [articleSnapshot, stockSnapshot] = await Promise.all([
         transaction.get(articleRef),
         transaction.get(stockRef)
       ]);
-      const articleData = articleSnapshot.exists() ? articleSnapshot.data() : {};
+      void articleSnapshot;
       transaction.set(articleRef, {
         articleName,
         totalReceived: increment(data.quantity),
         totalAvailable: increment(data.quantity),
         totalDelivered: increment(0),
-        cuttingHistory: arrayUnion({
-          date: data.date,
-          pairs: data.quantity,
-          receiveId: receiveRef.id,
-          totalBalance: Number(data.totalBalance) || 0,
-          source: data.source || 'Nasim'
-        }),
+        cuttingHistory: arrayUnion(historyEntry),
         lastUpdated: serverTimestamp(),
         updatedAt: now
       }, { merge: true });
       transaction.set(stockRef, {
+        id: stockItemId,
         article: articleName,
         articleName,
         size,
@@ -17304,6 +17477,82 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updatedAt: now
       }, { merge: true });
     });
+
+    const targetArtNorm = normalizeTextKey(articleName);
+    const targetSzKey = canonicalSizeKey(size) || 'standard';
+    setArticleStock(prev => {
+      const idx = prev.findIndex(a => normalizeTextKey(a.articleName) === targetArtNorm);
+      if (idx >= 0) {
+        const cur = prev[idx];
+        const nextHist = [...(cur.cuttingHistory || []), historyEntry];
+        return prev.map((a, i) =>
+          i === idx
+            ? {
+                ...cur,
+                totalReceived: (Number(cur.totalReceived) || 0) + data.quantity,
+                totalAvailable: (Number(cur.totalAvailable) || 0) + data.quantity,
+                cuttingHistory: nextHist,
+                lastUpdated: now
+              }
+            : a
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: articleId,
+          articleName,
+          totalReceived: data.quantity,
+          totalDelivered: 0,
+          totalAvailable: data.quantity,
+          cuttingHistory: [historyEntry],
+          deliveryHistory: [],
+          lastUpdated: now
+        }
+      ];
+    });
+    setStockManagement(prev => {
+      const idx = prev.findIndex(
+        s =>
+          s.id === stockItemId ||
+          (normalizeTextKey(s.article || s.articleName) === targetArtNorm &&
+            (canonicalSizeKey(s.size) || 'standard') === targetSzKey)
+      );
+      if (idx >= 0) {
+        const cur = prev[idx];
+        return prev.map((s, i) =>
+          i === idx
+            ? {
+                ...cur,
+                qty: (Number(cur.qty) || 0) + data.quantity,
+                totalStock: (Number(cur.totalStock) || 0) + data.quantity,
+                totalCuttingReceived: (Number(cur.totalCuttingReceived) || 0) + data.quantity,
+                balance: (Number(cur.balance) || 0) + data.quantity,
+                receiveIds: [...(cur.receiveIds || []), receiveRef.id],
+                updatedAt: now
+              }
+            : s
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: stockItemId,
+          article: articleName,
+          articleName,
+          size,
+          qty: data.quantity,
+          totalStock: data.quantity,
+          totalCuttingReceived: data.quantity,
+          totalDelivered: 0,
+          balance: data.quantity,
+          rate: 0,
+          receiveIds: [receiveRef.id],
+          deliveryIds: [],
+          updatedAt: now
+        }
+      ];
+    });
   };
 
   const updateStockDelivery = async (
@@ -17314,18 +17563,71 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!current) throw new Error('The stock delivery no longer exists.');
     if (!db) throw new Error('Firestore is not available. The delivery was not updated.');
 
-    const qty = updates.quantity !== undefined ? updates.quantity : current.quantity;
+    const qty = Math.abs(Number(updates.quantity !== undefined ? updates.quantity : current.quantity) || 0);
     const dateVal = updates.date || current.date;
     const custName = updates.customerName !== undefined ? updates.customerName : current.customerName;
+    const isRet = isReturnInwardEntry(current);
+    const sign = isRet ? -1 : 1;
 
-    const stockRef = current.linkedStockId ? doc(db, 'stock_management', current.linkedStockId) : null;
-    const articleRef = doc(db, 'article_stock', toStockArticleDocId(current.article, activeCompanyIdRef.current));
+    const oldArt = (current.article || '').trim();
+    const newArt = (updates.article !== undefined ? updates.article : oldArt).trim();
+    const oldSz = (current.size || 'Standard').trim() || 'Standard';
+    const newSz = (updates.size !== undefined ? updates.size : oldSz).trim() || 'Standard';
+
+    const oldMatchedStk =
+      (current.linkedStockId ? stockManagement.find(s => s.id === current.linkedStockId) : undefined) ||
+      (oldArt
+        ? stockManagement.find(
+            s =>
+              normalizeTextKey(s.article || s.articleName) === normalizeTextKey(oldArt) &&
+              canonicalSizeKey(s.size) === canonicalSizeKey(oldSz)
+          )
+        : undefined);
+    const oldStockId =
+      oldMatchedStk?.id ||
+      current.linkedStockId ||
+      (oldArt ? toStockManagementDocId(oldArt, oldSz, activeCompanyIdRef.current) : '');
+
+    const sameBucket =
+      normalizeTextKey(oldArt) === normalizeTextKey(newArt) &&
+      canonicalSizeKey(oldSz) === canonicalSizeKey(newSz);
+    const newMatchedStk = sameBucket
+      ? oldMatchedStk
+      : newArt
+        ? stockManagement.find(
+            s =>
+              normalizeTextKey(s.article || s.articleName) === normalizeTextKey(newArt) &&
+              canonicalSizeKey(s.size) === canonicalSizeKey(newSz)
+          )
+        : undefined;
+    const newStockId = sameBucket
+      ? oldStockId
+      : newMatchedStk?.id || (newArt ? toStockManagementDocId(newArt, newSz, activeCompanyIdRef.current) : '');
+
+    const oldArtMatched = oldArt
+      ? articleStock.find(a => normalizeTextKey(a.articleName) === normalizeTextKey(oldArt))
+      : undefined;
+    const oldArtId = oldArtMatched
+      ? toStockArticleDocId(oldArtMatched.articleName, activeCompanyIdRef.current)
+      : oldArt
+        ? toStockArticleDocId(oldArt, activeCompanyIdRef.current)
+        : '';
+    const newArtMatched = newArt
+      ? articleStock.find(a => normalizeTextKey(a.articleName) === normalizeTextKey(newArt))
+      : undefined;
+    const newArtId = newArtMatched
+      ? toStockArticleDocId(newArtMatched.articleName, activeCompanyIdRef.current)
+      : newArt
+        ? toStockArticleDocId(newArt, activeCompanyIdRef.current)
+        : '';
+
     const deliveryRef = doc(db, 'stock_delivery_history', id);
     const dispatchHistoryRef = current.dispatchHistoryId
       ? doc(db, 'order_dispatch_history', current.dispatchHistoryId)
       : null;
-    const orderHistoryRef = current.orderHistoryId && current.orderId
-      ? doc(db, 'customer_orders', current.orderId, 'order_history', current.orderHistoryId)
+    const targetOrderId = current.orderId || current.customerOrderId || '';
+    const orderHistoryRef = current.orderHistoryId && targetOrderId
+      ? doc(db, 'customer_orders', targetOrderId, 'order_history', current.orderHistoryId)
       : null;
     const now = new Date().toISOString();
 
@@ -17336,6 +17638,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...current,
       ...updates,
       id,
+      article: newArt,
+      size: newSz,
+      linkedStockId: newStockId || current.linkedStockId,
       date: dateVal,
       deliveryDate: dateVal,
       quantity: qty,
@@ -17350,29 +17655,97 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       amount: amountVal
     };
 
-    const oldQuantity = Number(current.quantity) || 0;
-    const qtyDelta = qty - oldQuantity;
+    const oldSignedQty = sign * (Math.abs(Number(current.quantity) || 0));
+    const newSignedQty = sign * qty;
+    const signedDelta = newSignedQty - oldSignedQty;
 
-    if (stockRef) {
-      await updateDoc(stockRef, {
-        totalDelivered: increment(qtyDelta),
-        balance: increment(-qtyDelta),
-        updatedAt: now
-      }).catch(e => console.warn('stock_management update:', e));
+    if (oldStockId && newStockId && oldStockId === newStockId) {
+      if (signedDelta !== 0) {
+        await updateDoc(doc(db, 'stock_management', oldStockId), {
+          totalDelivered: increment(signedDelta),
+          balance: increment(-signedDelta),
+          updatedAt: now
+        }).catch(e => console.warn('stock_management update:', e));
+      }
+    } else {
+      if (oldStockId) {
+        await updateDoc(doc(db, 'stock_management', oldStockId), {
+          totalDelivered: increment(-oldSignedQty),
+          balance: increment(oldSignedQty),
+          deliveryIds: (oldMatchedStk?.deliveryIds || []).filter(did => did !== id),
+          updatedAt: now
+        }).catch(e => console.warn('stock_management old update:', e));
+      }
+      if (newStockId) {
+        await setDoc(
+          doc(db, 'stock_management', newStockId),
+          {
+            id: newStockId,
+            article: newArt,
+            articleName: newArt,
+            size: newSz,
+            totalDelivered: increment(newSignedQty),
+            balance: increment(-newSignedQty),
+            deliveryIds: arrayUnion(id),
+            updatedAt: now
+          },
+          { merge: true }
+        ).catch(e => console.warn('stock_management new update:', e));
+      }
     }
 
-    await updateDoc(articleRef, {
-      totalAvailable: increment(-qtyDelta),
-      totalDelivered: increment(qtyDelta)
-    }).catch(e => console.warn('article_stock update:', e));
+    if (oldArtId && newArtId && oldArtId === newArtId) {
+      if (signedDelta !== 0) {
+        await updateDoc(doc(db, 'article_stock', oldArtMatched?.id || oldArtId), {
+          totalAvailable: increment(-signedDelta),
+          totalDelivered: increment(signedDelta)
+        }).catch(e => console.warn('article_stock update:', e));
+      }
+    } else {
+      if (oldArtId) {
+        await updateDoc(doc(db, 'article_stock', oldArtMatched?.id || oldArtId), {
+          totalAvailable: increment(oldSignedQty),
+          totalDelivered: increment(-oldSignedQty),
+          deliveryHistory: (oldArtMatched?.deliveryHistory || []).filter(h => h.deliveryId !== id)
+        }).catch(e => console.warn('article_stock old update:', e));
+      }
+      if (newArtId) {
+        await setDoc(
+          doc(db, 'article_stock', newArtMatched?.id || newArtId),
+          {
+            articleName: newArt,
+            totalAvailable: increment(-newSignedQty),
+            totalDelivered: increment(newSignedQty),
+            deliveryHistory: arrayUnion({
+              date: dateVal,
+              orderNo: updatedDelivery.orderNo || '',
+              customerName: custName,
+              pairs: newSignedQty,
+              remainingAfter: 0,
+              deliveryId: id,
+              deliveryGroupId: updatedDelivery.deliveryGroupId,
+              size: newSz,
+              billNo: updatedDelivery.billNo || '',
+              gatePassNo: updatedDelivery.gatePassNo || '',
+              rate: rateVal || 0,
+              amount: amountVal || 0
+            }),
+            updatedAt: now
+          },
+          { merge: true }
+        ).catch(e => console.warn('article_stock new update:', e));
+      }
+    }
 
-    await updateDoc(deliveryRef, updatedDelivery as any).catch(e => console.warn('delivery update:', e));
+    await updateDoc(deliveryRef, stripUndefined(updatedDelivery) as any).catch(e => console.warn('delivery update:', e));
 
     if (dispatchHistoryRef) {
       await updateDoc(dispatchHistoryRef, {
         date: dateVal,
         quantity: qty,
-        customerName: custName
+        customerName: custName,
+        article: newArt,
+        size: newSz
       }).catch(() => {});
     }
 
@@ -17380,27 +17753,187 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await updateDoc(orderHistoryRef, {
         date: dateVal,
         quantity: qty,
-        customerName: custName
+        customerName: custName,
+        article: newArt,
+        size: newSz
       }).catch(() => {});
     }
 
-    if (current.orderId && qtyDelta !== 0) {
-      await updateDoc(doc(db, 'customer_orders', current.orderId), {
-        dispatchedPairs: increment(qtyDelta),
-        updatedAt: now
-      }).catch(e => console.warn('customer_orders dispatch update:', e));
+    const nextUpdatedDeliveries = deliveryHistory.map(d => d.id === id ? updatedDelivery : d);
+    const nextUpdatedDispatch = current.dispatchHistoryId
+      ? orderDispatchHistory.map(h =>
+          h.id === current.dispatchHistoryId
+            ? { ...h, date: dateVal, quantity: qty, customerName: custName, article: newArt, size: newSz }
+            : h
+        )
+      : orderDispatchHistory;
+
+    let derivedOrderInfo: { delivered: number; remaining: number; status: CustomerOrder['status'] } | null = null;
+    if (targetOrderId) {
+      const targetOrderObj = orders.find(o => o.id === targetOrderId);
+      if (targetOrderObj) {
+        const derived = getOrderDerivedMetrics({
+          order: targetOrderObj,
+          deliveryHistory: nextUpdatedDeliveries,
+          orderDispatchHistory: nextUpdatedDispatch,
+          deletedDeliveryIds: deletedDeliveryIdsRef.current,
+          cuttingEntries,
+          cuttingTransactions,
+          cuttings,
+          deletedCuttingIds: deletedCuttingIdsRef.current,
+          extraCuttingTransfers,
+          cuttingStockTransfers,
+          extraCuttingSales,
+          exportBills
+        });
+        const nextStatus: CustomerOrder['status'] =
+          derived.remainingToDeliver <= 0
+            ? 'Completed'
+            : derived.delivered > 0
+              ? 'Partial-Billed'
+              : 'Pending';
+        derivedOrderInfo = {
+          delivered: derived.delivered,
+          remaining: Math.max(0, derived.remainingToDeliver),
+          status: nextStatus
+        };
+        await updateDoc(doc(db, 'customer_orders', targetOrderId), {
+          dispatchedPairs: derivedOrderInfo.delivered,
+          totalDelivered: derivedOrderInfo.delivered,
+          remaining: derivedOrderInfo.remaining,
+          status: derivedOrderInfo.status,
+          updatedAt: now
+        }).catch(e => console.warn('customer_orders dispatch update:', e));
+      }
     }
 
-    const nextUpdatedDeliveries = deliveryHistory.map(d => d.id === id ? updatedDelivery : d);
     setDeliveryHistory(nextUpdatedDeliveries);
+    if (current.dispatchHistoryId) {
+      setOrderDispatchHistory(nextUpdatedDispatch);
+    }
+    setStockManagement(prev => {
+      let next = prev.map(s => {
+        if (oldStockId && newStockId && oldStockId === newStockId && s.id === oldStockId) {
+          return {
+            ...s,
+            totalDelivered: (s.totalDelivered || 0) + signedDelta,
+            balance: (s.balance || 0) - signedDelta,
+            updatedAt: now
+          };
+        }
+        if (oldStockId && s.id === oldStockId) {
+          return {
+            ...s,
+            totalDelivered: (s.totalDelivered || 0) - oldSignedQty,
+            balance: (s.balance || 0) + oldSignedQty,
+            deliveryIds: (s.deliveryIds || []).filter(did => did !== id),
+            updatedAt: now
+          };
+        }
+        if (newStockId && s.id === newStockId) {
+          return {
+            ...s,
+            totalDelivered: (s.totalDelivered || 0) + newSignedQty,
+            balance: (s.balance || 0) - newSignedQty,
+            deliveryIds: Array.from(new Set([...(s.deliveryIds || []), id])),
+            updatedAt: now
+          };
+        }
+        return s;
+      });
+      if (newStockId && !next.some(s => s.id === newStockId)) {
+        next = [
+          ...next,
+          {
+            id: newStockId,
+            article: newArt,
+            articleName: newArt,
+            size: newSz,
+            qty: -newSignedQty,
+            totalStock: 0,
+            totalCuttingReceived: 0,
+            totalDelivered: newSignedQty,
+            balance: -newSignedQty,
+            rate: 0,
+            receiveIds: [],
+            deliveryIds: [id],
+            updatedAt: now
+          } as FactoryStockItem
+        ];
+      }
+      return next;
+    });
+    setArticleStock(prev =>
+      prev.map(art => {
+        const curArtId = toStockArticleDocId(art.articleName, activeCompanyIdRef.current);
+        if (oldArtId && newArtId && oldArtId === newArtId && curArtId === oldArtId) {
+          return {
+            ...art,
+            totalAvailable: (Number(art.totalAvailable) || 0) - signedDelta,
+            totalDelivered: (Number(art.totalDelivered) || 0) + signedDelta,
+            deliveryHistory: (art.deliveryHistory || []).map(h =>
+              h.deliveryId === id ? { ...h, date: dateVal, pairs: newSignedQty, size: newSz, customerName: custName } : h
+            )
+          };
+        }
+        if (oldArtId && curArtId === oldArtId) {
+          return {
+            ...art,
+            totalAvailable: (Number(art.totalAvailable) || 0) + oldSignedQty,
+            totalDelivered: (Number(art.totalDelivered) || 0) - oldSignedQty,
+            deliveryHistory: (art.deliveryHistory || []).filter(h => h.deliveryId !== id)
+          };
+        }
+        if (newArtId && curArtId === newArtId) {
+          return {
+            ...art,
+            totalAvailable: (Number(art.totalAvailable) || 0) - newSignedQty,
+            totalDelivered: (Number(art.totalDelivered) || 0) + newSignedQty,
+            deliveryHistory: [
+              ...(art.deliveryHistory || []),
+              {
+                date: dateVal,
+                orderNo: updatedDelivery.orderNo || '',
+                customerName: custName,
+                pairs: newSignedQty,
+                remainingAfter: 0,
+                deliveryId: id,
+                deliveryGroupId: updatedDelivery.deliveryGroupId,
+                size: newSz,
+                billNo: updatedDelivery.billNo || '',
+                gatePassNo: updatedDelivery.gatePassNo || '',
+                rate: rateVal || 0,
+                amount: amountVal || 0
+              }
+            ]
+          };
+        }
+        return art;
+      })
+    );
+    if (derivedOrderInfo && targetOrderId) {
+      setOrders(prev =>
+        prev.map(o =>
+          o.id === targetOrderId
+            ? {
+                ...o,
+                totalDelivered: derivedOrderInfo!.delivered,
+                remaining: derivedOrderInfo!.remaining,
+                status: derivedOrderInfo!.status,
+                updatedAt: now
+              }
+            : o
+        )
+      );
+    }
 
-    if (current.orderId && qty <= 0) {
+    if (targetOrderId && !isRet && qty <= 0) {
       const remForOrd = nextUpdatedDeliveries
-        .filter(d => d.orderId === current.orderId || d.customerOrderId === current.orderId)
+        .filter(d => !isReturnInwardEntry(d) && (d.orderId === targetOrderId || d.customerOrderId === targetOrderId))
         .reduce((s, d) => s + (Number(d.quantity) || 0), 0);
       if (remForOrd <= 0) {
         const billsToCancelIds = exportBills
-          .filter(b => !b.isCancelled && b.orderId === current.orderId)
+          .filter(b => !b.isCancelled && b.orderId === targetOrderId)
           .map(b => b.id);
         if (billsToCancelIds.length > 0) {
           await cancelExportBillsInternal(billsToCancelIds, 'Delivery Deleted by User - Delivered by Mistake');
@@ -17871,7 +18404,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const display = articleDisplayNames.get(norm) || artName.trim();
       articleDisplayNames.set(norm, display);
       const cleanSize = sizeName.trim() || 'Standard';
-      const key = `${norm}__${cleanSize.toLowerCase()}`;
+      const canonSz = canonicalSizeKey(cleanSize) || cleanSize.toLowerCase();
+      const key = `${norm}__${canonSz}`;
       if (!sizeAgg.has(key)) {
         sizeAgg.set(key, {
           id: toStockManagementDocId(display, cleanSize, activeCompanyIdRef.current),
@@ -18047,13 +18581,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const rebuiltStockItems: FactoryStockItem[] = [];
     sizeAgg.forEach(s => {
-      const safeIn = Math.max(0, s.inQty);
-      const avail = safeIn - s.outQty;
+      const avail = s.inQty - s.outQty;
+      const sCanonSz = canonicalSizeKey(s.size) || s.size.toLowerCase();
       const existingRate =
         stockManagement.find(
           sm =>
-            (sm.article || sm.articleName || '').trim().toLowerCase() === s.article.toLowerCase() &&
-            (sm.size || 'Standard').trim().toLowerCase() === s.size.toLowerCase()
+            normalizeTextKey(sm.article || sm.articleName) === normalizeTextKey(s.article) &&
+            (canonicalSizeKey(sm.size) || (sm.size || 'Standard').trim().toLowerCase()) === sCanonSz
         )?.rate ?? 0;
       rebuiltStockItems.push({
         id: s.id,
@@ -18061,8 +18595,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         articleName: s.article,
         size: s.size,
         qty: avail,
-        totalStock: safeIn,
-        totalCuttingReceived: safeIn,
+        totalStock: s.inQty,
+        totalCuttingReceived: s.inQty,
         totalDelivered: s.outQty,
         balance: avail,
         rate: existingRate,
@@ -18074,12 +18608,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const rebuiltArticleStock: ArticleStockItem[] = [];
     articleAgg.forEach(a => {
-      const safeIn = Math.max(0, a.inQty);
-      const avail = safeIn - a.outQty;
+      const avail = a.inQty - a.outQty;
       rebuiltArticleStock.push({
         id: a.id,
         articleName: a.articleName,
-        totalReceived: safeIn,
+        totalReceived: a.inQty,
         totalDelivered: a.outQty,
         totalAvailable: avail,
         cuttingHistory: a.cuttingHistory,
@@ -18207,7 +18740,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ): Promise<void> => {
     assertCanDelete();
     const current = deliveryHistory.find(entry => entry.id === id);
-    if (current?.entryType === 'return_inward') {
+    if (current && isReturnInwardEntry(current)) {
       await deleteBulkDeliveryPass([id], current.orderId || fallbackMeta?.orderId, opts);
       return;
     }
@@ -18231,9 +18764,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Resolve article/size/quantity either from deliveryHistory, articleStock.deliveryHistory, or fallbackMeta
     let articleName = (current?.article || fallbackMeta?.article || '').trim();
-    let sizeName = (current?.size || 'Standard').trim();
+    const sizeName = (current?.size || 'Standard').trim();
     let quantity = Number(current?.quantity ?? fallbackMeta?.quantity ?? 0) || 0;
-    const orderId = current?.orderId || fallbackMeta?.orderId || '';
+    const orderId = current?.orderId || current?.customerOrderId || fallbackMeta?.orderId || '';
     const dispatchHistoryId = current?.dispatchHistoryId;
     const orderHistoryId = current?.orderHistoryId;
 
@@ -18250,15 +18783,68 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    const linkedStockId = current?.linkedStockId || (
-      articleName ? toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current) : ''
-    );
+    const matchedStk =
+      (current?.linkedStockId ? stockManagement.find(s => s.id === current.linkedStockId) : undefined) ||
+      (articleName
+        ? stockManagement.find(
+            s =>
+              normalizeTextKey(s.article || s.articleName) === normalizeTextKey(articleName) &&
+              canonicalSizeKey(s.size) === canonicalSizeKey(sizeName)
+          )
+        : undefined);
+    const linkedStockId =
+      matchedStk?.id ||
+      current?.linkedStockId ||
+      (articleName ? toStockManagementDocId(articleName, sizeName, activeCompanyIdRef.current) : '');
     const now = new Date().toISOString();
+
+    const nextDeliveries = deliveryHistory.filter(d => d.id !== id);
+    const nextDispatch = dispatchHistoryId
+      ? orderDispatchHistory.filter(h => h.id !== dispatchHistoryId && h.id !== id)
+      : orderDispatchHistory;
+    let derivedOrderInfo: { delivered: number; remaining: number; status: CustomerOrder['status'] } | null = null;
+    if (orderId) {
+      const targetOrderObj = orders.find(o => o.id === orderId);
+      if (targetOrderObj) {
+        const derived = getOrderDerivedMetrics({
+          order: targetOrderObj,
+          deliveryHistory: nextDeliveries,
+          orderDispatchHistory: nextDispatch,
+          deletedDeliveryIds: deletedDeliveryIdsRef.current,
+          cuttingEntries,
+          cuttingTransactions,
+          cuttings,
+          deletedCuttingIds: deletedCuttingIdsRef.current,
+          extraCuttingTransfers,
+          cuttingStockTransfers,
+          extraCuttingSales,
+          exportBills
+        });
+        const nextStatus: CustomerOrder['status'] =
+          derived.remainingToDeliver <= 0
+            ? 'Completed'
+            : derived.delivered > 0
+              ? 'Partial-Billed'
+              : 'Pending';
+        derivedOrderInfo = {
+          delivered: derived.delivered,
+          remaining: Math.max(0, derived.remainingToDeliver),
+          status: nextStatus
+        };
+      }
+    }
 
     if (db) {
       try {
         const stockRef = linkedStockId ? doc(db, 'stock_management', linkedStockId) : null;
-        const articleRef = articleName ? doc(db, 'article_stock', toStockArticleDocId(articleName, activeCompanyIdRef.current)) : null;
+        const matchedArtDoc = articleName
+          ? articleStock.find(a => normalizeTextKey(a.articleName) === normalizeTextKey(articleName))
+          : undefined;
+        const articleRef = matchedArtDoc
+          ? doc(db, 'article_stock', matchedArtDoc.id)
+          : articleName
+            ? doc(db, 'article_stock', toStockArticleDocId(articleName, activeCompanyIdRef.current))
+            : null;
         const deliveryRef = doc(db, 'stock_delivery_history', id);
         const orderRef = orderId ? doc(db, 'customer_orders', orderId) : null;
 
@@ -18302,12 +18888,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             transaction.delete(doc(db!, 'customer_orders', orderId, 'order_history', orderHistoryId));
           }
           // CRITICAL: Only update parent customer order if it STILL exists (handles orphaned deliveries!)
-          if (orderSnapshot && orderSnapshot.exists() && orderRef && quantity > 0) {
-            transaction.update(orderRef, {
-              dispatchedPairs: increment(-quantity),
-              totalDelivered: increment(-quantity),
-              updatedAt: now
-            });
+          if (orderSnapshot && orderSnapshot.exists() && orderRef) {
+            if (derivedOrderInfo) {
+              transaction.update(orderRef, {
+                dispatchedPairs: derivedOrderInfo.delivered,
+                totalDelivered: derivedOrderInfo.delivered,
+                remaining: derivedOrderInfo.remaining,
+                status: derivedOrderInfo.status,
+                updatedAt: now
+              });
+            } else if (quantity > 0) {
+              transaction.update(orderRef, {
+                dispatchedPairs: increment(-quantity),
+                totalDelivered: increment(-quantity),
+                updatedAt: now
+              });
+            }
           }
         });
 
@@ -18336,12 +18932,26 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    const nextDeliveries = deliveryHistory.filter(d => d.id !== id);
     setDeliveryHistory(nextDeliveries);
 
     if (dispatchHistoryId) {
-      const nextDispatch = orderDispatchHistory.filter(h => h.id !== dispatchHistoryId && h.id !== id);
       setOrderDispatchHistory(nextDispatch);
+    }
+
+    if (derivedOrderInfo && orderId) {
+      setOrders(prev =>
+        prev.map(o =>
+          o.id === orderId
+            ? {
+                ...o,
+                totalDelivered: derivedOrderInfo!.delivered,
+                remaining: derivedOrderInfo!.remaining,
+                status: derivedOrderInfo!.status,
+                updatedAt: now
+              }
+            : o
+        )
+      );
     }
 
     setArticleStock(prev => prev.map(art => {
@@ -18355,7 +18965,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return {
         ...art,
         totalAvailable: (Number(art.totalAvailable) || 0) + quantity,
-        totalDelivered: Math.max(0, (Number(art.totalDelivered) || 0) - quantity),
+        totalDelivered: (Number(art.totalDelivered) || 0) - quantity,
         deliveryHistory: filteredHist
       };
     }));
@@ -18364,7 +18974,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (s.id !== linkedStockId && !(s.deliveryIds || []).includes(id)) return s;
       return {
         ...s,
-        totalDelivered: Math.max(0, (Number(s.totalDelivered) || 0) - quantity),
+        totalDelivered: (Number(s.totalDelivered) || 0) - quantity,
         balance: (Number(s.balance) || 0) + quantity,
         deliveryIds: (s.deliveryIds || []).filter(dId => dId !== id)
       };
@@ -18382,7 +18992,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const remainingLinked = (b.linkedDeliveryIds || []).filter(lid => lid !== id);
       if (orderId && bOrderId === orderId) {
         const remForOrd = nextDeliveries
-          .filter(d => d.orderId === orderId || d.customerOrderId === orderId)
+          .filter(d => !isReturnInwardEntry(d) && (d.orderId === orderId || d.customerOrderId === orderId))
           .reduce((s, d) => s + (Number(d.quantity) || 0), 0);
         if (remForOrd <= 0 || (hasLinked && remainingLinked.length === 0)) {
           billsToCancelIds.push(b.id);
@@ -18760,6 +19370,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     (articleStock || []).forEach(stock => {
       if ((stock.articleName || '').trim().toLowerCase() === target) {
         (stock.cuttingHistory || []).forEach((hist, index) => {
+          if (hist.article && hist.article.trim().toLowerCase() !== target) return;
           const recId = hist.receiveId || `art-hist-${index}-${hist.date}`;
           if (deletedCuttingIdSet.has(recId)) return;
           const isCuttingBacked =
@@ -18843,44 +19454,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
-    // 4. Unlinked Export Bills (Export sales not already represented by deliveryHistory)
-    (exportBills || []).forEach(b => {
-      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
-      if (b.orderId && deletedOrderIdSet.has(b.orderId)) return;
-      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
-      const bBillNoLow = (b.billNo || '').trim().toLowerCase();
-      (b.items || []).forEach((itm, idx) => {
-        if ((itm.article || '').trim().toLowerCase() !== target) return;
-        const alreadyInDel = (deliveryHistory || []).some(
-          d =>
-            !deletedDeliveryIdSet.has(d.id) &&
-            d.entryType !== 'return_inward' &&
-            (d.article || '').trim().toLowerCase() === target &&
-            ((bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
-              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
-        );
-        if (alreadyInDel) return;
-        const expId = `expbill-${b.id}-${idx}`;
-        if (seenIds.has(expId) || deletedDeliveryIdSet.has(expId)) return;
-        const qty = Math.abs(Number(itm.qty) || 0);
-        if (qty <= 0) return;
-        seenIds.add(expId);
-        items.push({
-          id: expId,
-          date: b.date,
-          orderName: b.orderNo ? `Export Bill #${b.billNo} (#${b.orderNo}) - ${b.companyName}` : `Export Bill #${b.billNo} - ${b.companyName}`,
-          orderNo: b.orderNo || '',
-          customerName: b.companyName || 'Export Customer',
-          quantity: qty,
-          entryType: 'delivery',
-          destination: `Export Bill #${b.billNo}${b.companyName ? ` - ${b.companyName}` : ''}`,
-          size: itm.size || 'Standard',
-          notes: b.description || `Export Bill #${b.billNo}`,
-          rawEntry: { ...b, article: itm.article, size: itm.size || 'Standard', billNo: b.billNo }
-        });
-      });
-    });
-
     // Sort newest date on top
     return items.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.id, a.id));
   };
@@ -18960,6 +19533,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     (articleStock || []).forEach(stock => {
       if ((stock.articleName || '').trim().toLowerCase() === target) {
         (stock.deliveryHistory || []).forEach((hist, index) => {
+          if ((hist as any).article && String((hist as any).article).trim().toLowerCase() !== target) return;
           const delId = hist.deliveryId || `art-del-${index}-${hist.date}`;
           if (deletedDeliveryIdSet.has(delId)) return;
           if ((hist as any).orderId && deletedOrderIdSet.has((hist as any).orderId)) return;
@@ -18990,6 +19564,44 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         });
       }
+    });
+
+    // 4. Unlinked Export Bills (Export sales not already represented by deliveryHistory)
+    (exportBills || []).forEach(b => {
+      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.orderId && deletedOrderIdSet.has(b.orderId)) return;
+      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
+      const bBillNoLow = (b.billNo || '').trim().toLowerCase();
+      (b.items || []).forEach((itm, idx) => {
+        if ((itm.article || '').trim().toLowerCase() !== target) return;
+        const alreadyInDel = (deliveryHistory || []).some(
+          d =>
+            !deletedDeliveryIdSet.has(d.id) &&
+            d.entryType !== 'return_inward' &&
+            (d.article || '').trim().toLowerCase() === target &&
+            ((bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
+              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
+        );
+        if (alreadyInDel) return;
+        const expId = `expbill-${b.id}-${idx}`;
+        if (seenIds.has(expId) || deletedDeliveryIdSet.has(expId)) return;
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty <= 0) return;
+        seenIds.add(expId);
+        items.push({
+          id: expId,
+          date: b.date,
+          orderName: b.orderNo ? `Export Bill #${b.billNo} (#${b.orderNo}) - ${b.companyName}` : `Export Bill #${b.billNo} - ${b.companyName}`,
+          orderNo: b.orderNo || '',
+          customerName: b.companyName || 'Export Customer',
+          quantity: qty,
+          entryType: 'delivery',
+          destination: `Export Bill #${b.billNo}${b.companyName ? ` - ${b.companyName}` : ''}`,
+          size: itm.size || 'Standard',
+          notes: b.description || `Export Bill #${b.billNo}`,
+          rawEntry: { ...b, article: itm.article, size: itm.size || 'Standard', billNo: b.billNo }
+        });
+      });
     });
 
     // Sort newest date on top
@@ -19228,8 +19840,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const inHistory = getStockInHistory(displayName);
       const outHistory = getStockOutHistory(displayName);
 
-      const totalIn = Math.max(0, inHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0));
-      // Return Inward entries carry negative quantity so they subtract from OUT and add back (+Stock) to availableStock
+      const totalIn = inHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+      // Return Inward (Wapsi) entries carry negative quantity in outHistory so they subtract from OUT and add (+Stock) to availableStock
       const totalOut = outHistory.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
       const availableStock = totalIn - totalOut;
 
@@ -19273,7 +19885,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return result.sort((a, b) => a.articleName.localeCompare(b.articleName, undefined, { sensitivity: 'base' }));
   };
 
+  const normalizeStockSizeKey = (raw?: string): string => {
+    const canon = canonicalSizeKey(raw);
+    if (!canon || canon === 'std' || canon === 'standard' || canon === 'unspecified') return 'standard';
+    return canon;
+  };
+
   const formatSizeDisplay = (raw?: string): string => {
+    const key = normalizeStockSizeKey(raw);
+    if (key === 'standard') return 'Standard';
+    if (/^\d+$/.test(key)) return key;
     const cleaned = String(raw || '').trim().replace(/^size\s+/i, '').trim();
     return cleaned || 'Standard';
   };
@@ -19289,7 +19910,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const seen = new Set<string>();
     const unique: string[] = [];
     parts.forEach(p => {
-      const k = p.toLowerCase();
+      const k = normalizeStockSizeKey(p);
       if (!seen.has(k)) {
         seen.add(k);
         unique.push(p);
@@ -19304,7 +19925,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const normalizeSizeKey = (raw?: string): string => {
-    return resolvePrimarySize(raw).toLowerCase();
+    return normalizeStockSizeKey(resolvePrimarySize(raw));
   };
 
   const getArticleSizeBreakdown = (articleName: string): ArticleSizeStockSummary[] => {
@@ -19313,18 +19934,33 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const inHistory = getStockInHistory(articleName);
     const outHistory = getStockOutHistory(articleName);
 
-    const sizeMap = new Map<string, { display: string; totalIn: number; totalOut: number }>();
+    const sizeMap = new Map<
+      string,
+      {
+        display: string;
+        cuttingIn: number;
+        cutterReturn: number;
+        wapsiIn: number;
+        deliveredOut: number;
+      }
+    >();
 
     const ensureSize = (rawSize?: string) => {
       const display = resolvePrimarySize(rawSize);
-      const key = display.toLowerCase();
+      const key = normalizeStockSizeKey(display);
       if (!sizeMap.has(key)) {
-        sizeMap.set(key, { display, totalIn: 0, totalOut: 0 });
+        sizeMap.set(key, {
+          display,
+          cuttingIn: 0,
+          cutterReturn: 0,
+          wapsiIn: 0,
+          deliveredOut: 0
+        });
       }
       return sizeMap.get(key)!;
     };
 
-    // 1. Collect sizes from orders (items & cuttingArticleSizes)
+    // 1. Collect sizes strictly for this article from orders (items & cuttingArticleSizes)
     (orders || []).forEach(ord => {
       if (deletedOrderIdSet.has(ord.id)) return;
       (ord.items || []).forEach(itm => {
@@ -19341,7 +19977,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
-    // 2. Collect sizes from master & stock_management & products
+    // 2. Collect sizes strictly for this article from master, stock_management & products
     articlesMaster.forEach(a => {
       if (a.articleName.trim().toLowerCase() === targetArtNorm) {
         (a.sizes || []).forEach(s => {
@@ -19360,25 +19996,41 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    // 3. Accumulate IN & OUT strictly from history (Single Source of Truth)
+    // 3. Accumulate Cutting Wusool (+), Wapsi (+), Delivered / Export (-), Cutter Return (-)
     inHistory.forEach(item => {
       const rec = ensureSize(item.size);
-      rec.totalIn += Number(item.quantity) || 0;
+      const q = Number(item.quantity) || 0;
+      const isRet = q < 0 || (item.rawEntry as any)?.type === 'RETURN';
+      if (isRet) {
+        rec.cutterReturn += Math.abs(q);
+      } else {
+        rec.cuttingIn += Math.abs(q);
+      }
     });
     outHistory.forEach(item => {
       const rec = ensureSize(item.size);
-      rec.totalOut += Number(item.quantity) || 0;
+      const q = Number(item.quantity) || 0;
+      const isWapsi = q < 0 || item.entryType === 'return_inward' || isReturnInwardEntry(item.rawEntry);
+      if (isWapsi) {
+        rec.wapsiIn += Math.abs(q);
+      } else {
+        rec.deliveredOut += Math.abs(q);
+      }
     });
 
     return Array.from(sizeMap.values())
       .map(v => {
-        const safeIn = Math.max(0, v.totalIn);
+        // Formula: Stock = Cutting Wusool + Wapsi - Delivered - Export - Cutter Return
+        const totalIn = v.cuttingIn + v.wapsiIn;
+        const totalOut = v.deliveredOut + v.cutterReturn;
+        const netCustomerOut = v.deliveredOut - v.wapsiIn;
         return {
           articleName: articleName.trim(),
           size: v.display,
-          totalIn: safeIn,
-          totalOut: v.totalOut,
-          balance: safeIn - v.totalOut
+          totalIn,
+          totalOut,
+          netCustomerOut,
+          balance: totalIn - totalOut
         };
       })
       .sort((a, b) => a.size.localeCompare(b.size, undefined, { numeric: true, sensitivity: 'base' }));
@@ -19492,16 +20144,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       row.balanceAfter = running;
     });
 
-    const totalIn = Math.max(0, inItems.reduce((s, i) => s + (Number(i.quantity) || 0), 0));
-    const totalOut = outItems.reduce((s, o) => s + (Number(o.quantity) || 0), 0);
-
     const reversed = [...chronological].reverse();
+    const inEntries = reversed.filter(r => r.direction === 'IN');
+    const outEntries = reversed.filter(r => r.direction === 'OUT');
+    // Exclude EXTRA_TRANSFER audit rows (balanceDelta === 0) when summing physical IN/OUT
+    const totalIn = inEntries
+      .filter(r => r.entryCategory !== 'EXTRA_TRANSFER')
+      .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const totalOut = outEntries.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+
     return {
       totalIn,
       totalOut,
       balance: totalIn - totalOut,
-      inEntries: reversed.filter(r => r.direction === 'IN'),
-      outEntries: reversed.filter(r => r.direction === 'OUT')
+      inEntries,
+      outEntries
     };
   };
 
@@ -20015,7 +20672,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const completedOrders = allOrders.filter(o => isOrderInactiveStatus(o.status));
 
       const getOrderTotalPairsOnce = (o: CustomerOrder): number => {
-        return getOrderDerivedMetricsFn(o).orderedQty;
+        return computeOrderDerivedMetrics(o)?.orderedQty ?? 0;
       };
 
       const activeOrderedPairs = activeOrders.reduce((sum, o) => sum + getOrderTotalPairsOnce(o), 0);

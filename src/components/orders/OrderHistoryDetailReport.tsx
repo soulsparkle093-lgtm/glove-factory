@@ -3,6 +3,7 @@ import { ArrowRightLeft, FileText } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { computeOrderBillSummary, doesBillBelongToOrder } from '../../utils/orderBillCalculations';
+import { canonicalSizeKey } from '../../utils/deliveryCalculations';
 
 interface OrderSummaryRow {
   key: string;
@@ -46,8 +47,7 @@ interface OrderHistoryDetailReportProps {
 }
 
 const normalize = (value: string): string => value.trim().toLocaleLowerCase();
-const normalizeSize = (value: string): string =>
-  value.trim().replace(/^size\s*/i, '').trim().toLocaleLowerCase();
+const normalizeSize = (value: string): string => canonicalSizeKey(value);
 
 const formatSize = (value: string): string => {
   return value.trim() || '-';
@@ -558,10 +558,15 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                   )}
                 </div>
                 <div>
-                  <span className="text-[11px] text-slate-500 block">Delivered</span>
+                  <span className="text-[11px] text-slate-500 block">Net Delivered</span>
                   <span className="text-[14px] font-bold font-mono tabular-nums text-black block">
                     {totals.delivered.toLocaleString()}
                   </span>
+                  {derivedMetrics && derivedMetrics.returnInward > 0 && (
+                    <span className="block text-[10px] font-mono font-bold text-orange-700">
+                      Gross {derivedMetrics.grossDelivered.toLocaleString()} &minus; Ret {derivedMetrics.returnInward.toLocaleString()}
+                    </span>
+                  )}
                   {grandOrderBalance > 0 ? (
                     <span className="block text-[11px] font-mono font-bold text-red-600">
                       Rem: {grandOrderBalance.toLocaleString()}
@@ -946,6 +951,11 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-bold text-black">
                   <span className="block">{totals.delivered.toLocaleString()}</span>
+                  {derivedMetrics && derivedMetrics.returnInward > 0 && (
+                    <span className="block text-[10px] font-bold text-orange-700 mt-0.5">
+                      Gross {derivedMetrics.grossDelivered.toLocaleString()} &minus; Ret {derivedMetrics.returnInward.toLocaleString()}
+                    </span>
+                  )}
                   {grandOrderBalance > 0 ? (
                     <span className="block text-[11px] font-bold text-red-600 mt-0.5">
                       Rem: {grandOrderBalance.toLocaleString()}

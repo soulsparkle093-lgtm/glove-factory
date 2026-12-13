@@ -73,7 +73,8 @@ import {
   getOrderDeliveryBreakdown,
   verifyOrderSyncConsistency,
   normalizeTextKey,
-  normalizeSizeKey
+  normalizeSizeKey,
+  canonicalSizeKey
 } from '../utils/deliveryCalculations';
 import { openArticleCuttingPdfPreview } from '../utils/articlePdfHelper';
 
@@ -192,7 +193,7 @@ interface GatePassArticleRow {
 }
 
 const normalizeArticleSize = (value: string) => {
-  const normalized = value.trim().toLocaleLowerCase();
+  const canonical = canonicalSizeKey(value);
   const aliases: Record<string, string> = {
     small: 's',
     medium: 'm',
@@ -202,7 +203,7 @@ const normalizeArticleSize = (value: string) => {
     '2xl': 'xxl',
     'xx-large': 'xxl'
   };
-  return aliases[normalized] || normalized;
+  return aliases[canonical] || canonical;
 };
 
 export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
@@ -1154,7 +1155,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   const getSizeDelivered = (article: string, size: string) =>
     orderDerivedMetrics?.getSizeMetrics(article, size)?.delivered ??
-    (orderDeliveryBreakdown.deliveredByArtSize.get(`${normalizeTextKey(article)}___${normalizeSizeKey(size)}`) || 0);
+    (orderDeliveryBreakdown.deliveredByArtSize.get(`${normalizeTextKey(article)}___${canonicalSizeKey(size)}`) || 0);
 
   const getArticleDelivered = (article: string) => {
     const artKey = normalizeTextKey(article);
@@ -1179,7 +1180,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     hasExplicitPassNo?: boolean;
     date?: string;
   }) => {
-    const rawToken = (r.entryType === 'return_inward' ? (r.returnNo || r.gatePassNo) : r.gatePassNo || '').trim().toLowerCase();
+    const rawToken = (r.entryType === 'return_inward' ? (r.returnNo || r.gatePassNo || '') : (r.gatePassNo || '')).trim().toLowerCase();
     const prefix = r.entryType === 'return_inward' ? 'ret' : 'del';
     if (r.deliveryGroupId) {
       return `${prefix}-grp:${r.deliveryGroupId}`;
@@ -1409,7 +1410,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   // Catalog of ONLY this order's articles & their live ordered / net delivered / balance per size (No Size-10 guessing)
   const orderArticleCatalog = useMemo(() => {
     const normArt = (s: string) => normalizeTextKey(s);
-    const normSize = (s: string) => normalizeSizeKey(s);
+    const normSize = (s: string) => canonicalSizeKey(s);
     const map = new Map<string, {
       article: string;
       sizes: Array<{ size: string; ordered: number; delivered: number; balance: number }>;
@@ -1762,8 +1763,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
   // Extra Cutting Stock rows & transfer logs for this order (must stay before early return)
   const orderExtraCuttingStockRows = useMemo(() => {
-    const normArt = (s: string) => (s || '').trim().toLowerCase();
-    const normSz = (s: string) => (s || '').trim().replace(/^size\s*/i, '').trim().toLowerCase();
+    const normArt = (s: string) => normalizeTextKey(s);
+    const normSz = (s: string) => canonicalSizeKey(s);
     const map = new Map<string, {
       key: string;
       article: string;
@@ -2505,8 +2506,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
     const matchedBal = orderRemainingBalanceSizes.find(
       r =>
-        r.article.trim().toLowerCase() === uniBalanceArticle.trim().toLowerCase() &&
-        r.size.trim().toLowerCase() === uniBalanceSize.trim().toLowerCase()
+        normalizeTextKey(r.article) === normalizeTextKey(uniBalanceArticle) &&
+        canonicalSizeKey(r.size) === canonicalSizeKey(uniBalanceSize)
     );
     if (!matchedBal || matchedBal.availableBalance <= 0) {
       setUniBalanceError('Balance is 0, transfer cannot proceed');
@@ -3006,7 +3007,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
     if (extraBreakdown.length > 0) {
       const itemsWithExtra = itemsToDeliver.map(itm => {
-        const k = `${itm.article.toLowerCase()}___${itm.size.toLowerCase()}`;
+        const k = `${normalizeTextKey(itm.article)}___${canonicalSizeKey(itm.size)}`;
         const remExtra = extraByKey.get(k) || 0;
         const assignExtra = Math.min(itm.quantity, remExtra);
         if (assignExtra > 0) extraByKey.set(k, remExtra - assignExtra);
@@ -3065,11 +3066,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           showToast(`Select a valid size for Article ${block.article}.`, 'error');
           return;
         }
-        const sizeMeta = artEntry?.sizes.find(s => s.size.toLowerCase() === row.size.trim().toLowerCase());
+        const sizeMeta = artEntry?.sizes.find(s => canonicalSizeKey(s.size) === canonicalSizeKey(row.size));
         const ordered = sizeMeta ? sizeMeta.ordered : 0;
         const delivered = sizeMeta ? sizeMeta.delivered : 0;
         const balance = sizeMeta ? sizeMeta.balance : 0;
-        const key = `${block.article.trim().toLowerCase()}___${row.size.trim().toLowerCase()}`;
+        const key = `${normalizeTextKey(block.article)}___${canonicalSizeKey(row.size)}`;
         const prevAgg = combinedByArtSize.get(key) || {
           article: block.article.trim(),
           size: row.size.trim(),
@@ -3237,8 +3238,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     const primary = items[0];
     const rowsByArticle = new Map<string, Record<string, string>>();
     items.forEach(itm => {
-      const art = (itm.article || '').trim() || orderArticleCatalog[0]?.article || '';
-      const sz = (itm.size || 'Standard').trim() || 'Standard';
+      const artEntry = orderArticleCatalog.find(a => normalizeTextKey(a.article) === normalizeTextKey(itm.article));
+      const art = artEntry?.article || (itm.article || '').trim() || orderArticleCatalog[0]?.article || '';
+      const rawSz = (itm.size || 'Standard').trim() || 'Standard';
+      const matchedCatalogSz = artEntry?.sizes.find(s => canonicalSizeKey(s.size) === canonicalSizeKey(rawSz))?.size;
+      const sz = matchedCatalogSz || rawSz;
       const existingMap = rowsByArticle.get(art) || {};
       const prevQty = Number(existingMap[sz]) || 0;
       existingMap[sz] = String(prevQty + itm.qty);
@@ -3280,8 +3284,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       const primary = editItems[0];
       const rowsByArticle = new Map<string, Record<string, string>>();
       editItems.forEach(itm => {
-        const art = (itm.article || '').trim() || orderArticleCatalog[0]?.article || '';
-        const sz = (itm.size || 'Standard').trim() || 'Standard';
+        const artEntry = orderArticleCatalog.find(a => normalizeTextKey(a.article) === normalizeTextKey(itm.article));
+        const art = artEntry?.article || (itm.article || '').trim() || orderArticleCatalog[0]?.article || '';
+        const rawSz = (itm.size || 'Standard').trim() || 'Standard';
+        const matchedCatalogSz = artEntry?.sizes.find(s => canonicalSizeKey(s.size) === canonicalSizeKey(rawSz))?.size;
+        const sz = matchedCatalogSz || rawSz;
         const existingMap = rowsByArticle.get(art) || {};
         const prevQty = Number(existingMap[sz]) || 0;
         existingMap[sz] = String(prevQty + itm.qty);
@@ -3610,7 +3617,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
     if (extraBreakdown.length > 0) {
       const itemsWithExtra = itemsToDeliver.map(itm => {
-        const k = `${itm.article.toLowerCase()}___${itm.size.toLowerCase()}`;
+        const k = `${normalizeTextKey(itm.article)}___${canonicalSizeKey(itm.size)}`;
         const remExtra = extraByKey.get(k) || 0;
         const assignExtra = Math.min(itm.quantity, remExtra);
         if (assignExtra > 0) extraByKey.set(k, remExtra - assignExtra);
@@ -3680,11 +3687,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       Object.entries(row.sizeQtys).forEach(([szKey, rawVal]) => {
         const qty = Math.round(Number(rawVal) || 0);
         if (qty <= 0) return;
-        const sizeMeta = artEntry?.sizes.find(s => s.size.toLowerCase() === szKey.trim().toLowerCase());
+        const sizeMeta = artEntry?.sizes.find(s => canonicalSizeKey(s.size) === canonicalSizeKey(szKey));
         const ordered = sizeMeta ? sizeMeta.ordered : totalOriginalPairs;
         const delivered = sizeMeta ? sizeMeta.delivered : totalDeliveredPairs;
         const balance = sizeMeta ? sizeMeta.balance : remainingToDeliverPairs;
-        const mapKey = `${art.toLowerCase()}___${szKey.trim().toLowerCase()}`;
+        const mapKey = `${normalizeTextKey(art)}___${canonicalSizeKey(szKey)}`;
         const prev = combinedByArtSize.get(mapKey) || {
           article: art,
           size: szKey.trim(),
@@ -4523,14 +4530,16 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </div>
 
               <div className={`${itemBase} border-emerald-200 bg-emerald-50/60 text-emerald-900`}>
-                <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Delivered:</span>
-                <span>{totalGrossDeliveredPairs.toLocaleString()}</span>
+                <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">
+                  {totalReturnInwardPairs > 0 ? 'Net Delivered:' : 'Delivered:'}
+                </span>
+                <span className="font-black">{totalDeliveredPairs.toLocaleString()}</span>
                 {totalReturnInwardPairs > 0 && (
                   <>
                     <span className="text-slate-300">|</span>
-                    <span className="text-orange-700">Return Inward: {totalReturnInwardPairs.toLocaleString()}</span>
+                    <span className="text-[11px] text-slate-600">Gross: {totalGrossDeliveredPairs.toLocaleString()}</span>
                     <span className="text-slate-300">|</span>
-                    <span className="text-emerald-950 font-black">Net Delivered: {totalDeliveredPairs.toLocaleString()}</span>
+                    <span className="text-[11px] text-orange-700">Return: -{totalReturnInwardPairs.toLocaleString()}</span>
                   </>
                 )}
               </div>
@@ -4766,6 +4775,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               <div className="text-lg sm:text-2xl font-black text-blue-700 font-mono">
                 {dispatchedPairs.toLocaleString()} <span className="text-[11px] sm:text-xs font-medium text-slate-500">pairs</span>
               </div>
+              {totalReturnInwardPairs > 0 && (
+                <div className="mt-0.5 text-[11px] font-mono font-bold text-orange-700">
+                  Gross {totalGrossDeliveredPairs.toLocaleString()} &minus; Return {totalReturnInwardPairs.toLocaleString()}
+                </div>
+              )}
               <div className="mt-2 text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1">
                 <span>{dispatchedPct}% delivered</span>
                 <span className="font-semibold text-blue-800">{orderInvoices.length} Invoices</span>
@@ -5072,7 +5086,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             }
 
             const normalizeArt = (s: string) => normalizeTextKey(s);
-            const normalizeSize = (s: string) => normalizeSizeKey(s);
+            const normalizeSize = (s: string) => canonicalSizeKey(s);
 
             // Include any extra sizes present in orderDerivedMetrics.sizeRows for this article so top Section B matches bottom report
             if (orderDerivedMetrics?.sizeRows) {
@@ -5081,8 +5095,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 .filter(dsr => normalizeArt(dsr.article) === artKeyNorm)
                 .forEach(dsr => {
                   const cleanSz = (dsr.size || 'Standard').trim() || 'Standard';
+                  const hasActivity = dsr.ordered !== 0 || dsr.delivered !== 0 || dsr.cuttingReceived !== 0;
+                  if ((cleanSz === '-' || cleanSz === 'Not Size-wise') && !hasActivity) return;
                   if (!sizeRows.some(sr => normalizeSize(sr.size) === normalizeSize(cleanSz))) {
-                    sizeRows.push({ size: cleanSz, quantity: Number(dsr.ordered) || 0 });
+                    sizeRows.push({ size: cleanSz === '-' ? 'Not Size-wise' : cleanSz, quantity: Number(dsr.ordered) || 0 });
                   }
                 });
             }
@@ -5886,18 +5902,24 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       const deliveredZero = orderDeliveryRecords
                         .filter(
                           d =>
-                            d.article.trim().toLowerCase() === cas.article.trim().toLowerCase() &&
-                            d.size.trim().toLowerCase() === cas.size.trim().toLowerCase()
+                            normalizeTextKey(d.article) === normalizeTextKey(cas.article) &&
+                            canonicalSizeKey(d.size) === canonicalSizeKey(cas.size)
                         )
-                        .reduce((s, d) => s + d.qty, 0);
+                        .reduce((s, d) => s + d.signedQty, 0);
                       return (
                         <tr key={`${cas.article}-${cas.size}-${idx}`}>
                           <td className="py-2.5 px-4 font-bold text-slate-900">{cas.article}</td>
                           <td className="py-2.5 px-4 font-mono font-bold text-slate-700">Size {cas.size}</td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-500">0 Pairs</td>
-                          <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">{deliveredZero.toLocaleString()} Pairs</td>
-                          <td className={`py-2.5 px-4 text-right font-mono font-black ${deliveredZero > 0 ? 'text-amber-700' : 'text-slate-600'}`}>
-                            {deliveredZero > 0 ? `Extra Delivered: ${deliveredZero.toLocaleString()} Pairs` : '0 Pairs'}
+                          <td className={`py-2.5 px-4 text-right font-mono font-bold ${deliveredZero < 0 ? 'text-orange-700' : 'text-emerald-700'}`}>
+                            {deliveredZero.toLocaleString()} Pairs
+                          </td>
+                          <td className={`py-2.5 px-4 text-right font-mono font-black ${deliveredZero > 0 ? 'text-amber-700' : deliveredZero < 0 ? 'text-orange-700' : 'text-slate-600'}`}>
+                            {deliveredZero > 0
+                              ? `Extra Delivered: ${deliveredZero.toLocaleString()} Pairs`
+                              : deliveredZero < 0
+                                ? `Net Return: ${Math.abs(deliveredZero).toLocaleString()} Pairs`
+                                : '0 Pairs'}
                           </td>
                         </tr>
                       );
@@ -7662,7 +7684,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             <span className="text-black">
               Net Delivered: <span className="text-black font-bold">{totalDeliveredPairs.toLocaleString()}</span>
               {totalReturnInwardPairs > 0 && (
-                <span className="text-orange-700 text-xs ml-1">(Returned: {totalReturnInwardPairs.toLocaleString()})</span>
+                <span className="text-orange-700 text-xs ml-1">
+                  (Gross {totalGrossDeliveredPairs.toLocaleString()} &minus; Ret {totalReturnInwardPairs.toLocaleString()})
+                </span>
               )}
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>

@@ -1022,6 +1022,7 @@ export interface ArticleSizeStockSummary {
   size: string;
   totalIn: number;
   totalOut: number;
+  netCustomerOut?: number;
   balance: number;
 }
 

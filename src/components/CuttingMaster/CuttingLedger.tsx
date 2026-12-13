@@ -191,8 +191,21 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
       return { hasParty, advById, advByLinkedCuttingId, balAfterByAdvId, chronologicalPoints };
     }
     const partyIdSet = new Set(matchedParties.map(p => p.id));
-    const sorted = advanceEntries
-      .filter(e => partyIdSet.has(e.partyId))
+    const partyEntries = advanceEntries.filter(e => partyIdSet.has(e.partyId));
+    let missingOpeningSum = 0;
+    for (const p of matchedParties) {
+      const opening = Math.max(0, Number(p.openingBalance) || 0);
+      if (opening <= 0) continue;
+      const pEntries = partyEntries.filter(e => e.partyId === p.id);
+      const hasOpening = pEntries.some(
+        e =>
+          (e.refNo || '').trim().toUpperCase() === 'OPENING' ||
+          (e.detail || '').trim().toLowerCase().startsWith('opening advance')
+      );
+      if (!hasOpening) missingOpeningSum += opening;
+    }
+
+    const sorted = partyEntries
       .slice()
       .sort((a, b) => {
         const cmpDate = safeStringCompare(a.date || '', b.date || '');
@@ -201,7 +214,14 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
         if (cmpCreated !== 0) return cmpCreated;
         return safeStringCompare(a.id, b.id);
       });
-    let running = 0;
+    let running = Number(missingOpeningSum.toFixed(2));
+    if (running > 0) {
+      chronologicalPoints.push({
+        date: '',
+        createdAt: '',
+        balance: running
+      });
+    }
     for (const e of sorted) {
       const amt = Number(e.amount) || 0;
       if (amt === 0) continue;

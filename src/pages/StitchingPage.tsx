@@ -4591,7 +4591,7 @@ export const StitchingPage: React.FC = () => {
                     </label>
                   </div>
                 )}
-              </DragScrollDiv>
+              </div>
               <div className="flex flex-wrap gap-2">
                 {(['all', 'active', 'inactive'] as const).map(filter => {
                   const count = stitchers.filter(person =>
@@ -5779,7 +5779,7 @@ export const StitchingPage: React.FC = () => {
                     </tfoot>
                   </table>
                 )}
-              </div>
+              </DragScrollDiv>
             </div>
           </div>
         </div>

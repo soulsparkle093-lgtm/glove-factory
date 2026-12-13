@@ -733,9 +733,21 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     const matchedParties = findAdvancePartiesForCutter(activeCutter, advanceParties);
     if (matchedParties.length === 0) return [];
     const partyIdSet = new Set(matchedParties.map(p => p.id));
+    const partyEntries = advanceEntries.filter(e => partyIdSet.has(e.partyId));
+    let missingOpeningSum = 0;
+    for (const p of matchedParties) {
+      const opening = Math.max(0, Number(p.openingBalance) || 0);
+      if (opening <= 0) continue;
+      const pEntries = partyEntries.filter(e => e.partyId === p.id);
+      const hasOpening = pEntries.some(
+        e =>
+          (e.refNo || '').trim().toUpperCase() === 'OPENING' ||
+          (e.detail || '').trim().toLowerCase().startsWith('opening advance')
+      );
+      if (!hasOpening) missingOpeningSum += opening;
+    }
 
-    const allPartyEntries = advanceEntries
-      .filter(e => partyIdSet.has(e.partyId))
+    const allPartyEntries = partyEntries
       .slice()
       .sort((a, b) => {
         const cmpDate = safeStringCompare(a.date || '', b.date || '');
@@ -745,7 +757,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         return safeStringCompare(a.id, b.id);
       });
 
-    let runningAdv = 0;
+    let runningAdv = Number(missingOpeningSum.toFixed(2));
     const entriesWithBalance: Array<{ entry: AdvanceEntry; advRunningBal: number; isGiven: boolean }> = [];
     for (const entry of allPartyEntries) {
       const amt = Number(entry.amount) || 0;
@@ -768,7 +780,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     });
   }, [activeCutter, advanceParties, advanceEntries, ledgerDateFilter, filterFromDate, filterToDate, ledgerSearch]);
 
-  // Single source of truth chronological Advance lookup for inline cutting row display (zero double deduction)
+  // Single source of truth chronological Advance lookup for inline cutting & payment row display (zero double deduction)
   const cutterAdvanceLookup = useMemo(() => {
     const empty = {
       hasParty: false,
@@ -781,8 +793,21 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     const matchedParties = findAdvancePartiesForCutter(activeCutter, advanceParties);
     if (matchedParties.length === 0) return empty;
     const partyIdSet = new Set(matchedParties.map(p => p.id));
-    const sorted = advanceEntries
-      .filter(e => partyIdSet.has(e.partyId))
+    const partyEntries = advanceEntries.filter(e => partyIdSet.has(e.partyId));
+    let missingOpeningSum = 0;
+    for (const p of matchedParties) {
+      const opening = Math.max(0, Number(p.openingBalance) || 0);
+      if (opening <= 0) continue;
+      const pEntries = partyEntries.filter(e => e.partyId === p.id);
+      const hasOpening = pEntries.some(
+        e =>
+          (e.refNo || '').trim().toUpperCase() === 'OPENING' ||
+          (e.detail || '').trim().toLowerCase().startsWith('opening advance')
+      );
+      if (!hasOpening) missingOpeningSum += opening;
+    }
+
+    const sorted = partyEntries
       .slice()
       .sort((a, b) => {
         const cmpDate = safeStringCompare(a.date || '', b.date || '');
@@ -795,7 +820,14 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     const advByLinkedCuttingId = new Map<string, AdvanceEntry>();
     const balAfterByAdvId = new Map<string, number>();
     const chronologicalPoints: Array<{ date: string; createdAt: string; balance: number }> = [];
-    let running = 0;
+    let running = Number(missingOpeningSum.toFixed(2));
+    if (running > 0) {
+      chronologicalPoints.push({
+        date: '',
+        createdAt: '',
+        balance: running
+      });
+    }
     for (const e of sorted) {
       const amt = Number(e.amount) || 0;
       if (amt === 0) continue;
@@ -881,6 +913,18 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     const paymentRows = dateFilteredPayments.map(payment => {
       const isCashOut = payment.type === 'cash_out';
       const amount = isCashOut ? -payment.amount : payment.amount;
+      let advBalanceAfter: number | undefined;
+      if (cutterAdvanceLookup.hasParty) {
+        const payDate = toPlainDateYMD(payment.date) || '';
+        const payCreated = typeof payment.createdAt === 'string' ? payment.createdAt : '';
+        let latestBal = 0;
+        for (const pt of cutterAdvanceLookup.chronologicalPoints) {
+          if (pt.date < payDate || (pt.date === payDate && (!payCreated || pt.createdAt <= payCreated))) {
+            latestBal = pt.balance;
+          }
+        }
+        advBalanceAfter = latestBal;
+      }
       return {
         id: payment.id,
         kind: 'payment' as const,
@@ -897,7 +941,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         rate: '—' as string | number,
         amount,
         advanceDeducted: 0,
-        advBalanceAfter: undefined as number | undefined,
+        advBalanceAfter,
         type: payment.type,
         paymentType: payment.type,
         billNo: payment.billNo,
@@ -3761,6 +3805,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                               <div className="text-[11px] font-mono font-bold text-blue-800">
                                 Bal: Rs. {row.runningBal.toLocaleString()}
                               </div>
+                              {row.advBalanceAfter !== undefined && (
+                                <div className="text-[10px] font-mono font-bold text-amber-900">
+                                  Baqaya Advance: Rs. {row.advBalanceAfter.toLocaleString()}
+                                </div>
+                              )}
                             </div>
                           </div>
                           <div className="flex items-center justify-end gap-2 pt-1">
@@ -4070,7 +4119,9 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                                 {isCashOut ? `-Rs. ${Math.abs(row.amount).toLocaleString()}` : `+Rs. ${row.amount.toLocaleString()}`}
                               </td>
                               <td className="py-3 px-3 text-right text-slate-400 bg-violet-50/30 border-l border-violet-100">—</td>
-                              <td className="py-3 px-3 text-right text-slate-400 bg-amber-50/30 border-l border-amber-100">—</td>
+                              <td className="py-3 px-3 text-right font-mono font-bold bg-amber-50/30 border-l border-amber-100 text-amber-900 whitespace-nowrap">
+                                {row.advBalanceAfter !== undefined ? `Rs. ${row.advBalanceAfter.toLocaleString()}` : <span className="text-slate-300 font-normal">—</span>}
+                              </td>
                               <td className={`py-3 px-3 text-right font-mono font-black border-l border-blue-100 ${
                                 row.runningBal < 0 ? 'text-rose-700 bg-rose-50/50' : 'text-blue-900 bg-blue-50/60'
                               }`}>

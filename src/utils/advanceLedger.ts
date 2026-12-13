@@ -68,21 +68,45 @@ export const getAdvanceCategoryLabel = (
   return (category || 'Other').trim() || 'Other';
 };
 
+const parseAdvNum = (val: unknown): number => {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  const cleaned = String(val ?? '').replace(/,/g, '').trim();
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const hasExplicitOpeningEntry = (entries: AdvanceEntry[]): boolean =>
+  entries.some(
+    e =>
+      (e.refNo || '').trim().toUpperCase() === 'OPENING' ||
+      (e.detail || '').trim().toLowerCase().startsWith('opening advance')
+  );
+
 /**
  * SINGLE SOURCE OF TRUTH FOR ADVANCE BALANCE:
- * Computes SUM(amount) from 'advance_entries' ONLY.
+ * Computes SUM(amount) from 'advance_entries' ONLY (plus legacy party.openingBalance when no OPENING entry exists).
  * Zero deduplication (NO Set / DISTINCT). Every valid entry counts, including confirmed duplicates.
  * Positive amount = Advance Given (or positive correction) -> You will get from party.
  * Negative amount = Advance Recovered / Cut (or negative correction) -> Reduces remaining advance.
  */
-export const getAdvanceBalance = (partyId: string, advanceEntries: AdvanceEntry[]): number => {
+export const getAdvanceBalance = (
+  partyId: string,
+  advanceEntries: AdvanceEntry[],
+  fallbackOpeningBalance = 0
+): number => {
   if (!partyId) return 0;
   let sum = 0;
+  const partyEntries: AdvanceEntry[] = [];
   for (let i = 0; i < advanceEntries.length; i++) {
     const entry = advanceEntries[i];
     if (entry.partyId === partyId) {
-      sum += Number(entry.amount) || 0;
+      partyEntries.push(entry);
+      sum += parseAdvNum(entry.amount);
     }
+  }
+  const openingFallback = Math.max(0, parseAdvNum(fallbackOpeningBalance));
+  if (openingFallback > 0 && !hasExplicitOpeningEntry(partyEntries)) {
+    sum += openingFallback;
   }
   return Number(sum.toFixed(2));
 };
@@ -99,7 +123,8 @@ export interface AdvancePartyStats {
 export const getAdvanceStatsForParty = (
   partyId: string,
   advanceEntries: AdvanceEntry[],
-  fallbackCreatedAt = ''
+  fallbackCreatedAt = '',
+  fallbackOpeningBalance = 0
 ): AdvancePartyStats => {
   let totalGiven = 0;
   let totalRecovered = 0;
@@ -107,11 +132,13 @@ export const getAdvanceStatsForParty = (
   let entryCount = 0;
   let lastActivityDate = fallbackCreatedAt ? fallbackCreatedAt.slice(0, 10) : '';
   let lastActivityTs = fallbackCreatedAt || '';
+  const partyEntries: AdvanceEntry[] = [];
 
   for (let i = 0; i < advanceEntries.length; i++) {
     const entry = advanceEntries[i];
     if (entry.partyId !== partyId) continue;
-    const amt = Number(entry.amount) || 0;
+    partyEntries.push(entry);
+    const amt = parseAdvNum(entry.amount);
     entryCount += 1;
     balance += amt;
     if (amt > 0) {
@@ -124,6 +151,12 @@ export const getAdvanceStatsForParty = (
       lastActivityTs = ts;
       lastActivityDate = entry.date || ts.slice(0, 10);
     }
+  }
+
+  const openingFallback = Math.max(0, parseAdvNum(fallbackOpeningBalance));
+  if (openingFallback > 0 && !hasExplicitOpeningEntry(partyEntries)) {
+    totalGiven += openingFallback;
+    balance += openingFallback;
   }
 
   return {
@@ -161,7 +194,7 @@ const sumAdvancePartiesSummary = (
   let used = 0;
   let balance = 0;
   for (const p of matchedParties) {
-    const stats = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt);
+    const stats = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt, p.openingBalance);
     totalAdvance += stats.totalGiven;
     used += stats.totalRecovered;
     balance += stats.balance;
@@ -423,7 +456,10 @@ export const formatComputerLabel = (): string => {
 
 export const buildAdvancePartyKhataRows = (
   partyId: string,
-  advanceEntries: AdvanceEntry[]
+  advanceEntries: AdvanceEntry[],
+  fallbackOpeningBalance = 0,
+  fallbackCreatedAt = '',
+  fallbackNote = ''
 ): Array<{
   entry: AdvanceEntry;
   date: string;
@@ -434,22 +470,41 @@ export const buildAdvancePartyKhataRows = (
   recoveredCredit: number;
   balance: number;
 }> => {
-  const partyEntries = advanceEntries
-    .filter(e => e.partyId === partyId)
-    .slice()
-    .sort((a, b) => {
-      const aDate = toPlainDateYMD(a.date) || '';
-      const bDate = toPlainDateYMD(b.date) || '';
-      const aCreated = toComparableString(a.createdAt);
-      const bCreated = toComparableString(b.createdAt);
-      const da = `${aDate}__${aCreated}__${a.id}`;
-      const db = `${bDate}__${bCreated}__${b.id}`;
-      return da.localeCompare(db);
-    });
+  const rawPartyEntries = advanceEntries.filter(e => e.partyId === partyId);
+  const openingFallback = Math.max(0, parseAdvNum(fallbackOpeningBalance));
+  const syntheticOpening: AdvanceEntry[] =
+    openingFallback > 0 && !hasExplicitOpeningEntry(rawPartyEntries)
+      ? [
+          {
+            id: `__opening_${partyId}`,
+            partyId,
+            partyName: '',
+            type: 'advance_given',
+            amount: openingFallback,
+            date: toPlainDateYMD(fallbackCreatedAt) || '',
+            refNo: 'OPENING',
+            detail: fallbackNote?.trim() || 'Opening Advance Balance',
+            createdAt: fallbackCreatedAt || ''
+          }
+        ]
+      : [];
+
+  const partyEntries = [...syntheticOpening, ...rawPartyEntries].sort((a, b) => {
+    const aIsSyn = a.id.startsWith('__opening_') ? '0' : '1';
+    const bIsSyn = b.id.startsWith('__opening_') ? '0' : '1';
+    if (aIsSyn !== bIsSyn) return aIsSyn.localeCompare(bIsSyn);
+    const aDate = toPlainDateYMD(a.date) || '';
+    const bDate = toPlainDateYMD(b.date) || '';
+    const aCreated = toComparableString(a.createdAt);
+    const bCreated = toComparableString(b.createdAt);
+    const da = `${aDate}__${aCreated}__${a.id}`;
+    const db = `${bDate}__${bCreated}__${b.id}`;
+    return da.localeCompare(db);
+  });
 
   let running = 0;
   const rows = partyEntries.map(entry => {
-    const amt = Number(entry.amount) || 0;
+    const amt = parseAdvNum(entry.amount);
     running = Number((running + amt).toFixed(2));
     const givenDebit = amt > 0 ? amt : 0;
     const recoveredCredit = amt < 0 ? Math.abs(amt) : 0;

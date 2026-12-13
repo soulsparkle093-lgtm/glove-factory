@@ -107,23 +107,23 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-40 lg:hidden transition-opacity"
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-40 md:hidden transition-opacity"
         />
       )}
 
       {/* Sidebar container */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 bg-white border-r border-slate-200 flex flex-col transition-all duration-200 ease-in-out lg:translate-x-0 ${
-          isCollapsed ? 'w-72 lg:w-20' : 'w-72'
+        className={`fixed top-0 bottom-0 left-0 z-50 bg-white border-r border-slate-200 flex flex-col transition-all duration-200 ease-in-out md:translate-x-0 ${
+          isCollapsed ? 'w-20' : 'w-72'
         } ${isOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
         {/* Brand Header */}
         <div
-          className={`h-18 border-b border-slate-100 flex items-center bg-gradient-to-r from-blue-700 via-blue-800 to-indigo-900 text-white ${
-            isCollapsed ? 'lg:justify-center lg:px-2 px-5 justify-between' : 'px-4 justify-between'
+          className={`h-16 sm:h-18 border-b border-slate-100 flex items-center bg-gradient-to-r from-blue-700 via-blue-800 to-indigo-900 text-white shrink-0 ${
+            isCollapsed ? 'justify-center px-2' : 'px-4 justify-between'
           }`}
         >
-          <div className={`flex items-center gap-3 min-w-0 ${isCollapsed ? 'lg:hidden' : ''}`}>
+          <div className={`flex items-center gap-3 min-w-0 ${isCollapsed ? 'hidden' : ''}`}>
             <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center font-bold text-white shadow-inner backdrop-blur-xs shrink-0">
               <ShieldCheck className="w-5 h-5 text-blue-200" />
             </div>
@@ -144,7 +144,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
                 onClick={onToggleCollapse}
                 title={isCollapsed ? 'Expand Sidebar (>)' : 'Collapse Sidebar (<)'}
                 aria-label={isCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
-                className="hidden lg:inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white transition cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white transition cursor-pointer shrink-0"
               >
                 <Menu className="w-4 h-4 shrink-0" />
                 {isCollapsed ? (
@@ -156,7 +156,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
             )}
             <button
               onClick={onClose}
-              className="lg:hidden p-1.5 rounded-lg text-blue-200 hover:bg-white/10"
+              className="md:hidden p-1.5 rounded-lg text-blue-200 hover:bg-white/10"
               aria-label="Close Sidebar"
             >
               <X className="w-5 h-5" />
@@ -167,7 +167,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
         {/* Factory Quick Header Bar */}
         <div
           className={`px-4 py-2.5 bg-blue-50/70 border-b border-blue-100 flex items-center justify-between gap-2 text-xs ${
-            isCollapsed ? 'lg:hidden' : ''
+            isCollapsed ? 'hidden' : ''
           }`}
         >
           <span className="font-bold text-blue-950 truncate">{settings.factoryName}</span>
@@ -177,7 +177,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
         </div>
 
         {/* Navigation items */}
-        <nav className={`flex-1 overflow-y-auto py-3 space-y-1 ${isCollapsed ? 'px-2 lg:px-2.5' : 'px-3'}`}>
+        <nav className={`flex-1 overflow-y-auto py-3 space-y-1 ${isCollapsed ? 'px-2' : 'px-3'}`}>
           {visibleNavItems.map(item => {
             const Icon = item.icon;
             const isActive =
@@ -198,7 +198,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
                 aria-label={item.labelEn}
                 className={`relative w-full flex items-center rounded-xl font-medium text-xs sm:text-sm transition-all duration-150 cursor-pointer ${
                   isCollapsed
-                    ? 'lg:justify-center lg:px-2 lg:py-3 justify-between px-3.5 py-2.5'
+                    ? 'justify-center px-2 py-3'
                     : 'justify-between px-3.5 py-2.5'
                 } ${
                   isActive
@@ -206,9 +206,9 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                <div className={`flex items-center gap-3 min-w-0 ${isCollapsed ? 'lg:gap-0' : 'truncate'}`}>
-                  <Icon className={`w-4 h-4 shrink-0 ${isCollapsed ? 'lg:w-5 lg:h-5' : ''} ${isActive ? 'text-white' : 'text-slate-500'}`} />
-                  <div className={`text-left truncate ${isCollapsed ? 'lg:hidden' : ''}`}>
+                <div className={`flex items-center gap-3 min-w-0 ${isCollapsed ? 'gap-0' : 'truncate'}`}>
+                  <Icon className={`shrink-0 ${isCollapsed ? 'w-5 h-5' : 'w-4 h-4'} ${isActive ? 'text-white' : 'text-slate-500'}`} />
+                  <div className={`text-left truncate ${isCollapsed ? 'hidden' : ''}`}>
                     <span className="block leading-tight">{item.labelEn}</span>
                     <span className={`text-[10px] block ${isActive ? 'text-blue-100 font-normal' : 'text-slate-400'}`}>
                       {item.description}
@@ -219,7 +219,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
                 {item.badge !== undefined && (
                   <span
                     className={`text-[11px] px-2 py-0.5 rounded-full font-bold shrink-0 ${
-                      isCollapsed ? 'lg:absolute lg:top-1 lg:right-1 lg:px-1.5 lg:py-0 lg:text-[9px]' : ''
+                      isCollapsed ? 'absolute top-1 right-1 px-1.5 py-0 text-[9px]' : ''
                     } ${
                       isActive
                         ? 'bg-white text-blue-700'
@@ -235,7 +235,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
         </nav>
 
         {/* Quick System Status Card at Footer */}
-        <div className={`p-3 border-t border-slate-200 bg-slate-50/90 text-xs space-y-2 ${isCollapsed ? 'lg:hidden' : ''}`}>
+        <div className={`p-3 border-t border-slate-200 bg-slate-50/90 text-xs space-y-2 ${isCollapsed ? 'hidden' : ''}`}>
           <div className="flex items-center justify-between text-[11px] text-slate-500">
             <span>Auto System Status</span>
             <span className="text-emerald-700 font-bold flex items-center gap-1">

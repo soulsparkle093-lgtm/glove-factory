@@ -37,7 +37,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMobileMe
     <nav
       aria-label="Mobile Navigation"
       style={{ gridTemplateColumns: `repeat(${Math.max(visibleItems.length, 1)}, minmax(0, 1fr))` }}
-      className="fixed bottom-0 left-0 right-0 z-40 w-full max-w-[100vw] overflow-hidden bg-white/95 backdrop-blur-md border-t border-slate-200 px-0.5 py-1 grid items-center lg:hidden shadow-xl"
+      className="fixed bottom-0 left-0 right-0 z-40 w-full max-w-[100vw] overflow-hidden bg-white/95 backdrop-blur-md border-t border-slate-200 px-0.5 py-1 grid items-center md:hidden shadow-xl"
     >
       {visibleItems.map(item => {
         const Icon = item.icon;

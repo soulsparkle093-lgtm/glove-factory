@@ -75,24 +75,34 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
       isDown = false;
       el.style.cursor = 'grab';
       el.style.removeProperty('user-select');
+      if (hasMoved) {
+        window.getSelection()?.removeAllRanges();
+      }
       if (suppressNextClick) {
         lastDragEndedAt = Date.now();
         window.setTimeout(() => {
           suppressNextClick = false;
-        }, 160);
+        }, 250);
       }
     };
 
     const onClickCapture = (e: MouseEvent) => {
-      if (suppressNextClick || Date.now() - lastDragEndedAt < 180) {
+      if (suppressNextClick || Date.now() - lastDragEndedAt < 250) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation?.();
         suppressNextClick = false;
       }
     };
 
+    const onSelectStart = (e: Event) => {
+      if (isDown || hasMoved || Date.now() - lastDragEndedAt < 250) {
+        e.preventDefault();
+      }
+    };
+
     const onDragStartCapture = (e: DragEvent) => {
-      if (isDown || hasMoved || Date.now() - lastDragEndedAt < 180) {
+      if (isDown || hasMoved || Date.now() - lastDragEndedAt < 250) {
         e.preventDefault();
       }
     };
@@ -103,6 +113,7 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
     el.addEventListener('mousedown', onMouseDown);
     el.addEventListener('click', onClickCapture, true);
     el.addEventListener('dblclick', onClickCapture, true);
+    el.addEventListener('selectstart', onSelectStart, true);
     el.addEventListener('dragstart', onDragStartCapture, true);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', finishDrag);
@@ -112,6 +123,7 @@ export function useDragToScroll<T extends HTMLElement = HTMLDivElement>(options:
       el.removeEventListener('mousedown', onMouseDown);
       el.removeEventListener('click', onClickCapture, true);
       el.removeEventListener('dblclick', onClickCapture, true);
+      el.removeEventListener('selectstart', onSelectStart, true);
       el.removeEventListener('dragstart', onDragStartCapture, true);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', finishDrag);
