@@ -441,6 +441,7 @@ export interface StitchingOrder {
   stitcherName: string;
   stitcherPhone?: string;
   size?: string;
+  color?: string;
   qty: number;
   receivedQuantity?: number;
   returnedQuantity?: number;
@@ -466,6 +467,8 @@ export interface StitcherKhataTransaction {
   stitcherName: string;
   orderId?: string;
   stitchingOrderId?: string;
+  closingBillId?: string;
+  billNo?: string;
   type: 'WORK' | 'ADVANCE' | 'PAYMENT_RETURN';
   date: string;
   amount: number;
@@ -487,6 +490,7 @@ export interface StitchingHistoryEntry {
   customerName: string;
   article: string;
   size?: string;
+  color?: string;
   type: 'ISSUE' | 'RECEIVE' | 'RETURN' | 'STATUS';
   date: string;
   quantity: number;
@@ -498,6 +502,45 @@ export interface StitchingHistoryEntry {
   linkedReceiveLabel?: string;
   returnReason?: string;
   remarks?: string;
+  closingId?: string;
+  closingBillNo?: string;
+  closedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface StitchingClosingBillItem {
+  article: string;
+  size: string;
+  color: string;
+  outQty: number;
+  inQty: number;
+  returnQty: number;
+  remainingQty: number;
+  carryForwardQty: number;
+}
+
+export interface StitchingClosingBill {
+  id: string;
+  companyId?: string;
+  billNo: string;
+  billDate: string;
+  stitcherId: string;
+  stitcherName: string;
+  stitcherCategory: StitcherCategory;
+  entryIds: string[];
+  items: StitchingClosingBillItem[];
+  totalOutPairs: number;
+  totalInPairs: number;
+  totalReturnPairs: number;
+  totalRemainingPairs: number;
+  ratePerPair: number;
+  totalAmount: number;
+  advanceDeducted: number;
+  netPayable: number;
+  note?: string;
+  khataTxId?: string;
+  advanceEntryId?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -1071,6 +1114,7 @@ export type RecycleBinItemType =
   | 'stitching_history'
   | 'stitcher_khata'
   | 'stitching_cashbook'
+  | 'stitching_closing_bill'
   | 'expense'
   | 'cashbook'
   | 'purchase'

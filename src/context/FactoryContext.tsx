@@ -26,10 +26,13 @@ import {
   CutterCategory,
   SizeMatrix,
   Stitcher,
+  StitcherCategory,
   StitchingOrder,
   StitcherKhataTransaction,
   StitchingOrderStatus,
   StitchingHistoryEntry,
+  StitchingClosingBill,
+  StitchingClosingBillItem,
   ArticleStockItem,
   DeliveryHistoryEntry,
   FactoryStockItem,
@@ -435,6 +438,7 @@ interface FactoryContextType {
   stitchingOrders: StitchingOrder[];
   stitcherKhataTransactions: StitcherKhataTransaction[];
   stitchingHistory: StitchingHistoryEntry[];
+  stitchingClosingBills: StitchingClosingBill[];
   cuttingTransactions: CuttingTransaction[];
   cuttingEntries: CuttingEntry[];
   orderDispatchHistory: OrderDispatchHistory[];
@@ -818,6 +822,7 @@ interface FactoryContextType {
     groupId?: string;
     article?: string;
     size?: string;
+    color?: string;
     date: string;
     receivedQuantity: number;
     lossQuantity?: number;
@@ -834,13 +839,32 @@ interface FactoryContextType {
     rate?: number;
     article?: string;
     size?: string;
+    color?: string;
     returnReason?: string;
     remarks?: string;
     allowDuplicate?: boolean;
   }) => Promise<StitchingHistoryEntry>;
-  updateStitchingHistoryEntry: (id: string, updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'> & { size?: string; returnReason?: string }) => Promise<void>;
+  updateStitchingHistoryEntry: (id: string, updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'> & { size?: string; color?: string; returnReason?: string }) => Promise<void>;
   deleteStitchingHistoryEntry: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   bulkDeleteStitchingHistoryEntries: (ids: string[], opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<number>;
+  createStitchingClosingBill: (data: {
+    billDate: string;
+    stitcherId: string;
+    stitcherCategory: StitcherCategory;
+    entryIds: string[];
+    items: StitchingClosingBillItem[];
+    totalOutPairs: number;
+    totalInPairs: number;
+    totalReturnPairs: number;
+    totalRemainingPairs: number;
+    ratePerPair: number;
+    totalAmount: number;
+    advanceDeducted: number;
+    netPayable: number;
+    note?: string;
+    advanceEntryId?: string;
+  }) => Promise<StitchingClosingBill>;
+  deleteStitchingClosingBill: (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }) => Promise<void>;
   addStitcherKhataPayment: (data: {
     stitcherId: string;
     stitchingOrderId?: string;
@@ -1607,6 +1631,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [rawStitchingOrders, setRawStitchingOrders] = useState<StitchingOrder[]>([]);
   const [rawStitcherKhataTransactions, setRawStitcherKhataTransactions] = useState<StitcherKhataTransaction[]>([]);
   const [rawStitchingHistory, setRawStitchingHistory] = useState<StitchingHistoryEntry[]>([]);
+  const [rawStitchingClosingBills, setRawStitchingClosingBills] = useState<StitchingClosingBill[]>([]);
   const [rawOrderDispatchHistory, setRawOrderDispatchHistory] = useState<OrderDispatchHistory[]>([]);
   const [rawStockLedger, setRawStockLedger] = useState<StockLedgerEntry[]>([]);
   const [rawStockManagement, setRawStockManagement] = useState<FactoryStockItem[]>([]);
@@ -1805,6 +1830,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const stitchingHistory = useMemo(
     () => rawStitchingHistory.filter(x => isSameCompany(x, activeCompanyId)),
     [rawStitchingHistory, activeCompanyId]
+  );
+  const stitchingClosingBills = useMemo(
+    () => rawStitchingClosingBills.filter(x => isSameCompany(x, activeCompanyId)),
+    [rawStitchingClosingBills, activeCompanyId]
   );
   const orderDispatchHistory = useMemo(
     () =>
@@ -2027,6 +2056,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setScopedList(setRawStitcherKhataTransactions, stitcherKhataTransactions, u);
   const setStitchingHistory = (u: React.SetStateAction<StitchingHistoryEntry[]>) =>
     setScopedList(setRawStitchingHistory, stitchingHistory, u);
+  const setStitchingClosingBills = (u: React.SetStateAction<StitchingClosingBill[]>) =>
+    setScopedList(setRawStitchingClosingBills, stitchingClosingBills, u);
   const setOrderDispatchHistory = (u: React.SetStateAction<OrderDispatchHistory[]>) =>
     setScopedList(setRawOrderDispatchHistory, orderDispatchHistory, u);
   const setStockLedger = (u: React.SetStateAction<StockLedgerEntry[]>) =>
@@ -2843,6 +2874,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
         setRawStitcherKhataTransactions(list);
       }, err => console.error('Firestore onSnapshot error (stitcher_khata_transactions):', err)));
+
+      unsubs.push(onSnapshot(rawCollection(db, 'stitching_closing_bills'), snap => {
+        const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as StitchingClosingBill));
+        list.sort((a, b) => safeStringCompare(b.billDate || b.createdAt, a.billDate || a.createdAt));
+        setRawStitchingClosingBills(list);
+      }, err => console.error('Firestore onSnapshot error (stitching_closing_bills):', err)));
 
       // 6. cutting_transactions
       unsubs.push(onSnapshot(rawCollection(db, 'cutting_transactions'), snap => {
@@ -20558,6 +20595,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           break;
         }
+        case 'stitching_closing_bill': {
+          if (orig?.id) {
+            if (db) await setDoc(doc(db, 'stitching_closing_bills', orig.id), stripUndefined(orig), { merge: true });
+            setStitchingClosingBills(prev => [orig, ...prev.filter(b => b.id !== orig.id)]);
+            if (Array.isArray(orig.entryIds) && orig.entryIds.length > 0) {
+              const eSet = new Set(orig.entryIds);
+              setStitchingHistory(prev => prev.map(h => eSet.has(h.id) ? { ...h, closingId: orig.id, closingBillNo: orig.billNo, closedAt: orig.createdAt } : h));
+              if (db) {
+                const batch = writeBatch(db);
+                orig.entryIds.forEach((eid: string) => {
+                  batch.set(doc(db!, 'stitching_history', eid), { closingId: orig.id, closingBillNo: orig.billNo, closedAt: orig.createdAt }, { merge: true });
+                });
+                await withFirestoreTimeout(batch.commit());
+              }
+            }
+          }
+          if (rel.stitcherKhataTransactions?.length) {
+            await batchWriteDocs('stitcher_khata_transactions', rel.stitcherKhataTransactions);
+            setStitcherKhataTransactions(prev => [...rel.stitcherKhataTransactions, ...prev.filter(k => !rel.stitcherKhataTransactions.some((rk: any) => rk.id === k.id))]);
+          }
+          break;
+        }
         case 'expense': {
           if (orig?.id) {
             if (db) await setDoc(doc(db, 'expenses', orig.id), stripUndefined(orig), { merge: true });
@@ -21156,6 +21215,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedCustomer = order?.customerName || (data.customerName || '').trim() || 'Direct / Stock';
     const resolvedArticle = (data.article || '').trim() || 'General';
     const resolvedSize = (data.size || '').trim();
+    const resolvedColor = (data.color || '').trim();
     const totalAmount = qty * rate;
     const stitchingOrder: StitchingOrder = {
       ...data,
@@ -21170,6 +21230,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       stitcherName: stitcher.name,
       stitcherPhone: stitcher.phone || '',
       size: resolvedSize,
+      color: resolvedColor,
       qty,
       rate,
       advancePaid,
@@ -21203,6 +21264,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customerName: resolvedCustomer,
       article: resolvedArticle,
       size: resolvedSize,
+      color: resolvedColor,
       type: 'ISSUE',
       date: data.issueDate,
       quantity: qty,
@@ -21281,6 +21343,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     groupId?: string;
     article?: string;
     size?: string;
+    color?: string;
     date: string;
     receivedQuantity: number;
     lossQuantity?: number;
@@ -21300,7 +21363,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     const resolvedArticle = (data.article || '').trim() || current?.article || 'General';
     const resolvedSize = (data.size || '').trim() || current?.size || '';
-    const opKey = `REC|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${receivedQty}|${data.groupId || ''}`;
+    const resolvedColor = (data.color || '').trim() || current?.color || '';
+    const opKey = `REC|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${resolvedColor}|${receivedQty}|${data.groupId || ''}`;
     if (!data.allowDuplicate) {
       recentStitchingOpRef.current.set(opKey, Date.now());
     }
@@ -21342,6 +21406,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customerName: resolvedCustomer,
       article: resolvedArticle,
       size: resolvedSize,
+      color: resolvedColor,
       type: 'RECEIVE',
       date: data.date,
       quantity: receivedQty,
@@ -21382,6 +21447,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     rate?: number;
     article?: string;
     size?: string;
+    color?: string;
     returnReason?: string;
     remarks?: string;
     allowDuplicate?: boolean;
@@ -21397,7 +21463,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : undefined;
     const resolvedArticle = (data.article || '').trim() || linkedReceive?.article || 'General';
     const resolvedSize = (data.size || '').trim() || linkedReceive?.size || '';
-    const opKey = `RET|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${qty}|${linkedReceive?.id || ''}|${data.groupId || ''}`;
+    const resolvedColor = (data.color || '').trim() || linkedReceive?.color || '';
+    const opKey = `RET|${stitcher.id}|${data.date}|${resolvedArticle}|${resolvedSize}|${resolvedColor}|${qty}|${linkedReceive?.id || ''}|${data.groupId || ''}`;
     if (!data.allowDuplicate) {
       recentStitchingOpRef.current.set(opKey, Date.now());
     }
@@ -21429,6 +21496,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customerName: linkedReceive?.customerName || 'Direct / Stock',
       article: resolvedArticle,
       size: resolvedSize,
+      color: resolvedColor,
       type: 'RETURN',
       date: data.date,
       quantity: qty,
@@ -21438,7 +21506,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       linkedReceiveLabel: linkedReceive
         ? `Receive ${linkedReceive.quantity} pairs · ${linkedReceive.article || 'General'} · ${linkedReceive.date}`
         : '',
-      returnReason: (data.returnReason || 'Damage').trim(),
+      returnReason: (data.returnReason || 'Return Unstitch').trim(),
       remarks: data.remarks?.trim() || '',
       createdAt: now
     };
@@ -21471,7 +21539,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateStitchingHistoryEntry = async (
     id: string,
-    updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'> & { size?: string; returnReason?: string }
+    updates: Pick<StitchingHistoryEntry, 'date' | 'quantity' | 'rate' | 'article' | 'remarks'> & { size?: string; color?: string; returnReason?: string }
   ): Promise<void> => {
     const current = stitchingHistory.find(entry => entry.id === id);
     if (!current) throw new Error('Stitching ledger entry no longer exists.');
@@ -21494,6 +21562,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       rate,
       article: resolvedArticle,
       size: updates.size !== undefined ? updates.size.trim() : current.size,
+      color: updates.color !== undefined ? updates.color.trim() : current.color,
       returnReason: updates.returnReason !== undefined ? updates.returnReason.trim() : current.returnReason,
       remarks: updates.remarks?.trim() || '',
       amount: qty * rate,
@@ -21799,6 +21868,161 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     return targetEntries.length + unmatchedOrderIds.size;
+  };
+
+  const createStitchingClosingBill = async (data: {
+    billDate: string;
+    stitcherId: string;
+    stitcherCategory: StitcherCategory;
+    entryIds: string[];
+    items: StitchingClosingBillItem[];
+    totalOutPairs: number;
+    totalInPairs: number;
+    totalReturnPairs: number;
+    totalRemainingPairs: number;
+    ratePerPair: number;
+    totalAmount: number;
+    advanceDeducted: number;
+    netPayable: number;
+    note?: string;
+    advanceEntryId?: string;
+  }): Promise<StitchingClosingBill> => {
+    const stitcher = stitchers.find(s => s.id === data.stitcherId);
+    if (!stitcher) throw new Error('Select a valid Maker / Stitcher.');
+    if (!data.entryIds || data.entryIds.length === 0) {
+      throw new Error('Select at least one entry to close.');
+    }
+    const now = new Date().toISOString();
+    const billId = `scb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let maxBillSeq = 0;
+    stitchingClosingBills.forEach(b => {
+      const m = /^BILL-(\d+)$/i.exec((b.billNo || '').trim());
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxBillSeq) maxBillSeq = n;
+      }
+    });
+    const billNo = `BILL-${String(maxBillSeq + 1).padStart(3, '0')}`;
+    const totalInPairs = Math.max(0, Number(data.totalInPairs) || 0);
+    const ratePerPair = Math.max(0, Number(data.ratePerPair) || 0);
+    const totalAmount = Math.max(0, Number(data.totalAmount) || 0);
+    const advanceDeducted = Math.max(0, Number(data.advanceDeducted) || 0);
+    const netPayable = Math.max(0, Number(data.netPayable) || 0);
+
+    const khataTxId = `${billId}-work`;
+    const khataTx: StitcherKhataTransaction = {
+      id: khataTxId,
+      stitcherId: stitcher.id,
+      stitcherName: stitcher.name,
+      closingBillId: billId,
+      billNo,
+      type: 'WORK',
+      date: data.billDate,
+      amount: totalAmount,
+      qty: totalInPairs,
+      rate: ratePerPair,
+      description: `Closing Bill ${billNo} (${totalInPairs.toLocaleString()} IN Pairs @ Rs. ${ratePerPair.toLocaleString()})${advanceDeducted > 0 ? ` · Adv -Rs. ${advanceDeducted.toLocaleString()}` : ''}`,
+      createdAt: now
+    };
+
+    const bill: StitchingClosingBill = {
+      id: billId,
+      billNo,
+      billDate: data.billDate,
+      stitcherId: stitcher.id,
+      stitcherName: stitcher.name,
+      stitcherCategory: data.stitcherCategory,
+      entryIds: [...data.entryIds],
+      items: data.items,
+      totalOutPairs: Math.max(0, Number(data.totalOutPairs) || 0),
+      totalInPairs,
+      totalReturnPairs: Math.max(0, Number(data.totalReturnPairs) || 0),
+      totalRemainingPairs: Math.max(0, Number(data.totalRemainingPairs) || 0),
+      ratePerPair,
+      totalAmount,
+      advanceDeducted,
+      netPayable,
+      note: data.note?.trim() || '',
+      khataTxId,
+      advanceEntryId: data.advanceEntryId || '',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const entryIdSet = new Set(data.entryIds);
+    setStitchingHistory(prev => prev.map(h =>
+      entryIdSet.has(h.id) ? { ...h, closingId: billId, closingBillNo: billNo, closedAt: now } : h
+    ));
+    setStitcherKhataTransactions(prev => [khataTx, ...prev]);
+    setStitchingClosingBills(prev => [bill, ...prev]);
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'stitching_closing_bills', billId), stripUndefined(bill));
+      batch.set(doc(db, 'stitcher_khata_transactions', khataTxId), stripUndefined(khataTx));
+      data.entryIds.forEach(entryId => {
+        batch.set(doc(db!, 'stitching_history', entryId), {
+          closingId: billId,
+          closingBillNo: billNo,
+          closedAt: now
+        }, { merge: true });
+      });
+      await withFirestoreTimeout(batch.commit());
+    }
+    return bill;
+  };
+
+  const deleteStitchingClosingBill = async (id: string, opts?: { skipRecycleBin?: boolean; reason?: string }): Promise<void> => {
+    assertCanDelete();
+    const target = stitchingClosingBills.find(b => b.id === id);
+    if (!target) throw new Error('Closing bill not found.');
+    const linkedKhata = target.khataTxId
+      ? stitcherKhataTransactions.filter(k => k.id === target.khataTxId || k.closingBillId === id)
+      : stitcherKhataTransactions.filter(k => k.closingBillId === id);
+
+    if (!opts?.skipRecycleBin) {
+      void withFirestoreTimeout(
+        archiveToRecycleBin({
+          whatWasDeleted: `Stitching Closing Bill ${target.billNo}: Rs. ${target.netPayable.toLocaleString()} (${target.stitcherName})`,
+          module: 'Stitching Management',
+          itemType: 'stitching_closing_bill',
+          deletedBy: 'Admin',
+          reason: opts?.reason,
+          originalData: target,
+          relatedRecords: linkedKhata.length > 0 ? { stitcherKhataTransactions: linkedKhata } : undefined
+        })
+      ).catch(err => console.error('Recycle bin archive warning (stitching_closing_bill):', err));
+    }
+
+    const entryIdSet = new Set(target.entryIds || []);
+    setStitchingHistory(prev => prev.map(h =>
+      h.closingId === id || entryIdSet.has(h.id)
+        ? { ...h, closingId: undefined, closingBillNo: undefined, closedAt: undefined }
+        : h
+    ));
+    const khataIds = new Set(linkedKhata.map(k => k.id));
+    setStitcherKhataTransactions(prev => prev.filter(k => !khataIds.has(k.id)));
+    setStitchingClosingBills(prev => prev.filter(b => b.id !== id));
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'stitching_closing_bills', id));
+      batch.delete(rawDoc(db, 'stitching_closing_bills', id));
+      khataIds.forEach(kId => {
+        batch.delete(doc(db!, 'stitcher_khata_transactions', kId));
+        batch.delete(rawDoc(db!, 'stitcher_khata_transactions', kId));
+      });
+      stitchingHistory
+        .filter(h => h.closingId === id || entryIdSet.has(h.id))
+        .forEach(h => {
+          batch.set(doc(db!, 'stitching_history', h.id), {
+            closingId: '',
+            closingBillNo: '',
+            closedAt: ''
+          }, { merge: true });
+        });
+      await withFirestoreTimeout(batch.commit());
+    }
   };
 
   const addStitcherKhataPayment = async (data: {
@@ -24520,6 +24744,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           'stitching_orders',
           'stitching_history',
           'stitcher_khata_transactions',
+          'stitching_closing_bills',
           'nasim_ledger_payments',
           'extra_cutting_transfers',
           'balance_transfers',
@@ -24583,6 +24808,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setStitchingOrders([]);
     setStitcherKhataTransactions([]);
     setStitchingHistory([]);
+    setStitchingClosingBills([]);
     setExtraCuttingTransfers([]);
     setBalanceTransfers([]);
     setExportBills([]);
@@ -27113,6 +27339,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         stitchingOrders,
         stitcherKhataTransactions,
         stitchingHistory,
+        stitchingClosingBills,
         cuttingTransactions,
         cuttingEntries,
         orderDispatchHistory,
@@ -27248,6 +27475,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateStitchingHistoryEntry,
         deleteStitchingHistoryEntry,
         bulkDeleteStitchingHistoryEntries,
+        createStitchingClosingBill,
+        deleteStitchingClosingBill,
         addStitcherKhataPayment,
         updateStitcherKhataPayment,
         deleteStitcherKhataPayment,

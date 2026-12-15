@@ -1,0 +1,327 @@
+FINAL MASTER PROMPT - V35 - STITCHING FIX - BUTTON CHHOTE + IN/OUT TABLE UPAR + REMAINING NEECHE + ALAG COLUMN + CLOSING TOTAL + HIGHLIGHT LINE + BACHA HUA ARTICLE NEECHE. DO NOT TOUCH FIREBASE - DATA SAME.
+
+========== 0. DATA SAME ==========
+- FIREBASE ko bilkul NAHI chherna. Data, Parties, Entries, Balance - sab wesa hi rahe.
+- Sirf STITCHING MANAGEMENT Page ka Layout / Design fix karna hai.
+
+========== 1. BUTTON CHHOTE CHHOTE HON - ITNI ZYADA JAGAH NA LEN ==========
+- Ye dekhain - Ye jo Buttons hain na itni itni jagah - Makers, Stitchers, IN, OUT - Ye Chhote Chhote hon.
+- Abhi ye Buttons itni zyada jagah le rahe hain - Ye NAHI chahiye - Is tarah Show ho.
+- Upar wali Patti me ye sab ek hi Line me, Chhote Compact Button me hon:
+  [ MAKER ] [ STITCHER ] - Ek Line me - Chhote.
+  [ OUT ] [ IN STITCH ] [ RETURN UNSTITCH ] - Ek hi Line me - Chhote - Ek doosre ke sath chipke hue.
+  [ CLOSING / MAKE BILL ] - Chhota - Neeche - Bara NA ho.
+- Button ki Height aadhi kar do - Abhi jitni hai us se aadhi ho - Padding kam karo.
+- Button ke neeche khali jagah NA rahe - Button ke baad seedha Table shuru ho.
+
+========== 2. REMAINING TABLE UPAR NA HO - UPAR IN AUR OUT KA TABLE HO SAB SE PEHLE ==========
+- Neeche us ke baad aap ne mujhe Remaining Table upar - Remaining Table mujhe upar Show NA ho - Samajh aa gaya hai.
+- Mujhe upar IN aur OUT ka Table Show ho sab se pehle.
+- Page ka Order ab ye hoga - Upar se Neeche:
+    1. Sab se Upar: Chhote Button - MAKER / STITCHER + OUT / IN / RETURN.
+    2. Us ke neeche: IN TABLE - Sab se Pehle.
+    3. Us ke neeche: OUT TABLE.
+    4. Us ke neeche: RETURN TABLE.
+    5. Sab se Neeche: REMAINING / STATUS TABLE.
+- Remaining Table sab se neeche ho - Upar NA ho - Koi bhi Table Remaining se upar NA aaye.
+
+========== 3. IN AUR OUT ME ALAG ALAG COLUMN HON - SIZE ALAG, COLOR ALAG ==========
+- IN aur OUT me kya ho? Idhar Date, Cutter Name, Article ka Column,
+- Size ke alag Column ho - Color ke alag Column ho - Idhar bhi Date, Cutter Name, Article, Size, Color - Ye alag alag Column hon IN aur OUT me.
+- IN TABLE ke Columns - Isi Order me:
+  Date | Cutter Name / Maker Name / Stitcher Name | Article | Size | Color | Pairs
+- OUT TABLE ke Columns - Isi Order me:
+  Date | Cutter Name / Maker Name / Stitcher Name | Article | Size | Color | Pairs
+- RETURN TABLE ke Columns bhi wahi:
+  Date | Cutter Name / Stitcher Name | Article | Size | Color | Pairs | Reason
+- Article, Size, Color - Teenon ek hi Column me milay hue NA hon - Teenon ke alag alag Column hon.
+- Jese: Article = 045 - Size = 10 - Color = Standard - Teenon alag alag dikhen.
+
+========== 4. CUTTER ME CUTTING NAME HON ==========
+- Aur ye System - Idhar Cutting Name hon - Samajh aa gayi hai.
+- Cutter Name wali jagah pe Cutting wala Name aaye - Jese jo Cutting karta hai us ka Name.
+- Cutter / Maker / Stitcher ka Dropdown me Cutting Name bhi hon - Naya Cutting Name Add bhi ho sake.
+- IN / OUT Form me Cutter Name ki jagah likha ho: [ Cutter / Cutting Name ].
+
+========== 5. CLOSING PE CLICK KARUN TO TOTAL USI KE NEECHE AAYE ==========
+- Us ke baad jab me is pe Closing hai na - Closing ke Button pe me Click karungi to maine agar do Entries ki hain hazaar to hazaar.
+- Idhar Total - Neeche Total - Total wala ek Column aayega - Idhar hi is ke neeche Entry - Is ke neeche hi aayega - Idhar likha aayega Total.
+- Matlab: Closing karne ke baad Total kahin aur NA jaye - Usi Table ke neeche hi aaye - Usi Entry ke neeche hi aaye.
+- Total Row ka Design:
+  TOTAL |  |  |  |  | OUT = 1000 Pairs | IN = 900 Pairs | Remaining = 100 Pairs
+- Misaal: 2 Entries ki hain - OUT 1000 - IN 900 aaye hain to -
+  Upar 2 Entries dikhen - Un ke neeche hi TOTAL Row aaye - Us me likha ho: Total 1000 Pair hai - Idhar aayega 900 aaye hain - Baqaya 100 reh gaya.
+- Total Row BOLD ho - Halki Grey Background me ho - Alag se nazar aaye.
+
+========== 6. CLOSING WALI LINE LIGHT HIGHLIGHT HO JAYE ==========
+- Aur ye wali Line jab me Closing karungi tab - Aur ye wali Line is Shade ki ho jayegi - Light Highlight ho jayega.
+- Matlab: Jin Entries ka Closing kar diya - Un ki Row ka Colour badal jaye - Light Highlight ho jaye.
+- Closing ki hui Rows - Halki Light Blue / Light Grey Shade me ho jayen - Is se pata chale ye wali Entries CLOSE ho gayi hain.
+- Jo Entries CLOSE NAHI hui - Wo White hi rahen - Un ka Colour NA badle.
+- Double Line bhi rahe - Closing wali Row ke neeche Double Line bhi aaye - Aur Highlight bhi ho.
+
+========== 7. BACHA HUA ARTICLE NEECHE WALE TABLE ME DOBARA BAN JAYE ==========
+- Aur phir dobara jo in me se bach gaya hoga na Article - Wo neeche ja ke neeche wale Table me dobara ban jayega - Samajh aa gayi hai.
+- Aur wo wo Article kya hoga - Wo Article neeche ja ke ho jayega.
+- Matlab: Closing ke baad jo Remaining bacha - Jese OUT 1000 - IN 900 - Bach gaya 100 - To wo 100 wala Article neeche wale Table me dobara ban jaye.
+- Neeche wala Table = Naya Week / Naya Cycle wala Table - Us me wo bacha hua Article apne aap aa jaye.
+- Misaal: Article 045 - Size 10 - OUT 1000 - IN 900 - Remaining 100 - To neeche wale Naye Table me: Article 045 - Size 10 - Baqaya 100 - Ye apne aap likha hua aaye.
+- Mujhe dobara se wo Article likhna NA pare - Wo khud neeche aa jaye.
+
+========== 8. SAME ARTICLE PE 500 AUR ADD KARUN TO TOTAL NEECHE SAVE HOTA JAYE ==========
+- Aur agar usi tarah ke Article jese Ten Sizes pe me paanch sau aur Add karti hun na - Paanch sau Ten Size ka Entry Enter karti hun to wo paanch sau aur saade paanch sau ke Total neeche Save hota jayega - Aur isi tarah System chalega.
+- Matlab: Neeche wale Table me - Agar me usi Article - Same Article 045 - Same Size 10 - Pe 500 aur Add karti hun -
+- To wo 500 - Pichle Bachay hue 100 + Naya 500 = Total 600 - Ye Total neeche Save hota jaye.
+- Misaal: Pichla Baqaya 50 - Naya OUT 500 - Size 10 - To Total OUT = 50 + 500 = 550 - Ye 550 neeche Save ho jaye.
+- Phir IN aaye 300 - To Naya Baqaya = 550 - 300 = 250 - Ye bhi neeche Save hota jaye.
+- Har nayi Entry ke baad Total neeche update hota jaye - Upar wali Purani Entries ka Total kharab NA ho.
+
+========== 9. PURANI REQUIREMENTS ==========
+- Maker + Stitcher - Dono SAME Design - Data alag.
+- 3 Button - OUT + IN STITCH + RETURN UNSTITCH - Ab Chhote hon.
+- PENDING = OUT - IN STITCH - RETURN.
+- Bill bane - Rate Per Pair + Total Amount + Net Payable - Ledger me Entry jaye - PDF nikle.
+- White Colour hi rahe - Blue Theme - Black NA ho.
+- Mobile me Full Screen khule - Half Screen NA ho.
+
+Verify before saying DONE:
+1. Stitching Page kholo - Upar wale Buttons ab Chhote Chhote hain - Itni zyada jagah NAHI le rahe - MAKER / STITCHER + OUT / IN / RETURN - Sab ek hi Line me Chhote hain.
+2. Sab se Upar IN TABLE hai - Us ke neeche OUT TABLE hai - Us ke neeche RETURN TABLE hai - Sab se Neeche REMAINING TABLE hai - Remaining Upar NAHI hai.
+3. IN TABLE me Columns alag alag hain - Date | Cutter Name | Article | Size | Color | Pairs - Size aur Color ka alag alag Column hai - Ek me milay hue NAHI hain.
+4. OUT TABLE me bhi wahi alag alag Column hain - Date | Cutter Name | Article | Size | Color | Pairs.
+5. Cutter Name wali jagah pe Cutting Name aata hai - Naya Cutting Name Add hota hai.
+6. 2 Entries karo - OUT 1000 - Phir IN 900 - Phir Closing pe Click karo - To un 2 Entries ke neeche hi TOTAL Row aati hai - Us me likha hai: Total 1000 Pair - Idhar 900 aaye hain - Baqaya 100.
+7. Closing ki hui Rows Light Highlight ho gayi hain - Light Shade me hain - Jo CLOSE NAHI hui wo White hain.
+8. Closing ke baad bacha hua Article - Article 045 - Size 10 - Baqaya 100 - Neeche wale Naye Table me dobara ban gaya hai - Khud aa gaya hai - Dobara likhna NAHI para.
+9. Neeche wale Table me usi Article - Size 10 - Pe 500 aur Add karo - To Total 100 + 500 = 600 ho gaya - Neeche Save ho gaya - Phir IN 300 aaya to Baqaya 300 ho gaya - Total neeche update hota ja raha hai.
+10. Refresh karo - Data wesa hi hai, koi Entry gayab NAHI hui.FINAL MASTER PROMPT - V36 - STITCHING KA PEHLA PAGE CUTTING JESA KARO - STITCHER / MAKER 2 OPTION + PLUS BUTTON SE NAME ADD + CLICK KARO TO US KA PAGE + REMAINING TABLE NEECHE + RETURN USI ME ADJUST. DO NOT TOUCH FIREBASE - DATA SAME.
+
+========== 0. DATA SAME ==========
+- FIREBASE ko bilkul NAHI chherna. Data, Parties, Entries, Balance - sab wesa hi rahe.
+- Sirf STITCHING MANAGEMENT Page ka Pehla Page / Layout badalna hai.
+
+========== 1. STITCHING KA PEHLA PAGE CUTTING JESA HO ==========
+- Ye dekhain - Jab me Stitching Management wala Page Open karun na to sab se pehle jese me Cutting Management ka Page Open karti hun jese ye dekhain.
+- Cutting Management ka Page Open karti hun na - Isi tarah ka Pehle Page mujhe idhar Show - Cutting Management jesa hi Design ho.
+- Matlab: Stitching Management ka Pehla Page bilkul Cutting Management ke Pehle Page jesa ho - Wahi Layout, Wahi Cards, Wahi List - Sirf Naam badle.
+
+========== 2. UPAR 2 OPTION HON - STITCHER AUR MAKER ==========
+- Cutting Management me Cutter aur ye 2 Button upar Show - Jese hi is ki jagah aise hi Page sab se pehle Stitching Management me mujhe Show.
+- Cutting Man ki jagah likha ho Stitcher aur Maker - Samajh aa gaya - Stitching Man aur Stitching Maker - Ye 2 mujhe Option.
+- Stitching Management ke Pehle Page pe upar 2 Bade Card / Button hon - Ek hi Line me:
+  [ STITCHER ] [ MAKER ]
+- Stitcher wale Card pe Stitcher likha ho - Maker wale Card pe Maker likha ho.
+- Cutting wala lafz Stitching Page pe KAHIN NA aaye - Sirf Stitcher / Maker aaye.
+
+========== 3. PLUS BUTTON HO - ME CUTTER / STITCHER KA NAME ADD KAR LUN ==========
+- Us ka Data mujhe aise Show - Us me ye kya hai Plus ka Button ho - Me Cutter ka Name Add kar lun - Aur ye wala System Add kar lun.
+- Har Card ke samne / Upar ek PLUS Button ho - [ + ] - Bara - Saaf nazar aaye.
+- Plus pe Click karun to Form khule - Us me ye pooche:
+    1. Stitcher / Maker ka Name - Jese Ahmed, Bilal, Usman.
+    2. Phone No. - Optional.
+    3. Category - Stitcher hai ya Maker hai - Auto aaye - Jis Card se Plus dabaya hai us ka.
+- Name Add karte hi wo Name us List me aa jaye - List me us ka Card ban jaye - Jese Cutting me Cutter ka Card banta hai.
+- List me har Stitcher / Maker ka ek Card / Row ho - Us me Name + Total OUT + Total IN + Remaining likha ho - Ek nazar me pata chale.
+
+========== 4. CUTTER / STITCHER PE CLICK KARUN TO WO WALA SYSTEM KHULE ==========
+- Phir jab me Cutter ke Cutter pe Click karungi tab mujhe wo wala System jo Stitching me mujhe maine Add karwaya hai - Ye wala Pehla jo Page hai na jese Cutting Management ka us tarah Design.
+- Matlab: Pehle Page pe kisi Stitcher ke Name / Card pe Click karun to us Stitcher ka apna Page khule.
+- Jab me phir Stitcher pe jaungi jese Stitcher hai ya Maker hai us pe jaungi phir mujhe ye Pages Show.
+- Us Stitcher ke Page pe ye sab ho - Wahi System jo pehle Stitching me Add karwaya hai:
+  [ OUT ] [ IN STITCH ] [ RETURN UNSTITCH ] - 3 Chhote Button.
+  IN TABLE - Upar - Date | Stitcher Name | Article | Size | Color | Pairs.
+  OUT TABLE - Us ke neeche - Date | Stitcher Name | Article | Size | Color | Pairs.
+  RETURN TABLE - Us ke neeche - Date | Stitcher Name | Article | Size | Color | Pairs | Reason.
+  REMAINING TABLE - Sab se Neeche.
+  CLOSING / MAKE BILL - Sab se Neeche.
+- Har Stitcher ka Data alag alag ho - Ek Stitcher ka Data doosre me NA aaye.
+- Upar Back Button ho - [ < Back ] - Us se wapas Pehle Page pe aa jaun - Jahan Stitcher / Maker ki List hai.
+
+========== 5. REMAINING TABLE UPAR NA HO - NEECHE LE JAYEN ==========
+- Aur ye jo Remaining Table hai na is ko upar aane ki bajaye neeche le jayen.
+- Haan ye dekhain - Samajh aa gayi - Ye wala Table neeche chale jaye - Ye wala Table.
+- Page ka Order ab ye hoga:
+    1. Pehla Page: Stitcher / Maker ki List - Upar 2 Card - Neeche List + Plus Button.
+    2. Stitcher ke andar wale Page pe: Upar 3 Button - Us ke neeche IN TABLE - Us ke neeche OUT TABLE - Us ke neeche RETURN TABLE - Sab se Neeche REMAINING TABLE.
+- Remaining Table upar KAHIN NA ho - Hamesha sab se neeche ho.
+
+========== 6. REMAINING TABLE KE ANDAR HI RETURN WALI VALUES BHI ADJUST HO JAYEN ==========
+- Aur Remaining Table ke andar hi Return wali Values bhi Adjust ho jayen.
+- Matlab: Return ke liye alag se Remaining NA bane - Return ki Value usi Remaining Table me minus ho jaye.
+- Remaining Table ke Columns ye hon:
+  Article | Size | Color | Stitcher Name | OUT | IN STITCH | RETURN UNSTITCH | PENDING
+- Formula: PENDING = OUT - IN STITCH - RETURN UNSTITCH.
+- Misaal: Article 045 - Size 10 - OUT 100 - IN STITCH 80 - RETURN 20 - PENDING = 100 - 80 - 20 = 0 - Yehi ek hi Table me dikhe.
+- Return Table alag se bhi rahe - Lekin us ki Value Remaining Table me bhi Adjust ho jaye - Do jagah hisab NA karna pare.
+
+========== 7. PURANI REQUIREMENTS ==========
+- Button Chhote hon - Itni zyada jagah NA len.
+- IN / OUT me Size alag Column, Color alag Column.
+- Closing pe Total usi ke neeche aaye - Total Row - OUT 1000 - IN 900 - Baqaya 100.
+- Closing wali Row Light Highlight ho jaye.
+- Bacha hua Article neeche wale Table me dobara ban jaye - Same Article pe 500 aur Add karun to Total neeche Save hota jaye.
+- Bill bane - Rate Per Pair + Total Amount + Net Payable - Ledger me Entry jaye - PDF nikle.
+- White Colour hi rahe - Blue Theme - Black NA ho.
+- Mobile me Full Screen khule - Half Screen NA ho.
+
+Verify before saying DONE:
+1. Stitching Management Open karo - Pehla Page bilkul Cutting Management jesa hai - Upar 2 Card hain - [ STITCHER ] [ MAKER ] - Cutting wala lafz KAHIN NAHI hai.
+2. Upar / Side me [ + ] Plus Button hai - Us pe Click karo - Stitcher ka Name Add karo - Jese Bilal - To List me Bilal ka Card ban jata hai - Name + OUT + IN + Remaining ke sath.
+3. Bilal ke Card pe Click karo - To Bilal ka apna Page khulta hai - Us me 3 Button hain - OUT + IN STITCH + RETURN UNSTITCH - Chhote hain.
+4. Us Page pe sab se Upar IN TABLE hai - Us ke neeche OUT TABLE hai - Us ke neeche RETURN TABLE hai - Sab se Neeche REMAINING TABLE hai - Remaining Upar NAHI hai.
+5. IN / OUT Table me Columns alag alag hain - Date | Stitcher Name | Article | Size | Color | Pairs - Size aur Color alag alag hain.
+6. OUT me Entry karo - Bilal ko 100 Pair diye - Article 045 - Size 10 - To OUT Table me 100 Save hota hai - Remaining Table me OUT 100 dikhta hai.
+7. IN STITCH me Entry karo - Bilal ne 80 Stitch kar ke diye - To IN Table me 80 Save hota hai - Remaining Table me IN 80 dikhta hai.
+8. RETURN me Entry karo - Bilal ne 20 Unstitch wapas kiye - To RETURN Table me 20 Save hota hai - AUR Remaining Table me bhi RETURN 20 dikhta hai - PENDING 0 ho jata hai - Return ki Value Remaining me Adjust ho gayi hai.
+9. Back Button dabao - Wapas Pehle Page pe aa jate ho - Stitcher / Maker ki List pe.
+10. Doosre Stitcher pe Click karo - Us ka Data alag hai - Bilal ka Data us me NAHI aata.
+11. Refresh karo - Data wesa hi hai, koi Entry gayab NAHI hui.FINAL MASTER PROMPT - V37 - HAR MODULE KA NAME UPAR SHADE WALE DABBE ME + ADD PARTY BUTTON CHHOTA + SHIFT KARO + BILL KE 2 BUTTON KI JAGAH 1 BUTTON. DO NOT TOUCH FIREBASE - DATA SAME.
+
+========== 0. DATA SAME ==========
+- FIREBASE ko bilkul NAHI chherna. Data, Parties, Entries, Balance - sab wesa hi rahe.
+- Sirf HEADER / BUTTON ka Design badalna hai.
+
+========== 1. HAR MODULE KA NAME UPAR LIKHA HO SHOW HO - KHALI NAME SHOW HO ==========
+- Jese Stitching Management me aap mujhe Show kar rahe hain na - Upar likha hua hai Stitching Management - Isi tarah har Module ka Name upar likha ho Show ho - Khali Name Show ho.
+- Ye jo Extra Line hai na wo neeche NA bhi Show ho to It's Okay - But har Module ka Name Show ho idhar se.
+- Har Module ke Page pe sab se upar yehi ho:
+  [ Stitching Management ] [ Cutting Management ] [ Ledger Book ] [ Stock Management ] [ Daily Activity Report ] - Jis Page pe hun us ka Name.
+- Extra Line - Jese Maker + Stitcher OUT / IN / RETURN Closing & Bills wali lambi Line - Wo neeche NA bhi Show ho to chalega - Wo hata do ya chhota kar do - Sirf Name hi kaafi hai.
+
+========== 2. SHADE WALE DABBE ME NAME HO ==========
+- Is tarah ki neeche Show ho - Jo ye Shade Show ho rahi hai na - Ye wali Shade - Ye wali Shade ke Dabba banao aur andar Stitching Management likha ho - Samajh aa gayi hai.
+- Matlab: Upar ek Dabba / Box banao - Us ka Background Halki Blue Shade wala ho - Jese abhi Stitching Management wale Page pe Shade hai - Wesi Shade ho.
+- Us Dabbe ke andar - Beech me - Bara Bold me Module ka Name likha ho - Jese STITCHING MANAGEMENT.
+- Ye Dabba har Module ke Page pe sab se upar ho - Ek jesa Design ho - Sab Pages pe Same Shade wala Dabba ho.
+
+========== 3. LEDGER ME ADD PARTY BUTTON BOHAT BARA HAI - CHHOTA KARO ==========
+- Ab maine Open karni hai jese ye Ledger Open ki hai maine - Local Ledger Open kiya hai - Ye dekhain Add Party - Ye kitna bara Button chhora hai.
+- Is ko thora sa is Button ko thora sa neeche kar ke chhota sa Add kar dein - Ya is Button ko is ko idhar se Move kar ke idhar kaat dein.
+- Matlab: Ledger / Party List Page pe neeche wala [ + ADD PARTY ] Button ab itna bara NA ho - Us ko aadha kar do - Chhota kar do.
+- Us ko thora sa neeche kar do - Neeche ki taraf - Taake List ke upar NA aaye - List achhi tarah se dikhe.
+- Button ki Height aadhi ho - Padding kam ho - Chhota Compact Button lage.
+
+========== 4. BILL KE 2 BUTTON HAIN - UN KI JAGAH 1 BUTTON KAR DO ==========
+- Ye dekhain idhar 2 Button hain Bill ke - Samajh aa gayi hai?
+- Haan ye to 2 Button hain Bill ke - Ye dekhain ek Button ka 2 Button hai - Is ki jagah 1 Button kar dein.
+- Matlab: Party Detail Page pe - Upar jo Bill ke 2 Button hain - Un ko mila kar 1 Button kar do.
+- Ab sirf 1 Button ho - [ BILL ] - Ek hi Button - Us pe Click karun to Bill wala Form khule - Bill ban jaye.
+- Doosra Bill wala Button hata do - Duplicate Button NA rahe.
+
+========== 5. ADD PARTY WALA BUTTON IDHAR SHIFT KAR DO - YAHAN SE REMOVE KAR DO ==========
+- Ek Bill ka kar dein - Ek idhar Add Party ka - Matlab Shortcut sa likhna hai Party Plus aur aage Party likh dein idhar.
+- Ye wala Button idhar Shift kar dein aur yahan se Remove kar dein - Taake mujhe Screen achhi tarah se ho.
+- Matlab: Neeche wala bara Add Party Button hata kar - Upar wali Patti me - Bill wale Button ke sath - Ek chhota Button laga do:
+  Upar wali Patti me - Ek hi Line me: [ BILL ] [ + PARTY ]
+- [ + PARTY ] - Is me Plus ka Nishan ho aur aage Party likha ho - Shortcut sa - Chhota sa Button.
+- Neeche wala bara [ + ADD PARTY ] Button ab NA ho - Yahan se Remove kar do - Taake neeche ki Screen khali ho jaye - List achhi tarah se dikhe.
+- Upar wale [ + PARTY ] pe Click karun to wahi Add Party wala Form khule - Name + Phone + Category + Opening Balance.
+
+========== 6. PARTY PE CLICK KARUN TO IN AUR OUT SHOW HON ==========
+- Aur jab me Party ko Click karti hun to mujhe IN aur OUT...
+- Matlab: Party List se kisi Party pe Click karun to us ki Detail khule - Us me Upar us Party ka Name + Total Balance ho.
+- Us ke neeche us ki Entries ki List ho - Date | Detail | IN / YOU GOT | OUT / YOU GAVE - Saaf dikhen.
+- Us ke neeche 2 Button hon - [ YOU GAVE - Red ] [ YOU GOT - Green ] - Chhote - Ek hi Line me.
+- Upar wali Patti me bhi wahi [ BILL ] [ + PARTY ] hon - Taake kahin se bhi Bill bana sakun / Party Add kar sakun.
+
+========== 7. PURANI REQUIREMENTS ==========
+- Stitching ka Pehla Page Cutting jesa - Stitcher / Maker 2 Option + Plus Button se Name Add + Click karo to us ka Page.
+- Remaining Table sab se neeche - Return ki Value usi me Adjust - PENDING = OUT - IN - RETURN.
+- Button Chhote hon - Itni zyada jagah NA len.
+- White Colour hi rahe - Blue Theme - Black NA ho.
+- Mobile me Full Screen khule - Half Screen NA ho.
+
+Verify before saying DONE:
+1. Stitching Management kholo - Sab se Upar Shade wale Dabbe me likha hai - STITCHING MANAGEMENT - Sirf Name hai - Neeche wali lambi Extra Line NAHI hai.
+2. Cutting Management kholo - Upar Shade wale Dabbe me likha hai - CUTTING MANAGEMENT - Wahi Shade wala Dabba hai.
+3. Ledger Book kholo - Upar Shade wale Dabbe me likha hai - LEDGER BOOK - Wahi Shade wala Dabba hai.
+4. Stock Management kholo - Upar Shade wale Dabbe me likha hai - STOCK MANAGEMENT - Wahi Shade wala Dabba hai.
+5. Ledger / Party List kholo - Neeche wala bara ADD PARTY Button AB NAHI hai - List poori Screen pe achhi tarah se dikh rahi hai - Screen khali khali lag rahi hai.
+6. Upar wali Patti me 2 Chhote Button hain - Ek hi Line me - [ BILL ] [ + PARTY ] - + PARTY me Plus ka Nishan + Party likha hai - Chhota Shortcut sa Button hai.
+7. Upar wale [ + PARTY ] pe Click karo - To Add Party wala Form khulta hai - Name + Phone + Category + Opening Balance poochta hai.
+8. Kisi Party ki Detail kholo - Upar Bill ke 2 Button NAHI hain - Sirf 1 Button hai - [ BILL ] - Us pe Click karo to Bill banta hai.
+9. Kisi Party pe Click karo - To us ki Detail khulti hai - Upar Name + Balance hai - Neeche Entries ki List hai - Date | Detail | IN | OUT - Neeche [ YOU GAVE ] [ YOU GOT ] 2 Button hain.
+10. Refresh karo - Data wesa hi hai, koi Party / Entry gayab NAHI hui.FINAL MASTER PROMPT - V38 - PARTY DETAIL PAGE BLACK WALI APP JESA - MOBILE POINT OF VIEW - + PARTY UPAR + BILL KA 1 BUTTON. DO NOT TOUCH FIREBASE - DATA SAME.
+
+========== 0. DATA SAME ==========
+- FIREBASE ko bilkul NAHI chherna. Data, Parties, Entries, Balance - sab wesa hi rahe.
+- Sirf PARTY LIST + PARTY DETAIL Page ka Design badalna hai - Laptop pe wahi Design rahe jo hai - Mobile pe ye naya Design ho.
+
+========== 1. ADD PARTY BUTTON NEECHE SE REMOVE KAR KE UPAR SHIFT KAR DO ==========
+- Ye dekhain - Ye jo Add Party ka Button hai na - Idhar se Remove kar ke ye Upar Shift kar dein.
+- Party List Page ke neeche wala bara [ + ADD PARTY ] Button AB NA ho - Yahan se Remove kar do.
+- Neeche ki Screen khali ho jaye - List poori Screen pe achhi tarah se dikhe - Screen achhi tarah se ho.
+
+========== 2. BILL KE 2 BUTTON HAIN - 1 BUTTON REHNE DO - 1 REMOVE KAR DO ==========
+- Idhar ye Bill ke 2 Button hain na - Ek Button rehne dein - Aur ek Bill - Add Bill - Us ke 2 Button hain na - Ek Button rehne dein aur us ka - Aur ek Button Remove kar dein.
+- Matlab: Party Detail Page pe Upar jo Bill ke 2 Button hain - Un me se 1 Button rehne do - 1 Button Remove kar do.
+- Ab Bill ka sirf 1 Button ho - [ BILL ] - Us pe Click karun to Bill bane.
+
+========== 3. US KI JAGAH UPAR WALA BUTTON SHIFT KAR DO - + PARTY - ADD NA LIKHA HO ==========
+- Aur us ki jagah ye wala Button Upar Shift kar dein - Jis me likha ho Plus aur P A R T Y - Party likha ho - Add NA likha ho.
+- Khali Plus ke Nishan se pata chal jayega Add karna hai.
+- Matlab: Bill wale Button ke sath - Upar wali Patti me - Ek hi Line me - Ye 2 Button hon:
+  [ BILL ] [ + PARTY ]
+- [ + PARTY ] - Is me sirf Plus ka Nishan + PARTY likha ho - ADD lafz KAHIN NA likha ho - Na Button pe, Na kahin aur.
+- Upar wale [ + PARTY ] pe Click karun to wahi Add Party wala Form khule - Name + Phone + Category + Opening Balance.
+- Neeche wala Add Party Button dobara NA aaye.
+
+========== 4. PARTY PE CLICK KARUN TO PAGE ADJUST HO - JESA SHOW HO RAHA HAI WESA ==========
+- Aur ye dekhain mujhe ke mujhe ye Screen achhi tarah se ho - Jab me phir is pe Click karun to is ko na Adjust karen Page pe - Kese ke idhar - Jese mujhe is pe Show ho raha hai na.
+- Matlab: Party List se kisi Party pe Click karun to us ka Detail Page Mobile ki Screen pe poora Adjust ho jaye - Bahar NA nikle - Chhota NA ho - Scroll bahar NA ho.
+- Page ke bahar koi Scrollbar / Drag wali Patti NA dikhe - Page Fixed rahe - Andar wali List hi Move ho.
+
+========== 5. PARTY DETAIL PAGE KA DESIGN - BLACK WALI APP JESA - MOBILE KE POINT OF VIEW SE ==========
+- Ye wale Page ka Design batane lagi - Ye wale Page ka - Ye wale Page ka Mobile ke Point of View se me Design batane lagi kesa banana hai.
+- Mobile pe na ye wala Page na mujhe is tarah chahiye - Is tarah - Black wali App jesa - Lekin Colour White hi rahe - Mere App ke According hi rahe.
+- Is Page ko us tarah ke Page ki tarah banana chahti hai Black wale ki - Jab Mobile pe ye App Open karo ye us tarah se ho - Otherwise ye theek hai.
+- Laptop ke liye yehi Design jo Open karti hun - Magar Mobile ke liye ye Design is tarah ho jaye.
+
+========== 6. PARTY DETAIL PAGE KA ORDER - UPAR SE NEECHE ==========
+- Is tarah Upar Party ka Name likha ho - Us ke baad neeche us ka Balance ho - Report ka Option ho - Reminder - SMS - Ye Option Show - Search ka - Phir us ke baad ye dekhain.
+- Party Detail Page ka Order ab ye hoga - Upar se Neeche:
+    1. SAB SE UPAR: [ < Back ] [ Party ka Name - Jese OSHAWA / Hafiz Umer hayat ] - Bara Bold - Beech me.
+    2. US KE NEECHE: TOTAL BALANCE - Bara Bold - Jese Rs. 66,53,870 - Us ke neeche likha ho: YOU WILL GET - Green me - Ya YOU WILL GIVE - Red me.
+    3. US KE NEECHE: 4 Chhote Option - Ek hi Line me:
+     [ Report ] [ Reminder ] [ SMS ] [ Search Icon ]
+     Report pe Click karun to Report khule - Reminder pe to Reminder lage - SMS pe to SMS jaye - Search pe to Entries me Search ho.
+    4. US KE NEECHE: Entries ki List - Har Entry ek Row me ho.
+
+========== 7. HAR ENTRY ME YE SAB HO - CHHOTI SI DATE + TIME + BILL NO. + DETAIL + YOU GAVE + YOU GOT ==========
+- Jese chhoti si Date likhi hui hai - Time likha hua hai - Bill Number likha hua hai - Jese ye likha hua hai na Entries ki Detail - Wo You Gave ki Column Show - You Got ki - Honi chahiye 2 Button.
+- Har Entry ki Row me ye sab ho - Ek hi Row me:
+  LEFT SIDE:
+    - Chhoti si Date - Jese Thu, 20 Nov 2025 - Chhota Font me.
+    - Us ke neeche Time - Jese 04:12 PM - Chhota Font me.
+    - Us ke neeche Bill Number - Jese Bill No. 123 / # 45 - Chhota Font me.
+    - Us ke samne Detail - Bara - Jese Cash at home / Salman to ko dia / 50 riyal freight out / 45kg khaata - Old balance.
+  RIGHT SIDE:
+    - YOU GAVE ki Column - Red me - Jese Rs. 25,45,356 - Agar You Gave hai to yahan Amount ho - Warna khali ho.
+    - YOU GOT ki Column - Green me - Jese Rs. 600,000 - Agar You Got hai to yahan Amount ho - Warna khali ho.
+- Har Entry ke neeche halki si Line ho - Entries alag alag lagen.
+- Ek Page pe 7-8 Entries nazar aayen - Scroll karke neeche wali aayen.
+
+========== 8. NEECHE 2 BUTTON HON - YOU GAVE + YOU GOT ==========
+- Neeche 2 Button hon - Ek hi Line me - Fixed - Bade - Dabanay me aasan:
+  [ YOU GAVE - Red ] [ YOU GOT - Green ]
+- YOU GAVE pe Click karun to You Gave wala Form khule - YOU GOT pe to You Got wala Form khule.
+
+========== 9. PURANI REQUIREMENTS ==========
+- Har Module ka Name upar Shade wale Dabbe me - Sirf Name - Extra Line NA ho.
+- Stitching ka Pehla Page Cutting jesa - Stitcher / Maker 2 Option + Plus Button se Name Add + Click karo to us ka Page.
+- Remaining Table sab se neeche - Return ki Value usi me Adjust - PENDING = OUT - IN - RETURN.
+- Button Chhote hon - Itni zyada jagah NA len.
+- White Colour hi rahe - Blue Theme - Black Background KAHIN NA ho.
+- Mobile me Full Screen khule - Half Screen NA ho.
+
+Verify before saying DONE - MOBILE CHECK:
+1. Party List kholo - Neeche wala bara ADD PARTY Button AB NAHI hai - Screen khali khali, List achhi tarah se dikh rahi hai.
+2. Upar wali Patti me 2 Button hain - Ek hi Line me - [ BILL ] [ + PARTY ] - + PARTY me sirf Plus + PARTY likha hai - ADD lafz KAHIN NAHI hai.
+3. Upar wale [ + PARTY ] pe Click karo - To Add Party wala Form khulta hai.
+4. Party Detail kholo - Upar Bill ke 2 Button NAHI hain - Sirf 1 Button hai - [ BILL ].
+5. Mobile pe Party Detail kholo - Page poora Adjust hai - Bahar NAHI nikal raha - Chhota NAHI hai - Bahar koi Scrollbar NAHI hai.
+6. Party Detail Page pe sab se Upar Party ka Name hai - Bara Bold - Us ke neeche TOTAL BALANCE hai - Us ke neeche YOU WILL GET / YOU WILL GIVE hai.
+7. Us ke neeche 4 Option hain - Ek hi Line me - [ Report ] [ Reminder ] [ SMS ] [ Search ] - Sab kaam karte hain.
+8. Entries ki List me har Entry me - LEFT pe Chhoti Date + Time + Bill No. + Detail hai - RIGHT pe YOU GAVE Red + YOU GOT Green ki Column hai - Bilkul Black wali App jesi hai.
+9. Neeche 2 Button hain - [ YOU GAVE - Red ] [ YOU GOT - Green ] - Ek hi Line me - Fixed hain.
+10. Refresh karo - Data wesa hi hai, koi Party / Entry gayab NAHI hui.

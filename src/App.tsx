@@ -74,6 +74,46 @@ const AccessDeniedView: React.FC<{ title?: string; message?: string; backLabel?:
   </div>
 );
 
+const getModuleBannerTitle = (activeModule: string): string => {
+  switch (activeModule) {
+    case 'orders':
+    case 'order_companies':
+    case 'company_detail':
+    case 'order_detail':
+      return 'CUSTOMER ORDERS';
+    case 'po_orders':
+      return 'PURCHASE ORDERS';
+    case 'cuttings':
+      return 'CUTTING MANAGEMENT';
+    case 'daily_activity':
+      return 'DAILY ACTIVITY REPORT';
+    case 'stitching':
+      return 'STITCHING MANAGEMENT';
+    case 'stock_management':
+      return 'STOCK MANAGEMENT';
+    case 'purchase':
+      return 'LEATHER & MATERIAL PURCHASES';
+    case 'local_ledger':
+      return 'LOCAL LEDGER';
+    case 'export_ledger':
+      return 'EXPORT LEDGER';
+    case 'khata':
+      return 'LEDGER BOOK';
+    case 'staff':
+      return 'FACTORY STAFF & CUTTERS';
+    case 'expense':
+      return 'FACTORY EXPENSES';
+    case 'recycle_bin':
+      return 'RECYCLE BIN';
+    case 'users':
+      return 'ADMIN USERS & APPROVALS';
+    case 'settings':
+      return 'SYSTEM SETTINGS';
+    default:
+      return String(activeModule || 'MODULE').replace(/_/g, ' ').toUpperCase();
+  }
+};
+
 const FactoryAppContent: React.FC = () => {
   const {
     activeModule,
@@ -134,6 +174,8 @@ const FactoryAppContent: React.FC = () => {
     });
   };
 
+  const [khataModeBannerLabel, setKhataModeBannerLabel] = useState<string>('');
+
   useEffect(() => {
     const onAutoShrink = (event: Event) => {
       const custom = event as CustomEvent<{ collapsed?: boolean }>;
@@ -147,6 +189,21 @@ const FactoryAppContent: React.FC = () => {
     window.addEventListener('factory:auto-shrink-sidebar', onAutoShrink);
     return () => window.removeEventListener('factory:auto-shrink-sidebar', onAutoShrink);
   }, []);
+
+  useEffect(() => {
+    const onKhataModeLabel = (event: Event) => {
+      const custom = event as CustomEvent<{ label?: string }>;
+      setKhataModeBannerLabel(String(custom?.detail?.label || ''));
+    };
+    window.addEventListener('factory:khata-mode-label', onKhataModeLabel);
+    return () => window.removeEventListener('factory:khata-mode-label', onKhataModeLabel);
+  }, []);
+
+  useEffect(() => {
+    if (activeModule !== 'khata') {
+      setKhataModeBannerLabel('');
+    }
+  }, [activeModule]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -614,6 +671,20 @@ const FactoryAppContent: React.FC = () => {
             />
           ) : (
             <>
+              {activeModule !== 'dashboard' && (
+                <div
+                  className={`print:hidden rounded-xl bg-gradient-to-r from-blue-50 via-blue-100/80 to-indigo-50 border border-blue-200 px-3 py-2 text-center shadow-2xs ${
+                    isLedgerRoute ? 'mx-2 mt-2 mb-1.5 sm:mx-0 sm:mt-0 sm:mb-2.5' : 'mb-2.5 sm:mb-3'
+                  }`}
+                >
+                  <h1 className="text-sm sm:text-base font-black tracking-wide text-blue-950 uppercase">
+                    {activeModule === 'khata' && khataModeBannerLabel
+                      ? khataModeBannerLabel
+                      : getModuleBannerTitle(activeModule)}
+                  </h1>
+                </div>
+              )}
+
               {activeModule === 'dashboard' && (
                 !isDashboardUnlocked ? (
                   <div className="max-w-md mx-auto mt-6 sm:mt-10 rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden">
