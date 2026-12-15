@@ -3266,7 +3266,7 @@ export const StitchingPage: React.FC = () => {
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-2xl font-black text-slate-900">Stitching Management</h1>
-          <p className="mt-1 text-sm text-slate-500">Leather Gloves Manufacturing ERP System</p>
+          <p className="mt-1 text-sm text-slate-500">Makers, Stitching Workers &amp; Paper Register</p>
         </div>
       </div>
 

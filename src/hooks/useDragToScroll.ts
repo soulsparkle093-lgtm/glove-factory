@@ -277,22 +277,21 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
             onPointerDown: handleStripPointerDown,
             title: 'Drag horizontally or use scrollbar to scroll Left / Right',
             className:
-              'shrink-0 mb-1.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-50/90 hover:bg-blue-100/90 border border-blue-200 text-[11px] font-black text-blue-800 select-none cursor-grab active:cursor-grabbing touch-none print:hidden'
+              'shrink-0 mb-1.5 hidden md:flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-50/90 hover:bg-blue-100/90 border border-blue-200 text-[11px] font-black text-blue-800 select-none cursor-grab active:cursor-grabbing touch-none print:hidden'
           },
           React.createElement('span', { className: 'font-mono text-blue-600' }, '<'),
           React.createElement('span', { className: 'truncate' }, '< Drag Left or Right to Scroll >'),
           React.createElement('span', { className: 'font-mono text-blue-600' }, '>')
         )
       : null,
-    !hideTopScrollbar
+    !hideTopScrollbar && hasHorizontalOverflow
       ? React.createElement(
           'div',
           {
             ref: topScrollRef,
             'aria-hidden': !hasHorizontalOverflow,
             className:
-              'shrink-0 overflow-x-auto overflow-y-hidden h-3 mb-1 rounded-full bg-slate-100/90 border border-slate-200/80 print:hidden [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-500 [&::-webkit-scrollbar-track]:bg-slate-100',
-            style: { display: hasHorizontalOverflow ? 'block' : 'none' }
+              'shrink-0 hidden md:block overflow-x-auto overflow-y-hidden h-3 mb-1 rounded-full bg-slate-100/90 border border-slate-200/80 print:hidden [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-500 [&::-webkit-scrollbar-track]:bg-slate-100'
           },
           React.createElement('div', {
             style: { width: `${contentWidth}px`, height: '1px' }

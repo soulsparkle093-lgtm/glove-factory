@@ -1901,12 +1901,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 <div className="w-full lg:w-[calc(35%-0.375rem)] shrink-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
                   {/* Compact Company Blue Header */}
                   <div className="px-4 py-3 bg-blue-700 text-white flex items-center justify-between gap-2 shrink-0">
-                    <div className="min-w-0 flex-1">
-                      <h2 className="text-[17px] font-bold text-white truncate">
-                        {compStats?.name || selectedCompanyName}
-                      </h2>
-                      <div className="text-[11px] font-mono text-blue-100 truncate">
-                        {compStats?.activeOrdersCount ?? 0} Active &middot; {compStats?.completedOrdersCount ?? 0} Done
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCompanyName(null);
+                          setExpandedOrderId(null);
+                        }}
+                        className="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0"
+                        title="Back to Companies"
+                        aria-label="Back to Companies"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-[17px] font-bold text-white truncate">
+                          {compStats?.name || selectedCompanyName}
+                        </h2>
+                        <div className="text-[11px] font-mono text-blue-100 truncate">
+                          {compStats?.activeOrdersCount ?? 0} Active &middot; {compStats?.completedOrdersCount ?? 0} Done
+                        </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -2011,7 +2025,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   </div>
 
                   {/* Compact Orders List (Detail inside List form — click row to expand details inline) */}
-                  <DragScrollDiv className="bg-white overflow-auto max-h-[460px] divide-y divide-slate-200">
+                  <DragScrollDiv className="bg-white overflow-auto max-h-[65dvh] lg:max-h-[460px] divide-y divide-slate-200">
                     {filteredCompanyOrders.length === 0 ? (
                       <div className="py-10 px-4 text-center text-slate-400 text-xs space-y-2">
                         <FileText className="w-8 h-8 text-slate-300 mx-auto" />
@@ -2215,8 +2229,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
               {/* RIGHT SIDE (Split View) OR FULL WIDTH (Initial / Full Screen): COMPANIES LIST */}
               <div
-                className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col w-full min-w-0 ${
-                  selectedCompanyName && !isCompanyListFullScreen ? 'lg:w-[calc(65%-0.375rem)]' : 'lg:flex-1'
+                className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 ${
+                  selectedCompanyName && !isCompanyListFullScreen ? 'hidden lg:flex lg:w-[calc(65%-0.375rem)]' : 'flex lg:flex-1'
                 } ${
                   isCompanyListFullScreen
                     ? 'lg:max-h-[calc(100dvh-var(--erp-header-h,72px)-3rem)] min-h-[500px]'

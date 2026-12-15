@@ -46,7 +46,8 @@ import {
   ChevronDown,
   ChevronUp,
   Users,
-  Home
+  Home,
+  SlidersHorizontal
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
@@ -239,6 +240,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [isExportListFullScreen, setIsExportListFullScreen] = useState(false);
   const [showLocalPanelEntries, setShowLocalPanelEntries] = useState(true);
   const [showExportPanelEntries, setShowExportPanelEntries] = useState(true);
+  const [hideBalances, setHideBalances] = useState(false);
+  const [localBalanceFilter, setLocalBalanceFilter] = useState<'all' | 'get' | 'give' | 'settled'>('all');
+  const [exportBalanceFilter, setExportBalanceFilter] = useState<'all' | 'get' | 'give' | 'settled'>('all');
+  const [openBalanceFilterMenu, setOpenBalanceFilterMenu] = useState<'local' | 'export' | null>(null);
 
   // Local Ledger State
   const [localMainTab, setLocalMainTab] = useState<'party' | 'bill'>('party');
@@ -376,6 +381,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
     window.addEventListener('click', closeMenu);
     return () => window.removeEventListener('click', closeMenu);
   }, [openCategoryMenuKey]);
+
+  useEffect(() => {
+    if (!openBalanceFilterMenu) return;
+    const closeFilterMenu = () => setOpenBalanceFilterMenu(null);
+    window.addEventListener('click', closeFilterMenu);
+    return () => window.removeEventListener('click', closeFilterMenu);
+  }, [openBalanceFilterMenu]);
 
   const clearCatLongPress = () => {
     if (longPressTimerRef.current !== null) {
@@ -1042,6 +1054,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       } else if (partyCategoryTab !== 'all') {
         if (row.activeCategoryKey !== partyCategoryTab) return false;
       }
+      if (exportBalanceFilter !== 'all') {
+        const cleanBal = Math.abs(row.balanceDue) < 0.005 ? 0 : row.balanceDue;
+        if (exportBalanceFilter === 'get' && cleanBal <= 0) return false;
+        if (exportBalanceFilter === 'give' && cleanBal >= 0) return false;
+        if (exportBalanceFilter === 'settled' && cleanBal !== 0) return false;
+      }
       if (!q) return true;
       return (
         row.party.name.toLowerCase().includes(q) ||
@@ -1055,7 +1073,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       );
     }
     return filtered;
-  }, [allExportCompanyRows, partyCategoryTab, exportCombinedCategoryKeys, exportSearch]);
+  }, [allExportCompanyRows, partyCategoryTab, exportCombinedCategoryKeys, exportSearch, exportBalanceFilter]);
 
   // Category counts & active tab / combined total summary
   const categoryStats = useMemo(() => {
@@ -1192,6 +1210,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       } else if (activeTab !== 'all') {
         if (row.activeCategoryKey !== activeTab) return false;
       }
+      if (localBalanceFilter !== 'all') {
+        const cleanBal = Math.abs(row.balanceDue) < 0.005 ? 0 : row.balanceDue;
+        if (localBalanceFilter === 'get' && cleanBal <= 0) return false;
+        if (localBalanceFilter === 'give' && cleanBal >= 0) return false;
+        if (localBalanceFilter === 'settled' && cleanBal !== 0) return false;
+      }
       if (!q) return true;
       return (
         row.party.name.toLowerCase().includes(q) ||
@@ -1205,7 +1229,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
       );
     }
     return filtered;
-  }, [allLocalCompanyRows, activeTab, localCombinedCategoryKeys, search]);
+  }, [allLocalCompanyRows, activeTab, localCombinedCategoryKeys, search, localBalanceFilter]);
 
   const localCategoryStats = useMemo(() => {
     const counts = { customer: 0, supplier: 0, cutter_maker: 0, all: allLocalCompanyRows.length };
@@ -3936,7 +3960,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             HOME SCREEN: 2 CENTERED BIG CARDS ONLY (NO PARTY LIST ON FIRST SCREEN)
             ===================================================================== */}
         {ledgerMode === 'home' && (
-          <div className="min-h-[70vh] flex flex-col items-center justify-center py-8 px-2">
+          <div className="min-h-[70vh] flex flex-col items-center justify-center py-6 px-3.5 sm:px-4">
             <div className="text-center mb-8 space-y-2">
               <div className="inline-flex items-center gap-2 rounded-full bg-slate-100 border border-slate-200 px-3.5 py-1 text-xs font-bold text-slate-700">
                 <BookOpen className="w-4 h-4 text-blue-600" />
@@ -4210,10 +4234,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             LOCAL LEDGER VIEW (100% Unified Design with Export Ledger)
             ===================================================================== */}
         {ledgerMode === 'local' && (
-          <div className="space-y-2.5 w-full min-w-0">
-            {/* Compact Single-Line Top Workspace Bar (Hidden during Full Screen List so zero extras show) */}
+          <div className="space-y-0 lg:space-y-2.5 w-full min-w-0">
+            {/* Desktop Single-Line Top Workspace Bar (Shown on mobile only on All Bills tab) */}
             {!(localMainTab === 'party' && isLocalListFullScreen) && (
-            <DragScrollDiv className={`bg-white rounded-xl border border-slate-200 px-2.5 sm:px-3 py-2 shadow-2xs flex-nowrap items-center justify-between gap-2 w-full min-w-0 overflow-x-auto ${selectedLocalParty && localMainTab === 'party' && !isLocalListFullScreen ? 'hidden lg:flex' : 'flex'}`}>
+            <DragScrollDiv className={`bg-white rounded-none sm:rounded-xl border-b sm:border border-slate-200 px-2.5 sm:px-3 py-2 shadow-2xs flex-nowrap items-center justify-between gap-2 w-full min-w-0 overflow-x-auto ${localMainTab === 'party' ? 'hidden lg:flex' : 'flex'}`}>
               <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
                 <button
                   type="button"
@@ -4340,70 +4364,216 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             </DragScrollDiv>
             )}
 
-            {/* V30 RESPONSIVE SPLIT FOR LOCAL PARTIES: MOBILE FULL-SCREEN TRANSITION, DESKTOP 35% LEFT / 65% RIGHT */}
-            {localMainTab === 'party' && (
+            {/* V34 WHITE APP SHELL FOR LOCAL PARTIES: MOBILE FULL-SCREEN TRANSITION, DESKTOP SPLIT */}
+            {localMainTab === 'party' && (() => {
+              const activeLocalCatName = isLocalCombineActive
+                ? 'Parties'
+                : activeTab === 'all'
+                  ? 'Parties'
+                  : localCategoryOptions.find(c => c.key === activeTab)?.name || 'Parties';
+              const addLocalBtnLabel =
+                activeTab === 'customer'
+                  ? 'ADD CUSTOMER'
+                  : activeTab === 'supplier'
+                    ? 'ADD SUPPLIER'
+                    : activeTab === 'cutter_maker'
+                      ? 'ADD MAKER'
+                      : activeTab !== 'all'
+                        ? `ADD ${activeLocalCatName.toUpperCase()}`
+                        : 'ADD PARTY';
+
+              return (
               <div className="flex flex-col lg:flex-row gap-3 items-stretch w-full min-w-0">
-                {/* LEFT SIDE (35% Split View on Desktop, Hidden on Mobile when Party Selected): PARTIES LIST */}
-                <div className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 ${
-                  selectedLocalParty && !isLocalListFullScreen ? 'hidden lg:flex lg:w-[35%] lg:shrink-0' : 'flex lg:flex-1'
+                {/* LEFT SIDE (Split View on Desktop, Full-Height White App Shell on Mobile): PARTIES LIST */}
+                <div className={`bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 ${
+                  selectedLocalParty && !isLocalListFullScreen ? 'hidden lg:flex lg:w-[38%] lg:shrink-0' : 'flex lg:flex-1'
                 } ${
                   isLocalListFullScreen
-                    ? 'h-[calc(100dvh-var(--erp-header-h,64px)-1.5rem)] lg:h-[calc(100dvh-var(--erp-header-h,72px)-2.5rem)] min-h-[520px]'
-                    : 'lg:h-[calc(100dvh-var(--erp-header-h,72px)-6rem)] min-h-[480px]'
+                    ? 'h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-2rem)] lg:h-[calc(100dvh-2.5rem)]'
+                    : 'h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-4.75rem)] lg:h-[calc(100dvh-5.5rem)]'
                 }`}>
-                  {/* Clean Blue Header */}
-                  <div className="bg-blue-700 text-white px-4 py-3 shrink-0 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {isLocalListFullScreen && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
+                  {/* 1. Compact Blue App Header: [ < ] Party + Local Pill + Quick Actions */}
+                  <div className="bg-blue-700 text-white px-3.5 py-3 shrink-0 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          if (isLocalListFullScreen) {
                             setIsLocalListFullScreen(false);
-                          }}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white cursor-pointer shrink-0 transition"
-                          title="Back to Split View"
-                          aria-label="Back to Split View"
-                        >
-                          <ArrowLeft className="w-4 h-4" />
-                        </button>
-                      )}
-                      <h3 className="text-[17px] font-bold tracking-tight truncate">
-                        LOCAL LEDGER - Parties List
-                      </h3>
+                          } else {
+                            setSelectedLocalPartyId(null);
+                            setShowLocalPanelEntries(false);
+                            setLedgerMode('home');
+                          }
+                        }}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 transition"
+                        title={isLocalListFullScreen ? 'Back to Split View' : 'Back to Ledger Home'}
+                        aria-label={isLocalListFullScreen ? 'Back to Split View' : 'Back to Ledger Home'}
+                      >
+                        <ArrowLeft className="w-5 h-5" />
+                      </button>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="text-[18px] font-bold tracking-tight truncate">
+                          Party
+                        </h3>
+                        <span className="px-2 py-0.5 rounded-full bg-white/20 text-[11px] font-bold text-white whitespace-nowrap">
+                          Local
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {!isLocalListFullScreen && (
-                        <span className="hidden sm:inline text-[13px] font-bold text-blue-100 whitespace-nowrap mr-1">
-                          {localCompanyRows.length} Parties
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => setLocalMainTab('bill')}
+                        className="lg:hidden inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12px] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Bills</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddExportBill(selectedLocalParty?.id, false, 'local')}
+                        title="New Bill"
+                        aria-label="New Bill"
+                        className="lg:hidden inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-[12px] font-black cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Bill</span>
+                      </button>
                       {!isLocalListFullScreen && (
                         <button
                           type="button"
                           onClick={() => setIsLocalListFullScreen(true)}
                           title="Expand List"
                           aria-label="Expand List"
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
+                          className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
                         >
                           <Maximize2 className="w-4 h-4" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAddLocal(customCatById.get(activeTab)?.id)}
-                        title="Add Party"
-                        aria-label="Add Party"
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
                     </div>
                   </div>
 
-                  {/* Search Bar + All Parties Dropdown + [ + ] + Category Filter Strip */}
-                  <div className="px-3.5 py-2.5 border-b border-slate-200 space-y-2 bg-blue-50/30 shrink-0">
+                  {/* 2. Clean White Category Tabs Strip: Customers / Suppliers / Makers / All + Custom */}
+                  <div className="bg-white border-b border-slate-200 px-2.5 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+                    {localCategoryOptions.map(cat => {
+                      const isActive = !isLocalCombineActive && activeTab === cat.key;
+                      const menuId = `local_${cat.key}`;
+                      const isMenuOpen = openCategoryMenuKey === menuId;
+                      return (
+                        <div
+                          key={cat.key}
+                          onPointerDown={() => startCatLongPress(menuId)}
+                          onPointerUp={clearCatLongPress}
+                          onPointerLeave={clearCatLongPress}
+                          onPointerCancel={clearCatLongPress}
+                          className={`group relative inline-flex items-center gap-0.5 px-2.5 py-2.5 text-[13px] font-bold transition shrink-0 border-b-[3px] ${
+                            isActive
+                              ? 'border-blue-700 text-blue-700 bg-blue-50/35 font-black'
+                              : 'border-transparent text-slate-600 hover:text-blue-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (longPressTriggeredRef.current) {
+                                longPressTriggeredRef.current = false;
+                                return;
+                              }
+                              setLocalCombinedCategoryKeys(null);
+                              setActiveTab(cat.key);
+                            }}
+                            className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <span>{cat.name}</span>
+                            <span className={`text-[11px] font-mono ${isActive ? 'text-blue-700' : 'text-slate-400'}`}>
+                              ({cat.count})
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
+                            }}
+                            title={`Options for ${cat.name}`}
+                            aria-label={`Options for ${cat.name}`}
+                            className={`p-0.5 rounded cursor-pointer ${
+                              isActive ? 'hover:bg-blue-100 text-blue-700' : 'hover:bg-slate-200 text-slate-400 hover:text-slate-700'
+                            }`}
+                          >
+                            <MoreVertical className="w-3.5 h-3.5" />
+                          </button>
+                          {isMenuOpen && (
+                            <div
+                              onClick={e => e.stopPropagation()}
+                              className="fixed sm:absolute right-4 sm:right-0 top-24 sm:top-full mt-1 w-44 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-50"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleOpenRenameCategory('local', cat.key)}
+                                className="w-full px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Edit Name</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenDeleteCategory('local', cat.key)}
+                                className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Category</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalCombinedCategoryKeys(null);
+                        setActiveTab('all');
+                      }}
+                      className={`px-3 py-2.5 text-[13px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border-b-[3px] ${
+                        !isLocalCombineActive && activeTab === 'all'
+                          ? 'border-blue-700 text-blue-700 bg-blue-50/35 font-black'
+                          : 'border-transparent text-slate-600 hover:text-blue-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      All ({localCategoryStats.counts.all})
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddCustomCategory('local')}
+                      title="Add Category"
+                      aria-label="Add Category"
+                      className="inline-flex items-center justify-center w-7 h-7 ml-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-blue-700 cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCombineModalScope('local')}
+                      title="Combine Categories"
+                      className={`inline-flex items-center gap-1 px-2 py-1 ml-1 rounded-lg text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition border ${
+                        isLocalCombineActive
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-700'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3" />
+                      <span>Combine</span>
+                    </button>
+                  </div>
+
+                  {/* 3. Hide Balance + 2 Summary Amount Boxes (You will give Red + You will get Green) */}
+                  <div className="bg-white px-3.5 py-2.5 border-b border-slate-200 space-y-2 shrink-0">
                     {isAdminUser && duplicatePartyClusters.length > 0 && (
                       <div className="rounded-lg border border-blue-300 bg-blue-50 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-blue-900">
                         <div className="flex items-center gap-1.5">
@@ -4421,182 +4591,155 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     )}
 
-                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                      <div className="relative flex-1 min-w-[160px]">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          placeholder="Search party name, phone or bill no..."
-                          value={search}
-                          onChange={e => setSearch(e.target.value)}
-                          className="w-full pl-9 pr-3 py-1.5 text-[13px] rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
-                        />
-                      </div>
-                      <select
-                        value={selectedLocalPartyId || ''}
-                        onChange={e => {
-                          const pid = e.target.value;
-                          if (!pid) {
-                            setSelectedLocalPartyId(null);
-                            return;
-                          }
-                          setSelectedLocalPartyId(pid);
-                          setShowLocalPanelEntries(true);
-                          setIsLocalListFullScreen(false);
-                          setLocalPartyKhataSearch('');
-                          setLocalPartyDateFrom('');
-                          setLocalPartyDateTo('');
-                          setIsLocalDateFilterOpen(false);
-                        }}
-                        aria-label="All Parties Dropdown"
-                        className="w-full sm:w-52 px-2.5 py-1.5 text-[13px] font-bold text-slate-800 rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none cursor-pointer truncate"
-                      >
-                        <option value="">All Parties ({allLocalCompanyRows.length})</option>
-                        {[...allLocalCompanyRows]
-                          .sort((a, b) => a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' }))
-                          .map(r => (
-                            <option key={r.party.id} value={r.party.id}>
-                              {r.party.name} ({formatCurrency(Math.abs(r.balanceDue), settings.currency)})
-                            </option>
-                          ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAddLocal(customCatById.get(activeTab)?.id)}
-                        title="Add Party"
-                        aria-label="Add Party"
-                        className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer shrink-0"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLocalCombinedCategoryKeys(null);
-                          setActiveTab('all');
-                        }}
-                        className={`px-2.5 py-1 rounded-md text-[13px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border ${
-                          !isLocalCombineActive && activeTab === 'all'
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
-                        }`}
-                      >
-                        All ({localCategoryStats.counts.all})
-                      </button>
-
-                      {localCategoryOptions.map(cat => {
-                        const isActive = !isLocalCombineActive && activeTab === cat.key;
-                        const menuId = `local_${cat.key}`;
-                        const isMenuOpen = openCategoryMenuKey === menuId;
-                        return (
-                          <div
-                            key={cat.key}
-                            onPointerDown={() => startCatLongPress(menuId)}
-                            onPointerUp={clearCatLongPress}
-                            onPointerLeave={clearCatLongPress}
-                            onPointerCancel={clearCatLongPress}
-                            className={`group relative inline-flex items-center gap-0.5 rounded-md border px-2.5 py-1 text-[13px] font-bold transition shrink-0 ${
-                              isActive
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (longPressTriggeredRef.current) {
-                                  longPressTriggeredRef.current = false;
-                                  return;
-                                }
-                                setLocalCombinedCategoryKeys(null);
-                                setActiveTab(cat.key);
-                              }}
-                              className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            >
-                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-white' : (cat.colorDotClass || 'bg-blue-500')}`} />
-                              <span>{cat.name} ({cat.count})</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation();
-                                setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
-                              }}
-                              title={`Options for ${cat.name}`}
-                              aria-label={`Options for ${cat.name}`}
-                              className={`p-0.5 rounded cursor-pointer ${
-                                isActive ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200/80 text-slate-500 hover:text-slate-800'
-                              }`}
-                            >
-                              <MoreVertical className="w-3 h-3" />
-                            </button>
-                            {isMenuOpen && (
-                              <div
-                                onClick={e => e.stopPropagation()}
-                                className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenRenameCategory('local', cat.key)}
-                                  className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                  <span>Edit Name</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenDeleteCategory('local', cat.key)}
-                                  className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Delete Category</span>
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAddCustomCategory('local')}
-                        title="Add Category"
-                        aria-label="Add Category"
-                        className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 cursor-pointer shrink-0"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCombineModalScope('local')}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[13px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition ${
-                          isLocalCombineActive
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : 'bg-white hover:bg-blue-50 border-blue-200 text-blue-700'
-                        }`}
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                        <span>Combine Data</span>
-                      </button>
-                    </div>
-
                     {isLocalCombineActive && (
-                      <div className="rounded-lg bg-white border border-blue-200 px-2.5 py-1 flex items-center justify-between gap-2 text-xs">
+                      <div className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1 flex items-center justify-between gap-2 text-xs">
                         <span className="font-bold text-blue-700 truncate">
                           Combined: {localCombinedNames.join(' + ')} ({localCompanyRows.length})
                         </span>
                         <button
                           type="button"
                           onClick={() => setLocalCombinedCategoryKeys(null)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 hover:bg-rose-50 text-xs font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-rose-50 text-xs font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
                         >
                           <X className="w-3 h-3" />
                           <span>Clear</span>
                         </button>
                       </div>
                     )}
+
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setHideBalances(v => !v)}
+                        className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-slate-600 hover:text-blue-700 cursor-pointer"
+                      >
+                        {hideBalances ? (
+                          <Eye className="w-4 h-4 text-blue-600" />
+                        ) : (
+                          <EyeOff className="w-4 h-4 text-slate-500" />
+                        )}
+                        <span>{hideBalances ? 'Show Balance' : 'Hide Balance'}</span>
+                      </button>
+
+                      <span className="text-[11.5px] font-bold text-slate-500">
+                        {localCompanyRows.length} {activeLocalCatName}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-xl border border-red-200 bg-red-50/45 px-3 py-2 min-w-0">
+                        <span className="text-[11px] font-bold text-slate-600 block">You will give</span>
+                        <span className="text-[16px] sm:text-[17px] font-black font-mono tabular-nums text-[#DC2626] block truncate mt-0.5">
+                          {hideBalances ? '•••••' : formatCurrency(localCategoryStats.totalWillGive, settings.currency)}
+                        </span>
+                      </div>
+                      <div className="rounded-xl border border-green-200 bg-green-50/45 px-3 py-2 min-w-0">
+                        <span className="text-[11px] font-bold text-slate-600 block">You will get</span>
+                        <span className="text-[16px] sm:text-[17px] font-black font-mono tabular-nums text-[#16A34A] block truncate mt-0.5">
+                          {hideBalances ? '•••••' : formatCurrency(localCategoryStats.totalWillGet, settings.currency)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 4. Search Bar (N Customers/Parties) + Filter + View Report + PDF */}
+                  <div className="bg-white px-3.5 py-2.5 border-b border-slate-200 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1 min-w-0">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          placeholder={`Search ${localCompanyRows.length} ${activeLocalCatName}...`}
+                          value={search}
+                          onChange={e => setSearch(e.target.value)}
+                          className="w-full pl-9 pr-7 py-2 text-[13.5px] rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white focus:border-blue-600 focus:outline-none"
+                        />
+                        {search && (
+                          <button
+                            type="button"
+                            onClick={() => setSearch('')}
+                            aria-label="Clear search"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="relative shrink-0">
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setOpenBalanceFilterMenu(prev => (prev === 'local' ? null : 'local'));
+                          }}
+                          title="Filter Parties"
+                          aria-label="Filter Parties"
+                          className={`inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border text-[12px] font-bold cursor-pointer transition ${
+                            localBalanceFilter !== 'all'
+                              ? 'bg-blue-700 text-white border-blue-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Filter</span>
+                        </button>
+                        {openBalanceFilterMenu === 'local' && (
+                          <div
+                            onClick={e => e.stopPropagation()}
+                            className="absolute right-0 top-full mt-1.5 w-44 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
+                          >
+                            {(
+                              [
+                                { key: 'all', label: 'All Parties' },
+                                { key: 'get', label: 'You Will Get' },
+                                { key: 'give', label: 'You Will Give' },
+                                { key: 'settled', label: 'Settled (0)' }
+                              ] as const
+                            ).map(opt => (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() => {
+                                  setLocalBalanceFilter(opt.key);
+                                  setOpenBalanceFilterMenu(null);
+                                }}
+                                className={`w-full px-3 py-2 text-left text-xs font-bold cursor-pointer flex items-center justify-between ${
+                                  localBalanceFilter === opt.key
+                                    ? 'bg-blue-50 text-blue-700'
+                                    : 'text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span>{opt.label}</span>
+                                {localBalanceFilter === opt.key && <CheckCircle2 className="w-3.5 h-3.5 text-blue-700" />}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setReportPromptScope('local')}
+                        title="View Report (With / Without Zero)"
+                        aria-label="View Report"
+                        className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[12px] font-extrabold cursor-pointer shrink-0 transition"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Report</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setPdfPromptScope('local')}
+                        title="Download PDF (With / Without Zero)"
+                        aria-label="PDF"
+                        className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border border-blue-300 bg-white hover:bg-blue-50 text-blue-800 text-[12px] font-extrabold cursor-pointer shrink-0 transition"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>PDF</span>
+                      </button>
+                    </div>
                   </div>
 
                   {localCompanyRows.length > 0 && (() => {
@@ -4620,19 +4763,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                     ) : null;
                   })()}
 
-                  {/* Parties List Rows: ONLY Party Name + Total Balance (V30: No Date / You Gave / You Got columns) */}
-                  <DragScrollDiv className="flex-1 min-h-0 overflow-y-scroll bg-white">
-                    <div className="hidden md:grid md:grid-cols-[minmax(0,1fr)_minmax(130px,auto)_32px] items-center gap-2 px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-[12px] font-bold uppercase tracking-wide text-slate-600 sticky top-0 z-10">
-                      <div>Party Name</div>
-                      <div className="text-right">Total Balance</div>
-                      <div />
-                    </div>
-
+                  {/* 5. Scrollable Party List ONLY (No DragScrollDiv, locked horizontal axis) */}
+                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white">
                     {localCompanyRows.length === 0 ? (() => {
                       const activeCustomCat = customCatById.get(activeTab);
                       return (
-                        <div className="py-12 px-4 text-center text-slate-400 text-[14px]">
-                          <Building2 className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+                        <div className="py-14 px-4 text-center text-slate-400 text-[14px]">
+                          <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                           <p>No parties found in this section.</p>
                           <button
                             type="button"
@@ -4649,11 +4786,12 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
                       );
                     })() : (
-                      <div className="divide-y divide-slate-200">
+                      <div className="divide-y divide-slate-100">
                         {localCompanyRows.map(row => {
                           const { party, balanceDue } = row;
                           const rowColor = getBalanceColor(balanceDue);
                           const isSelectedRow = selectedLocalParty?.id === party.id;
+                          const lastActLabel = formatKhataDateTime(row.lastActivityDate, row.lastActivityTs);
                           const openPartyDetail = () => {
                             setSelectedLocalPartyId(party.id);
                             setShowLocalPanelEntries(true);
@@ -4668,13 +4806,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             <div
                               key={party.id}
                               onClick={openPartyDetail}
-                              className={`px-3.5 py-2.5 transition cursor-pointer flex items-center justify-between gap-2 md:grid md:grid-cols-[minmax(0,1fr)_minmax(130px,auto)_32px] md:items-center ${
+                              className={`px-4 py-3.5 transition cursor-pointer flex items-center justify-between gap-3 ${
                                 isSelectedRow
-                                  ? 'bg-blue-50 ring-1 ring-inset ring-blue-300'
-                                  : 'hover:bg-blue-50/50'
+                                  ? 'bg-blue-50/90 ring-1 ring-inset ring-blue-300'
+                                  : 'bg-white hover:bg-blue-50/40 active:bg-blue-50'
                               }`}
                             >
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
                                 <input
                                   type="checkbox"
                                   checked={selectedLocalPartyIds.includes(party.id)}
@@ -4688,49 +4826,50 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
                                   aria-label={`Select party ${party.name}`}
                                 />
-                                <div className="w-8 h-8 rounded-full border bg-blue-50 text-blue-700 border-blue-200 flex items-center justify-center text-xs font-black shrink-0">
+                                <div className="w-11 h-11 rounded-full border bg-blue-50 text-blue-700 border-blue-200 flex items-center justify-center text-[14px] font-black shrink-0">
                                   {getMonogram(party.name)}
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <div className="font-bold text-[15px] text-slate-900 truncate">
+                                  <div className="font-bold text-[15.5px] sm:text-[16px] text-slate-900 truncate leading-snug">
                                     {party.name}
+                                  </div>
+                                  <div className="text-[12px] font-medium text-slate-500 truncate mt-0.5">
+                                    {lastActLabel || row.categoryLabel}
                                   </div>
                                 </div>
                               </div>
 
                               <div className="text-right shrink-0 whitespace-nowrap">
-                                <div className={`font-mono font-black text-[15px] sm:text-[14px] tabular-nums ${rowColor.textClass}`}>
-                                  {formatCurrency(Math.abs(balanceDue), settings.currency)}
+                                <div className={`font-mono font-black text-[15.5px] sm:text-[16px] tabular-nums ${rowColor.textClass}`}>
+                                  {hideBalances ? '•••••' : formatCurrency(Math.abs(balanceDue), settings.currency)}
                                 </div>
-                                <div className={`text-[11px] font-bold ${rowColor.textClass}`}>
+                                <div className={`text-[12px] font-bold mt-0.5 ${rowColor.textClass}`}>
                                   {rowColor.shortHint}
                                 </div>
-                              </div>
-
-                              <div className="hidden md:flex justify-end shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    openPartyDetail();
-                                  }}
-                                  aria-label={`Open ${party.name}`}
-                                  className="w-7 h-7 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white inline-flex items-center justify-center shrink-0 transition cursor-pointer"
-                                >
-                                  <ChevronRight className="w-4 h-4" />
-                                </button>
                               </div>
                             </div>
                           );
                         })}
                       </div>
                     )}
-                  </DragScrollDiv>
+                  </div>
+
+                  {/* 6. Pinned Bottom Primary Blue CTA */}
+                  <div className="shrink-0 bg-white border-t border-slate-200 p-3">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddLocal(customCatById.get(activeTab)?.id)}
+                      className="w-full py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white text-[14px] font-black tracking-wide uppercase shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+                    >
+                      <Plus className="w-4 h-4 stroke-[3]" />
+                      <span>{addLocalBtnLabel}</span>
+                    </button>
+                  </div>
                 </div>
 
-                {/* RIGHT SIDE (65% Expand on Desktop, Full-Screen on Mobile): LOCAL PARTY DETAIL */}
+                {/* RIGHT SIDE (62% Expand on Desktop, Full-Screen on Mobile): LOCAL PARTY DETAIL */}
                 {selectedLocalParty && !isLocalListFullScreen && (
-                  <div className="w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100dvh-var(--erp-header-h,56px)-5.5rem)] lg:h-[calc(100dvh-var(--erp-header-h,72px)-6rem)] min-h-[420px]">
+                  <div className="w-full lg:flex-1 min-w-0 bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-4.75rem)] lg:h-[calc(100dvh-5.5rem)]">
                     {(() => {
                       const filteredLocalRows = selectedLocalLedgerRows.filter(row => {
                         if (localPartyKhataSearch.trim()) {
@@ -4859,7 +4998,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                               </span>
                             </div>
 
-                            <DragScrollDiv className="flex-1 min-h-0 overflow-y-scroll overflow-x-auto bg-white">
+                            <DragScrollDiv className="flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-white">
                               <table className="w-full text-left border-collapse text-[12px]">
                                 <thead className="sticky top-0 z-10 bg-blue-50 border-b border-blue-200 text-blue-900 font-bold uppercase tracking-wide text-[11px]">
                                   <tr>
@@ -4961,7 +5100,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
 
             {/* BILL TAB TABLE (Full-Width) */}
             {localMainTab === 'bill' && (
@@ -5678,10 +5818,10 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             EXPORT LEDGER VIEW (LIGHT / BLUE / WHITE THEME • 4-PAGE FLOW)
             ===================================================================== */}
         {ledgerMode === 'export' && isExportUnlocked && (
-          <div className="space-y-2.5 w-full min-w-0">
-            {/* Compact Single-Line Top Workspace Bar (Hidden during Full Screen List so zero extras show) */}
+          <div className="space-y-0 lg:space-y-2.5 w-full min-w-0">
+            {/* Desktop Single-Line Top Workspace Bar (Shown on mobile only on All Bills tab) */}
             {!((exportView === 'list' || exportView === 'party_khata') && exportTab === 'party' && isExportListFullScreen) && (
-            <DragScrollDiv className={`bg-white rounded-xl border border-slate-200 px-2.5 sm:px-3 py-2 shadow-2xs flex-nowrap items-center justify-between gap-2 w-full min-w-0 overflow-x-auto ${selectedExportParty && exportTab === 'party' && !isExportListFullScreen ? 'hidden lg:flex' : 'flex'}`}>
+            <DragScrollDiv className={`bg-white rounded-none sm:rounded-xl border-b sm:border border-slate-200 px-2.5 sm:px-3 py-2 shadow-2xs flex-nowrap items-center justify-between gap-2 w-full min-w-0 overflow-x-auto ${exportTab === 'party' ? 'hidden lg:flex' : 'flex'}`}>
               <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
                 <button
                   type="button"
@@ -5830,73 +5970,223 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
             )}
 
             {/* ===============================================================
-                V24/V28 RESPONSIVE SPLIT FOR EXPORT PARTIES: MOBILE FULL-SCREEN TRANSITION, DESKTOP 50/50 SPLIT
+                V34 WHITE APP SHELL FOR EXPORT PARTIES: MOBILE FULL-SCREEN TRANSITION, DESKTOP SPLIT
                 =============================================================== */}
             {(exportView === 'list' || exportView === 'party_khata') && (
               <>
-                {exportTab === 'party' && (
+                {exportTab === 'party' && (() => {
+                  const activeExportCatName = isExportCombineActive
+                    ? 'Parties'
+                    : partyCategoryTab === 'all'
+                      ? 'Parties'
+                      : exportCategoryOptions.find(c => c.key === partyCategoryTab)?.name || 'Parties';
+                  const addExportBtnLabel =
+                    partyCategoryTab === 'customer'
+                      ? 'ADD CUSTOMER'
+                      : partyCategoryTab === 'supplier'
+                        ? 'ADD SUPPLIER'
+                        : partyCategoryTab === 'bank'
+                          ? 'ADD BANK'
+                          : partyCategoryTab !== 'all'
+                            ? `ADD ${activeExportCatName.toUpperCase()}`
+                            : 'ADD PARTY';
+
+                  return (
                   <div className="flex flex-col lg:flex-row gap-3 items-stretch w-full min-w-0">
-                    {/* LEFT SIDE (35% Split View on Desktop, Hidden on Mobile when Party Selected): EXPORT PARTIES LIST */}
-                    <div className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 ${
-                      selectedExportParty && !isExportListFullScreen ? 'hidden lg:flex lg:w-[35%] lg:shrink-0' : 'flex lg:flex-1'
+                    {/* LEFT SIDE (Split View on Desktop, Full-Height White App Shell on Mobile): EXPORT PARTIES LIST */}
+                    <div className={`bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 ${
+                      selectedExportParty && !isExportListFullScreen ? 'hidden lg:flex lg:w-[38%] lg:shrink-0' : 'flex lg:flex-1'
                     } ${
                       isExportListFullScreen
-                        ? 'h-[calc(100dvh-var(--erp-header-h,64px)-1.5rem)] lg:h-[calc(100dvh-var(--erp-header-h,72px)-2.5rem)] min-h-[520px]'
-                        : 'lg:h-[calc(100dvh-var(--erp-header-h,72px)-6rem)] min-h-[480px]'
+                        ? 'h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-2rem)] lg:h-[calc(100dvh-2.5rem)]'
+                        : 'h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-4.75rem)] lg:h-[calc(100dvh-5.5rem)]'
                     }`}>
-                      {/* Clean Blue Header */}
-                      <div className="bg-blue-700 text-white px-4 py-3 shrink-0 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {isExportListFullScreen && (
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation();
+                      {/* 1. Compact Blue App Header: [ < ] Party + Export Pill + Quick Actions */}
+                      <div className="bg-blue-700 text-white px-3.5 py-3 shrink-0 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              if (isExportListFullScreen) {
                                 setIsExportListFullScreen(false);
-                              }}
-                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white cursor-pointer shrink-0 transition"
-                              title="Back to Split View"
-                              aria-label="Back to Split View"
-                            >
-                              <ArrowLeft className="w-4 h-4" />
-                            </button>
-                          )}
-                          <h3 className="text-[17px] font-bold tracking-tight truncate">
-                            EXPORT LEDGER - Parties List
-                          </h3>
+                              } else {
+                                setSelectedExportPartyId(null);
+                                setShowExportPanelEntries(false);
+                                setLedgerMode('home');
+                                setIsExportUnlocked(false);
+                              }
+                            }}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 transition"
+                            title={isExportListFullScreen ? 'Back to Split View' : 'Back to Ledger Home'}
+                            aria-label={isExportListFullScreen ? 'Back to Split View' : 'Back to Ledger Home'}
+                          >
+                            <ArrowLeft className="w-5 h-5" />
+                          </button>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <h3 className="text-[18px] font-bold tracking-tight truncate">
+                              Party
+                            </h3>
+                            <span className="px-2 py-0.5 rounded-full bg-white/20 text-[11px] font-bold text-white whitespace-nowrap">
+                              Export
+                            </span>
+                          </div>
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {!isExportListFullScreen && (
-                            <span className="hidden sm:inline text-[13px] font-bold text-blue-100 whitespace-nowrap mr-1">
-                              {exportCompanyRows.length} Parties
-                            </span>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExportTab('bill');
+                              setExportView('list');
+                            }}
+                            className="lg:hidden inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12px] font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>Bills</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAddExportBill(selectedExportParty?.id)}
+                            title="New Bill"
+                            aria-label="New Bill"
+                            className="lg:hidden inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-[12px] font-black cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Bill</span>
+                          </button>
                           {!isExportListFullScreen && (
                             <button
                               type="button"
                               onClick={() => setIsExportListFullScreen(true)}
                               title="Expand List"
                               aria-label="Expand List"
-                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
+                              className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
                             >
                               <Maximize2 className="w-4 h-4" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => handleOpenAddExportCompany(customCatById.get(partyCategoryTab)?.id)}
-                            title="Add Party"
-                            aria-label="Add Party"
-                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
                         </div>
                       </div>
 
-                      {/* Search Bar + All Parties Dropdown + [ + ] + Category Strip */}
-                      <div className="px-3.5 py-2.5 border-b border-slate-200 space-y-2 bg-blue-50/30 shrink-0">
+                      {/* 2. Clean White Category Tabs Strip: Customers / Suppliers / Banks / All + Custom */}
+                      <div className="bg-white border-b border-slate-200 px-2.5 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+                        {exportCategoryOptions.map(cat => {
+                          const isActive = !isExportCombineActive && partyCategoryTab === cat.key;
+                          const menuId = `export_${cat.key}`;
+                          const isMenuOpen = openCategoryMenuKey === menuId;
+                          return (
+                            <div
+                              key={cat.key}
+                              onPointerDown={() => startCatLongPress(menuId)}
+                              onPointerUp={clearCatLongPress}
+                              onPointerLeave={clearCatLongPress}
+                              onPointerCancel={clearCatLongPress}
+                              className={`group relative inline-flex items-center gap-0.5 px-2.5 py-2.5 text-[13px] font-bold transition shrink-0 border-b-[3px] ${
+                                isActive
+                                  ? 'border-blue-700 text-blue-700 bg-blue-50/35 font-black'
+                                  : 'border-transparent text-slate-600 hover:text-blue-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (longPressTriggeredRef.current) {
+                                    longPressTriggeredRef.current = false;
+                                    return;
+                                  }
+                                  setExportCombinedCategoryKeys(null);
+                                  setPartyCategoryTab(cat.key);
+                                }}
+                                className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              >
+                                <span>{cat.name}</span>
+                                <span className={`text-[11px] font-mono ${isActive ? 'text-blue-700' : 'text-slate-400'}`}>
+                                  ({cat.count})
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
+                                }}
+                                title={`Options for ${cat.name}`}
+                                aria-label={`Options for ${cat.name}`}
+                                className={`p-0.5 rounded cursor-pointer ${
+                                  isActive ? 'hover:bg-blue-100 text-blue-700' : 'hover:bg-slate-200 text-slate-400 hover:text-slate-700'
+                                }`}
+                              >
+                                <MoreVertical className="w-3.5 h-3.5" />
+                              </button>
+                              {isMenuOpen && (
+                                <div
+                                  onClick={e => e.stopPropagation()}
+                                  className="fixed sm:absolute right-4 sm:right-0 top-24 sm:top-full mt-1 w-44 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-50"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenRenameCategory('export', cat.key)}
+                                    className="w-full px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>Edit Name</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenDeleteCategory('export', cat.key)}
+                                    className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete Category</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExportCombinedCategoryKeys(null);
+                            setPartyCategoryTab('all');
+                          }}
+                          className={`px-3 py-2.5 text-[13px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border-b-[3px] ${
+                            !isExportCombineActive && partyCategoryTab === 'all'
+                              ? 'border-blue-700 text-blue-700 bg-blue-50/35 font-black'
+                              : 'border-transparent text-slate-600 hover:text-blue-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          All ({categoryStats.counts.all})
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAddCustomCategory('export')}
+                          title="Add Category"
+                          aria-label="Add Category"
+                          className="inline-flex items-center justify-center w-7 h-7 ml-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-blue-700 cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCombineModalScope('export')}
+                          title="Combine Categories"
+                          className={`inline-flex items-center gap-1 px-2 py-1 ml-1 rounded-lg text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition border ${
+                            isExportCombineActive
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-700'
+                          }`}
+                        >
+                          <Layers className="w-3 h-3" />
+                          <span>Combine</span>
+                        </button>
+                      </div>
+
+                      {/* 3. Hide Balance + 2 Summary Amount Boxes (You will give Red + You will get Green) */}
+                      <div className="bg-white px-3.5 py-2.5 border-b border-slate-200 space-y-2 shrink-0">
                         {isAdminUser && duplicatePartyClusters.length > 0 && (
                           <div className="rounded-lg border border-blue-300 bg-blue-50 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-blue-900">
                             <div className="flex items-center gap-1.5">
@@ -5914,184 +6204,155 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </div>
                         )}
 
-                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                          <div className="relative flex-1 min-w-[160px]">
-                            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="text"
-                              placeholder="Search by Party Name or Bill No..."
-                              value={exportSearch}
-                              onChange={e => setExportSearch(e.target.value)}
-                              className="w-full pl-9 pr-3 py-1.5 text-[13px] rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
-                            />
-                          </div>
-                          <select
-                            value={selectedExportPartyId || ''}
-                            onChange={e => {
-                              const pid = e.target.value;
-                              if (!pid) {
-                                setSelectedExportPartyId(null);
-                                setExportView('list');
-                                return;
-                              }
-                              setSelectedExportPartyId(pid);
-                              setShowExportPanelEntries(true);
-                              setIsExportListFullScreen(false);
-                              setPartyKhataSearch('');
-                              setExportLedgerDateFrom('');
-                              setExportLedgerDateTo('');
-                              setIsExportDateFilterOpen(false);
-                              setExportView('party_khata');
-                            }}
-                            aria-label="All Parties Dropdown"
-                            className="w-full sm:w-52 px-2.5 py-1.5 text-[13px] font-bold text-slate-800 rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none cursor-pointer truncate"
-                          >
-                            <option value="">All Parties ({allExportCompanyRows.length})</option>
-                            {[...allExportCompanyRows]
-                              .sort((a, b) => a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' }))
-                              .map(r => (
-                                <option key={r.party.id} value={r.party.id}>
-                                  {r.party.name} ({formatCurrency(Math.abs(r.balanceDue), settings.currency)})
-                                </option>
-                              ))}
-                          </select>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenAddExportCompany(customCatById.get(partyCategoryTab)?.id)}
-                            title="Add Party"
-                            aria-label="Add Party"
-                            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer shrink-0"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExportCombinedCategoryKeys(null);
-                              setPartyCategoryTab('all');
-                            }}
-                            className={`px-2.5 py-1 rounded-md text-[13px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border ${
-                              !isExportCombineActive && partyCategoryTab === 'all'
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
-                            }`}
-                          >
-                            All ({categoryStats.counts.all})
-                          </button>
-
-                          {exportCategoryOptions.map(cat => {
-                            const isActive = !isExportCombineActive && partyCategoryTab === cat.key;
-                            const menuId = `export_${cat.key}`;
-                            const isMenuOpen = openCategoryMenuKey === menuId;
-                            return (
-                              <div
-                                key={cat.key}
-                                onPointerDown={() => startCatLongPress(menuId)}
-                                onPointerUp={clearCatLongPress}
-                                onPointerLeave={clearCatLongPress}
-                                onPointerCancel={clearCatLongPress}
-                                className={`group relative inline-flex items-center gap-0.5 rounded-md border px-2.5 py-1 text-[13px] font-bold transition shrink-0 ${
-                                  isActive
-                                    ? 'bg-blue-600 text-white border-blue-600'
-                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (longPressTriggeredRef.current) {
-                                      longPressTriggeredRef.current = false;
-                                      return;
-                                    }
-                                    setExportCombinedCategoryKeys(null);
-                                    setPartyCategoryTab(cat.key);
-                                  }}
-                                  className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                >
-                                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-white' : (cat.colorDotClass || 'bg-blue-500')}`} />
-                                  <span>{cat.name} ({cat.count})</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    setOpenCategoryMenuKey(prev => (prev === menuId ? null : menuId));
-                                  }}
-                                  title={`Options for ${cat.name}`}
-                                  aria-label={`Options for ${cat.name}`}
-                                  className={`p-0.5 rounded cursor-pointer ${
-                                    isActive ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200/80 text-slate-500 hover:text-slate-800'
-                                  }`}
-                                >
-                                  <MoreVertical className="w-3 h-3" />
-                                </button>
-                                {isMenuOpen && (
-                                  <div
-                                    onClick={e => e.stopPropagation()}
-                                    className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenRenameCategory('export', cat.key)}
-                                      className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <Pencil className="w-3.5 h-3.5" />
-                                      <span>Edit Name</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenDeleteCategory('export', cat.key)}
-                                      className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                      <span>Delete Category</span>
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            onClick={() => handleOpenAddCustomCategory('export')}
-                            title="Add Category"
-                            aria-label="Add Category"
-                            className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 cursor-pointer shrink-0"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setCombineModalScope('export')}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[13px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition ${
-                              isExportCombineActive
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-white hover:bg-blue-50 border-blue-200 text-blue-700'
-                            }`}
-                          >
-                            <Layers className="w-3.5 h-3.5" />
-                            <span>Combine Data</span>
-                          </button>
-                        </div>
-
                         {isExportCombineActive && (
-                          <div className="rounded-lg bg-white border border-blue-200 px-2.5 py-1 flex items-center justify-between gap-2 text-xs">
+                          <div className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1 flex items-center justify-between gap-2 text-xs">
                             <span className="font-bold text-blue-700 truncate">
                               Combined: {exportCombinedNames.join(' + ')} ({exportCompanyRows.length})
                             </span>
                             <button
                               type="button"
                               onClick={() => setExportCombinedCategoryKeys(null)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 hover:bg-rose-50 text-xs font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-rose-50 text-xs font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
                             >
                               <X className="w-3 h-3" />
                               <span>Clear</span>
                             </button>
                           </div>
                         )}
+
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setHideBalances(v => !v)}
+                            className="inline-flex items-center gap-1.5 text-[12.5px] font-bold text-slate-600 hover:text-blue-700 cursor-pointer"
+                          >
+                            {hideBalances ? (
+                              <Eye className="w-4 h-4 text-blue-600" />
+                            ) : (
+                              <EyeOff className="w-4 h-4 text-slate-500" />
+                            )}
+                            <span>{hideBalances ? 'Show Balance' : 'Hide Balance'}</span>
+                          </button>
+
+                          <span className="text-[11.5px] font-bold text-slate-500">
+                            {exportCompanyRows.length} {activeExportCatName}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="rounded-xl border border-red-200 bg-red-50/45 px-3 py-2 min-w-0">
+                            <span className="text-[11px] font-bold text-slate-600 block">You will give</span>
+                            <span className="text-[16px] sm:text-[17px] font-black font-mono tabular-nums text-[#DC2626] block truncate mt-0.5">
+                              {hideBalances ? '•••••' : formatCurrency(categoryStats.totalWillGive, settings.currency)}
+                            </span>
+                          </div>
+                          <div className="rounded-xl border border-green-200 bg-green-50/45 px-3 py-2 min-w-0">
+                            <span className="text-[11px] font-bold text-slate-600 block">You will get</span>
+                            <span className="text-[16px] sm:text-[17px] font-black font-mono tabular-nums text-[#16A34A] block truncate mt-0.5">
+                              {hideBalances ? '•••••' : formatCurrency(categoryStats.totalWillGet, settings.currency)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 4. Search Bar (N Customers/Parties) + Filter + View Report + PDF */}
+                      <div className="bg-white px-3.5 py-2.5 border-b border-slate-200 shrink-0">
+                        <div className="flex items-center gap-2">
+                          <div className="relative flex-1 min-w-0">
+                            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              placeholder={`Search ${exportCompanyRows.length} ${activeExportCatName}...`}
+                              value={exportSearch}
+                              onChange={e => setExportSearch(e.target.value)}
+                              className="w-full pl-9 pr-7 py-2 text-[13.5px] rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white focus:border-blue-600 focus:outline-none"
+                            />
+                            {exportSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setExportSearch('')}
+                                aria-label="Clear search"
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="relative shrink-0">
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setOpenBalanceFilterMenu(prev => (prev === 'export' ? null : 'export'));
+                              }}
+                              title="Filter Parties"
+                              aria-label="Filter Parties"
+                              className={`inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border text-[12px] font-bold cursor-pointer transition ${
+                                exportBalanceFilter !== 'all'
+                                  ? 'bg-blue-700 text-white border-blue-700'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Filter</span>
+                            </button>
+                            {openBalanceFilterMenu === 'export' && (
+                              <div
+                                onClick={e => e.stopPropagation()}
+                                className="absolute right-0 top-full mt-1.5 w-44 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
+                              >
+                                {(
+                                  [
+                                    { key: 'all', label: 'All Parties' },
+                                    { key: 'get', label: 'You Will Get' },
+                                    { key: 'give', label: 'You Will Give' },
+                                    { key: 'settled', label: 'Settled (0)' }
+                                  ] as const
+                                ).map(opt => (
+                                  <button
+                                    key={opt.key}
+                                    type="button"
+                                    onClick={() => {
+                                      setExportBalanceFilter(opt.key);
+                                      setOpenBalanceFilterMenu(null);
+                                    }}
+                                    className={`w-full px-3 py-2 text-left text-xs font-bold cursor-pointer flex items-center justify-between ${
+                                      exportBalanceFilter === opt.key
+                                        ? 'bg-blue-50 text-blue-700'
+                                        : 'text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <span>{opt.label}</span>
+                                    {exportBalanceFilter === opt.key && <CheckCircle2 className="w-3.5 h-3.5 text-blue-700" />}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setReportPromptScope('export')}
+                            title="View Report (With / Without Zero)"
+                            aria-label="View Report"
+                            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[12px] font-extrabold cursor-pointer shrink-0 transition"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Report</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setPdfPromptScope('export')}
+                            title="Download PDF (With / Without Zero)"
+                            aria-label="PDF"
+                            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border border-blue-300 bg-white hover:bg-blue-50 text-blue-800 text-[12px] font-extrabold cursor-pointer shrink-0 transition"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>PDF</span>
+                          </button>
+                        </div>
                       </div>
 
                       {exportCompanyRows.length > 0 && (() => {
@@ -6115,19 +6376,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                         ) : null;
                       })()}
 
-                      {/* Parties List Rows: ONLY Party Name + Total Balance (V30: No Date / You Gave / You Got columns) */}
-                      <DragScrollDiv className="flex-1 min-h-0 overflow-y-scroll bg-white">
-                        <div className="hidden md:grid md:grid-cols-[minmax(0,1fr)_minmax(130px,auto)_32px] items-center gap-2 px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-[12px] font-bold uppercase tracking-wide text-slate-600 sticky top-0 z-10">
-                          <div>Party Name</div>
-                          <div className="text-right">Total Balance</div>
-                          <div />
-                        </div>
-
+                      {/* 5. Scrollable Party List ONLY (No DragScrollDiv, locked horizontal axis) */}
+                      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white">
                         {exportCompanyRows.length === 0 ? (() => {
                           const activeCustomCat = customCatById.get(partyCategoryTab);
                           return (
-                            <div className="py-12 px-4 text-center text-slate-400 text-[14px]">
-                              <Globe2 className="w-9 h-9 text-slate-300 mx-auto mb-2" />
+                            <div className="py-14 px-4 text-center text-slate-400 text-[14px]">
+                              <Globe2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
                               <p>No parties found in this section.</p>
                               <button
                                 type="button"
@@ -6144,12 +6399,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                             </div>
                           );
                         })() : (
-                          <div className="divide-y divide-slate-200">
+                          <div className="divide-y divide-slate-100">
                             {exportCompanyRows.map(row => {
                               const { party, balanceDue } = row;
                               const rowColor = getBalanceColor(balanceDue);
                               const isMissingScope = !party.ledgerScope;
                               const isSelectedRow = selectedExportParty?.id === party.id;
+                              const lastActLabel = formatKhataDateTime(row.lastActivityDate, row.lastActivityTs);
                               const openPartyDetail = () => {
                                 setSelectedExportPartyId(party.id);
                                 setShowExportPanelEntries(true);
@@ -6165,13 +6421,13 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 <div
                                   key={party.id}
                                   onClick={openPartyDetail}
-                                  className={`px-3.5 py-2.5 transition cursor-pointer flex items-center justify-between gap-2 md:grid md:grid-cols-[minmax(0,1fr)_minmax(130px,auto)_32px] md:items-center ${
+                                  className={`px-4 py-3.5 transition cursor-pointer flex items-center justify-between gap-3 ${
                                     isSelectedRow
-                                      ? 'bg-blue-50 ring-1 ring-inset ring-blue-300'
-                                      : 'hover:bg-blue-50/50'
+                                      ? 'bg-blue-50/90 ring-1 ring-inset ring-blue-300'
+                                      : 'bg-white hover:bg-blue-50/40 active:bg-blue-50'
                                   }`}
                                 >
-                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                  <div className="flex items-center gap-3 min-w-0 flex-1">
                                     <input
                                       type="checkbox"
                                       checked={selectedExportPartyIds.includes(party.id)}
@@ -6185,12 +6441,15 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
                                       aria-label={`Select party ${party.name}`}
                                     />
-                                    <div className="w-8 h-8 rounded-full border bg-blue-50 text-blue-700 border-blue-200 flex items-center justify-center text-xs font-black shrink-0">
+                                    <div className="w-11 h-11 rounded-full border bg-blue-50 text-blue-700 border-blue-200 flex items-center justify-center text-[14px] font-black shrink-0">
                                       {getMonogram(party.name)}
                                     </div>
                                     <div className="min-w-0 flex-1">
-                                      <div className="font-bold text-[15px] text-slate-900 truncate">
+                                      <div className="font-bold text-[15.5px] sm:text-[16px] text-slate-900 truncate leading-snug">
                                         {party.name}
+                                      </div>
+                                      <div className="text-[12px] font-medium text-slate-500 truncate mt-0.5">
+                                        {lastActLabel || row.categoryLabel}
                                       </div>
                                       {isMissingScope && (
                                         <div
@@ -6229,38 +6488,36 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   </div>
 
                                   <div className="text-right shrink-0 whitespace-nowrap">
-                                    <div className={`font-mono font-black text-[15px] sm:text-[14px] tabular-nums ${rowColor.textClass}`}>
-                                      {formatCurrency(Math.abs(balanceDue), settings.currency)}
+                                    <div className={`font-mono font-black text-[15.5px] sm:text-[16px] tabular-nums ${rowColor.textClass}`}>
+                                      {hideBalances ? '•••••' : formatCurrency(Math.abs(balanceDue), settings.currency)}
                                     </div>
-                                    <div className={`text-[11px] font-bold ${rowColor.textClass}`}>
+                                    <div className={`text-[12px] font-bold mt-0.5 ${rowColor.textClass}`}>
                                       {rowColor.shortHint}
                                     </div>
-                                  </div>
-
-                                  <div className="hidden md:flex justify-end shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        openPartyDetail();
-                                      }}
-                                      aria-label={`Open ${party.name}`}
-                                      className="w-7 h-7 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white inline-flex items-center justify-center shrink-0 transition cursor-pointer"
-                                    >
-                                      <ChevronRight className="w-4 h-4" />
-                                    </button>
                                   </div>
                                 </div>
                               );
                             })}
                           </div>
                         )}
-                      </DragScrollDiv>
+                      </div>
+
+                      {/* 6. Pinned Bottom Primary Blue CTA */}
+                      <div className="shrink-0 bg-white border-t border-slate-200 p-3">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAddExportCompany(customCatById.get(partyCategoryTab)?.id)}
+                          className="w-full py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white text-[14px] font-black tracking-wide uppercase shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+                        >
+                          <Plus className="w-4 h-4 stroke-[3]" />
+                          <span>{addExportBtnLabel}</span>
+                        </button>
+                      </div>
                     </div>
 
-                    {/* RIGHT SIDE (65% Expand on Desktop, Full-Screen on Mobile): EXPORT PARTY DETAIL */}
+                    {/* RIGHT SIDE (62% Expand on Desktop, Full-Screen on Mobile): EXPORT PARTY DETAIL */}
                     {selectedExportParty && !isExportListFullScreen && (
-                      <div className="w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100dvh-var(--erp-header-h,56px)-5.5rem)] lg:h-[calc(100dvh-var(--erp-header-h,72px)-6rem)] min-h-[420px]">
+                      <div className="w-full lg:flex-1 min-w-0 bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-4.75rem)] lg:h-[calc(100dvh-5.5rem)]">
                         {(() => {
                           const filteredLedgerRows = selectedExportLedgerRows.filter(row => {
                             if (partyKhataSearch.trim()) {
@@ -6392,7 +6649,7 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   </span>
                                 </div>
 
-                                <DragScrollDiv className="flex-1 min-h-0 overflow-y-scroll overflow-x-auto bg-white">
+                                <DragScrollDiv className="flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-white">
                                   <table className="w-full text-left border-collapse text-[12px]">
                                     <thead className="sticky top-0 z-10 bg-blue-50 border-b border-blue-200 text-blue-900 font-bold uppercase tracking-wide text-[11px]">
                                       <tr>
@@ -6500,7 +6757,8 @@ export const KhataPage: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* ALL BILLS TAB (Full-Width) */}
                 {exportTab === 'bill' && (

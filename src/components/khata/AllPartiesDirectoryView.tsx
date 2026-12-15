@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ArrowLeft, ChevronRight, Download, Printer, Search, Users } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, Eye, EyeOff, Printer, Search, SlidersHorizontal, Users } from 'lucide-react';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
@@ -32,6 +32,13 @@ const fmtAmt = (val: number, currency = 'Rs.') =>
     ? '0'
     : `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-US')}`;
 
+const getMonogram = (name: string) => {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'PT';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
+};
+
 export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = ({
   rows,
   currency = 'Rs.',
@@ -42,6 +49,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
   const [filterKind, setFilterKind] = useState<'all' | 'party' | 'banda'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [includeZeroBalance, setIncludeZeroBalance] = useState<boolean>(false);
+  const [hideBalances, setHideBalances] = useState(false);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -139,67 +147,54 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
   };
 
   return (
-    <div className="space-y-4 w-full min-w-0">
-      {/* Top Blue Header Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="bg-blue-700 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+    <div className="w-full min-w-0 bg-white">
+      <div className="bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-xs overflow-hidden flex flex-col h-[calc(100dvh-4rem)] sm:h-auto lg:min-h-[calc(100dvh-6rem)]">
+        {/* 1. Compact Blue Header */}
+        <div className="bg-blue-700 text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onBack}
               title="Back"
               aria-label="Back"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer shrink-0 print:hidden"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 print:hidden transition"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-blue-200 shrink-0" />
-                <h1 className="text-[18px] font-bold tracking-tight truncate">
-                  {sellerName} — All Parties List
+                <h1 className="text-[18px] font-black tracking-tight truncate">
+                  All Parties
                 </h1>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs sm:text-sm font-bold">
-                <span className="text-blue-100">
-                  Total Parties: <strong className="text-white font-mono">{filteredRows.length}</strong>
-                </span>
-                <span className="bg-white/95 text-red-600 px-2 py-0.5 rounded-md">
-                  You Will Give:{' '}
-                  <strong className="font-mono">
-                    {currency} {Math.round(totals.totalGive).toLocaleString('en-US')}
-                  </strong>
-                </span>
-                <span className="bg-white/95 text-green-700 px-2 py-0.5 rounded-md">
-                  You Will Get:{' '}
-                  <strong className="font-mono">
-                    {currency} {Math.round(totals.totalGet).toLocaleString('en-US')}
-                  </strong>
+                <span className="px-2 py-0.5 rounded-md bg-white/20 text-[11px] font-extrabold uppercase tracking-wider text-white shrink-0">
+                  {filteredRows.length}
                 </span>
               </div>
+              <p className="hidden sm:block text-[11px] font-semibold text-blue-100 truncate">
+                {sellerName} &mdash; Unified Directory
+              </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 print:hidden">
-            <div className="inline-flex items-center rounded-xl bg-white/15 border border-white/25 p-0.5 text-[11px] font-bold">
-              <span className="px-2 text-blue-100 whitespace-nowrap">Zero Bal:</span>
+          <div className="flex items-center gap-1.5 print:hidden shrink-0">
+            <div className="inline-flex items-center rounded-lg bg-white/15 border border-white/25 p-0.5 text-[11px] font-bold">
               <button
                 type="button"
                 onClick={() => setIncludeZeroBalance(false)}
-                className={`px-2 py-1 rounded-lg transition cursor-pointer ${
+                className={`px-2 py-1 rounded-md transition cursor-pointer ${
                   !includeZeroBalance ? 'bg-white text-blue-800 shadow-2xs' : 'text-white hover:bg-white/15'
                 }`}
               >
-                NO
+                No 0
               </button>
               <button
                 type="button"
                 onClick={() => setIncludeZeroBalance(true)}
-                className={`px-2 py-1 rounded-lg transition cursor-pointer ${
+                className={`px-2 py-1 rounded-md transition cursor-pointer ${
                   includeZeroBalance ? 'bg-white text-blue-800 shadow-2xs' : 'text-white hover:bg-white/15'
                 }`}
               >
-                YES
+                With 0
               </button>
             </div>
             <button
@@ -207,7 +202,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
               onClick={() => window.print()}
               title="Print"
               aria-label="Print"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer transition"
+              className="hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer transition"
             >
               <Printer className="w-4 h-4" />
             </button>
@@ -216,160 +211,275 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
               onClick={handleDownloadPdf}
               title="Download PDF"
               aria-label="Download PDF"
-              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-white text-blue-800 hover:bg-blue-50 text-xs font-black shadow-xs cursor-pointer transition"
+              className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-[12px] font-black shadow-xs cursor-pointer transition"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-3.5 h-3.5" />
               <span>PDF</span>
             </button>
           </div>
         </div>
 
-        {/* Filter Chips & Search */}
-        <div className="px-4 sm:px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { key: 'all', label: 'All' },
-                { key: 'party', label: 'Parties Only' },
-                { key: 'banda', label: 'Individuals Only' }
-              ] as const
-            ).map(chip => (
+        {/* 2. Tabs Strip */}
+        <div className="bg-white border-b border-slate-200 px-3 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0 print:hidden">
+          {(
+            [
+              { key: 'all', label: 'All' },
+              { key: 'party', label: 'Parties' },
+              { key: 'banda', label: 'Individuals' }
+            ] as const
+          ).map(chip => {
+            const active = filterKind === chip.key;
+            return (
               <button
                 key={chip.key}
                 type="button"
                 onClick={() => setFilterKind(chip.key)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-black transition cursor-pointer border ${
-                  filterKind === chip.key
-                    ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50'
+                className={`relative px-3.5 py-2.5 text-[14px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                {chip.label}
+                <span>{chip.label}</span>
+                {active && (
+                  <span className="absolute left-2 right-2 bottom-0 h-[3px] rounded-t-full bg-blue-700" />
+                )}
               </button>
-            ))}
+            );
+          })}
+        </div>
+
+        {/* 3. Hide Balance Toggle + 2 Summary Cards */}
+        <div className="bg-white px-4 pt-3 pb-2.5 border-b border-slate-100 shrink-0 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setHideBalances(prev => !prev)}
+              className="inline-flex items-center gap-1.5 text-[13px] font-bold text-slate-600 hover:text-blue-700 cursor-pointer"
+            >
+              {hideBalances ? (
+                <Eye className="w-4 h-4 text-slate-500" />
+              ) : (
+                <EyeOff className="w-4 h-4 text-slate-500" />
+              )}
+              <span>{hideBalances ? 'Show Balance' : 'Hide Balance'}</span>
+            </button>
+            <span className="text-[12px] font-bold text-slate-400">
+              {filteredRows.length} Accounts
+            </span>
           </div>
 
-          <div className="relative w-full sm:w-80">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Search Party or Individual..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="rounded-xl bg-red-50/75 border border-red-200/80 px-3.5 py-2.5">
+              <div className="text-[12px] font-bold text-slate-600">You will give</div>
+              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#DC2626] truncate">
+                {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`}
+              </div>
+            </div>
+            <div className="rounded-xl bg-green-50/75 border border-green-200/80 px-3.5 py-2.5">
+              <div className="text-[12px] font-bold text-slate-600">You will get</div>
+              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#16A34A] truncate">
+                {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`}
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Unified Clean Table with DragScrollDiv */}
-        <DragScrollDiv className="overflow-x-auto">
-          <table className="w-full min-w-[780px] text-left border-collapse text-[14px]">
-            <thead>
-              <tr className="bg-blue-700 text-white text-[13px] font-bold uppercase tracking-wider">
-                <th className="px-4 sm:px-6 py-3.5">Party / Individual Name</th>
-                <th className="px-4 py-3.5">Category / Type</th>
-                <th className="px-4 py-3.5 whitespace-nowrap">Last Activity</th>
-                <th className="px-4 py-3.5 text-right">You Will Give</th>
-                <th className="px-4 py-3.5 text-right">You Will Get</th>
-                <th className="px-4 sm:px-6 py-3.5 text-right">Balance</th>
-                <th className="px-3 py-3.5 w-14 text-center"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-[14px]">
-              {filteredRows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-6 py-10 text-center text-slate-400 font-semibold">
-                    No parties matched your filter.
-                  </td>
+        {/* 4. Search & Action Bar */}
+        <div className="px-4 py-2.5 bg-white border-b border-slate-100 shrink-0 print:hidden">
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder={`Search ${filteredRows.length} Parties or Individuals...`}
+                className="w-full pl-9 pr-3 py-2 text-[14px] rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-600 focus:outline-none text-slate-900 placeholder:text-slate-400"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setIncludeZeroBalance(prev => !prev)}
+              title={includeZeroBalance ? 'Showing 0 Balances' : 'Hiding 0 Balances'}
+              className={`h-10 px-2.5 rounded-xl border text-[12px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition ${
+                includeZeroBalance
+                  ? 'bg-blue-50 border-blue-400 text-blue-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{includeZeroBalance ? 'With 0' : 'No 0'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 5. Mobile Spacious App-Grade List (< 768px) */}
+        <div className="erp-mobile-only flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white">
+          {filteredRows.length === 0 ? (
+            <div className="py-16 px-4 text-center text-slate-400 text-[15px]">
+              <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+              <p>No parties matched your filter.</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {filteredRows.map(row => {
+                const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
+                const isGet = cleanBal > 0;
+                const isGive = cleanBal < 0;
+                const balTextColor = isGet ? 'text-[#16A34A]' : isGive ? 'text-[#DC2626]' : 'text-slate-500';
+                const balHint = isGet ? 'You Will Get' : isGive ? 'You Will Give' : 'Settled';
+                const lastAct = row.lastActivity
+                  ? formatJobHolderDateNoTime(row.lastActivity, row.lastActivity)
+                  : '-';
+                const typeTag = row.category || (row.entityKind === 'banda' ? 'Individual' : 'Party');
+
+                return (
+                  <div
+                    key={`mob-${row.scope}-${row.id}`}
+                    onClick={() => onOpenParty(row)}
+                    className="px-4 py-3.5 bg-white active:bg-blue-50/70 transition cursor-pointer flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-11 h-11 rounded-full font-black text-[13px] flex items-center justify-center shrink-0 border bg-blue-50 text-blue-700 border-blue-200">
+                        {getMonogram(row.name)}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-[15.5px] text-slate-900 truncate leading-snug">
+                          {row.name}
+                        </div>
+                        <div className="text-[12px] text-slate-500 font-medium mt-0.5 truncate">
+                          {typeTag} &middot; {lastAct}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0 whitespace-nowrap">
+                      <div className={`font-mono font-black text-[15.5px] tabular-nums ${balTextColor}`}>
+                        {hideBalances ? '•••••' : fmtAmt(cleanBal, currency)}
+                      </div>
+                      <div className={`text-[12px] font-bold mt-0.5 ${balTextColor}`}>
+                        {balHint}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 6. Desktop Table (>= 768px) */}
+        <div className="erp-desktop-only flex-1 min-h-0">
+          <DragScrollDiv className="overflow-x-auto">
+            <table className="w-full min-w-[780px] text-left border-collapse text-[14px]">
+              <thead>
+                <tr className="bg-blue-700 text-white text-[13px] font-bold uppercase tracking-wider">
+                  <th className="px-4 sm:px-6 py-3.5">Party / Individual Name</th>
+                  <th className="px-4 py-3.5">Category / Type</th>
+                  <th className="px-4 py-3.5 whitespace-nowrap">Last Activity</th>
+                  <th className="px-4 py-3.5 text-right">You Will Give</th>
+                  <th className="px-4 py-3.5 text-right">You Will Get</th>
+                  <th className="px-4 sm:px-6 py-3.5 text-right">Balance</th>
+                  <th className="px-3 py-3.5 w-14 text-center"></th>
                 </tr>
-              ) : (
-                filteredRows.map(row => {
-                  const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
-                  const giveAmt = cleanBal < 0 ? Math.abs(cleanBal) : 0;
-                  const getAmt = cleanBal > 0 ? cleanBal : 0;
-                  const lastAct = row.lastActivity
-                    ? formatJobHolderDateNoTime(row.lastActivity, row.lastActivity)
-                    : '-';
-                  return (
-                    <tr
-                      key={`${row.scope}-${row.id}`}
-                      onClick={() => onOpenParty(row)}
-                      className="hover:bg-blue-50/60 cursor-pointer transition-colors"
-                    >
-                      <td className="px-4 sm:px-6 py-3.5 font-extrabold text-slate-900 text-sm sm:text-base">
-                        {row.name}
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-md text-xs font-black ${
-                            row.entityKind === 'banda'
-                              ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
-                              : 'bg-blue-50 text-blue-800 border border-blue-200'
-                          }`}
-                        >
-                          {row.category || (row.entityKind === 'banda' ? 'Individual' : 'Party')}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3.5 font-mono text-xs sm:text-sm font-semibold text-slate-600 whitespace-nowrap">
-                        {lastAct}
-                      </td>
-                      <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-red-600 whitespace-nowrap">
-                        {giveAmt > 0 ? fmtAmt(giveAmt, currency) : <span className="text-slate-300">0</span>}
-                      </td>
-                      <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-green-600 whitespace-nowrap">
-                        {getAmt > 0 ? fmtAmt(getAmt, currency) : <span className="text-slate-300">0</span>}
-                      </td>
-                      <td className="px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums font-black text-[14px] whitespace-nowrap">
-                        {cleanBal === 0 ? (
-                          <span className="text-slate-500 font-bold">0 (Settled)</span>
-                        ) : cleanBal > 0 ? (
-                          <span className="text-green-600">{fmtAmt(cleanBal, currency)}</span>
-                        ) : (
-                          <span className="text-red-600">{fmtAmt(cleanBal, currency)}</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 text-center">
-                        <span
-                          aria-label={`Open ${row.name}`}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-blue-200 bg-blue-50 text-blue-700"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-            <tfoot>
-              <tr className="bg-blue-50 border-t-2 border-blue-300 font-black text-[14px] text-slate-900">
-                <td className="px-4 sm:px-6 py-3.5">GRAND TOTAL ({filteredRows.length})</td>
-                <td className="px-4 py-3.5 text-[13px] text-blue-800">
-                  {filterKind === 'all' ? 'All Accounts' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only'}
-                </td>
-                <td className="px-4 py-3.5"></td>
-                <td className="px-4 py-3.5 text-right font-mono tabular-nums text-red-700 whitespace-nowrap">
-                  {currency} {Math.round(totals.totalGive).toLocaleString('en-US')}
-                </td>
-                <td className="px-4 py-3.5 text-right font-mono tabular-nums text-green-700 whitespace-nowrap">
-                  {currency} {Math.round(totals.totalGet).toLocaleString('en-US')}
-                </td>
-                <td
-                  className={`px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${
-                    Math.abs(totals.netBalance) < 0.005
-                      ? 'text-slate-600'
-                      : totals.netBalance > 0
-                        ? 'text-green-700'
-                        : 'text-red-700'
-                  }`}
-                >
-                  {fmtAmt(totals.netBalance, currency)} ({Math.abs(totals.netBalance) < 0.005 ? 'Settled' : totals.netBalance > 0 ? 'You Will Get' : 'You Will Give'})
-                </td>
-                <td className="px-3 py-3.5"></td>
-              </tr>
-            </tfoot>
-          </table>
-        </DragScrollDiv>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-[14px]">
+                {filteredRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-6 py-10 text-center text-slate-400 font-semibold">
+                      No parties matched your filter.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRows.map(row => {
+                    const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
+                    const giveAmt = cleanBal < 0 ? Math.abs(cleanBal) : 0;
+                    const getAmt = cleanBal > 0 ? cleanBal : 0;
+                    const lastAct = row.lastActivity
+                      ? formatJobHolderDateNoTime(row.lastActivity, row.lastActivity)
+                      : '-';
+                    return (
+                      <tr
+                        key={`${row.scope}-${row.id}`}
+                        onClick={() => onOpenParty(row)}
+                        className="hover:bg-blue-50/60 cursor-pointer transition-colors"
+                      >
+                        <td className="px-4 sm:px-6 py-3.5 font-extrabold text-slate-900 text-sm sm:text-base">
+                          {row.name}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-md text-xs font-black ${
+                              row.entityKind === 'banda'
+                                ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                : 'bg-blue-50 text-blue-800 border border-blue-200'
+                            }`}
+                          >
+                            {row.category || (row.entityKind === 'banda' ? 'Individual' : 'Party')}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 font-mono text-xs sm:text-sm font-semibold text-slate-600 whitespace-nowrap">
+                          {lastAct}
+                        </td>
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-red-600 whitespace-nowrap">
+                          {hideBalances ? '•••••' : giveAmt > 0 ? fmtAmt(giveAmt, currency) : <span className="text-slate-300">0</span>}
+                        </td>
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-green-600 whitespace-nowrap">
+                          {hideBalances ? '•••••' : getAmt > 0 ? fmtAmt(getAmt, currency) : <span className="text-slate-300">0</span>}
+                        </td>
+                        <td className="px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums font-black text-[14px] whitespace-nowrap">
+                          {hideBalances ? (
+                            <span className="text-slate-500">•••••</span>
+                          ) : cleanBal === 0 ? (
+                            <span className="text-slate-500 font-bold">0 (Settled)</span>
+                          ) : cleanBal > 0 ? (
+                            <span className="text-green-600">{fmtAmt(cleanBal, currency)}</span>
+                          ) : (
+                            <span className="text-red-600">{fmtAmt(cleanBal, currency)}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-center">
+                          <span
+                            aria-label={`Open ${row.name}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-blue-200 bg-blue-50 text-blue-700"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="bg-blue-50 border-t-2 border-blue-300 font-black text-[14px] text-slate-900">
+                  <td className="px-4 sm:px-6 py-3.5">GRAND TOTAL ({filteredRows.length})</td>
+                  <td className="px-4 py-3.5 text-[13px] text-blue-800">
+                    {filterKind === 'all' ? 'All Accounts' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only'}
+                  </td>
+                  <td className="px-4 py-3.5"></td>
+                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-red-700 whitespace-nowrap">
+                    {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`}
+                  </td>
+                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-green-700 whitespace-nowrap">
+                    {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`}
+                  </td>
+                  <td
+                    className={`px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${
+                      Math.abs(totals.netBalance) < 0.005
+                        ? 'text-slate-600'
+                        : totals.netBalance > 0
+                          ? 'text-green-700'
+                          : 'text-red-700'
+                    }`}
+                  >
+                    {hideBalances ? '•••••' : `${fmtAmt(totals.netBalance, currency)} (${Math.abs(totals.netBalance) < 0.005 ? 'Settled' : totals.netBalance > 0 ? 'You Will Get' : 'You Will Give'})`}
+                  </td>
+                  <td className="px-3 py-3.5"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </DragScrollDiv>
+        </div>
       </div>
     </div>
   );

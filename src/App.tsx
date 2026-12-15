@@ -229,8 +229,11 @@ const FactoryAppContent: React.FC = () => {
     setIsAppUnlocked(lockState.lockMode === 'unlock');
   }, [currentUser?.id]);
 
-  // Re-lock Dashboard and System Settings whenever leaving those pages
+  // Re-lock Dashboard and System Settings whenever leaving those pages, and reset header height var off-dashboard
   useEffect(() => {
+    if (typeof window !== 'undefined' && activeModule !== 'dashboard') {
+      document.documentElement.style.setProperty('--erp-header-h', '0px');
+    }
     if (activeModule !== 'dashboard') {
       setIsDashboardUnlocked(false);
       setDashPwdInput('');
@@ -519,8 +522,13 @@ const FactoryAppContent: React.FC = () => {
 
   const addPartyTargetModule = 'khata' as const;
 
+  const isLedgerRoute =
+    activeModule === 'khata' ||
+    activeModule === 'local_ledger' ||
+    activeModule === 'export_ledger';
+
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-clip w-full max-w-full">
+    <div className="min-h-screen bg-white flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-clip overscroll-x-none w-full max-w-full">
       {/* Cloud Restore Overlay */}
       {isRestoringCloudBackup && (
         <div className="fixed inset-0 z-[200] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -551,29 +559,33 @@ const FactoryAppContent: React.FC = () => {
               : 'md:pl-72'
         } flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 md:pb-0 transition-all duration-200`}
       >
-        <FactoryHeader
-          onOpenMobileMenu={() => setIsSidebarOpen(true)}
-          isSidebarCollapsed={isSidebarCollapsed}
-          onToggleSidebarCollapse={handleToggleSidebarCollapse}
-          onOpenNewOrder={handleOpenNewOrder}
-          onOpenNewCutting={() => handleOpenCutting()}
-          onOpenNewStitching={() => window.dispatchEvent(new Event('factory:open-stitching-order'))}
-          onLockApp={handleLockApp}
-          userLockMode={userLockMode}
-          onOpenModCircle={handleOpenModCircle}
-          zoomPercent={zoomPercent}
-          zoomLevels={zoomLevels}
-          onSelectZoom={setZoomPercent}
-          onZoomIn={zoomIn}
-          onZoomOut={zoomOut}
-          onResetZoom={resetZoom}
-          canZoomIn={canZoomIn}
-          canZoomOut={canZoomOut}
-          isFullScreen={isFullScreen}
-          onToggleFullScreen={toggleFullScreen}
-        />
+        {activeModule === 'dashboard' && (
+          <FactoryHeader
+            onOpenMobileMenu={() => setIsSidebarOpen(true)}
+            isSidebarCollapsed={isSidebarCollapsed}
+            onToggleSidebarCollapse={handleToggleSidebarCollapse}
+            onOpenNewOrder={handleOpenNewOrder}
+            onOpenNewCutting={() => handleOpenCutting()}
+            onOpenNewStitching={() => window.dispatchEvent(new Event('factory:open-stitching-order'))}
+            onLockApp={handleLockApp}
+            userLockMode={userLockMode}
+            onOpenModCircle={handleOpenModCircle}
+            zoomPercent={zoomPercent}
+            zoomLevels={zoomLevels}
+            onSelectZoom={setZoomPercent}
+            onZoomIn={zoomIn}
+            onZoomOut={zoomOut}
+            onResetZoom={resetZoom}
+            canZoomIn={canZoomIn}
+            canZoomOut={canZoomOut}
+            isFullScreen={isFullScreen}
+            onToggleFullScreen={toggleFullScreen}
+          />
+        )}
 
-        <main className="flex-1 p-2 sm:p-3 lg:p-4 min-w-0 w-full max-w-full overflow-x-clip">
+        <main className={`flex-1 min-w-0 w-full max-w-full overflow-x-clip bg-white ${
+          isLedgerRoute ? 'p-0 sm:p-3 lg:p-4' : 'p-2 sm:p-3 lg:p-4'
+        }`}>
           {activeModule === 'settings' && isManager ? (
             <AccessDeniedView
               title="Access Denied - Admin Only"

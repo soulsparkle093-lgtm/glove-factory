@@ -11,6 +11,7 @@
     width: 100%;
     max-width: 100vw;
     overflow-x: clip;
+    overscroll-behavior-x: none;
     font-size: 16px;
   }
 
@@ -19,6 +20,8 @@
     width: 100%;
     max-width: 100vw;
     overflow-x: clip;
+    overscroll-behavior-x: none;
+    background-color: #ffffff;
     font-size: 1rem;
     line-height: 1.5;
   }
@@ -34,6 +37,14 @@
     border-collapse: collapse;
     font-size: 14px;
   }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .erp-heading-md {
