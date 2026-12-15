@@ -125,66 +125,107 @@ export const downloadExportPartyListPdf = (params: {
   }>;
   netTotal: number;
   ledgerLabel?: string;
+  includeZeroBalance?: boolean;
   settings: FactorySettings;
 }) => {
-  const { tabLabel, rows, netTotal, ledgerLabel = 'Export Ledger', settings } = params;
+  const { tabLabel, rows, ledgerLabel = 'Export Ledger', includeZeroBalance = false, settings } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
 
-  drawWhiteHeader(doc, sellerName, `${ledgerLabel} — PARTY (${tabLabel})`);
+  const filteredRows = includeZeroBalance
+    ? rows
+    : rows.filter(r => Math.abs(Number(r.balanceDue) || 0) >= 0.005);
+
+  const totalWillGive = filteredRows.reduce(
+    (s, r) => s + ((Number(r.balanceDue) || 0) < 0 ? Math.abs(Number(r.balanceDue) || 0) : 0),
+    0
+  );
+  const totalWillGet = filteredRows.reduce(
+    (s, r) => s + ((Number(r.balanceDue) || 0) > 0 ? Number(r.balanceDue) || 0 : 0),
+    0
+  );
+  const cleanNetTotal = totalWillGet - totalWillGive;
+  const netDir = Math.abs(cleanNetTotal) < 0.005 ? 'Settled' : cleanNetTotal > 0 ? 'You Will Get' : 'You Will Give';
+
+  drawWhiteHeader(doc, sellerName, `${ledgerLabel} — ${tabLabel}`);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
+  doc.setFontSize(9.5);
   doc.setTextColor(0, 0, 0);
   doc.text(
-    `Net Summary (${tabLabel}): ${formatRs(netTotal, currency)} (${netTotal >= 0 ? 'You will get' : 'You will give'})`,
+    `Total You Will Give: ${formatRs(totalWillGive, currency)}   |   Total You Will Get: ${formatRs(totalWillGet, currency)}   |   Net: ${formatRs(cleanNetTotal, currency)} (${netDir})`,
     14,
-    36
+    35
   );
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text(`Generated: ${new Date().toLocaleString()}  |  Total Parties: ${rows.length}`, 14, 42);
+  doc.setFontSize(8);
+  doc.text(
+    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
+    14,
+    40.5
+  );
 
   autoTable(doc, {
-    startY: 47,
-    margin: { left: 14, right: 14, bottom: 18 },
+    startY: 45,
+    margin: { left: 14, right: 14, bottom: 16 },
     theme: 'grid',
-    head: [['#', 'Party Name', 'Category', 'Last Activity', 'You Gave', 'You Got', 'Balance', 'Status']],
-    body: rows.map((r, idx) => [
-      idx + 1,
-      r.party.name,
-      r.categoryLabel,
-      formatKhataDateTime(r.lastActivity.slice(0, 10), r.lastActivity),
-      formatRs(r.totalBill, currency),
-      formatRs(r.totalReceived, currency),
-      formatRs(r.balanceDue, currency),
-      r.balanceDue > 0 ? "You'll Get" : r.balanceDue < 0 ? "You'll Give" : 'Settled'
-    ]),
+    head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
+    body:
+      filteredRows.length > 0
+        ? filteredRows.map(r => {
+            const rawBal = Number(r.balanceDue) || 0;
+            const bal = Math.abs(rawBal) < 0.005 ? 0 : rawBal;
+            const remGive = bal < 0 ? Math.abs(bal) : 0;
+            const remGet = bal > 0 ? bal : 0;
+            const status = bal > 0 ? 'You Will Get' : bal < 0 ? 'You Will Give' : 'Settled';
+            return [
+              r.party.name,
+              r.categoryLabel,
+              formatRs(remGive, currency),
+              formatRs(remGet, currency),
+              bal === 0 ? `${currency} 0 (Settled)` : `${formatRs(bal, currency)} (${status})`
+            ];
+          })
+        : [['No parties found', '-', `${currency} 0`, `${currency} 0`, `${currency} 0 (Settled)`]],
+    foot: [
+      [
+        'GRAND TOTAL',
+        `${filteredRows.length} Parties`,
+        formatRs(totalWillGive, currency),
+        formatRs(totalWillGet, currency),
+        `${formatRs(cleanNetTotal, currency)} (${netDir})`
+      ]
+    ],
     styles: {
-      fontSize: 8,
-      cellPadding: 2.5,
+      fontSize: 8.2,
+      cellPadding: 2.2,
       fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      textColor: [15, 23, 42],
+      lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
     headStyles: {
-      fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      fillColor: [241, 245, 249],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold'
+    },
+    footStyles: {
+      fillColor: [239, 246, 255],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
       fontStyle: 'bold'
     },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 8 },
-      4: { halign: 'right' },
-      5: { halign: 'right' },
-      6: { halign: 'right', fontStyle: 'bold' }
+      1: { cellWidth: 28 },
+      2: { halign: 'right', cellWidth: 28, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 28, textColor: [22, 163, 74] },
+      4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
     }
   });
 
   const slug = tabLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  openPdfInViewer(doc, `export-ledger-parties-${slug}.pdf`, {
+  openPdfInViewer(doc, `${ledgerLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-parties-${slug}.pdf`, {
     title: `${ledgerLabel} — Party List (${tabLabel})`
   });
 };
@@ -202,73 +243,104 @@ export const downloadExportPartyKhataPdf = (params: {
     youGot?: number;
     balance: number;
   }>;
+  liveBalance?: number;
   settings: FactorySettings;
 }) => {
-  const { party, rows, settings } = params;
+  const { party, rows, liveBalance, settings } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
 
-  drawWhiteHeader(doc, sellerName, 'Party Ledger Statement');
+  // Chronological oldest->newest for running statement printing
+  const chronological = [...rows].reverse();
+  const finalBalance =
+    typeof liveBalance === 'number'
+      ? liveBalance
+      : chronological.length > 0
+        ? chronological[chronological.length - 1].balance
+        : Number(party.currentBalance) || 0;
+  const cleanFinalBal = Math.abs(finalBalance) < 0.005 ? 0 : finalBalance;
+  const balLabel = cleanFinalBal > 0 ? 'You Will Get' : cleanFinalBal < 0 ? 'You Will Give' : 'Settled';
+
+  const totalGaveSum = chronological.reduce((s, r) => s + Number(r.youGave ?? r.billAmount ?? 0), 0);
+  const totalGotSum = chronological.reduce((s, r) => s + Number(r.youGot ?? r.paymentReceived ?? 0), 0);
+
+  drawWhiteHeader(doc, sellerName, 'Party Ledger Receipt');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Party: ${party.name}`, 14, 36);
-  doc.setFont('helvetica', 'bold');
+  doc.text(`Party: ${party.name}`, 14, 35);
   doc.setFontSize(8.5);
-  doc.text(`Phone: ${party.phone || '-'}  |  Address: ${party.address || '-'}`, 14, 42);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Phone: ${party.phone || '-'}  |  Entries: ${chronological.length}`, 14, 40.5);
 
-  doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(0, 0, 0);
   doc.text(
-    `${formatRs(party.currentBalance, currency)} (${party.currentBalance >= 0 ? 'You will get' : 'You will give'})`,
+    `Remaining Balance: ${formatRs(cleanFinalBal, currency)} (${balLabel})`,
     pageWidth - 14,
-    36,
+    35,
     { align: 'right' }
   );
 
-  // Chronological oldest->newest for clean statement printing
-  const chronological = [...rows].reverse();
-
   autoTable(doc, {
-    startY: 48,
-    margin: { left: 14, right: 14, bottom: 18 },
+    startY: 45,
+    margin: { left: 14, right: 14, bottom: 16 },
     theme: 'grid',
-    head: [['Date & Time', 'Bill No.', 'Description / Comment', 'You Gave', 'You Got', 'Balance']],
-    body: chronological.map(r => {
-      const cleanDesc = sanitizeLedgerText(formatGloveItemName(r.description), 'Entry');
-      const gaveAmt = Number(r.youGave ?? r.billAmount ?? 0);
-      const gotAmt = Number(r.youGot ?? r.paymentReceived ?? 0);
-      return [
-        r.date !== '-' ? formatKhataDateTime(r.date, r.createdAt) : '-',
-        r.billNo && r.billNo !== '-' ? r.billNo : '-',
-        cleanDesc,
-        gaveAmt > 0 ? formatRs(gaveAmt, currency) : '-',
-        gotAmt > 0 ? formatRs(gotAmt, currency) : '-',
-        `${formatRs(r.balance, currency)} ${r.balance > 0 ? 'Dr' : r.balance < 0 ? 'Cr' : ''}`
-      ];
-    }),
+    head: [['Date', 'Detail', 'You Gave', 'You Got', 'Balance']],
+    body:
+      chronological.length > 0
+        ? chronological.map(r => {
+            const cleanDesc = sanitizeLedgerText(formatGloveItemName(r.description), 'Entry');
+            const detailText = r.billNo && r.billNo !== '-' ? `#${r.billNo} - ${cleanDesc}` : cleanDesc;
+            const gaveAmt = Number(r.youGave ?? r.billAmount ?? 0);
+            const gotAmt = Number(r.youGot ?? r.paymentReceived ?? 0);
+            const rBal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
+            return [
+              r.date !== '-' ? formatDDMMYYYY(r.date) : 'Opening',
+              detailText,
+              gaveAmt > 0 ? formatRs(gaveAmt, currency) : '-',
+              gotAmt > 0 ? formatRs(gotAmt, currency) : '-',
+              rBal === 0 ? `${currency} 0` : `${formatRs(rBal, currency)} ${rBal > 0 ? 'Get' : 'Give'}`
+            ];
+          })
+        : [['-', 'No entries recorded yet', '-', '-', `${currency} 0`]],
+    foot: [
+      [
+        'GRAND TOTAL',
+        `${chronological.length} Entries`,
+        formatRs(totalGaveSum, currency),
+        formatRs(totalGotSum, currency),
+        `${formatRs(cleanFinalBal, currency)} (${balLabel})`
+      ]
+    ],
     styles: {
-      fontSize: 8,
-      cellPadding: 2.5,
+      fontSize: 8.2,
+      cellPadding: 2.1,
       fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      textColor: [15, 23, 42],
+      lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
     headStyles: {
-      fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      fillColor: [241, 245, 249],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold'
+    },
+    footStyles: {
+      fillColor: [239, 246, 255],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
       fontStyle: 'bold'
     },
     columnStyles: {
-      3: { halign: 'right' },
-      4: { halign: 'right' },
-      5: { halign: 'right', fontStyle: 'bold' }
+      0: { cellWidth: 24 },
+      2: { halign: 'right', cellWidth: 27 },
+      3: { halign: 'right', cellWidth: 27 },
+      4: { halign: 'right', cellWidth: 34, fontStyle: 'bold' }
     }
   });
 

@@ -248,11 +248,11 @@ export const AdminUsersPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveModule('settings')}
-          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          className="rounded-xl border border-slate-200 bg-white w-9 h-9 text-slate-700 transition hover:bg-slate-100 inline-flex items-center justify-center cursor-pointer shrink-0"
           title="Back to System Settings"
+          aria-label="Back to System Settings"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Back</span>
         </button>
         <div>
           <h2 className="text-lg sm:text-xl font-black text-slate-900">

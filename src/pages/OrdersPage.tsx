@@ -23,7 +23,8 @@ import {
   Lock,
   MoreVertical,
   Eye,
-  ClipboardList
+  ClipboardList,
+  Maximize2
 } from 'lucide-react';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useFactory } from '../context/FactoryContext';
@@ -158,6 +159,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // Step 1 & 2 search / filters
   const [companySearch, setCompanySearch] = useState('');
   const [companyFilterTab, setCompanyFilterTab] = useState<'all' | 'active' | 'completed'>('all');
+  const [isCompanyListFullScreen, setIsCompanyListFullScreen] = useState(false);
 
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
@@ -755,6 +757,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     setSelectedOrderId(null);
     setSelectedCompanyName(name);
     setOrdersViewMode('by_companies');
+    setIsCompanyListFullScreen(false);
     setExpandedOrderId(null);
     setOrderSearch('');
     setOrderStatusFilter('all');
@@ -770,6 +773,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const handleBackToCompanies = () => {
     setSelectedOrderId(null);
     setSelectedCompanyName(null);
+    setIsCompanyListFullScreen(false);
     setOrdersViewMode('by_companies');
     setExpandedOrderId(null);
     setActiveModule('orders');
@@ -778,6 +782,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const handleBackToAllOrders = () => {
     setSelectedOrderId(null);
     setSelectedCompanyName(null);
+    setIsCompanyListFullScreen(false);
     setOrdersViewMode('all_orders');
     setExpandedOrderId(null);
     setActiveModule('orders');
@@ -1043,14 +1048,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             <button
               type="button"
               onClick={handleBackToAllOrders}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 transition cursor-pointer"
+              title="All Orders"
+              aria-label="All Orders"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>All Orders</span>
+              <ArrowLeft className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={handleBackToCompanies}
+              title="By Companies"
+              aria-label="By Companies"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 transition cursor-pointer"
             >
               <Building2 className="w-3.5 h-3.5 text-blue-600" />
@@ -1063,10 +1071,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 setSelectedCompanyName(activeCompanyLabel);
                 handleBackToCompanyOrders();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-800 transition cursor-pointer"
+              title={`Return to ${activeCompanyLabel} Orders`}
+              aria-label={`Return to ${activeCompanyLabel} Orders`}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 transition cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to {activeCompanyLabel} Orders</span>
+              <ArrowLeft className="w-4 h-4" />
             </button>
           </div>
           <span className="text-xs font-semibold text-slate-500">
@@ -1091,876 +1100,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     );
   }
 
-  // =========================================================================
-  // STEP 2 & STEP 3: SELECTED COMPANY — ALL ORDERS + EXPANDABLE ORDER DETAIL
-  // =========================================================================
-  if (selectedCompanyName) {
-    const compStats = allCompanyStats.find(
-      c => c.normalizedName === normalizeKey(selectedCompanyName)
-    );
-    const companyOrdersRaw = compStats?.allOrders || orders.filter(
-      o => normalizeKey(o.customerName) === normalizeKey(selectedCompanyName)
-    );
-
-    // Sort Active on top, Completed next, Closed strictly at VERY BOTTOM
-    const companyOrdersSorted = [...companyOrdersRaw].sort((a, b) => {
-      const aClosed = isOrderClosedStatus(a.status) ? 1 : 0;
-      const bClosed = isOrderClosedStatus(b.status) ? 1 : 0;
-      if (aClosed !== bClosed) return aClosed - bClosed;
-      const aDone = isOrderDone(a) ? 1 : 0;
-      const bDone = isOrderDone(b) ? 1 : 0;
-      if (aDone !== bDone) return aDone - bDone;
-      const dateCmp = safeStringCompare(b.orderDate || b.createdAt, a.orderDate || a.createdAt);
-      if (dateCmp !== 0) return dateCmp;
-      const createdCmp = safeStringCompare(b.createdAt, a.createdAt);
-      if (createdCmp !== 0) return createdCmp;
-      return safeStringCompare(b.orderNo, a.orderNo);
-    });
-
-    const filteredCompanyOrders = companyOrdersSorted.filter(ord => {
-      if (orderStatusFilter !== 'all' && ord.status !== orderStatusFilter) return false;
-      if (orderSearch.trim()) {
-        const q = orderSearch.trim().toLowerCase();
-        const matchNo = ord.orderNo?.toLowerCase().includes(q);
-        const matchItems = ord.items?.some(
-          i => i.title?.toLowerCase().includes(q) || i.gloveType?.toLowerCase().includes(q)
-        );
-        return matchNo || matchItems;
-      }
-      return true;
-    });
-
-    return (
-      <div className="space-y-5 w-full min-w-0 pb-16">
-        {/* Step 2 Header Bar */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleBackToCompanies}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs sm:text-sm font-bold text-slate-800 transition cursor-pointer"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Back to Companies</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBackToAllOrders}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs sm:text-sm font-bold text-blue-700 transition cursor-pointer"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>All Orders</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-                  {compStats?.name || selectedCompanyName} &mdash; Orders List
-                </h1>
-                {compStats?.isCompleted ? (
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-200 text-slate-700">
-                    Completed
-                  </span>
-                ) : (
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    Active Company
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-600 font-mono tabular-nums">
-                <span><strong className="text-slate-900">{compStats?.activeOrdersCount ?? 0}</strong> Active Orders</span>
-                <span className="text-slate-300">&middot;</span>
-                <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                  Active: {compStats?.activeOrdersCount ?? 0} - Closed/Completed: {compStats?.completedOrdersCount ?? 0}
-                </span>
-                <span className="text-slate-300">&middot;</span>
-                <span><strong className="text-blue-700">{(compStats?.activeOrderedPairs ?? 0).toLocaleString()}</strong> Active Pairs</span>
-                <span className="text-slate-300">&middot;</span>
-                <span><strong className="text-emerald-700">{(compStats?.activeDeliveredPairs ?? 0).toLocaleString()}</strong> Fulfilled</span>
-                <span className="text-slate-300">&middot;</span>
-                <span><strong className="text-amber-700">{(compStats?.activePendingPairs ?? 0).toLocaleString()}</strong> Pending</span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsCompanyActivePreviewOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition cursor-pointer"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Preview Active Orders</span>
-              </button>
-              {compStats && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenEditCompany(compStats.company)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 transition cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>Edit Company</span>
-                  </button>
-                  {canDeleteRecords && (
-                    <button
-                      type="button"
-                      onClick={() => handleRequestDeleteCompany(compStats)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                      <span>Delete</span>
-                    </button>
-                  )}
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => onOpenCreateOrder(compStats?.name || selectedCompanyName)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>+ New Order for {compStats?.name || selectedCompanyName}</span>
-              </button>
-            </div>
-          </div>
-
-          <CompanyActiveOrdersPreviewModal
-            isOpen={isCompanyActivePreviewOpen}
-            onClose={() => setIsCompanyActivePreviewOpen(false)}
-            companyName={compStats?.name || selectedCompanyName}
-            factoryName={settings.factoryName}
-            orders={companyOrdersRaw}
-            deliveryHistory={deliveryHistory}
-            orderDispatchHistory={orderDispatchHistory}
-            deletedDeliveryIds={deletedDeliveryIdSet}
-            onDownloaded={() => showToast('Active Orders PDF downloaded!')}
-          />
-
-          {/* Search & Stage Filter inside Company */}
-          <div className="mt-5 pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-center gap-3">
-            <div className="relative flex-1 w-full">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Search order # or article inside this customer..."
-                value={orderSearch}
-                onChange={e => setOrderSearch(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-white"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <Filter className="w-4 h-4 text-slate-400 shrink-0" />
-              <select
-                value={orderStatusFilter}
-                onChange={e => setOrderStatusFilter(e.target.value)}
-                className="w-full sm:w-auto px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white"
-              >
-                <option value="all">All Stages</option>
-                <option value="Pending">Pending</option>
-                <option value="In-Production">In-Production</option>
-                <option value="Stock-Ready">Stock-Ready</option>
-                <option value="Partial-Billed">Partial-Billed</option>
-                <option value="Completed">Completed</option>
-                <option value="Closed">Closed</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        {/* Step 2 Orders List (Collapsed initially; Step 3 expands directly below clicked row) */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          {filteredCompanyOrders.length > 0 && (
-            <div className="p-3 sm:px-6 border-b border-slate-200 bg-slate-50/70">
-              <BulkDeleteBar
-                selectedCount={filteredCompanyOrders.filter(o => selectedOrderIds.includes(o.id)).length}
-                totalCount={filteredCompanyOrders.length}
-                allSelected={
-                  filteredCompanyOrders.length > 0 &&
-                  filteredCompanyOrders.every(o => selectedOrderIds.includes(o.id))
-                }
-                onToggleSelectAll={() => {
-                  const visibleIds = filteredCompanyOrders.map(o => o.id);
-                  const allSelected = visibleIds.every(id => selectedOrderIds.includes(id));
-                  if (allSelected) {
-                    setSelectedOrderIds(prev => prev.filter(id => !visibleIds.includes(id)));
-                  } else {
-                    setSelectedOrderIds(prev => Array.from(new Set([...prev, ...visibleIds])));
-                  }
-                }}
-                onClearSelection={() => setSelectedOrderIds([])}
-                onDeleteSelected={() => setIsBulkOrderDeleteOpen(true)}
-                itemLabel="orders"
-              />
-            </div>
-          )}
-          {filteredCompanyOrders.length === 0 ? (
-            <div className="py-16 text-center text-slate-400 text-sm">
-              <FileText className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-              <p>No orders found for {compStats?.name || selectedCompanyName}.</p>
-              <button
-                type="button"
-                onClick={() => onOpenCreateOrder(compStats?.name || selectedCompanyName)}
-                className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
-              >
-                + Create first order for {compStats?.name || selectedCompanyName}
-              </button>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-200">
-              {filteredCompanyOrders.map(ord => {
-                const isExpanded = expandedOrderId === ord.id;
-                const live = getOrderLiveMetrics(ord);
-                const isOrdClosed = live.rowStage === 'closed';
-                const isOrdCompleted = live.rowStage === 'completed';
-                const isOrdCuttingDone = live.rowStage === 'cutting_done';
-                const dotColorClass = isOrdClosed
-                  ? 'bg-slate-400 border-slate-500'
-                  : isOrdCompleted
-                    ? 'bg-emerald-500 border-emerald-600'
-                    : isOrdCuttingDone
-                      ? 'bg-amber-400 border-amber-500'
-                      : 'bg-white border-slate-400';
-                const badge = isOrdClosed
-                  ? { label: 'Closed', bg: 'bg-slate-200 text-slate-800 border-slate-300' }
-                  : isOrdCompleted
-                    ? { label: 'Completed', bg: 'bg-emerald-100 text-emerald-900 border-emerald-300' }
-                    : isOrdCuttingDone
-                      ? { label: 'Cutting Done', bg: 'bg-amber-100 text-amber-900 border-amber-300' }
-                      : getOrderStatusBadge(ord.status);
-                const sizeRows = extractOrderSizeRows(ord);
-                const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));
-                const articleCount = uniqueArticles.length || ord.items?.length || 0;
-
-                // Chronological cutting entries for this order (Section C - Cutting History)
-                const sortedCuttingEntries = [...live.entries].sort(
-                  (a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.id, a.id)
-                );
-
-                // Section C - Total History grouped by Article + Size
-                const summaryMap = new Map<
-                  string,
-                  {
-                    article: string;
-                    size: string;
-                    ordered: number;
-                    given: number;
-                    received: number;
-                    extraCutting: number;
-                    dispatched: number;
-                  }
-                >();
-
-                sizeRows.forEach(sr => {
-                  const key = `${normalizeKey(sr.article)}___${normalizeKey(sr.size)}`;
-                  const existing = summaryMap.get(key);
-                  if (existing) {
-                    existing.ordered += sr.ordered;
-                  } else {
-                    summaryMap.set(key, {
-                      article: sr.article,
-                      size: sr.size,
-                      ordered: sr.ordered,
-                      given: 0,
-                      received: 0,
-                      extraCutting: 0,
-                      dispatched: 0
-                    });
-                  }
-                });
-
-                live.entries.forEach(entry => {
-                  const art = (entry.articleTitle || entry.article || 'Glove Article').trim();
-                  const sz = (entry.sizeName || entry.size || 'Standard').trim() || 'Standard';
-                  const key = `${normalizeKey(art)}___${normalizeKey(sz)}`;
-                  const existing = summaryMap.get(key) || {
-                    article: art,
-                    size: sz,
-                    ordered: 0,
-                    given: 0,
-                    received: 0,
-                    extraCutting: 0,
-                    dispatched: 0
-                  };
-                  const qty = Math.abs(Number(entry.pairs ?? entry.totalQty ?? 0));
-                  if (entry.type === 'GIVE') existing.given += qty;
-                  else if (entry.type === 'RECEIVE') {
-                    existing.received += qty;
-                  } else if (entry.type === 'RETURN') {
-                    existing.received -= qty;
-                  }
-                  summaryMap.set(key, existing);
-                });
-
-                const orderBreakdown = deliveryBreakdownByOrderId.get(ord.id);
-                if (orderBreakdown) {
-                  orderBreakdown.entries.forEach(del => {
-                    const art = (del.article || 'Glove Article').trim();
-                    const sz = (del.hasExplicitSize ? del.size : 'Standard').trim() || 'Standard';
-                    const key = `${normalizeKey(art)}___${normalizeKey(sz)}`;
-                    const existing = summaryMap.get(key) || {
-                      article: art,
-                      size: sz,
-                      ordered: 0,
-                      given: 0,
-                      received: 0,
-                      extraCutting: 0,
-                      dispatched: 0
-                    };
-                    const qty = Math.abs(Number(del.qty) || 0);
-                    existing.dispatched += del.entryType === 'return_inward' ? -qty : qty;
-                    summaryMap.set(key, existing);
-                  });
-                } else {
-                  (deliveryHistory || []).forEach(del => {
-                    if (deletedDeliveryIdSet.has(del.id)) return;
-                    if (del.article && del.article.includes(',')) return;
-                    const ordCustNorm = (ord.customerName || '').trim().toLowerCase();
-                    const delCustNorm = (del.customerName || del.partyName || '').trim().toLowerCase();
-                    const matchOrd =
-                      del.orderId === ord.id ||
-                      del.customerOrderId === ord.id ||
-                      (!del.orderId && !del.customerOrderId && Boolean(ord.orderNo && del.orderNo === ord.orderNo) && (!delCustNorm || !ordCustNorm || delCustNorm === ordCustNorm));
-                    if (!matchOrd) return;
-
-                    const art = (del.article || 'Glove Article').trim();
-                    const sz = (del.size || 'Standard').trim() || 'Standard';
-                    const key = `${normalizeKey(art)}___${normalizeKey(sz)}`;
-                    const existing = summaryMap.get(key) || {
-                      article: art,
-                      size: sz,
-                      ordered: 0,
-                      given: 0,
-                      received: 0,
-                      extraCutting: 0,
-                      dispatched: 0
-                    };
-                    const qty = Math.abs(Number(del.quantity) || 0);
-                    existing.dispatched += isReturnInwardEntry(del) ? -qty : qty;
-                    summaryMap.set(key, existing);
-                  });
-                }
-
-                const totalHistoryRows = Array.from(summaryMap.values()).map(row => ({
-                  ...row,
-                  extraCutting: Math.max(0, row.received - row.ordered)
-                }));
-                const receivedPct =
-                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.cuttingReceived / live.totalOriginal) * 100))) : 0;
-                const stockPct =
-                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.stockReceived / live.totalOriginal) * 100))) : 0;
-                const dispatchedPct =
-                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100))) : 0;
-                const pendingPct =
-                  live.totalOriginal > 0 ? Math.max(0, Math.min(100, Math.round((live.remaining / live.totalOriginal) * 100))) : 0;
-
-                const rowWrapperBg = isOrdClosed ? 'bg-slate-900 text-slate-100 border-b border-slate-800' : 'bg-white';
-                const rowHoverBg = isOrdClosed
-                  ? 'hover:bg-slate-800/90'
-                  : isExpanded
-                    ? 'bg-blue-50/60 border-b border-blue-100'
-                    : 'hover:bg-blue-50/40';
-
-                return (
-                  <div key={ord.id} className={rowWrapperBg}>
-                    {/* Order Summary Row — Clicking opens Full Order Details */}
-                    <div
-                      onClick={() => handleOpenFullOrder(ord)}
-                      className={`px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer transition ${rowHoverBg}`}
-                    >
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={selectedOrderIds.includes(ord.id)}
-                          onClick={e => e.stopPropagation()}
-                          onChange={() =>
-                            setSelectedOrderIds(prev =>
-                              prev.includes(ord.id) ? prev.filter(x => x !== ord.id) : [...prev, ord.id]
-                            )
-                          }
-                          aria-label={`Select order ${ord.orderNo}`}
-                          className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer shrink-0"
-                        />
-                        <span className="inline-flex items-center gap-2 shrink-0">
-                          <span className={`w-3 h-3 rounded-full border ${dotColorClass}`} />
-                          <span className={`font-mono font-black text-sm sm:text-base ${isOrdClosed ? 'text-white' : 'text-blue-700'}`}>
-                            {ord.orderNo}
-                          </span>
-                        </span>
-                        <span className={`text-xs font-mono tabular-nums shrink-0 ${isOrdClosed ? 'text-slate-300' : 'text-slate-500'}`}>
-                          {formatDate(ord.orderDate)}
-                        </span>
-                        <span className={`text-xs font-semibold truncate max-w-[320px] ${isOrdClosed ? 'text-slate-200' : 'text-slate-700'}`}>
-                          {articleCount} {articleCount === 1 ? 'Article' : 'Articles'}
-                          {uniqueArticles.length > 0 ? ` (${uniqueArticles.join(', ')})` : ''}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 shrink-0">
-                        <div className="flex items-center gap-2.5">
-                          <span className={`font-mono tabular-nums font-black text-sm ${isOrdClosed ? 'text-white' : 'text-slate-900'}`}>
-                            {live.totalOriginal.toLocaleString()} Pairs
-                          </span>
-                          <div className="hidden sm:flex items-center gap-1.5 min-w-[100px]">
-                            <div className={`w-16 h-2 rounded-full overflow-hidden ${isOrdClosed ? 'bg-slate-700' : 'bg-slate-200'}`}>
-                              <div
-                                style={{ width: `${dispatchedPct}%` }}
-                                className={`h-full rounded-full ${isOrdCompleted ? 'bg-emerald-600' : 'bg-blue-600'}`}
-                              />
-                            </div>
-                            <span className={`text-[11px] font-mono font-bold ${isOrdClosed ? 'text-slate-300' : 'text-slate-600'}`}>{dispatchedPct}%</span>
-                          </div>
-                        </div>
-
-                        {renderOrder4Chips(ord, live, isOrdClosed)}
-
-                        {live.extraCutting > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-100 px-2 py-0.5 font-mono tabular-nums text-[11px] font-black text-rose-700">
-                            <span className="rounded bg-rose-600 px-1 py-0.5 text-[9px] font-black uppercase text-white">Extra</span>
-                            Extra Cutting: {live.extraCutting.toLocaleString()} Pairs
-                          </span>
-                        )}
-
-                        <div
-                          className="flex flex-wrap items-center gap-1.5"
-                          onClick={e => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleOpenFullOrder(ord)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer"
-                          >
-                            <span>View</span>
-                          </button>
-                          {isOrdClosed ? (
-                            canReopenClosedOrder && (
-                              <button
-                                type="button"
-                                onClick={() => setPendingReopenOrder(ord)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Re-Open Order</span>
-                              </button>
-                            )
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleRequestCloseOrder(ord)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-900 text-white transition cursor-pointer"
-                            >
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>Close Order</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onEditOrder?.(ord)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer"
-                            title="Edit Order"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenCuttingForOrder(ord.id)}
-                            className={`p-1.5 rounded-lg transition cursor-pointer ${isOrdClosed ? 'text-amber-300 hover:bg-slate-800' : 'text-amber-700 hover:bg-amber-100'}`}
-                            title="Receive Cutting"
-                          >
-                            <Scissors className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setExpandedOrderId(isExpanded ? null : ord.id)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                              isExpanded
-                                ? 'bg-slate-800 text-white'
-                                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                            }`}
-                            title="Toggle Quick Summary"
-                          >
-                            <span>{isExpanded ? 'Hide' : 'Summary'}</span>
-                            {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                          </button>
-                          {canDeleteRecords && (
-                            <button
-                              type="button"
-                              onClick={() => setOrderToDelete(ord)}
-                              className={`p-1.5 rounded-lg transition cursor-pointer ${isOrdClosed ? 'text-rose-400 hover:bg-slate-800' : 'text-rose-600 hover:bg-rose-100'}`}
-                              title="Delete Order"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* =========================================================
-                        STEP 3: EXPANDED ORDER DETAIL DIRECTLY BELOW ORDER ROW
-                       ========================================================= */}
-                    {isExpanded && (
-                      <div className="bg-slate-50/80 px-4 sm:px-6 py-5 space-y-5 border-t border-slate-200">
-                        {/* a) Order Header */}
-                        <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div>
-                            <h3 className="text-sm sm:text-base font-black text-slate-900">
-                              {ord.customerName} &mdash; {ord.orderNo} &mdash; {formatDate(ord.orderDate)} &mdash;{' '}
-                              <span className="font-mono text-blue-700">{live.totalOriginal.toLocaleString()} Pairs</span>
-                              {live.extraCutting > 0 && (
-                                <span className="ml-2 inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-100 px-2 py-0.5 font-mono text-xs font-black text-rose-700">
-                                  <span className="rounded bg-rose-600 px-1 py-0.5 text-[9px] font-black uppercase text-white">Extra</span>
-                                  Extra Cutting: {live.extraCutting.toLocaleString()} Pairs
-                                </span>
-                              )}
-                            </h3>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              Target Delivery: {formatDate(ord.deliveryDate)}
-                              {ord.customerPhone ? ` · ${ord.customerPhone}` : ''}
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenFullOrder(ord)}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition cursor-pointer"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              <span>Open Full Order</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* b) Section A: CUTTING DETAIL (Article | Size | Pairs) */}
-                        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-                          <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
-                            <span className="text-xs font-black uppercase tracking-wider text-slate-800">
-                              Section A: Cutting Detail (Original Order)
-                            </span>
-                            <span className="font-mono text-xs font-bold text-blue-700">
-                              {live.totalOriginal.toLocaleString()} Total Pairs
-                            </span>
-                          </div>
-                          <DragScrollDiv className="overflow-x-auto">
-                            <table className="w-full text-left text-xs">
-                              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                                <tr>
-                                  <th className="px-4 py-2">Article</th>
-                                  <th className="px-4 py-2">Size</th>
-                                  <th className="px-4 py-2 text-right">Pairs</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100">
-                                {sizeRows.length === 0 ? (
-                                  <tr>
-                                    <td colSpan={3} className="px-4 py-4 text-center text-slate-400">
-                                      No article rows found.
-                                    </td>
-                                  </tr>
-                                ) : (
-                                  sizeRows.map((sr, idx) => (
-                                    <tr key={idx} className="hover:bg-slate-50">
-                                      <td className="px-4 py-2 font-bold text-slate-900">{sr.article}</td>
-                                      <td className="px-4 py-2 font-mono text-slate-700">{sr.size}</td>
-                                      <td className="px-4 py-2 text-right font-mono tabular-nums font-bold text-slate-900">
-                                        {sr.ordered.toLocaleString()}
-                                      </td>
-                                    </tr>
-                                  ))
-                                )}
-                              </tbody>
-                            </table>
-                          </DragScrollDiv>
-                        </div>
-
-                        {/* c) Section B: Live Order Progress */}
-                        <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-black uppercase tracking-wider text-slate-800">
-                              Section B: Live Order Progress
-                            </span>
-                            <span className="text-[11px] font-semibold text-slate-500">
-                              Calculated live from cutting &amp; dispatch entries
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            {[
-                              {
-                                label: '1. Cutting Received',
-                                qty: live.cuttingReceived,
-                                pct: receivedPct,
-                                barClass: 'bg-amber-500'
-                              },
-                              {
-                                label: '2. Billed / Dispatched',
-                                qty: live.dispatched,
-                                pct: dispatchedPct,
-                                barClass: 'bg-emerald-600'
-                              },
-                              {
-                                label: '3. Pending',
-                                qty: live.remaining,
-                                pct: pendingPct,
-                                barClass: 'bg-slate-600'
-                              }
-                            ].map(metric => (
-                              <div key={metric.label} className="rounded-lg bg-slate-50 border border-slate-200/80 p-3">
-                                <div className="flex items-center justify-between text-xs mb-1.5">
-                                  <span className="font-semibold text-slate-700">{metric.label}</span>
-                                  <span className="font-mono tabular-nums font-bold text-slate-900">
-                                    {metric.qty.toLocaleString()} / {live.totalOriginal.toLocaleString()}
-                                  </span>
-                                </div>
-                                <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
-                                  <div style={{ width: `${metric.pct}%` }} className={`h-full rounded-full ${metric.barClass}`} />
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* d) Section C: Order History (Cutting History + Total History + Grand Total) */}
-                        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden space-y-0">
-                          <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200">
-                            <span className="text-xs font-black uppercase tracking-wider text-slate-800">
-                              Section C: Order History
-                            </span>
-                          </div>
-
-                          {/* 1. Cutting History */}
-                          <div className="p-4 border-b border-slate-200 space-y-2">
-                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-                              Cutting History ({sortedCuttingEntries.length} Live Entries)
-                            </h4>
-                            <DragScrollDiv className="overflow-x-auto rounded-lg border border-slate-200">
-                              <table className="w-full text-left text-xs">
-                                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-600">
-                                  <tr>
-                                    <th className="px-3 py-2">Date</th>
-                                    <th className="px-3 py-2">Type</th>
-                                    <th className="px-3 py-2">Cutter</th>
-                                    <th className="px-3 py-2">Article</th>
-                                    <th className="px-3 py-2">Size</th>
-                                    <th className="px-3 py-2 text-right">Pairs</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                  {sortedCuttingEntries.length === 0 ? (
-                                    <tr>
-                                      <td colSpan={6} className="px-3 py-4 text-center text-slate-400">
-                                        No live cutting entries linked to this order yet.
-                                      </td>
-                                    </tr>
-                                  ) : (
-                                    sortedCuttingEntries.map(entry => {
-                                      const pairsVal = Math.abs(Number(entry.pairs ?? entry.totalQty ?? 0));
-                                      const isExtra = entry.type === 'RECEIVE' && Boolean(entry.isExtraCutting);
-                                      return (
-                                        <tr key={entry.id} className={isExtra ? 'bg-rose-50 hover:bg-rose-100/70 text-rose-900 font-semibold' : 'hover:bg-slate-50'}>
-                                          <td className="px-3 py-2 font-mono whitespace-nowrap">{formatDate(entry.date)}</td>
-                                          <td className="px-3 py-2 whitespace-nowrap">
-                                            <span
-                                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                                isExtra
-                                                  ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                                                  : entry.type === 'RECEIVE'
-                                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                                    : entry.type === 'RETURN'
-                                                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                                      : 'bg-amber-50 text-amber-800 border border-amber-200'
-                                              }`}
-                                            >
-                                              {isExtra ? 'EXTRA CUTTING' : entry.type}
-                                            </span>
-                                          </td>
-                                          <td className={`px-3 py-2 font-semibold ${isExtra ? 'text-rose-900' : 'text-slate-800'}`}>{entry.cutterName}</td>
-                                          <td className={`px-3 py-2 font-bold ${isExtra ? 'text-rose-900' : 'text-slate-900'}`}>{entry.articleTitle || entry.article}</td>
-                                          <td className={`px-3 py-2 font-mono ${isExtra ? 'text-rose-800' : 'text-slate-600'}`}>{entry.sizeName || entry.size || 'Standard'}</td>
-                                          <td className={`px-3 py-2 text-right font-mono tabular-nums font-bold ${isExtra ? 'text-rose-700' : 'text-slate-900'}`}>
-                                            {isExtra
-                                              ? `${pairsVal.toLocaleString()} Pairs (Extra)`
-                                              : entry.type === 'RETURN'
-                                                ? `-${pairsVal.toLocaleString()}`
-                                                : pairsVal.toLocaleString()}
-                                          </td>
-                                        </tr>
-                                      );
-                                    })
-                                  )}
-                                </tbody>
-                              </table>
-                            </DragScrollDiv>
-                          </div>
-
-                          {/* 2. Total History + Grand Total */}
-                          <div className="p-4 space-y-2">
-                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-                              Total History &amp; Grand Total
-                            </h4>
-                            <DragScrollDiv className="overflow-x-auto rounded-lg border border-slate-200">
-                              <table className="w-full text-left text-xs">
-                                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-600">
-                                  <tr>
-                                    <th className="px-3 py-2">Article</th>
-                                    <th className="px-3 py-2">Size</th>
-                                    <th className="px-3 py-2 text-right">Total Order Quantity</th>
-                                    <th className="px-3 py-2 text-right">Cutting Received</th>
-                                    <th className="px-3 py-2 text-right">Dispatched</th>
-                                    <th className="px-3 py-2 text-right">Balance</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                  {totalHistoryRows.map((row, idx) => {
-                                    const rowCuttingBalance = Math.max(0, row.ordered - row.received);
-                                    const rowExtraCutting = row.received <= 0 ? 0 : Math.max(0, row.received - row.ordered);
-                                    const isExtraRow = rowExtraCutting > 0;
-                                    return (
-                                    <tr key={idx} className={isExtraRow ? 'bg-rose-50/70 hover:bg-rose-50' : 'hover:bg-slate-50'}>
-                                      <td className="px-3 py-2 font-bold text-slate-900">{row.article}</td>
-                                      <td className="px-3 py-2 font-mono text-slate-600">{row.size}</td>
-                                      <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold">
-                                        {row.ordered.toLocaleString()}
-                                      </td>
-                                      <td className="px-3 py-2 text-right font-mono tabular-nums text-emerald-700 font-semibold">
-                                        <span>{row.received.toLocaleString()}</span>
-                                      </td>
-                                      <td className="px-3 py-2 text-right font-mono tabular-nums text-blue-700 font-semibold">
-                                        {row.dispatched.toLocaleString()}
-                                      </td>
-                                      <td className={`px-3 py-2 text-right font-mono tabular-nums font-bold ${isExtraRow ? 'text-rose-700' : 'text-slate-900'}`}>
-                                        <span>{rowCuttingBalance.toLocaleString()} Pairs</span>
-                                        {isExtraRow && (
-                                          <span className="block text-[10px] font-black text-rose-700">
-                                            Extra Cutting: {rowExtraCutting.toLocaleString()} Pairs
-                                          </span>
-                                        )}
-                                      </td>
-                                    </tr>
-                                    );
-                                  })}
-                                </tbody>
-                                <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-black text-slate-900">
-                                  <tr>
-                                    <td className="px-3 py-2.5 uppercase" colSpan={2}>
-                                      Grand Total (Sum of Article Totals)
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                                      {live.totalOriginal.toLocaleString()}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-800">
-                                      <span>{live.cuttingReceived.toLocaleString()}</span>
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-blue-800">
-                                      {live.dispatched.toLocaleString()}
-                                    </td>
-                                    <td className={`px-3 py-2.5 text-right font-mono tabular-nums ${live.extraCutting > 0 ? 'text-rose-700' : ''}`}>
-                                      <span>{live.cuttingRemaining.toLocaleString()} Pairs</span>
-                                      {live.extraCutting > 0 && (
-                                        <span className="block text-[10px] font-black text-rose-700">
-                                          Extra Cutting: {live.extraCutting.toLocaleString()} Pairs
-                                        </span>
-                                      )}
-                                    </td>
-                                  </tr>
-                                </tfoot>
-                              </table>
-                            </DragScrollDiv>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Edit Company Modal (also accessible from Step 2) */}
-        {editingCompany && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
-            onClick={e => {
-              if (e.target === e.currentTarget) setEditingCompany(null);
-            }}
-          >
-            <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
-              <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
-                <h3 className="font-bold text-sm">Edit Customer: {editingCompany.name}</h3>
-                <button type="button" onClick={() => setEditingCompany(null)} className="p-1 rounded-lg hover:bg-white/10">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <form onSubmit={handleSaveEditCompany} className="p-5 space-y-3 text-xs">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Customer Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={editCompanyForm.name}
-                    onChange={e => setEditCompanyForm(prev => ({ ...prev, name: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Contact Person</label>
-                    <input
-                      type="text"
-                      value={editCompanyForm.contactPerson}
-                      onChange={e => setEditCompanyForm(prev => ({ ...prev, contactPerson: e.target.value }))}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Phone</label>
-                    <input
-                      type="text"
-                      value={editCompanyForm.phone}
-                      onChange={e => setEditCompanyForm(prev => ({ ...prev, phone: e.target.value }))}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Address</label>
-                  <input
-                    type="text"
-                    value={editCompanyForm.address}
-                    onChange={e => setEditCompanyForm(prev => ({ ...prev, address: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                  />
-                </div>
-                <div className="pt-2 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditingCompany(null)}
-                    className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-600"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isSavingEditCompany}
-                    className="px-4 py-2 rounded-xl bg-blue-600 text-white font-bold hover:bg-blue-700 disabled:opacity-50"
-                  >
-                    {isSavingEditCompany ? 'Saving...' : 'Save Changes'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {sharedDeleteModalsJSX}
-      </div>
-    );
-  }
+  const isCompanySplitView = ordersViewMode === 'by_companies' || Boolean(selectedCompanyName);
 
   // =========================================================================
   // DUAL VIEW: ALL ORDERS MIXED (DEFAULT) OR BY COMPANIES
@@ -2039,11 +1179,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 onClick={() => {
                   setOrdersViewMode('all_orders');
                   setSelectedCompanyName(null);
+                  setIsCompanyListFullScreen(false);
                   setExpandedOrderId(null);
                   setOpenOrderMenu(null);
                 }}
                 className={`inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border transition cursor-pointer ${
-                  ordersViewMode === 'all_orders'
+                  !isCompanySplitView
                     ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
                     : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white hover:text-blue-700'
                 }`}
@@ -2052,7 +1193,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 <span>All Orders</span>
                 <span
                   className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
-                    ordersViewMode === 'all_orders'
+                    !isCompanySplitView
                       ? 'bg-white/20 text-white'
                       : 'bg-slate-200 text-slate-700'
                   }`}
@@ -2065,11 +1206,12 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 onClick={() => {
                   setOrdersViewMode('by_companies');
                   setSelectedCompanyName(null);
+                  setIsCompanyListFullScreen(false);
                   setExpandedOrderId(null);
                   setOpenOrderMenu(null);
                 }}
                 className={`inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border transition cursor-pointer ${
-                  ordersViewMode === 'by_companies'
+                  isCompanySplitView
                     ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
                     : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white hover:text-blue-700'
                 }`}
@@ -2078,7 +1220,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 <span>By Companies</span>
                 <span
                   className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
-                    ordersViewMode === 'by_companies'
+                    isCompanySplitView
                       ? 'bg-white/20 text-white'
                       : 'bg-slate-200 text-slate-700'
                   }`}
@@ -2088,31 +1230,36 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </button>
             </div>
 
-            {/* Line 2: [ + Add Company ] [ + PO Order ] [ + New Order ] */}
+            {/* Line 2: Icon-only Add Company / PO Order / New Order */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setIsAddCompanyOpen(true)}
-                className="inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 transition cursor-pointer"
+                title="Add Company"
+                aria-label="Add Company"
+                className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl font-bold border border-slate-300 bg-white hover:bg-slate-50 text-blue-700 transition cursor-pointer"
               >
-                <Building2 className="w-4 h-4 text-blue-600 shrink-0" />
-                <span>+ Add Company</span>
+                <Building2 className="w-4 h-4 shrink-0" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
               </button>
               <button
                 type="button"
                 onClick={() => setActiveModule('po_orders')}
-                className="inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 transition cursor-pointer"
+                title="PO Order"
+                aria-label="PO Order"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] rounded-xl font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 transition cursor-pointer"
               >
                 <ClipboardList className="w-4 h-4 text-indigo-600 shrink-0" />
-                <span>+ PO Order</span>
+                <span>PO Order</span>
               </button>
               <button
                 type="button"
                 onClick={() => onOpenCreateOrder()}
-                className="inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
+                title="New Order"
+                aria-label="New Order"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
-                <span>+ New Order</span>
               </button>
             </div>
           </div>
@@ -2121,7 +1268,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         {/* =============================================================== */}
         {/* VIEW 1 (DEFAULT): ALL ORDERS MIXED                              */}
         {/* =============================================================== */}
-        {ordersViewMode === 'all_orders' ? (
+        {!isCompanySplitView ? (
           <div className="space-y-4">
             {/* Search Bar — Full Width on Separate Line Below Buttons */}
             <div className="flex flex-col gap-3 pt-3 border-t border-slate-100">
@@ -2711,220 +1858,588 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               );
             })()}
           </div>
-        ) : (
+        ) : (() => {
           /* =============================================================== */
-          /* VIEW 2: BY COMPANIES CARDS VIEW                                 */
+          /* VIEW 2: BY COMPANIES SPLIT VIEW + COMPACT ORDERS LIST           */
           /* =============================================================== */
-          <div className="space-y-5">
-            {/* Search & Filter Bar */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-slate-100">
-              <div className="relative flex-1 w-full">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                <input
-                  type="text"
-                  placeholder="Search Company or Search by Order No e.g. BESTWAY ORD-006"
-                  value={companySearch}
-                  onChange={e => setCompanySearch(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-white"
-                />
-              </div>
+          const compStats = selectedCompanyName
+            ? allCompanyStats.find(c => c.normalizedName === normalizeKey(selectedCompanyName))
+            : undefined;
+          const companyOrdersRaw = selectedCompanyName
+            ? compStats?.allOrders || orders.filter(o => normalizeKey(o.customerName) === normalizeKey(selectedCompanyName))
+            : [];
+          const companyOrdersSorted = [...companyOrdersRaw].sort((a, b) => {
+            const aClosed = isOrderClosedStatus(a.status) ? 1 : 0;
+            const bClosed = isOrderClosedStatus(b.status) ? 1 : 0;
+            if (aClosed !== bClosed) return aClosed - bClosed;
+            const aDone = isOrderDone(a) ? 1 : 0;
+            const bDone = isOrderDone(b) ? 1 : 0;
+            if (aDone !== bDone) return aDone - bDone;
+            const dateCmp = safeStringCompare(b.orderDate || b.createdAt, a.orderDate || a.createdAt);
+            if (dateCmp !== 0) return dateCmp;
+            const createdCmp = safeStringCompare(b.createdAt, a.createdAt);
+            if (createdCmp !== 0) return createdCmp;
+            return safeStringCompare(b.orderNo, a.orderNo);
+          });
+          const filteredCompanyOrders = companyOrdersSorted.filter(ord => {
+            if (orderStatusFilter !== 'all' && ord.status !== orderStatusFilter) return false;
+            if (orderSearch.trim()) {
+              const q = orderSearch.trim().toLowerCase();
+              const matchNo = ord.orderNo?.toLowerCase().includes(q);
+              const matchItems = ord.items?.some(
+                i => i.title?.toLowerCase().includes(q) || i.gloveType?.toLowerCase().includes(q)
+              );
+              return matchNo || matchItems;
+            }
+            return true;
+          });
 
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
-                {(
-                  [
-                    ['all', `All (${allCompanyStats.length})`],
-                    ['active', `Active (${activeCompaniesCount})`],
-                    ['completed', `Completed (${allCompanyStats.length - activeCompaniesCount})`]
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setCompanyFilterTab(key)}
-                    className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      companyFilterTab === key
-                        ? 'bg-white text-blue-700 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Quick Order Matches when searching by Order No */}
-            {companySearch.trim() && matchingOrdersFromSearch.length > 0 && (
-              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-blue-800 block">
-                  Matching Orders ({matchingOrdersFromSearch.length})
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {matchingOrdersFromSearch.slice(0, 8).map(ord => (
-                    <button
-                      key={ord.id}
-                      type="button"
-                      onClick={() => handleOpenFullOrder(ord)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-200 hover:border-blue-400 text-xs font-bold text-slate-800 shadow-2xs transition cursor-pointer"
-                    >
-                      <span className="font-mono text-blue-700">{ord.orderNo}</span>
-                      <span className="text-slate-400">&middot;</span>
-                      <span>{ord.customerName}</span>
-                      <span className="text-slate-400">&middot;</span>
-                      <span className="font-mono text-slate-600">{(ord.totalPairs || ord.totalQty || 0).toLocaleString()} Pairs</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Company Cards Grid */}
-            {filteredCompanies.length === 0 ? (
-              <div className="py-16 text-center text-slate-400 text-sm">
-                <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                <p>No companies found matching your search.</p>
-                <button
-                  type="button"
-                  onClick={() => onOpenCreateOrder()}
-                  className="mt-3 text-xs font-bold text-blue-600 hover:underline cursor-pointer"
-                >
-                  + Create Customer Order
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredCompanies.map(comp => (
-                  <div
-                    key={comp.normalizedName}
-                    onClick={() => handleSelectCompany(comp.name)}
-                    className={`rounded-xl border p-4 sm:p-5 transition cursor-pointer flex flex-col justify-between gap-4 ${
-                      comp.isCompleted
-                        ? 'border-slate-200 bg-slate-50/70 hover:border-slate-300'
-                        : 'border-slate-200 bg-white hover:border-blue-400 hover:shadow-sm'
-                    }`}
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <h2 className="text-base sm:text-lg font-black text-slate-900 truncate">
-                            {comp.name}
-                          </h2>
-                          {(comp.company.contactPerson || comp.company.phone) && (
-                            <p className="text-xs text-slate-500 mt-0.5 truncate">
-                              {[comp.company.contactPerson, comp.company.phone].filter(Boolean).join(' · ')}
-                            </p>
-                          )}
-                        </div>
-
-                        <span
-                          className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                            comp.isCompleted
-                              ? 'bg-slate-200 text-slate-700'
-                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          }`}
-                        >
-                          {comp.isCompleted ? 'Completed' : 'Active'}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
-                        <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-slate-500 block">Active Orders</span>
-                          <span className="font-mono font-black text-sm text-slate-900">
-                            {comp.activeOrdersCount} {comp.activeOrdersCount === 1 ? 'Active Order' : 'Active Orders'}
-                          </span>
-                        </div>
-                        <div className="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-blue-700 block">Total Active Ordered</span>
-                          <span className="font-mono font-black text-sm text-blue-800">
-                            {comp.activeOrderedPairs.toLocaleString()} Pairs
-                          </span>
-                        </div>
-                        <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-emerald-700 block">Fulfilled / Delivered</span>
-                          <span className="font-mono font-black text-sm text-emerald-800">
-                            {comp.activeDeliveredPairs.toLocaleString()} Pairs
-                          </span>
-                        </div>
-                        <div className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2">
-                          <span className="text-[10px] font-bold uppercase text-amber-800 block">Pending</span>
-                          <span className="font-mono font-black text-sm text-red-700">
-                            Pending: {comp.activePendingPairs.toLocaleString()} Pairs
-                          </span>
-                        </div>
+          return (
+            <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-start w-full min-w-0 pt-2 border-t border-slate-100">
+              {/* LEFT SIDE (Desktop) / TOP (Mobile): COMPACT COMPANY DETAIL + ORDERS LIST */}
+              {selectedCompanyName && !isCompanyListFullScreen && (
+                <div className="w-full lg:w-[calc(35%-0.375rem)] shrink-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+                  {/* Compact Company Blue Header */}
+                  <div className="px-4 py-3 bg-blue-700 text-white flex items-center justify-between gap-2 shrink-0">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="text-[17px] font-bold text-white truncate">
+                        {compStats?.name || selectedCompanyName}
+                      </h2>
+                      <div className="text-[11px] font-mono text-blue-100 truncate">
+                        {compStats?.activeOrdersCount ?? 0} Active &middot; {compStats?.completedOrdersCount ?? 0} Done
                       </div>
                     </div>
-
-                    {/* Card Actions */}
-                    <div
-                      className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2"
-                      onClick={e => e.stopPropagation()}
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditCompany(comp.company)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                          title="Edit Customer"
-                        >
-                          <Pencil className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Edit</span>
-                        </button>
-                        {canDeleteRecords && (
-                          <button
-                            type="button"
-                            onClick={() => handleRequestDeleteCompany(comp)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 cursor-pointer"
-                            title="Delete Customer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                            <span>Delete</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => toggleCompanyComplete(comp.name, !comp.isCompleted)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                          title={comp.isCompleted ? 'Reopen Customer' : 'Mark Customer Complete'}
-                        >
-                          {comp.isCompleted ? (
-                            <>
-                              <RotateCcw className="w-3.5 h-3.5 text-blue-600" />
-                              <span>Reopen</span>
-                            </>
-                          ) : (
-                            <>
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                              <span>Complete</span>
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenCreateOrder(comp.name)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-700 cursor-pointer"
-                          title={`New Order for ${comp.name}`}
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>New Order</span>
-                        </button>
-                      </div>
-
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleSelectCompany(comp.name)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-2xs transition cursor-pointer"
+                        onClick={() => setIsCompanyActivePreviewOpen(true)}
+                        className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
+                        title="Preview Active Orders"
+                        aria-label="Preview Active Orders"
                       >
-                        <span>View Orders</span>
-                        <ChevronRight className="w-3.5 h-3.5" />
+                        <Eye className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenCreateOrder(compStats?.name || selectedCompanyName)}
+                        className="p-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-white cursor-pointer"
+                        title="New Order"
+                        aria-label="New Order"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                      {compStats && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditCompany(compStats.company)}
+                            className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
+                            title="Edit Company"
+                            aria-label="Edit Company"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => handleRequestDeleteCompany(compStats)}
+                              className="p-1.5 rounded-lg text-blue-100 hover:text-rose-200 hover:bg-white/15 cursor-pointer"
+                              title="Delete Company"
+                              aria-label="Delete Company"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCompanyName(null);
+                          setExpandedOrderId(null);
+                        }}
+                        className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
+                        title="Close"
+                        aria-label="Close"
+                      >
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
-                ))}
+
+                  {/* Compact 4-Metric Strip */}
+                  <div className="p-3 bg-slate-50 border-b border-slate-200 grid grid-cols-2 gap-2 shrink-0">
+                    <div className="rounded-xl bg-white border border-blue-200 px-2.5 py-2 min-w-0">
+                      <div className="text-[10px] font-bold uppercase text-blue-700 truncate">Active Pairs</div>
+                      <div className="text-sm font-black font-mono tabular-nums text-blue-800 truncate">
+                        {(compStats?.activeOrderedPairs ?? 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white border border-emerald-200 px-2.5 py-2 min-w-0">
+                      <div className="text-[10px] font-bold uppercase text-emerald-700 truncate">Fulfilled / Pending</div>
+                      <div className="text-sm font-black font-mono tabular-nums text-emerald-800 truncate">
+                        {(compStats?.activeDeliveredPairs ?? 0).toLocaleString()} / {(compStats?.activePendingPairs ?? 0).toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Compact Search & Stage Filter inside Company Orders List */}
+                  <div className="px-3 py-2.5 bg-white border-b border-slate-200 flex items-center gap-2 shrink-0">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Search order #..."
+                        value={orderSearch}
+                        onChange={e => setOrderSearch(e.target.value)}
+                        className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                    <select
+                      value={orderStatusFilter}
+                      onChange={e => setOrderStatusFilter(e.target.value)}
+                      className="px-2 py-1.5 text-[11px] font-bold rounded-lg border border-slate-300 bg-white"
+                    >
+                      <option value="all">All</option>
+                      <option value="Pending">Pending</option>
+                      <option value="In-Production">In-Prod</option>
+                      <option value="Stock-Ready">Ready</option>
+                      <option value="Partial-Billed">Partial</option>
+                      <option value="Completed">Done</option>
+                      <option value="Closed">Closed</option>
+                    </select>
+                  </div>
+
+                  {/* Compact Orders List (Detail inside List form — click row to expand details inline) */}
+                  <DragScrollDiv className="bg-white overflow-auto max-h-[460px] divide-y divide-slate-200">
+                    {filteredCompanyOrders.length === 0 ? (
+                      <div className="py-10 px-4 text-center text-slate-400 text-xs space-y-2">
+                        <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                        <p>No orders found for {compStats?.name || selectedCompanyName}.</p>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCreateOrder(compStats?.name || selectedCompanyName)}
+                          title="New Order"
+                          aria-label="New Order"
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      filteredCompanyOrders.map(ord => {
+                        const isExpanded = expandedOrderId === ord.id;
+                        const live = getOrderLiveMetrics(ord);
+                        const isOrdClosed = live.rowStage === 'closed';
+                        const isOrdCompleted = live.rowStage === 'completed';
+                        const isOrdCuttingDone = live.rowStage === 'cutting_done';
+                        const dotColorClass = isOrdClosed
+                          ? 'bg-slate-400 border-slate-500'
+                          : isOrdCompleted
+                            ? 'bg-emerald-500 border-emerald-600'
+                            : isOrdCuttingDone
+                              ? 'bg-amber-400 border-amber-500'
+                              : 'bg-white border-slate-400';
+                        const dispatchedPct =
+                          live.totalOriginal > 0
+                            ? Math.max(0, Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100)))
+                            : 0;
+                        const sizeRows = extractOrderSizeRows(ord);
+                        const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));
+
+                        return (
+                          <div key={ord.id} className={isOrdClosed ? 'bg-slate-900 text-slate-100' : 'bg-white'}>
+                            <div
+                              onClick={() => setExpandedOrderId(isExpanded ? null : ord.id)}
+                              className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition ${
+                                isOrdClosed
+                                  ? 'hover:bg-slate-800/90'
+                                  : isExpanded
+                                    ? 'bg-blue-50/80'
+                                    : 'hover:bg-blue-50/40'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${dotColorClass}`} />
+                                  <span className={`font-mono font-black text-xs ${isOrdClosed ? 'text-white' : 'text-blue-700'}`}>
+                                    {ord.orderNo}
+                                  </span>
+                                  <span className={`text-[11px] font-mono ${isOrdClosed ? 'text-slate-300' : 'text-slate-500'}`}>
+                                    {formatDate(ord.orderDate)}
+                                  </span>
+                                </div>
+                                <div className={`text-[11px] truncate mt-0.5 ${isOrdClosed ? 'text-slate-300' : 'text-slate-600'}`}>
+                                  {uniqueArticles.length > 0 ? uniqueArticles.join(', ') : 'Customer Order'}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="text-right">
+                                  <div className={`font-mono font-black text-xs ${isOrdClosed ? 'text-white' : 'text-slate-900'}`}>
+                                    {live.totalOriginal.toLocaleString()}
+                                  </div>
+                                  <div className={`text-[10px] font-mono font-bold ${isOrdClosed ? 'text-emerald-300' : 'text-emerald-700'}`}>
+                                    {dispatchedPct}%
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleOpenFullOrder(ord);
+                                  }}
+                                  title="Open Order"
+                                  aria-label="Open Order"
+                                  className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </button>
+                                {isExpanded ? <ChevronDown className="w-4 h-4 text-slate-400" /> : <ChevronRight className="w-4 h-4 text-slate-400" />}
+                              </div>
+                            </div>
+
+                            {/* Expanded Compact Order Detail inside List */}
+                            {isExpanded && (
+                              <div className="bg-slate-50 px-3 py-3 border-t border-slate-200 space-y-2.5 text-xs text-slate-800">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => onEditOrder?.(ord)}
+                                      title="Edit Order"
+                                      aria-label="Edit Order"
+                                      className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenCuttingForOrder(ord.id)}
+                                      title="Receive Cutting"
+                                      aria-label="Receive Cutting"
+                                      className="p-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 cursor-pointer"
+                                    >
+                                      <Scissors className="w-3.5 h-3.5" />
+                                    </button>
+                                    {isOrdClosed ? (
+                                      canReopenClosedOrder && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setPendingReopenOrder(ord)}
+                                          title="Re-Open Order"
+                                          aria-label="Re-Open Order"
+                                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5" />
+                                        </button>
+                                      )
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRequestCloseOrder(ord)}
+                                        title="Close Order"
+                                        aria-label="Close Order"
+                                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white cursor-pointer"
+                                      >
+                                        <Lock className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {canDeleteRecords && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setOrderToDelete(ord)}
+                                        title="Delete Order"
+                                        aria-label="Delete Order"
+                                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                  <span className="font-mono text-[11px] font-bold text-slate-600">
+                                    Cut: {live.cuttingReceived.toLocaleString()} &middot; Del: {live.dispatched.toLocaleString()} &middot; Rem: {live.remaining.toLocaleString()}
+                                  </span>
+                                </div>
+
+                                <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+                                  <table className="w-full text-left text-[11px]">
+                                    <thead className="bg-slate-100 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-600">
+                                      <tr>
+                                        <th className="px-2.5 py-1.5">Article</th>
+                                        <th className="px-2.5 py-1.5">Size</th>
+                                        <th className="px-2.5 py-1.5 text-right">Pairs</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {sizeRows.length === 0 ? (
+                                        <tr>
+                                          <td colSpan={3} className="px-2.5 py-2 text-center text-slate-400">
+                                            No article rows.
+                                          </td>
+                                        </tr>
+                                      ) : (
+                                        sizeRows.map((sr, idx) => (
+                                          <tr key={idx}>
+                                            <td className="px-2.5 py-1.5 font-bold text-slate-900">{sr.article}</td>
+                                            <td className="px-2.5 py-1.5 font-mono text-slate-700">{sr.size}</td>
+                                            <td className="px-2.5 py-1.5 text-right font-mono font-bold text-slate-900">
+                                              {sr.ordered.toLocaleString()}
+                                            </td>
+                                          </tr>
+                                        ))
+                                      )}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </DragScrollDiv>
+
+                  <CompanyActiveOrdersPreviewModal
+                    isOpen={isCompanyActivePreviewOpen}
+                    onClose={() => setIsCompanyActivePreviewOpen(false)}
+                    companyName={compStats?.name || selectedCompanyName}
+                    factoryName={settings.factoryName}
+                    orders={companyOrdersRaw}
+                    deliveryHistory={deliveryHistory}
+                    orderDispatchHistory={orderDispatchHistory}
+                    deletedDeliveryIds={deletedDeliveryIdSet}
+                    onDownloaded={() => showToast('Active Orders PDF downloaded!')}
+                  />
+                </div>
+              )}
+
+              {/* RIGHT SIDE (Split View) OR FULL WIDTH (Initial / Full Screen): COMPANIES LIST */}
+              <div
+                className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col w-full min-w-0 ${
+                  selectedCompanyName && !isCompanyListFullScreen ? 'lg:w-[calc(65%-0.375rem)]' : 'lg:flex-1'
+                } ${
+                  isCompanyListFullScreen
+                    ? 'lg:max-h-[calc(100dvh-var(--erp-header-h,72px)-3rem)] min-h-[500px]'
+                    : 'lg:max-h-[calc(100dvh-var(--erp-header-h,72px)-6.5rem)] min-h-[440px]'
+                }`}
+              >
+                {/* Blue Header */}
+                <div
+                  className="bg-blue-700 text-white px-4 py-3 shrink-0 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isCompanyListFullScreen && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setIsCompanyListFullScreen(false);
+                        }}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white cursor-pointer shrink-0 transition"
+                        title="Split View"
+                        aria-label="Split View"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                    )}
+                    <h3 className="text-[17px] font-bold tracking-tight truncate">
+                      CUSTOMERS - Companies List
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isCompanyListFullScreen && (
+                      <span className="hidden sm:inline text-[13px] font-bold text-blue-100 whitespace-nowrap mr-1">
+                        {filteredCompanies.length} Companies
+                      </span>
+                    )}
+                    {!isCompanyListFullScreen && (
+                      <button
+                        type="button"
+                        onClick={() => setIsCompanyListFullScreen(true)}
+                        title="Expand List"
+                        aria-label="Expand List"
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
+                      >
+                        <Maximize2 className="w-4 h-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsAddCompanyOpen(true)}
+                      title="Add Company"
+                      aria-label="Add Company"
+                      className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search + Filter Strip */}
+                <div className="px-4 py-3 border-b border-slate-200 space-y-2.5 bg-blue-50/40 shrink-0">
+                  <div className="flex flex-col sm:flex-row items-center gap-2.5">
+                    <div className="relative flex-1 w-full">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Search Company or Order No e.g. OSAKA TRADER..."
+                        value={companySearch}
+                        onChange={e => setCompanySearch(e.target.value)}
+                        className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-white"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto shrink-0">
+                      {(
+                        [
+                          ['all', `All (${allCompanyStats.length})`],
+                          ['active', `Active (${activeCompaniesCount})`],
+                          ['completed', `Done (${allCompanyStats.length - activeCompaniesCount})`]
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setCompanyFilterTab(key)}
+                          className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                            companyFilterTab === key
+                              ? 'bg-white text-blue-700 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Quick Order Matches when searching by Order No */}
+                  {companySearch.trim() && matchingOrdersFromSearch.length > 0 && (
+                    <div className="rounded-xl border border-blue-200 bg-white p-2.5 space-y-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-800 block">
+                        Matching Orders ({matchingOrdersFromSearch.length})
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {matchingOrdersFromSearch.slice(0, 8).map(ord => (
+                          <button
+                            key={ord.id}
+                            type="button"
+                            onClick={() => handleOpenFullOrder(ord)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 hover:border-blue-400 text-xs font-bold text-slate-800 transition cursor-pointer"
+                          >
+                            <span className="font-mono text-blue-700">{ord.orderNo}</span>
+                            <span className="text-slate-400">&middot;</span>
+                            <span>{ord.customerName}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Clickable Companies Table List */}
+                <DragScrollDiv className="flex-1 overflow-auto bg-white min-h-[280px]">
+                  <div className="hidden md:grid md:grid-cols-[minmax(0,2fr)_90px_110px_110px_44px] items-center gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 sticky top-0 z-10">
+                    <div>Company Name</div>
+                    <div className="text-right">Active</div>
+                    <div className="text-right text-blue-700">Ordered</div>
+                    <div className="text-right text-amber-700">Pending</div>
+                    <div />
+                  </div>
+
+                  {filteredCompanies.length === 0 ? (
+                    <div className="py-14 px-4 text-center text-slate-400 text-sm">
+                      <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                      <p>No companies found matching your search.</p>
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setIsAddCompanyOpen(true);
+                        }}
+                        title="Add Company"
+                        aria-label="Add Company"
+                        className="mt-3 inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200">
+                      {filteredCompanies.map(comp => {
+                        const isSelected = Boolean(
+                          selectedCompanyName && normalizeKey(selectedCompanyName) === comp.normalizedName
+                        );
+                        return (
+                          <div
+                            key={comp.normalizedName}
+                            onClick={() => handleSelectCompany(comp.name)}
+                            className={`px-4 py-3 cursor-pointer transition grid grid-cols-1 md:grid-cols-[minmax(0,2fr)_90px_110px_110px_44px] items-center gap-2 md:gap-3 ${
+                              isSelected
+                                ? 'bg-blue-50/90 border-l-4 border-l-blue-600'
+                                : 'bg-white hover:bg-blue-50/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-bold text-sm text-slate-900 truncate">{comp.name}</span>
+                                <span
+                                  className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    comp.isCompleted
+                                      ? 'bg-slate-200 text-slate-700'
+                                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  }`}
+                                >
+                                  {comp.isCompleted ? 'Done' : 'Active'}
+                                </span>
+                              </div>
+                              {(comp.company.contactPerson || comp.company.phone) && (
+                                <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                  {[comp.company.contactPerson, comp.company.phone].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="hidden md:block text-right font-mono font-bold text-xs text-slate-800">
+                              {comp.activeOrdersCount}
+                            </div>
+                            <div className="hidden md:block text-right font-mono font-bold text-xs text-blue-700">
+                              {comp.activeOrderedPairs.toLocaleString()}
+                            </div>
+                            <div className="hidden md:block text-right font-mono font-bold text-xs text-red-700">
+                              {comp.activePendingPairs.toLocaleString()}
+                            </div>
+
+                            <div className="flex items-center justify-end gap-1" onClick={e => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => onOpenCreateOrder(comp.name)}
+                                title="New Order"
+                                aria-label="New Order"
+                                className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-100 cursor-pointer"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectCompany(comp.name)}
+                                title={comp.name}
+                                aria-label={comp.name}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-blue-700 hover:bg-blue-100 cursor-pointer"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </DragScrollDiv>
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Add Company Modal */}

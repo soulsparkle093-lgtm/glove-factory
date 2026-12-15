@@ -10,9 +10,9 @@ export interface BalanceColorSpec {
   badgeClass: string;
   boxClass: string;
   pillClass: string;
-  shortHint: "You'll Get" | "You'll Give" | 'Settled';
-  englishShort: "You'll Get" | "You'll Give" | 'Settled';
-  englishFull: 'You will get' | 'You will give' | 'Settled';
+  shortHint: 'You Will Get' | 'You Will Give' | 'Settled';
+  englishShort: 'You Will Get' | 'You Will Give' | 'Settled';
+  englishFull: 'You Will Get' | 'You Will Give' | 'Settled';
 }
 
 /**
@@ -36,9 +36,9 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
       badgeClass: 'bg-red-50 text-[#DC2626] border border-red-200',
       boxClass: 'bg-red-50/80 text-[#DC2626] border border-red-200',
       pillClass: 'bg-red-100 text-[#DC2626] border border-red-200',
-      shortHint: "You'll Get",
-      englishShort: "You'll Get",
-      englishFull: 'You will get'
+      shortHint: 'You Will Get',
+      englishShort: 'You Will Get',
+      englishFull: 'You Will Get'
     };
   }
 
@@ -53,9 +53,9 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
       badgeClass: 'bg-green-50 text-[#16A34A] border border-green-200',
       boxClass: 'bg-green-50/80 text-[#16A34A] border border-green-200',
       pillClass: 'bg-green-100 text-[#16A34A] border border-green-200',
-      shortHint: "You'll Give",
-      englishShort: "You'll Give",
-      englishFull: 'You will give'
+      shortHint: 'You Will Give',
+      englishShort: 'You Will Give',
+      englishFull: 'You Will Give'
     };
   }
 
@@ -82,15 +82,18 @@ export const YOU_GOT_BTN_CLASS = 'bg-[#16A34A] hover:bg-green-700 text-white';
 
 /**
  * Display-only cleaner for ledger descriptions/details:
- * Strips Urdu/Arabic script, Roman-Urdu words (e.g. "Cash Wusooli", "cash wasool"),
- * and verbose cash/bank filler labels (e.g. "Cash at Home", "Cash in Hand", "(Cash / Bank)")
- * without modifying any persisted Firestore records or financial amounts.
+ * Strips Urdu/Arabic script, Roman-Urdu words (e.g. "Lena", "Dena", "Hissa", "Cash Wusooli"),
+ * and verbose cash/bank filler labels without modifying any persisted Firestore records or amounts.
  */
 export const sanitizeLedgerText = (raw?: string | null, fallback = ''): string => {
   if (!raw) return fallback;
   let cleaned = String(raw)
     // Remove Arabic/Urdu Unicode script ranges
     .replace(/[\u0600-\u06FF\uFB50-\uFEFF\u0750-\u077F]+/g, ' ')
+    // Remove Roman-Urdu ledger phrases/words
+    .replace(/\badvance\s+lena\b/gi, ' ')
+    .replace(/\blena\s+dena\b/gi, ' ')
+    .replace(/\b(lena|dena|hissa|bakaya|baqi|udhar|jama|wapsi|karigar|hisab|khata|raqam)\b/gi, ' ')
     // Remove extra cash/bank/Roman-Urdu phrases
     .replace(/\bdirect\s+cash\s*\/\s*bank\s*entry\b/gi, ' ')
     .replace(/\bquick\s+cash\s*\/\s*bank\s+given\b/gi, ' ')

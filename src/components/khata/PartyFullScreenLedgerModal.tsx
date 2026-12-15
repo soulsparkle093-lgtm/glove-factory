@@ -27,6 +27,8 @@ interface PartyFullScreenLedgerModalProps {
   chronologicalRows: FullScreenLedgerRow[];
   currency?: string;
   companyName?: string;
+  onYouGave?: () => void;
+  onYouGot?: () => void;
   onClose: () => void;
 }
 
@@ -44,6 +46,8 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
   chronologicalRows,
   currency = 'Rs.',
   companyName,
+  onYouGave,
+  onYouGot,
   onClose
 }) => {
   useEffect(() => {
@@ -99,7 +103,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
       startY: 32,
       margin: { left: 14, right: 14, bottom: 16 },
       theme: 'grid',
-      head: [['Date', 'Detail / Description', 'You Give (Debit)', 'You Got (Credit)', 'Balance']],
+      head: [['Date', 'Detail / Description', 'You Gave (Debit)', 'You Got (Credit)', 'Balance']],
       body:
         displayRows.length > 0
           ? displayRows.map(r => {
@@ -139,17 +143,18 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
   };
 
   return (
-    <div className="fixed inset-0 z-[98] bg-white flex flex-col">
+    <div className="fixed inset-0 z-[70] bg-white flex flex-col">
       {/* Top Blue Bar */}
       <div className="bg-blue-700 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4 shrink-0 border-b border-blue-800">
         <div className="flex items-start sm:items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs sm:text-sm font-black text-white cursor-pointer shrink-0 print:hidden"
+            title="Back"
+            aria-label="Back"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer shrink-0 print:hidden"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Back</span>
           </button>
           <div className="min-w-0">
             <div className="text-xs font-black uppercase tracking-widest text-blue-100">
@@ -165,76 +170,58 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs sm:text-sm font-bold text-white cursor-pointer"
+            title="Print"
+            aria-label="Print"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer transition"
           >
             <Printer className="w-4 h-4" />
-            <span>Print</span>
           </button>
           <button
             type="button"
             onClick={handleDownloadPdf}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-blue-800 hover:bg-blue-50 text-xs sm:text-sm font-black shadow-xs cursor-pointer"
+            title="Download PDF"
+            aria-label="Download PDF"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white text-blue-800 hover:bg-blue-50 shadow-xs cursor-pointer transition"
           >
             <Download className="w-4 h-4" />
-            <span>Download PDF</span>
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900/85 hover:bg-slate-900 text-xs sm:text-sm font-black text-white cursor-pointer"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer transition"
             title="Close Full Screen (Esc)"
             aria-label="Close Full Screen"
           >
             <X className="w-4 h-4" />
-            <span>Close</span>
           </button>
         </div>
       </div>
 
-      {/* Full Width Body with 3 Summary Boxes + Full-Width Table */}
-      <div className="flex-1 overflow-auto p-3 sm:p-5 bg-slate-50 space-y-4">
-        {/* 3 Summary Boxes */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="rounded-2xl bg-white border border-red-200 p-4 shadow-2xs">
-            <div className="text-xs font-black uppercase tracking-wide text-red-700">
-              Total You Give
+      {/* Top Balance Strip Only (V30: No You Gave / You Got boxes at top) + Full-Width Scrollable Table */}
+      <div className="flex-1 min-h-0 flex flex-col p-3 sm:p-5 bg-slate-50 gap-3 overflow-hidden">
+        <div className="rounded-2xl bg-white border border-blue-200 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wide text-blue-700">
+              Total Balance
             </div>
-            <div className="text-2xl font-black font-mono tabular-nums text-red-600 mt-1">
-              {fmtAmt(totals.totalDebit, currency)}
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-white border border-green-200 p-4 shadow-2xs">
-            <div className="text-xs font-black uppercase tracking-wide text-green-700">
-              Total You Got
-            </div>
-            <div className="text-2xl font-black font-mono tabular-nums text-green-600 mt-1">
-              {fmtAmt(totals.totalCredit, currency)}
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-white border border-blue-200 p-4 shadow-2xs">
-            <div className="text-xs font-black uppercase tracking-wide text-blue-700">
-              Net Balance
-            </div>
-            <div className={`text-2xl font-black font-mono tabular-nums mt-1 ${balColor.textClass}`}>
+            <div className={`text-xl sm:text-2xl font-black font-mono tabular-nums mt-0.5 ${balColor.textClass}`}>
               {fmtAmt(currentBalance, currency)}
             </div>
-            <div className={`text-xs font-bold mt-0.5 ${balColor.textClass}`}>
-              {balColor.englishFull}
-            </div>
+          </div>
+          <div className={`text-xs sm:text-sm font-black uppercase tracking-wide ${balColor.textClass}`}>
+            {balColor.englishFull}
           </div>
         </div>
 
         {/* Full-Width Statement Table */}
-        <div className="w-full bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <DragScrollDiv className="overflow-x-auto">
+        <div className="w-full flex-1 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+          <DragScrollDiv className="flex-1 min-h-0 overflow-auto">
             <table className="w-full min-w-[780px] text-left border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-10">
                 <tr className="bg-blue-700 text-white text-xs sm:text-sm font-black uppercase tracking-wide">
                   <th className="px-4 py-3.5 w-36">Date</th>
                   <th className="px-4 py-3.5">Detail / Description</th>
-                  <th className="px-4 py-3.5 text-right w-44">You Give (Debit)</th>
+                  <th className="px-4 py-3.5 text-right w-44">You Gave (Debit)</th>
                   <th className="px-4 py-3.5 text-right w-44">You Got (Credit)</th>
                   <th className="px-4 py-3.5 text-right w-52">Balance</th>
                 </tr>
@@ -272,9 +259,9 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                   })
                 )}
               </tbody>
-              <tfoot>
+              <tfoot className="sticky bottom-0 z-10">
                 <tr className="bg-blue-50 border-t-2 border-blue-300 text-slate-900 font-black text-sm sm:text-base">
-                  <td className="px-4 py-4">FINAL BALANCE</td>
+                  <td className="px-4 py-4">TOTAL BALANCE</td>
                   <td className="px-4 py-4 text-blue-800 text-xs sm:text-sm font-bold">
                     {chronologicalRows.length} Entries
                   </td>
@@ -293,6 +280,28 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
           </DragScrollDiv>
         </div>
       </div>
+
+      {/* Bottom Fixed Action Buttons (V30: YOU GAVE Rs. Red + YOU GOT Rs. Green) */}
+      {(onYouGave || onYouGot) && (
+        <div className="shrink-0 bg-white border-t border-slate-200 px-3 sm:px-5 py-3 grid grid-cols-2 gap-3 print:hidden">
+          <button
+            type="button"
+            onClick={onYouGave}
+            disabled={!onYouGave}
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
+          >
+            YOU GAVE {currency}
+          </button>
+          <button
+            type="button"
+            onClick={onYouGot}
+            disabled={!onYouGot}
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
+          >
+            YOU GOT {currency}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

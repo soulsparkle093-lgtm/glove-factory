@@ -222,10 +222,11 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           onClick={() => requestBillUnlock(() => setSelectedInvoiceId(inv.id))}
-                          className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          title="Print Invoice"
+                          aria-label="Print Invoice"
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 cursor-pointer"
                         >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>Print</span>
+                          <Printer className="w-4 h-4" />
                         </button>
                         {canDeleteRecords && (
                           <button
@@ -333,10 +334,11 @@ export const SalesPage: React.FC<SalesPageProps> = ({ onOpenCreateInvoice }) => 
                         <div className="flex items-center justify-center gap-1.5">
                           <button
                             onClick={() => requestBillUnlock(() => setSelectedInvoiceId(inv.id))}
-                            className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                            title="Print Invoice"
+                            aria-label="Print Invoice"
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition cursor-pointer"
                           >
-                            <Printer className="w-3.5 h-3.5" />
-                            <span>Print</span>
+                            <Printer className="w-4 h-4" />
                           </button>
                           {canDeleteRecords && (
                             <button

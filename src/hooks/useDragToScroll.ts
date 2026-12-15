@@ -236,6 +236,9 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
   }, [ref, hasHorizontalOverflow, hideTopScrollbar]);
 
   const wrapperVisibilityClass = className.includes('erp-desktop-only') ? 'erp-desktop-only' : '';
+  const hasFlexSizing = /\bflex-1\b|\bh-full\b|\bmin-h-0\b/.test(className);
+  const wrapperFlexClass = hasFlexSizing ? 'flex flex-col flex-1 min-h-0 overflow-hidden' : '';
+  const wrapperHeightClass = className.includes('h-full') ? 'h-full' : '';
 
   const handleStripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const bodyEl = ref.current;
@@ -264,7 +267,9 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
 
   return React.createElement(
     'div',
-    { className: `relative w-full max-w-full min-w-0 ${wrapperVisibilityClass}`.trim() },
+    {
+      className: `relative w-full max-w-full min-w-0 ${wrapperFlexClass} ${wrapperHeightClass} ${wrapperVisibilityClass}`.trim()
+    },
     hasHorizontalOverflow
       ? React.createElement(
           'div',
@@ -272,7 +277,7 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
             onPointerDown: handleStripPointerDown,
             title: 'Drag horizontally or use scrollbar to scroll Left / Right',
             className:
-              'mb-1.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-50/90 hover:bg-blue-100/90 border border-blue-200 text-[11px] font-black text-blue-800 select-none cursor-grab active:cursor-grabbing touch-none print:hidden'
+              'shrink-0 mb-1.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-50/90 hover:bg-blue-100/90 border border-blue-200 text-[11px] font-black text-blue-800 select-none cursor-grab active:cursor-grabbing touch-none print:hidden'
           },
           React.createElement('span', { className: 'font-mono text-blue-600' }, '<'),
           React.createElement('span', { className: 'truncate' }, '< Drag Left or Right to Scroll >'),
@@ -286,7 +291,7 @@ export const DragScrollDiv: React.FC<DragScrollDivProps> = ({
             ref: topScrollRef,
             'aria-hidden': !hasHorizontalOverflow,
             className:
-              'overflow-x-auto overflow-y-hidden h-3 mb-1 rounded-full bg-slate-100/90 border border-slate-200/80 print:hidden [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-500 [&::-webkit-scrollbar-track]:bg-slate-100',
+              'shrink-0 overflow-x-auto overflow-y-hidden h-3 mb-1 rounded-full bg-slate-100/90 border border-slate-200/80 print:hidden [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-500 [&::-webkit-scrollbar-track]:bg-slate-100',
             style: { display: hasHorizontalOverflow ? 'block' : 'none' }
           },
           React.createElement('div', {

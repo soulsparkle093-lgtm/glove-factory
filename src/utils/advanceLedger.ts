@@ -8,7 +8,7 @@ import { sanitizeLedgerText } from './ledgerBalanceColor';
 import { toComparableString, toPlainDateYMD } from './factoryFormatters';
 
 export const DEFAULT_ADVANCE_CATEGORIES: Array<{ key: string; name: string; colorDotClass: string }> = [
-  { key: 'cutter', name: 'Cutter', colorDotClass: 'bg-orange-500' },
+  { key: 'cutter', name: 'Cutter', colorDotClass: 'bg-blue-500' },
   { key: 'maker', name: 'Maker', colorDotClass: 'bg-purple-500' },
   { key: 'job_holder', name: 'Job Holder Advance', colorDotClass: 'bg-teal-500' },
   { key: 'leather_supplier', name: 'Leather Suppliers', colorDotClass: 'bg-amber-600' },
@@ -585,258 +585,109 @@ export const downloadAdvancePartyListPdf = (params: {
     lastActivityTs: string;
   }>;
   totalBalance: number;
+  includeZeroBalance?: boolean;
   settings: FactorySettings;
 }) => {
-  const { tabLabel, categoryKey, rows, totalBalance, settings } = params;
-  const isJobHolderReport =
-    categoryKey === 'job_holder' ||
-    (tabLabel || '').toLowerCase().includes('job holder');
+  const { tabLabel, rows, includeZeroBalance = false, settings } = params;
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
   const pageWidth = doc.internal.pageSize.getWidth();
 
-  if (isJobHolderReport) {
-    const jobRows = rows.map((r, idx) => {
-      const { advanceGiven, advanceReceived, balance } = resolveJobHolderAdvanceAmounts(r);
-      return {
-        idx: idx + 1,
-        name: r.party.name || '-',
-        category: r.categoryLabel || 'JOB HOLDER ADV',
-        date: formatJobHolderDateNoTime(r.lastActivityDate, r.lastActivityTs),
-        advanceGiven,
-        advanceReceived,
-        balance
-      };
-    });
-    const totalAdvanceGiven = jobRows.reduce((sum, r) => sum + r.advanceGiven, 0);
-    const totalAdvanceReceived = jobRows.reduce((sum, r) => sum + r.advanceReceived, 0);
-    const totalJobBalance = jobRows.reduce((sum, r) => sum + r.balance, 0);
+  const filteredRows = includeZeroBalance
+    ? rows
+    : rows.filter(r => Math.abs(Number(r.balance) || 0) >= 0.005);
 
-    // Blue Header Banner
-    doc.setFillColor(29, 78, 216);
-    doc.rect(0, 0, pageWidth, 24, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.setTextColor(255, 255, 255);
-    doc.text(sellerName, 14, 11);
-    doc.setFontSize(10);
-    doc.text(`${tabLabel || 'JOB HOLDER ADV'} — Advance Report`, 14, 18.5);
-    doc.setFontSize(8.5);
-    doc.text(
-      new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      pageWidth - 14,
-      18.5,
-      { align: 'right' }
-    );
+  const totalWillGet = filteredRows.reduce((sum, r) => sum + ((Number(r.balance) || 0) > 0 ? Number(r.balance) : 0), 0);
+  const totalWillGive = filteredRows.reduce((sum, r) => sum + ((Number(r.balance) || 0) < 0 ? Math.abs(Number(r.balance)) : 0), 0);
+  const cleanNet = totalWillGet - totalWillGive;
+  const netDir = Math.abs(cleanNet) < 0.005 ? 'Settled' : cleanNet > 0 ? 'You Will Get' : 'You Will Give';
 
-    // 4 Summary Boxes
-    const boxY = 29;
-    const gap = 3;
-    const boxW = (pageWidth - 28 - gap * 3) / 4;
-
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(14, boxY, boxW, 17, 2, 2, 'FD');
-    doc.setFontSize(7.2);
-    doc.setTextColor(71, 85, 105);
-    doc.text('TOTAL PARTIES', 16.5, boxY + 6);
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-    doc.text(String(jobRows.length), 16.5, boxY + 13.5);
-
-    doc.setFillColor(254, 242, 242);
-    doc.setDrawColor(220, 38, 38);
-    doc.roundedRect(14 + (boxW + gap), boxY, boxW, 17, 2, 2, 'FD');
-    doc.setFontSize(7.2);
-    doc.setTextColor(185, 28, 28);
-    doc.text('ADVANCE GIVEN', 16.5 + (boxW + gap), boxY + 6);
-    doc.setFontSize(10);
-    doc.text(formatRs(totalAdvanceGiven, currency), 16.5 + (boxW + gap), boxY + 13.5);
-
-    doc.setFillColor(240, 253, 244);
-    doc.setDrawColor(22, 163, 74);
-    doc.roundedRect(14 + (boxW + gap) * 2, boxY, boxW, 17, 2, 2, 'FD');
-    doc.setFontSize(7.2);
-    doc.setTextColor(21, 128, 61);
-    doc.text('ADVANCE RECEIVED', 16.5 + (boxW + gap) * 2, boxY + 6);
-    doc.setFontSize(10);
-    doc.text(formatRs(totalAdvanceReceived, currency), 16.5 + (boxW + gap) * 2, boxY + 13.5);
-
-    doc.setFillColor(239, 246, 255);
-    doc.setDrawColor(37, 99, 235);
-    doc.roundedRect(14 + (boxW + gap) * 3, boxY, boxW, 17, 2, 2, 'FD');
-    doc.setFontSize(7.2);
-    doc.setTextColor(29, 78, 216);
-    doc.text('TOTAL BALANCE', 16.5 + (boxW + gap) * 3, boxY + 6);
-    doc.setFontSize(10);
-    doc.setTextColor(15, 23, 42);
-    doc.text(formatRs(totalJobBalance, currency), 16.5 + (boxW + gap) * 3, boxY + 13.5);
-
-    const body =
-      jobRows.length > 0
-        ? jobRows.map(r => [
-            r.idx,
-            r.name,
-            r.category,
-            r.date,
-            formatRs(r.advanceGiven, currency),
-            formatRs(r.advanceReceived, currency),
-            r.balance === 0
-              ? `${currency} 0 (Settled)`
-              : `${formatRs(r.balance, currency)} (${r.balance > 0 ? 'You Will Get' : 'You Will Give'})`
-          ])
-        : [['-', 'No job holder parties found', 'JOB HOLDER ADV', '-', formatRs(0, currency), formatRs(0, currency), `${currency} 0`]];
-
-    autoTable(doc, {
-      startY: 51,
-      margin: { left: 14, right: 14, bottom: 18 },
-      theme: 'grid',
-      head: [['#', 'Party Name', 'Category', 'Date', 'Advance Given', 'Advance Received', 'Balance']],
-      body,
-      foot: [[
-        '',
-        'GRAND TOTAL',
-        `${jobRows.length} Parties`,
-        '',
-        formatRs(totalAdvanceGiven, currency),
-        formatRs(totalAdvanceReceived, currency),
-        formatRs(totalJobBalance, currency)
-      ]],
-      styles: {
-        fontSize: 8.2,
-        cellPadding: 2.3,
-        fillColor: [255, 255, 255],
-        textColor: [15, 23, 42]
-      },
-      headStyles: {
-        fillColor: [29, 78, 216],
-        textColor: [255, 255, 255],
-        fontStyle: 'bold'
-      },
-      footStyles: {
-        fillColor: [239, 246, 255],
-        textColor: [15, 23, 42],
-        fontStyle: 'bold',
-        fontSize: 8.5
-      },
-      columnStyles: {
-        0: { halign: 'center', cellWidth: 9 },
-        2: { cellWidth: 26 },
-        3: { cellWidth: 24 },
-        4: { halign: 'right', cellWidth: 26, textColor: [220, 38, 38], fontStyle: 'bold' },
-        5: { halign: 'right', cellWidth: 26, textColor: [22, 163, 74], fontStyle: 'bold' },
-        6: { halign: 'right', fontStyle: 'bold', cellWidth: 32 }
-      }
-    });
-
-    openPdfInViewer(doc, 'job-holder-adv-report.pdf', {
-      title: `${tabLabel || 'JOB HOLDER ADV'} — Advance Report`
-    });
-    return;
-  }
-
-  const totalGivenSum = rows.reduce((sum, r) => sum + (Number(r.totalGiven) || 0), 0);
-  const totalRecoveredSum = rows.reduce((sum, r) => sum + (Number(r.totalRecovered) || 0), 0);
-  const totalWillGet = rows.reduce((sum, r) => sum + ((Number(r.balance) || 0) > 0 ? Number(r.balance) : 0), 0);
-  const totalWillGive = rows.reduce((sum, r) => sum + ((Number(r.balance) || 0) < 0 ? Math.abs(Number(r.balance)) : 0), 0);
-
-  // Top Header Box
+  // Clean Receipt Top Header Box
   doc.setFillColor(255, 255, 255);
-  doc.setDrawColor(0, 0, 0);
+  doc.setDrawColor(15, 23, 42);
   doc.rect(14, 12, pageWidth - 28, 16, 'S');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.setTextColor(0, 0, 0);
+  doc.setFontSize(13);
+  doc.setTextColor(15, 23, 42);
   doc.text(sellerName, 18, 22);
-  doc.setFontSize(10);
-  doc.text(`ADVANCE LEDGER - ${tabLabel}`, pageWidth - 18, 22, { align: 'right' });
+  doc.setFontSize(9.5);
+  doc.text(`ADVANCE LEDGER — ${tabLabel}`, pageWidth - 18, 22, { align: 'right' });
 
-  // Prominent Top Totals Summary Box (Large Bold Total Receivable Right at Top)
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(0, 0, 0);
-  doc.rect(14, 31, pageWidth - 28, 24, 'FD');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.setTextColor(0, 0, 0);
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
   doc.text(
-    `Total Advance Balance Remaining (${tabLabel}): ${formatRs(totalBalance, currency)}`,
-    18,
-    39
+    `Total You Will Give: ${formatRs(totalWillGive, currency)}   |   Total You Will Get: ${formatRs(totalWillGet, currency)}   |   Net: ${formatRs(cleanNet, currency)} (${netDir})`,
+    14,
+    35
+  );
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
+    14,
+    40.5
   );
 
-  doc.setFontSize(10.5);
-  doc.text(
-    `Total Advance Receivable: ${formatRs(totalWillGet, currency)}${totalWillGive > 0 ? `   |   Advance Payable: ${formatRs(totalWillGive, currency)}` : ''}`,
-    18,
-    46
-  );
-
-  doc.setFontSize(9);
-  doc.text(
-    `Total Advance Parties: ${rows.length}   |   Total Given: ${formatRs(totalGivenSum, currency)}   |   Total Recovered: ${formatRs(totalRecoveredSum, currency)}`,
-    18,
-    52
-  );
-
+  // Strict 5-Column Receipt Table with Remaining-Only Balances
   const tableBody =
-    rows.length > 0
-      ? rows.map((r, idx) => [
-          idx + 1,
-          r.party.name || '-',
-          r.categoryLabel || 'Other',
-          formatKhataDateTime(r.lastActivityDate, r.lastActivityTs),
-          formatRs(r.totalGiven, currency),
-          formatRs(r.totalRecovered, currency),
-          formatRs(r.balance, currency)
-        ])
-      : [['-', 'No advance parties found', '-', '-', '-', '-', formatRs(0, currency)]];
+    filteredRows.length > 0
+      ? filteredRows.map(r => {
+          const rawBal = Number(r.balance) || 0;
+          const bal = Math.abs(rawBal) < 0.005 ? 0 : rawBal;
+          const remGive = bal < 0 ? Math.abs(bal) : 0;
+          const remGet = bal > 0 ? bal : 0;
+          const status = bal > 0 ? 'You Will Get' : bal < 0 ? 'You Will Give' : 'Settled';
+          return [
+            r.party.name || '-',
+            r.categoryLabel || 'Advance',
+            formatRs(remGive, currency),
+            formatRs(remGet, currency),
+            bal === 0 ? `${currency} 0 (Settled)` : `${formatRs(bal, currency)} (${status})`
+          ];
+        })
+      : [['No advance parties found', '-', `${currency} 0`, `${currency} 0`, `${currency} 0 (Settled)`]];
 
   autoTable(doc, {
-    startY: 59,
-    margin: { left: 14, right: 14, bottom: 18 },
+    startY: 45,
+    margin: { left: 14, right: 14, bottom: 16 },
     theme: 'grid',
-    head: [['#', 'Party Name', 'Category', 'Last Activity', 'Advance Given', 'Recovered / Cut', 'Balance']],
+    head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
     body: tableBody,
     foot: [[
-      '',
       'GRAND TOTAL',
-      '',
-      `${rows.length} Parties`,
-      formatRs(totalGivenSum, currency),
-      formatRs(totalRecoveredSum, currency),
-      formatRs(totalBalance, currency)
+      `${filteredRows.length} Parties`,
+      formatRs(totalWillGive, currency),
+      formatRs(totalWillGet, currency),
+      `${formatRs(cleanNet, currency)} (${netDir})`
     ]],
     styles: {
-      fontSize: 8,
-      cellPadding: 2.5,
+      fontSize: 8.2,
+      cellPadding: 2.2,
       fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      textColor: [15, 23, 42],
+      lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
     headStyles: {
       fillColor: [241, 245, 249],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
       fontStyle: 'bold'
     },
     footStyles: {
-      fillColor: [241, 245, 249],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      fillColor: [239, 246, 255],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
       fontStyle: 'bold',
       fontSize: 8.5
     },
     columnStyles: {
-      0: { halign: 'center', cellWidth: 8 },
-      2: { cellWidth: 28 },
-      3: { cellWidth: 34 },
-      4: { halign: 'right', cellWidth: 26 },
-      5: { halign: 'right', cellWidth: 26 },
-      6: { halign: 'right', fontStyle: 'bold', cellWidth: 26 }
+      1: { cellWidth: 28 },
+      2: { halign: 'right', cellWidth: 28, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 28, textColor: [22, 163, 74] },
+      4: { halign: 'right', fontStyle: 'bold', cellWidth: 42 }
     }
   });
 
@@ -860,91 +711,89 @@ export const downloadAdvancePartyKhataPdf = (params: {
   const pageWidth = doc.internal.pageSize.getWidth();
 
   doc.setFillColor(255, 255, 255);
-  doc.setDrawColor(0, 0, 0);
+  doc.setDrawColor(15, 23, 42);
   doc.rect(14, 12, pageWidth - 28, 16, 'S');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.setTextColor(0, 0, 0);
+  doc.setTextColor(15, 23, 42);
   doc.text(sellerName, 18, 22);
   doc.setFontSize(9.5);
-  doc.text('ADVANCE PARTY LEDGER STATEMENT', pageWidth - 18, 22, { align: 'right' });
-
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(0, 0, 0);
-  doc.rect(14, 31, pageWidth - 28, 20, 'FD');
+  doc.text('ADVANCE PARTY LEDGER RECEIPT', pageWidth - 18, 22, { align: 'right' });
 
   doc.setFontSize(11);
   doc.setTextColor(0, 0, 0);
-  doc.text(`${party.name} (${categoryLabel})`, 18, 38);
+  doc.text(`Party: ${party.name} (${categoryLabel})`, 14, 35);
 
-  const statusText = stats.balance > 0 ? 'You will get' : stats.balance < 0 ? 'You will give' : 'Settled';
-  doc.setFontSize(11);
-  doc.text(`Balance: ${formatRs(stats.balance, currency)} (${statusText})`, pageWidth - 18, 38, { align: 'right' });
+  const cleanBal = Math.abs(stats.balance) < 0.005 ? 0 : stats.balance;
+  const statusText = cleanBal > 0 ? 'You Will Get' : cleanBal < 0 ? 'You Will Give' : 'Settled';
+  doc.setFontSize(10);
+  doc.text(`Remaining Balance: ${formatRs(cleanBal, currency)} (${statusText})`, pageWidth - 14, 35, { align: 'right' });
 
   doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
   doc.text(
-    `Phone: ${party.phone || '-'}   |   Total Advance Given: ${formatRs(stats.totalGiven, currency)}   |   Recovered / Cut: ${formatRs(stats.totalRecovered, currency)}`,
-    18,
-    46
+    `Phone: ${party.phone || '-'}   |   Entries: ${rows.length}`,
+    14,
+    40.5
   );
 
   // Chronological oldest->newest for clean statement printing
   const chronological = [...rows].reverse();
   const tableBody =
     chronological.length > 0
-      ? chronological.map(r => [
-          formatKhataDateTime(r.date, r.createdAt) !== '-'
-            ? formatKhataDateTime(r.date, r.createdAt)
-            : formatDDMMYYYY(r.date),
-          r.refNo || '-',
-          sanitizeLedgerText(r.detail, 'Entry'),
-          r.givenDebit > 0 ? formatRs(r.givenDebit, currency) : '-',
-          r.recoveredCredit > 0 ? formatRs(r.recoveredCredit, currency) : '-',
-          formatRs(r.balance, currency)
-        ])
-      : [['-', '-', 'No entries recorded yet', '-', '-', formatRs(stats.balance, currency)]];
+      ? chronological.map(r => {
+          const cleanDetail = sanitizeLedgerText(r.detail, 'Entry');
+          const detailText = r.refNo && r.refNo !== '-' ? `#${r.refNo} - ${cleanDetail}` : cleanDetail;
+          const rBal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
+          return [
+            r.date && r.date !== '-' ? formatDDMMYYYY(r.date) : 'Opening',
+            detailText,
+            r.givenDebit > 0 ? formatRs(r.givenDebit, currency) : '-',
+            r.recoveredCredit > 0 ? formatRs(r.recoveredCredit, currency) : '-',
+            rBal === 0 ? `${currency} 0` : `${formatRs(rBal, currency)} ${rBal > 0 ? 'Get' : 'Give'}`
+          ];
+        })
+      : [['-', 'No entries recorded yet', '-', '-', `${currency} 0`]];
 
   autoTable(doc, {
-    startY: 55,
-    margin: { left: 14, right: 14, bottom: 18 },
+    startY: 45,
+    margin: { left: 14, right: 14, bottom: 16 },
     theme: 'grid',
-    head: [['Date & Time', 'Bill No.', 'Detail', 'You Gave', 'You Got', 'Balance']],
+    head: [['Date', 'Detail', 'You Gave', 'You Got', 'Balance']],
     body: tableBody,
     foot: [[
-      '',
-      '',
       'GRAND TOTAL',
+      `${chronological.length} Entries`,
       formatRs(stats.totalGiven, currency),
       formatRs(stats.totalRecovered, currency),
-      formatRs(stats.balance, currency)
+      `${formatRs(cleanBal, currency)} (${statusText})`
     ]],
     styles: {
-      fontSize: 8,
-      cellPadding: 2.5,
+      fontSize: 8.2,
+      cellPadding: 2.1,
       fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      textColor: [15, 23, 42],
+      lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
     headStyles: {
       fillColor: [241, 245, 249],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
       fontStyle: 'bold'
     },
     footStyles: {
-      fillColor: [241, 245, 249],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
+      fillColor: [239, 246, 255],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
       fontStyle: 'bold',
       fontSize: 8.5
     },
     columnStyles: {
-      0: { cellWidth: 34 },
-      1: { cellWidth: 22 },
-      3: { halign: 'right', cellWidth: 25 },
-      4: { halign: 'right', cellWidth: 25 },
-      5: { halign: 'right', fontStyle: 'bold', cellWidth: 28 }
+      0: { cellWidth: 24 },
+      2: { halign: 'right', cellWidth: 27 },
+      3: { halign: 'right', cellWidth: 27 },
+      4: { halign: 'right', cellWidth: 34, fontStyle: 'bold' }
     }
   });
 

@@ -44,6 +44,7 @@ import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { canonicalSizeKey, isReturnInwardEntry, normalizeTextKey } from '../../utils/deliveryCalculations';
+import { isNonStockLedgerEntryName } from '../../utils/stockFilters';
 import { 
   db, 
   collection, 
@@ -205,6 +206,18 @@ export const StockManagement: React.FC = () => {
       window.removeEventListener('keydown', handleEsc);
     };
   }, []);
+
+  useEffect(() => {
+    if (!activeStockReport) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+    };
+  }, [activeStockReport]);
 
   useEffect(() => {
     const hasDetail = Boolean(selectedArticleName);
@@ -697,8 +710,8 @@ export const StockManagement: React.FC = () => {
     (deliveryHistory || []).forEach(d => {
       if ((d as any).isDeleted || deletedDeliverySet.has(d.id)) return;
       const art = (d.article || '').trim();
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const key = norm(art);
-      if (!key) return;
       const absQty = Math.abs(Number(d.quantity) || 0);
       const signedQty = isReturnInwardEntry(d) ? -absQty : absQty;
       histOutByArt.set(key, (histOutByArt.get(key) || 0) + signedQty);
@@ -710,8 +723,8 @@ export const StockManagement: React.FC = () => {
       const bBillNoLow = norm(b.billNo || '');
       (b.items || []).forEach((itm, idx) => {
         const art = (itm.article || '').trim();
+        if (!art || isNonStockLedgerEntryName(art)) return;
         const key = norm(art);
-        if (!key) return;
         const alreadyInDel = (deliveryHistory || []).some(
           d =>
             !deletedDeliverySet.has(d.id) &&
@@ -2478,6 +2491,7 @@ export const StockManagement: React.FC = () => {
     }>();
 
     (deliveryHistory || []).forEach(d => {
+      if (isNonStockLedgerEntryName(d.article)) return;
       const date = d.date || (d as any).deliveryDate || '';
       const customer = d.customerName || (d as any).partyName || 'Customer';
       const isReturn = isReturnInwardEntry(d);
@@ -2560,7 +2574,7 @@ export const StockManagement: React.FC = () => {
     (deliveryHistory || []).forEach(d => {
       if ((d as any).isDeleted || deletedDeliverySet.has(d.id)) return;
       const art = (d.article || '').trim();
-      if (!art) return;
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const key = norm(art);
       const isRet = isReturnInwardEntry(d);
       const absQty = Math.abs(Number(d.quantity) || 0);
@@ -2589,7 +2603,7 @@ export const StockManagement: React.FC = () => {
       const bBillNoLow = norm(b.billNo || '');
       (b.items || []).forEach((itm, idx) => {
         const art = (itm.article || '').trim();
-        if (!art) return;
+        if (!art || isNonStockLedgerEntryName(art)) return;
         const key = norm(art);
         const alreadyInDel = (deliveryHistory || []).some(
           d =>
@@ -3042,58 +3056,65 @@ export const StockManagement: React.FC = () => {
               ? `- ${Math.abs(val).toLocaleString()} Pairs`
               : '0 Pairs';
 
+        const reportScrollClass =
+          'flex-1 min-h-0 h-full overflow-y-scroll overflow-x-auto overscroll-contain touch-pan-x touch-pan-y [-webkit-overflow-scrolling:touch] px-3 sm:px-6 pb-8 pt-0 bg-white [&::-webkit-scrollbar]:w-2.5 [&::-webkit-scrollbar]:h-2.5 [&::-webkit-scrollbar-track]:bg-slate-100 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 hover:[&::-webkit-scrollbar-thumb]:bg-slate-600';
+
         return (
           <div
             onClick={e => {
               if (e.target === e.currentTarget) setActiveStockReport(null);
             }}
-            className="fixed inset-0 z-[95] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:block"
+            className="fixed inset-0 z-[95] bg-slate-900/60 backdrop-blur-xs flex flex-col overflow-hidden p-0 print:static print:inset-auto print:bg-white print:p-0 print:block"
           >
             <div
               onClick={e => e.stopPropagation()}
-              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-[1440px] max-h-[94vh] flex flex-col overflow-hidden print:max-h-none print:shadow-none print:border-0 print:rounded-none"
+              className="bg-white w-full h-full flex-1 min-h-0 flex flex-col overflow-hidden shadow-2xl print:h-auto print:max-h-none print:shadow-none print:border-0 print:rounded-none"
             >
-              {/* Blue Header Bar */}
-              <div className="bg-blue-700 text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
-                <div className="flex items-center gap-3 min-w-0">
+              {/* Blue Header Bar (Fixed at top) */}
+              <div className="bg-blue-700 text-white px-3 sm:px-6 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                   <button
                     type="button"
                     onClick={() => setActiveStockReport(null)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-bold cursor-pointer transition print:hidden"
+                    title="Back"
+                    aria-label="Back"
+                    className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer transition print:hidden shrink-0"
                   >
                     <ArrowLeft className="w-4 h-4" />
-                    <span>Back</span>
                   </button>
                   <div className="min-w-0">
-                    <h3 className="text-base sm:text-xl font-black tracking-tight truncate">
+                    <h3 className="text-sm sm:text-xl font-black tracking-tight truncate">
                       {reportMeta.title}
                     </h3>
-                    <p className="text-xs text-blue-100 truncate">
+                    <p className="text-[11px] sm:text-xs text-blue-100 truncate">
                       {reportMeta.subtitle} • {formatDate(getTodayKarachiDate())}
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 print:hidden">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 print:hidden shrink-0">
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-bold cursor-pointer transition"
+                    title="Print"
+                    aria-label="Print"
+                    className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
                   >
                     <Printer className="w-4 h-4" />
-                    <span>Print</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDownloadActiveStockReportPdf(activeStockReport)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-xs sm:text-sm font-black shadow-xs cursor-pointer transition"
+                    title="Download PDF"
+                    aria-label="Download PDF"
+                    className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-white text-blue-800 hover:bg-blue-50 shadow-xs cursor-pointer transition"
                   >
                     <Download className="w-4 h-4" />
-                    <span>Download PDF</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveStockReport(null)}
-                    className="p-2 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                    className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
+                    title="Close"
                     aria-label="Close stock report"
                   >
                     <X className="w-4 h-4" />
@@ -3106,54 +3127,54 @@ export const StockManagement: React.FC = () => {
                 const d = stockReportsData.available;
                 return (
                   <>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3 p-2.5 sm:px-6 sm:py-3.5 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Available Articles
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-blue-800">
                           {d.rows.length}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Available Pairs
                         </span>
-                        <div className={`mt-1 font-mono text-xl sm:text-2xl font-black ${d.netPairs >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        <div className={`mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black break-words ${d.netPairs >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                           {fmtSignedPairs(d.netPairs)}
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-bold">
+                        <div className="mt-0.5 hidden sm:flex flex-wrap items-center gap-2 text-xs font-bold">
                           <span className="text-emerald-700">Plus: + {d.totalPlus.toLocaleString()}</span>
                           <span className="text-slate-300">|</span>
                           <span className="text-rose-600">Minus: - {d.totalMinus.toLocaleString()}</span>
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Available Value
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-slate-900 break-words">
                           {formatCurrency(d.totalVal, settings.currency)}
                         </div>
                       </div>
                     </div>
 
-                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
-                      <table className="w-full min-w-[920px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
-                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                    <DragScrollDiv className={reportScrollClass}>
+                      <table className="w-full min-w-[1040px] text-left text-xs sm:text-sm border-collapse border border-slate-200">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-20 shadow-xs">
                           <tr>
-                            <th className="py-3 px-3 text-center w-12">#</th>
-                            <th className="py-3 px-4">Article Name</th>
-                            <th className="py-3 px-4 text-right">Stock In</th>
-                            <th className="py-3 px-4 text-right">Stock Out</th>
-                            <th className="py-3 px-4 text-right">Plus (+)</th>
-                            <th className="py-3 px-4 text-right">Minus (-)</th>
-                            <th className="py-3 px-4 text-right">Available Stock</th>
-                            <th className="py-3 px-4 text-right">Rate / Pair</th>
-                            <th className="py-3 px-4 text-right">Total Value</th>
+                            <th className="py-3 px-3 text-center w-12 bg-blue-700 sticky top-0 z-20">#</th>
+                            <th className="py-3 px-4 min-w-[200px] bg-blue-700 sticky top-0 z-20">Article Name</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[110px] bg-blue-700 sticky top-0 z-20">Stock In</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[110px] bg-blue-700 sticky top-0 z-20">Stock Out</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[125px] bg-blue-700 sticky top-0 z-20">Plus (+)</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[125px] bg-blue-700 sticky top-0 z-20">Minus (-)</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[155px] bg-blue-700 sticky top-0 z-20">Available Stock</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[115px] bg-blue-700 sticky top-0 z-20">Rate / Pair</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[135px] bg-blue-700 sticky top-0 z-20">Total Value</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200">
+                        <tbody className="divide-y divide-slate-200 bg-white">
                           {d.rows.length === 0 ? (
                             <tr>
                               <td colSpan={9} className="py-10 text-center text-slate-400">
@@ -3165,27 +3186,27 @@ export const StockManagement: React.FC = () => {
                               const isPlus = art.availableStock > 0;
                               return (
                                 <tr key={art.articleName} className="hover:bg-blue-50/40">
-                                  <td className="py-3 px-3 text-center font-mono font-bold text-slate-500">{idx + 1}</td>
-                                  <td className="py-3 px-4 font-bold text-slate-900">{art.articleName}</td>
-                                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-700">
+                                  <td className="py-3 px-3 text-center font-mono font-bold text-slate-500 whitespace-nowrap">{idx + 1}</td>
+                                  <td className="py-3 px-4 font-bold text-slate-900 whitespace-normal break-words">{art.articleName}</td>
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-700 whitespace-nowrap">
                                     {art.totalIn.toLocaleString()}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-700">
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-700 whitespace-nowrap">
                                     {art.totalOut.toLocaleString()}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono font-black text-emerald-700">
+                                  <td className="py-3 px-4 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
                                     {isPlus ? `+ ${art.availableStock.toLocaleString()} Pairs` : '—'}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono font-black text-rose-600">
+                                  <td className="py-3 px-4 text-right font-mono font-black text-rose-600 whitespace-nowrap">
                                     {!isPlus ? `- ${Math.abs(art.availableStock).toLocaleString()} Pairs` : '—'}
                                   </td>
-                                  <td className={`py-3 px-4 text-right font-mono font-black ${isPlus ? 'text-emerald-700' : 'text-rose-600'}`}>
+                                  <td className={`py-3 px-4 text-right font-mono font-black whitespace-nowrap ${isPlus ? 'text-emerald-700' : 'text-rose-600'}`}>
                                     {fmtSignedPairs(art.availableStock)}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                  <td className="py-3 px-4 text-right font-mono text-slate-700 whitespace-nowrap">
                                     {art.unitRate > 0 ? formatCurrency(art.unitRate, settings.currency) : '—'}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
+                                  <td className="py-3 px-4 text-right font-mono font-black text-slate-900 whitespace-nowrap">
                                     {formatCurrency(art.stockValue, settings.currency)}
                                   </td>
                                 </tr>
@@ -3199,19 +3220,19 @@ export const StockManagement: React.FC = () => {
                             <td className="py-3.5 px-4 uppercase tracking-wider">
                               TOTAL ({d.rows.length} Available Articles)
                             </td>
-                            <td className="py-3.5 px-4 text-right font-mono">{d.totalIn.toLocaleString()}</td>
-                            <td className="py-3.5 px-4 text-right font-mono">{d.totalOut.toLocaleString()}</td>
-                            <td className="py-3.5 px-4 text-right font-mono text-emerald-700">
+                            <td className="py-3.5 px-4 text-right font-mono whitespace-nowrap">{d.totalIn.toLocaleString()}</td>
+                            <td className="py-3.5 px-4 text-right font-mono whitespace-nowrap">{d.totalOut.toLocaleString()}</td>
+                            <td className="py-3.5 px-4 text-right font-mono text-emerald-700 whitespace-nowrap">
                               + {d.totalPlus.toLocaleString()} Pairs
                             </td>
-                            <td className="py-3.5 px-4 text-right font-mono text-rose-600">
+                            <td className="py-3.5 px-4 text-right font-mono text-rose-600 whitespace-nowrap">
                               - {d.totalMinus.toLocaleString()} Pairs
                             </td>
-                            <td className={`py-3.5 px-4 text-right font-mono ${d.netPairs >= 0 ? 'text-blue-900' : 'text-rose-700'}`}>
+                            <td className={`py-3.5 px-4 text-right font-mono whitespace-nowrap ${d.netPairs >= 0 ? 'text-blue-900' : 'text-rose-700'}`}>
                               {fmtSignedPairs(d.netPairs)}
                             </td>
                             <td className="py-3.5 px-4 text-right">—</td>
-                            <td className="py-3.5 px-4 text-right font-mono">
+                            <td className="py-3.5 px-4 text-right font-mono whitespace-nowrap">
                               {formatCurrency(d.totalVal, settings.currency)}
                             </td>
                           </tr>
@@ -3249,47 +3270,47 @@ export const StockManagement: React.FC = () => {
                 const d = stockReportsData.all;
                 return (
                   <>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3 p-2.5 sm:px-6 sm:py-3.5 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Articles
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-blue-800">
                           {d.rows.length}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Net Stock Pairs
                         </span>
-                        <div className={`mt-1 font-mono text-xl sm:text-2xl font-black ${d.netPairs < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                        <div className={`mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black break-words ${d.netPairs < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
                           {fmtSignedPairs(d.netPairs)}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Stock Value
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-slate-900 break-words">
                           {formatCurrency(d.totalVal, settings.currency)}
                         </div>
                       </div>
                     </div>
 
-                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
-                      <table className="w-full min-w-[820px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
-                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                    <DragScrollDiv className={reportScrollClass}>
+                      <table className="w-full min-w-[920px] text-left text-xs sm:text-sm border-collapse border border-slate-200">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-20 shadow-xs">
                           <tr>
-                            <th className="py-3 px-3 text-center w-12">#</th>
-                            <th className="py-3 px-4">Article Name</th>
-                            <th className="py-3 px-4 text-right">Stock In</th>
-                            <th className="py-3 px-4 text-right">Stock Out</th>
-                            <th className="py-3 px-4 text-right">Available Stock</th>
-                            <th className="py-3 px-4 text-right">Rate / Pair</th>
-                            <th className="py-3 px-4 text-right">Value</th>
+                            <th className="py-3 px-3 text-center w-12 bg-blue-700 sticky top-0 z-20">#</th>
+                            <th className="py-3 px-4 min-w-[220px] bg-blue-700 sticky top-0 z-20">Article Name</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[115px] bg-blue-700 sticky top-0 z-20">Stock In</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[115px] bg-blue-700 sticky top-0 z-20">Stock Out</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[170px] bg-blue-700 sticky top-0 z-20">Available Stock</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[115px] bg-blue-700 sticky top-0 z-20">Rate / Pair</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[140px] bg-blue-700 sticky top-0 z-20">Value</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200">
+                        <tbody className="divide-y divide-slate-200 bg-white">
                           {d.rows.length === 0 ? (
                             <tr>
                               <td colSpan={7} className="py-10 text-center text-slate-400">
@@ -3302,17 +3323,17 @@ export const StockManagement: React.FC = () => {
                               const isPlus = art.availableStock > 0;
                               return (
                                 <tr key={art.articleName} className="hover:bg-blue-50/40">
-                                  <td className="py-3 px-3 text-center font-mono font-bold text-slate-500">{idx + 1}</td>
-                                  <td className="py-3 px-4 font-bold text-slate-900">{art.articleName}</td>
-                                  <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
+                                  <td className="py-3 px-3 text-center font-mono font-bold text-slate-500 whitespace-nowrap">{idx + 1}</td>
+                                  <td className="py-3 px-4 font-bold text-slate-900 whitespace-normal break-words">{art.articleName}</td>
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
                                     {art.totalIn.toLocaleString()}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono font-bold text-rose-700">
+                                  <td className="py-3 px-4 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
                                     {art.totalOut.toLocaleString()}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono font-black">
+                                  <td className="py-3 px-4 text-right font-mono font-black whitespace-nowrap">
                                     {isZero ? (
-                                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-500 text-xs font-bold">
+                                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-500 text-xs font-bold whitespace-nowrap">
                                         0 - Out of Stock
                                       </span>
                                     ) : (
@@ -3321,10 +3342,10 @@ export const StockManagement: React.FC = () => {
                                       </span>
                                     )}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                  <td className="py-3 px-4 text-right font-mono text-slate-700 whitespace-nowrap">
                                     {art.unitRate > 0 ? formatCurrency(art.unitRate, settings.currency) : '—'}
                                   </td>
-                                  <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
+                                  <td className="py-3 px-4 text-right font-mono font-black text-slate-900 whitespace-nowrap">
                                     {formatCurrency(art.stockValue, settings.currency)}
                                   </td>
                                 </tr>
@@ -3338,17 +3359,17 @@ export const StockManagement: React.FC = () => {
                             <td className="py-3.5 px-4 uppercase tracking-wider">
                               GRAND TOTAL ({d.rows.length} Articles)
                             </td>
-                            <td className="py-3.5 px-4 text-right font-mono text-emerald-800">
+                            <td className="py-3.5 px-4 text-right font-mono text-emerald-800 whitespace-nowrap">
                               {d.totalIn.toLocaleString()}
                             </td>
-                            <td className="py-3.5 px-4 text-right font-mono text-rose-800">
+                            <td className="py-3.5 px-4 text-right font-mono text-rose-800 whitespace-nowrap">
                               {d.totalOut.toLocaleString()}
                             </td>
-                            <td className="py-3.5 px-4 text-right font-mono text-blue-900">
+                            <td className="py-3.5 px-4 text-right font-mono text-blue-900 whitespace-nowrap">
                               {fmtSignedPairs(d.netPairs)}
                             </td>
                             <td className="py-3.5 px-4 text-right">—</td>
-                            <td className="py-3.5 px-4 text-right font-mono">
+                            <td className="py-3.5 px-4 text-right font-mono whitespace-nowrap">
                               {formatCurrency(d.totalVal, settings.currency)}
                             </td>
                           </tr>
@@ -3364,46 +3385,46 @@ export const StockManagement: React.FC = () => {
                 const d = stockReportsData.in;
                 return (
                   <>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3 p-2.5 sm:px-6 sm:py-3.5 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Stock In Entries
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-blue-800">
                           {d.rows.length}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Stock In Qty
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-emerald-700">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-emerald-700 break-words">
                           + {d.totalQty.toLocaleString()} Pairs
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Stock In Value
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-slate-900 break-words">
                           {formatCurrency(d.totalValue, settings.currency)}
                         </div>
                       </div>
                     </div>
 
-                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
-                      <table className="w-full min-w-[820px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
-                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                    <DragScrollDiv className={reportScrollClass}>
+                      <table className="w-full min-w-[900px] text-left text-xs sm:text-sm border-collapse border border-slate-200">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-20 shadow-xs">
                           <tr>
-                            <th className="py-3 px-4 whitespace-nowrap">Date</th>
-                            <th className="py-3 px-4">Article Name</th>
-                            <th className="py-3 px-4 text-right">Stock In Qty</th>
-                            <th className="py-3 px-4 text-right">Rate</th>
-                            <th className="py-3 px-4 text-right">Total Value</th>
-                            <th className="py-3 px-4">Supplier / Detail</th>
+                            <th className="py-3 px-4 whitespace-nowrap min-w-[110px] bg-blue-700 sticky top-0 z-20">Date</th>
+                            <th className="py-3 px-4 min-w-[190px] bg-blue-700 sticky top-0 z-20">Article Name</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[130px] bg-blue-700 sticky top-0 z-20">Stock In Qty</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[110px] bg-blue-700 sticky top-0 z-20">Rate</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[130px] bg-blue-700 sticky top-0 z-20">Total Value</th>
+                            <th className="py-3 px-4 min-w-[200px] bg-blue-700 sticky top-0 z-20">Supplier / Detail</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200">
+                        <tbody className="divide-y divide-slate-200 bg-white">
                           {d.rows.length === 0 ? (
                             <tr>
                               <td colSpan={6} className="py-10 text-center text-slate-400">
@@ -3416,14 +3437,14 @@ export const StockManagement: React.FC = () => {
                                 <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
                                   {row.date ? formatDate(row.date) : '—'}
                                 </td>
-                                <td className="py-3 px-4 font-bold text-slate-900">{row.articleName}</td>
+                                <td className="py-3 px-4 font-bold text-slate-900 whitespace-normal break-words">{row.articleName}</td>
                                 <td className="py-3 px-4 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
                                   + {row.qty.toLocaleString()} Pairs
                                 </td>
-                                <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                <td className="py-3 px-4 text-right font-mono text-slate-700 whitespace-nowrap">
                                   {row.rate > 0 ? formatCurrency(row.rate, settings.currency) : '—'}
                                 </td>
-                                <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
+                                <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
                                   {row.totalValue > 0 ? formatCurrency(row.totalValue, settings.currency) : '—'}
                                 </td>
                                 <td className="py-3 px-4 text-slate-700">{row.detail}</td>
@@ -3439,7 +3460,7 @@ export const StockManagement: React.FC = () => {
                               + {d.totalQty.toLocaleString()} Pairs
                             </td>
                             <td className="py-3.5 px-4 text-right">—</td>
-                            <td className="py-3.5 px-4 text-right font-mono">
+                            <td className="py-3.5 px-4 text-right font-mono whitespace-nowrap">
                               {formatCurrency(d.totalValue, settings.currency)}
                             </td>
                             <td className="py-3.5 px-4">—</td>
@@ -3456,46 +3477,46 @@ export const StockManagement: React.FC = () => {
                 const d = stockReportsData.out;
                 return (
                   <>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-6 bg-slate-50 border-b border-slate-200 shrink-0">
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3 p-2.5 sm:px-6 sm:py-3.5 bg-slate-50 border-b border-slate-200 shrink-0">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Stock Out Entries
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-blue-800">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-blue-800">
                           {d.rows.length}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Stock Out Qty
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-rose-600">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-rose-600 break-words">
                           - {d.totalQty.toLocaleString()} Pairs
                         </div>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                        <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                      <div className="rounded-xl border border-slate-200 bg-white p-2 sm:p-3.5 shadow-2xs min-w-0">
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-wider text-slate-500 block truncate">
                           Total Stock Out Value
                         </span>
-                        <div className="mt-1 font-mono text-xl sm:text-2xl font-black text-slate-900">
+                        <div className="mt-0.5 sm:mt-1 font-mono text-sm sm:text-2xl font-black text-slate-900 break-words">
                           {formatCurrency(d.totalValue, settings.currency)}
                         </div>
                       </div>
                     </div>
 
-                    <DragScrollDiv className="flex-1 overflow-auto p-4 sm:p-6 bg-white">
-                      <table className="w-full min-w-[820px] text-left text-xs sm:text-sm border-collapse rounded-xl border border-slate-200 overflow-hidden">
-                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-10">
+                    <DragScrollDiv className={reportScrollClass}>
+                      <table className="w-full min-w-[900px] text-left text-xs sm:text-sm border-collapse border border-slate-200">
+                        <thead className="bg-blue-700 text-white text-xs font-black uppercase tracking-wider sticky top-0 z-20 shadow-xs">
                           <tr>
-                            <th className="py-3 px-4 whitespace-nowrap">Date</th>
-                            <th className="py-3 px-4">Article Name</th>
-                            <th className="py-3 px-4 text-right">Stock Out Qty</th>
-                            <th className="py-3 px-4 text-right">Rate</th>
-                            <th className="py-3 px-4 text-right">Total Value</th>
-                            <th className="py-3 px-4">Detail</th>
+                            <th className="py-3 px-4 whitespace-nowrap min-w-[110px] bg-blue-700 sticky top-0 z-20">Date</th>
+                            <th className="py-3 px-4 min-w-[190px] bg-blue-700 sticky top-0 z-20">Article Name</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[130px] bg-blue-700 sticky top-0 z-20">Stock Out Qty</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[110px] bg-blue-700 sticky top-0 z-20">Rate</th>
+                            <th className="py-3 px-4 text-right whitespace-nowrap min-w-[130px] bg-blue-700 sticky top-0 z-20">Total Value</th>
+                            <th className="py-3 px-4 min-w-[200px] bg-blue-700 sticky top-0 z-20">Detail</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200">
+                        <tbody className="divide-y divide-slate-200 bg-white">
                           {d.rows.length === 0 ? (
                             <tr>
                               <td colSpan={6} className="py-10 text-center text-slate-400">
@@ -3508,14 +3529,14 @@ export const StockManagement: React.FC = () => {
                                 <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
                                   {row.date ? formatDate(row.date) : '—'}
                                 </td>
-                                <td className="py-3 px-4 font-bold text-slate-900">{row.articleName}</td>
+                                <td className="py-3 px-4 font-bold text-slate-900 whitespace-normal break-words">{row.articleName}</td>
                                 <td className="py-3 px-4 text-right font-mono font-black text-rose-600 whitespace-nowrap">
                                   - {row.qty.toLocaleString()} Pairs
                                 </td>
-                                <td className="py-3 px-4 text-right font-mono text-slate-700">
+                                <td className="py-3 px-4 text-right font-mono text-slate-700 whitespace-nowrap">
                                   {row.rate > 0 ? formatCurrency(row.rate, settings.currency) : '—'}
                                 </td>
-                                <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
+                                <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
                                   {row.totalValue > 0 ? formatCurrency(row.totalValue, settings.currency) : '—'}
                                 </td>
                                 <td className="py-3 px-4 text-slate-700">{row.detail}</td>
@@ -3531,7 +3552,7 @@ export const StockManagement: React.FC = () => {
                               - {d.totalQty.toLocaleString()} Pairs
                             </td>
                             <td className="py-3.5 px-4 text-right">—</td>
-                            <td className="py-3.5 px-4 text-right font-mono">
+                            <td className="py-3.5 px-4 text-right font-mono whitespace-nowrap">
                               {formatCurrency(d.totalValue, settings.currency)}
                             </td>
                             <td className="py-3.5 px-4">—</td>
@@ -6139,12 +6160,12 @@ export const StockManagement: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsReportDropdownOpen(prev => !prev)}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 hover:bg-blue-800 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md shadow-blue-700/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1 rounded-xl bg-blue-700 hover:bg-blue-800 px-3 py-2.5 text-white shadow-md shadow-blue-700/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
                 title="Open Stock Report Menu"
+                aria-label="Open Stock Report Menu"
                 aria-expanded={isReportDropdownOpen}
               >
                 <FileText className="h-4 w-4 shrink-0" />
-                <span>View Report</span>
                 <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${isReportDropdownOpen ? 'rotate-180' : ''}`} />
               </button>
 
@@ -6203,7 +6224,7 @@ export const StockManagement: React.FC = () => {
               type="button"
               onClick={() => setIsRebuildConfirmOpen(true)}
               disabled={isRebuildingStock}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 px-4 py-2.5 text-xs font-black text-amber-800 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-4 py-2.5 text-xs font-black text-blue-800 shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap disabled:opacity-50"
               title="Rebuilds stock balances cleanly from raw Cutting & Delivery history"
             >
               <RefreshCw className={`h-4 w-4 ${isRebuildingStock ? 'animate-spin' : ''}`} />
@@ -6213,10 +6234,10 @@ export const StockManagement: React.FC = () => {
               type="button"
               onClick={handleOpenBulkDelivery}
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-blue-600/20 transition active:scale-95 cursor-pointer whitespace-nowrap"
-              title="Create Delivery / Deliver Stock to Customer"
+              title="Deliver Stock / New Delivery"
             >
               <Truck className="h-4 w-4" />
-              <span>+ Deliver Stock / New Delivery</span>
+              <span>Deliver Stock</span>
             </button>
           </div>
         </div>
@@ -6808,10 +6829,11 @@ export const StockManagement: React.FC = () => {
               <button
                 type="button"
                 onClick={handleOpenBulkDelivery}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition cursor-pointer"
+                title="Add Stock OUT"
+                aria-label="Add Stock OUT"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>+ Add Stock OUT</span>
+                <Plus className="w-4 h-4" />
               </button>
               <span className="rounded-full bg-white border border-purple-200 px-3 py-1 font-mono text-xs font-bold text-purple-700">
                 {(() => {

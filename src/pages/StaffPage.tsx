@@ -656,10 +656,12 @@ export const StaffPage: React.FC = () => {
                   setAddAdvanceForm({ date: getTodayKarachiDate(), amount: '', detail: 'Advance Given', note: '' });
                   setIsAddAdvanceOpen(true);
                 }}
+                title="Add Advance"
+                aria-label="Add Advance"
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
               >
-                <Banknote className="w-3.5 h-3.5" />
-                <span>+ Add Advance</span>
+                <Plus className="w-3.5 h-3.5" />
+                <span>Advance</span>
               </button>
 
               <button

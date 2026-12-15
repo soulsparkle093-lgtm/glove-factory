@@ -106,10 +106,11 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
               type="button"
               onClick={handleDownloadPdf}
               disabled={previewRows.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shadow-xs transition cursor-pointer"
+              title="Download PDF"
+              aria-label="Download PDF"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-xs transition cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download PDF</span>
+              <Download className="w-4 h-4" />
             </button>
             <button
               type="button"

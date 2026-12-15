@@ -402,29 +402,29 @@ export const LocalBillSummaryBox: React.FC<LocalBillSummaryBoxProps> = ({
           </div>
 
           {/* 2. Advance Payment Taken / Deducted */}
-          <div className="px-3.5 py-2 bg-orange-50/35">
+          <div className="px-3.5 py-2 bg-blue-50/35">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <span className="font-bold text-orange-800">Advance (Deducted)</span>
+                <span className="font-bold text-blue-800">Advance (Deducted)</span>
                 {canEdit && (
                   <button
                     type="button"
                     onClick={() => openEditor('advance')}
-                    className="inline-flex items-center gap-0.5 rounded border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-orange-700 hover:bg-orange-100 cursor-pointer"
+                    className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
                   >
                     <Pencil className="w-2.5 h-2.5" />
                     <span>Edit</span>
                   </button>
                 )}
               </div>
-              <span className="font-mono font-bold text-orange-700">
+              <span className="font-mono font-bold text-blue-700">
                 {summary.advance > 0 ? `- ${formatCurrency(summary.advance, currency)}` : '-'}
               </span>
             </div>
             {advanceRows && advanceRows.length > 0 && (
-              <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-orange-300">
+              <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-blue-300">
                 {advanceRows.map((ar, idx) => (
-                  <div key={ar.id || idx} className="flex items-center justify-between text-[10px] text-orange-800">
+                  <div key={ar.id || idx} className="flex items-center justify-between text-[10px] text-blue-800">
                     <span>{ar.description}</span>
                     <span className="font-mono font-bold">- {formatCurrency(ar.amount, currency)}</span>
                   </div>
@@ -432,7 +432,7 @@ export const LocalBillSummaryBox: React.FC<LocalBillSummaryBoxProps> = ({
               </div>
             )}
             {(advanceBalanceBefore !== undefined || advanceBalanceAfter !== undefined) && (
-              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-orange-900 bg-orange-100/70 rounded px-2 py-1">
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-blue-900 bg-blue-100/70 rounded px-2 py-1">
                 <span>Prev Adv: <strong>{formatCurrency(advanceBalanceBefore || 0, currency)}</strong></span>
                 <span>Rem Adv: <strong>{formatCurrency(advanceBalanceAfter || 0, currency)}</strong></span>
               </div>

@@ -383,10 +383,11 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
                   setErrorMsg('');
                   setStep('confirm');
                 }}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                title="Back"
+                aria-label="Back"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back</span>
+                <ArrowLeft className="w-4 h-4" />
               </button>
               <div className="flex items-center gap-2">
                 <button

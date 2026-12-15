@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo } from 'react';
-import { ArrowLeft, Download, Printer } from 'lucide-react';
+import { Download, Printer, X } from 'lucide-react';
 import { AdvanceParty } from '../../types/factory';
 import { FactorySettings } from '../../data/initialFactoryData';
 import {
@@ -98,7 +98,7 @@ export const JobHolderReportModal: React.FC<JobHolderReportModalProps> = ({
               {sellerName}
             </p>
             <h2 className="text-xl sm:text-2xl font-black tracking-tight mt-0.5">
-              {tabLabel || 'JOB HOLDER ADV'} — Advance Report
+              {sellerName} - {tabLabel || 'JOB HOLDER ADV'} - Advance Report
             </h2>
           </div>
 
@@ -106,10 +106,11 @@ export const JobHolderReportModal: React.FC<JobHolderReportModalProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-xs sm:text-sm font-bold text-white cursor-pointer"
+              title="Print"
+              aria-label="Print"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white cursor-pointer transition"
             >
               <Printer className="w-4 h-4" />
-              <span>Print</span>
             </button>
             <button
               type="button"
@@ -122,18 +123,20 @@ export const JobHolderReportModal: React.FC<JobHolderReportModalProps> = ({
                   settings
                 })
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-blue-800 hover:bg-blue-50 text-xs sm:text-sm font-black shadow-xs cursor-pointer"
+              title="Download PDF"
+              aria-label="Download PDF"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white text-blue-800 hover:bg-blue-50 shadow-xs cursor-pointer transition"
             >
               <Download className="w-4 h-4" />
-              <span>Download PDF</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-900 text-white text-xs sm:text-sm font-black cursor-pointer"
+              title="Close"
+              aria-label="Close"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white cursor-pointer transition"
             >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Back</span>
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>

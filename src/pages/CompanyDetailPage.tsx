@@ -435,10 +435,11 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
             </button>
             <button
               onClick={() => onOpenCreateOrder(companyStats.name)}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
+              title={`New Order for ${companyStats.name}`}
+              aria-label={`New Order for ${companyStats.name}`}
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Add New Order for {companyStats.name}</span>
             </button>
           </div>
         </div>
@@ -539,10 +540,11 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
           <button
             onClick={() => onOpenCreateOrder(companyStats.name)}
-            className="self-start sm:self-auto px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition active:scale-95 flex items-center gap-1 cursor-pointer"
+            title="Create Active Order"
+            aria-label="Create Active Order"
+            className="self-start sm:self-auto inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-2xs transition active:scale-95 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>+ Create Active Order</span>
+            <Plus className="w-4 h-4" />
           </button>
         </div>
 
@@ -557,10 +559,11 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
             </p>
             <button
               onClick={() => onOpenCreateOrder(companyStats.name)}
-              className="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition active:scale-95 cursor-pointer"
+              title={`Create New Order for ${companyStats.name}`}
+              aria-label={`Create New Order for ${companyStats.name}`}
+              className="mt-3.5 inline-flex items-center justify-center w-10 h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition active:scale-95 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Create New Order for {companyStats.name}</span>
             </button>
           </div>
         ) : (

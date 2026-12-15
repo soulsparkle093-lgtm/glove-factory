@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Coins,
   Edit,
+  Eye,
   FileSpreadsheet,
   FileText,
   Globe2,
@@ -66,7 +67,7 @@ import {
 import { CombineDataModal } from './CombineDataModal';
 import { DeleteCategoryConfirmModal } from './DeleteCategoryConfirmModal';
 import { OrangeViewReportModal } from './OrangeViewReportModal';
-import { JobHolderReportModal } from './JobHolderReportModal';
+import { AllPartiesPdfOptionsModal } from './AllPartiesPdfOptionsModal';
 import { PartyFullScreenLedgerModal } from './PartyFullScreenLedgerModal';
 import { AdminDeleteCodeModal } from '../common/AdminDeleteCodeModal';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
@@ -93,7 +94,7 @@ const COLOR_DOT_MAP: Record<CustomCategoryColor, string> = {
   blue: 'bg-blue-500',
   green: 'bg-emerald-500',
   purple: 'bg-purple-500',
-  orange: 'bg-orange-500',
+  orange: 'bg-blue-500',
   teal: 'bg-teal-500',
   rose: 'bg-rose-500',
   amber: 'bg-amber-500',
@@ -164,10 +165,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(initialPartyId || null);
   const [khataSearch, setKhataSearch] = useState('');
   const [isOrangeReportOpen, setIsOrangeReportOpen] = useState(false);
-  const [isJobHolderReportOpen, setIsJobHolderReportOpen] = useState(false);
+  const [isReportOptionsOpen, setIsReportOptionsOpen] = useState(false);
+  const [orangeReportIncludeZero, setOrangeReportIncludeZero] = useState(false);
+  const [isPdfOptionsModalOpen, setIsPdfOptionsModalOpen] = useState(false);
   const [isFullScreenOpen, setIsFullScreenOpen] = useState(false);
   const [isListFullScreen, setIsListFullScreen] = useState(false);
-  const [showPanelEntries, setShowPanelEntries] = useState(false);
+  const [showPanelEntries, setShowPanelEntries] = useState(true);
 
   useEffect(() => {
     if (initialPartyId) {
@@ -893,15 +896,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         </div>
       )}
 
-      {/* SINGLE COMPACT TOP BAR (Hidden during Full Screen List so zero extras show) */}
+      {/* SINGLE-LINE TOP BAR (Hidden during Full Screen List so zero extras show) */}
       {!isListFullScreen && (
-      <div className="bg-white rounded-xl border border-slate-200 px-3 py-2 shadow-2xs flex flex-wrap items-center justify-between gap-2 print:hidden w-full min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+      <DragScrollDiv className={`bg-white rounded-xl border border-slate-200 px-2.5 sm:px-3 py-2 shadow-2xs flex-nowrap items-center justify-between gap-2 print:hidden w-full min-w-0 overflow-x-auto ${selectedParty && selectedPartyStats ? 'hidden lg:flex' : 'flex'}`}>
+        <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           {onBackToAllList ? (
             <button
               type="button"
               onClick={onBackToAllList}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-900 text-[14px] font-bold text-white hover:bg-slate-800 transition cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-900 text-[13px] sm:text-[14px] font-bold text-white hover:bg-slate-800 transition cursor-pointer whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
               <span>All Parties List</span>
@@ -920,11 +923,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <Home className="w-4 h-4 shrink-0" />
             </button>
           )}
-          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 gap-0.5 max-w-full overflow-x-auto">
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 gap-0.5 shrink-0">
             <button
               type="button"
               onClick={onSwitchLocal}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[13px] sm:text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
             >
               <Building2 className="w-3.5 h-3.5" />
               <span>Local</span>
@@ -932,7 +935,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <button
               type="button"
               onClick={onSwitchExport}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[13px] sm:text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
             >
               <Globe2 className="w-3.5 h-3.5" />
               <span>Export</span>
@@ -940,7 +943,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <button
               type="button"
               onClick={() => setSelectedPartyId(null)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600 text-white text-[14px] font-bold shadow-xs cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600 text-white text-[13px] sm:text-[14px] font-bold shadow-xs cursor-pointer whitespace-nowrap"
             >
               <Coins className="w-3.5 h-3.5" />
               <span>Advance</span>
@@ -949,7 +952,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <button
                 type="button"
                 onClick={onSwitchAllParties}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[13px] sm:text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
               >
                 <Layers className="w-3.5 h-3.5" />
                 <span>All Parties</span>
@@ -957,14 +960,14 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             )}
           </div>
           {isOnline ? (
-            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+            <span className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold whitespace-nowrap">
               <ShieldCheck className="w-3 h-3" />
               <span>
                 Synced{advanceLedgerSyncedAt ? ` ${new Date(advanceLedgerSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
               </span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-300 text-rose-700 text-[11px] font-bold">
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-300 text-rose-700 text-[11px] font-bold whitespace-nowrap">
               <WifiOff className="w-3 h-3" />
               <span>Offline</span>
             </span>
@@ -973,7 +976,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             type="button"
             disabled={!isOnline || isSyncing}
             onClick={handleManualSync}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-[11px] font-bold text-blue-700 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-[11px] font-bold text-blue-700 cursor-pointer disabled:opacity-50 whitespace-nowrap"
             title="Sync Server"
           >
             <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -982,19 +985,19 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           <button
             type="button"
             onClick={() => setIsAuditModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-bold text-blue-800 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-bold text-blue-800 cursor-pointer whitespace-nowrap"
           >
             <History className="w-3 h-3" />
             <span>Audit ({auditLogs.length})</span>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             disabled={!isOnline}
             onClick={() => openEntryModal('advance_given', selectedParty?.id)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[14px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 bg-[#16A34A] hover:bg-green-700 text-white"
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
           >
             <ArrowUpRight className="w-3.5 h-3.5" />
             <span>Advance Given</span>
@@ -1003,183 +1006,452 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             type="button"
             disabled={!isOnline}
             onClick={() => openEntryModal('advance_recovered', selectedParty?.id)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[14px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 bg-[#DC2626] hover:bg-red-700 text-white"
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
           >
             <ArrowDownLeft className="w-3.5 h-3.5" />
             <span>Recovery</span>
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (selectedParty && selectedPartyStats) {
-                downloadAdvancePartyKhataPdf({
-                  party: selectedParty,
-                  categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
-                  stats: selectedPartyStats,
-                  rows: buildAdvancePartyKhataRows(
-                    selectedParty.id,
-                    advanceEntries,
-                    selectedParty.openingBalance,
-                    selectedParty.createdAt,
-                    selectedParty.note
-                  ),
-                  settings
-                });
-              } else {
-                downloadAdvancePartyListPdf({
-                  tabLabel: activeCategoryName,
-                  categoryKey: activeCategory,
-                  rows: filteredPartyRows,
-                  totalBalance: dashboardTotals.totalBalance,
-                  settings
-                });
-              }
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-black bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 shadow-xs transition cursor-pointer whitespace-nowrap"
+            onClick={() => setIsReportOptionsOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer whitespace-nowrap"
           >
-            <Printer className="w-3 h-3" />
+            <Eye className="w-3.5 h-3.5" />
+            <span>View Report</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsPdfOptionsModalOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 shadow-xs transition cursor-pointer whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5" />
             <span>PDF</span>
           </button>
         </div>
-      </div>
+      </DragScrollDiv>
       )}
 
       {/* =====================================================================
-          V11 ADVANCE VIEW: LIST ONLY FIRST -> CLICK PARTY -> SPLIT VIEW (LEFT PARTY PANEL + RIGHT LIST WITH FULL SCREEN ARROW)
+          V24/V28 RESPONSIVE SPLIT FOR ADVANCE LEDGER: MOBILE FULL-SCREEN TRANSITION, DESKTOP 50/50 SPLIT
           ===================================================================== */}
-      <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-start w-full min-w-0">
-        {/* LEFT SIDE (Desktop) / TOP (Mobile): COMPACT ADVANCE PARTY PANEL IN SPLIT VIEW */}
+      <div className="flex flex-col lg:flex-row gap-3 items-stretch w-full min-w-0">
+        {/* LEFT SIDE (35% Split View on Desktop, Hidden on Mobile when Party Selected): ADVANCE PARTIES LIST */}
+        <div className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 print:hidden ${
+          selectedParty && selectedPartyStats && !isListFullScreen ? 'hidden lg:flex lg:w-[35%] lg:shrink-0' : 'flex lg:flex-1'
+        } ${
+          isListFullScreen
+            ? 'h-[calc(100dvh-var(--erp-header-h,64px)-1.5rem)] lg:h-[calc(100dvh-var(--erp-header-h,72px)-2.5rem)] min-h-[520px]'
+            : 'lg:h-[calc(100dvh-var(--erp-header-h,72px)-6rem)] min-h-[480px]'
+        }`}>
+          {/* Clean Blue Header */}
+          <div className="bg-blue-700 text-white px-4 py-3 shrink-0 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {isListFullScreen && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setIsListFullScreen(false);
+                  }}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white cursor-pointer shrink-0 transition"
+                  title="Back to Split View"
+                  aria-label="Back to Split View"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <h3 className="text-[17px] font-bold tracking-tight truncate">
+                ADVANCE LEDGER - Parties List
+              </h3>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!isListFullScreen && (
+                <span className="hidden sm:inline text-[13px] font-bold text-blue-100 whitespace-nowrap mr-1">
+                  {filteredPartyRows.length} Parties
+                </span>
+              )}
+              {!isListFullScreen && (
+                <button
+                  type="button"
+                  onClick={() => setIsListFullScreen(true)}
+                  title="Expand List"
+                  aria-label="Expand List"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!isOnline}
+                onClick={() => openAddPartyModal()}
+                title="Add Party"
+                aria-label="Add Party"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Search Bar + All Parties Dropdown + [ + ] + Category Strip */}
+          <div className="px-3.5 py-2.5 border-b border-slate-200 space-y-2 bg-blue-50/40 shrink-0">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <div className="relative flex-1 min-w-[160px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search party name, phone or bill no..."
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 text-[13px] rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+              <select
+                value={selectedPartyId || ''}
+                onChange={e => {
+                  const pid = e.target.value;
+                  if (!pid) {
+                    setSelectedPartyId(null);
+                    return;
+                  }
+                  setSelectedPartyId(pid);
+                  setShowPanelEntries(true);
+                  setIsListFullScreen(false);
+                  setKhataSearch('');
+                }}
+                aria-label="All Parties Dropdown"
+                className="w-full sm:w-52 px-2.5 py-1.5 text-[13px] font-bold text-slate-800 rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none cursor-pointer truncate"
+              >
+                <option value="">All Parties ({partyRows.length})</option>
+                {[...partyRows]
+                  .sort((a, b) => a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' }))
+                  .map(r => (
+                    <option key={r.party.id} value={r.party.id}>
+                      {r.party.name} ({formatCurrency(Math.abs(r.balance), settings.currency)})
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                disabled={!isOnline}
+                onClick={() => openAddPartyModal()}
+                title="Add Party"
+                aria-label="Add Party"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCombinedCategoryKeys(null);
+                  setActiveCategory('all');
+                }}
+                className={`px-2.5 py-1 rounded-md text-[13px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border ${
+                  !isCombineActive && activeCategory === 'all'
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
+                }`}
+              >
+                All ({categoryCounts.all || 0})
+              </button>
+              {categoryTabs.map(cat => {
+                const isActive = !isCombineActive && activeCategory === cat.key;
+                const isMenuOpen = openCategoryMenuKey === cat.key;
+                return (
+                  <div
+                    key={cat.key}
+                    onPointerDown={() => startCatLongPress(cat.key)}
+                    onPointerUp={clearCatLongPress}
+                    onPointerLeave={clearCatLongPress}
+                    onPointerCancel={clearCatLongPress}
+                    className={`group relative inline-flex items-center gap-0.5 rounded-md border px-2.5 py-1 text-[13px] font-bold transition shrink-0 ${
+                      isActive
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (longPressTriggeredRef.current) {
+                          longPressTriggeredRef.current = false;
+                          return;
+                        }
+                        setCombinedCategoryKeys(null);
+                        setActiveCategory(cat.key);
+                      }}
+                      className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-white' : cat.colorDotClass}`} />
+                      <span>{cat.name} ({categoryCounts[cat.key] || 0})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setOpenCategoryMenuKey(prev => (prev === cat.key ? null : cat.key));
+                      }}
+                      title={`Options for ${cat.name}`}
+                      aria-label={`Options for ${cat.name}`}
+                      className={`p-0.5 rounded cursor-pointer transition-opacity ${
+                        isActive ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200/80 text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <MoreVertical className="w-3 h-3" />
+                    </button>
+                    {isMenuOpen && (
+                      <div
+                        onClick={e => e.stopPropagation()}
+                        className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditCategory(cat.key)}
+                          className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit Name</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDeleteCategory(cat.key)}
+                          className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete Category</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                onClick={handleOpenAddCategory}
+                title="Add Category"
+                aria-label="Add Category"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-blue-700 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCombineModalOpen(true)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[13px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition ${
+                  isCombineActive
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                    : 'bg-white hover:bg-blue-50 border-blue-200 text-blue-700'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Combine Data</span>
+              </button>
+            </div>
+
+            {isCombineActive && (
+              <div className="rounded-lg bg-white border border-blue-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <span className="font-black text-blue-700 truncate">{activeCategoryName}</span>
+                  <span className="text-[11px] text-slate-500 ml-2">{filteredPartyRows.length} Parties A-Z</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCombinedCategoryKeys(null)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-rose-50 border border-blue-200 text-xs font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Parties List Rows: ONLY Party Name + Total Balance (V30: No Date / You Gave / You Got columns) */}
+          <DragScrollDiv className="flex-1 min-h-0 overflow-y-scroll bg-white">
+            <div className="hidden md:grid md:grid-cols-[minmax(0,1fr)_minmax(130px,auto)_32px] items-center gap-2 px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-[12px] font-bold uppercase tracking-wide text-slate-600 sticky top-0 z-10">
+              <div>Party Name</div>
+              <div className="text-right">Total Balance</div>
+              <div />
+            </div>
+
+            {filteredPartyRows.length === 0 ? (
+              <div className="py-14 px-4 text-center text-slate-400 text-[14px]">
+                <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                <p>No advance parties found in this section.</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {filteredPartyRows.map(row => {
+                  const rowBalColor = getBalanceColor(row.balance);
+                  const isSelectedRow = selectedParty?.id === row.party.id;
+                  const openPartyDetail = () => {
+                    setSelectedPartyId(row.party.id);
+                    setShowPanelEntries(true);
+                    setIsListFullScreen(false);
+                    setKhataSearch('');
+                  };
+
+                  return (
+                    <div
+                      key={row.party.id}
+                      onClick={openPartyDetail}
+                      className={`px-3.5 py-2.5 transition cursor-pointer flex items-center justify-between gap-2 md:grid md:grid-cols-[minmax(0,1fr)_minmax(130px,auto)_32px] md:items-center ${
+                        isSelectedRow
+                          ? 'bg-blue-50 ring-1 ring-inset ring-blue-300'
+                          : 'hover:bg-blue-50/50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div className="w-8 h-8 rounded-full font-black text-xs flex items-center justify-center shrink-0 border bg-blue-50 text-blue-700 border-blue-200">
+                          {getMonogram(row.party.name)}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-[15px] text-slate-900 truncate">
+                              {row.party.name}
+                            </span>
+                            {row.party.linkedTargetName && (
+                              <span className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700 shrink-0">
+                                <Link2 className="w-2.5 h-2.5" />
+                                <span className="truncate max-w-[80px]">{row.party.linkedTargetName}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0 whitespace-nowrap">
+                        <div className={`font-mono font-black text-[15px] sm:text-[14px] tabular-nums ${rowBalColor.textClass}`}>
+                          {formatCurrency(Math.abs(row.balance), settings.currency)}
+                        </div>
+                        <div className={`text-[11px] font-bold ${rowBalColor.textClass}`}>
+                          {rowBalColor.shortHint}
+                        </div>
+                      </div>
+
+                      <div className="hidden md:flex justify-end shrink-0">
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            openPartyDetail();
+                          }}
+                          aria-label={`Open ${row.party.name}`}
+                          className="w-7 h-7 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </DragScrollDiv>
+        </div>
+
+        {/* RIGHT SIDE (65% Expand on Desktop, Full-Screen on Mobile): ADVANCE PARTY DETAIL */}
         {selectedParty && selectedPartyStats && !isListFullScreen && (() => {
-          const catKey = normalizeAdvanceCategoryKey(selectedParty.category);
-          const linkBtnLabel = selectedParty.linkedTargetName
-            ? 'Linked'
-            : catKey === 'maker'
-              ? 'Link Maker'
-              : catKey === 'job_holder'
-                ? 'Link Staff'
-                : 'Link Cutter';
           const partyColor = getBalanceColor(selectedPartyStats.balance);
 
           return (
-            <div className="w-full lg:w-[370px] xl:w-[400px] shrink-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-              {/* Compact Party Header: Party Name + Clean Icon Actions */}
-              <div className="px-4 py-3 bg-blue-700 text-white flex items-center justify-between gap-2 shrink-0">
+            <div className="w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100dvh-var(--erp-header-h,56px)-5.5rem)] lg:h-[calc(100dvh-var(--erp-header-h,72px)-6rem)] min-h-[420px]">
+              {/* Top Fixed Party Header: [ < ] + Party Name | [ View Report ] [ PDF ] [ X ] */}
+              <div className="px-3 py-2.5 bg-blue-700 text-white flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                  {onBackToAllList && (
-                    <button
-                      type="button"
-                      onClick={onBackToAllList}
-                      className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 print:hidden"
-                      title="Back to All Parties List"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                  )}
-                  <h2 className="text-[18px] font-bold text-white truncate">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onBackToAllList) {
+                        onBackToAllList();
+                      } else {
+                        setSelectedPartyId(null);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 print:hidden"
+                    title="Back"
+                    aria-label="Back"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <h2 className="text-[16px] sm:text-[17px] font-bold text-white truncate">
                     {selectedParty.name}
                   </h2>
                 </div>
-                <div className="flex items-center gap-1 shrink-0 print:hidden">
+                <div className="flex items-center gap-1.5 shrink-0 print:hidden">
                   <button
                     type="button"
                     onClick={() => setIsFullScreenOpen(true)}
-                    className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
-                    title="Full Statement"
-                    aria-label="Full Statement"
+                    title="View Report"
+                    aria-label="View Report"
+                    className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white inline-flex items-center gap-1 text-[12px] font-bold cursor-pointer whitespace-nowrap"
                   >
-                    <FileText className="w-4 h-4" />
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>View Report</span>
                   </button>
                   <button
                     type="button"
-                    disabled={!isOnline}
-                    onClick={() => openAddPartyModal(selectedParty)}
-                    className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer disabled:opacity-50"
-                    title="Edit Party"
-                    aria-label="Edit Party"
+                    onClick={() =>
+                      downloadAdvancePartyKhataPdf({
+                        party: selectedParty,
+                        categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
+                        stats: selectedPartyStats,
+                        rows: buildAdvancePartyKhataRows(
+                          selectedParty.id,
+                          advanceEntries,
+                          selectedParty.openingBalance,
+                          selectedParty.createdAt,
+                          selectedParty.note
+                        ),
+                        settings
+                      })
+                    }
+                    title="Party PDF"
+                    aria-label="Party PDF"
+                    className="h-8 px-2.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 inline-flex items-center gap-1 text-[12px] font-bold cursor-pointer whitespace-nowrap"
                   >
-                    <Edit className="w-4 h-4" />
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>PDF</span>
                   </button>
-                  {canDeleteRecords && (
-                    <button
-                      type="button"
-                      disabled={!isOnline}
-                      onClick={() => setPartyToDelete(selectedParty)}
-                      className="p-1.5 rounded-lg text-blue-100 hover:text-rose-200 hover:bg-white/15 cursor-pointer disabled:opacity-50"
-                      title="Delete Party"
-                      aria-label="Delete Party"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedPartyId(null);
-                      setShowPanelEntries(false);
+                      setShowPanelEntries(true);
                     }}
-                    className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
-                    title="Close Party Panel"
-                    aria-label="Close Party Panel"
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                    title="Close"
+                    aria-label="Close"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
-              {/* Compact 3 Metrics: Total You Give | Total You Got | Net Balance */}
-              <div className="p-3 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-2 shrink-0">
-                <div className="rounded-xl bg-white border border-red-200 px-2.5 py-2 min-w-0">
-                  <div className="text-[11px] font-bold text-red-700 truncate">Total You Give</div>
-                  <div className="text-[14px] font-black font-mono tabular-nums text-red-600 truncate mt-0.5">
-                    {formatCurrency(selectedPartyStats.totalGiven, settings.currency)}
-                  </div>
+              {/* Top Balance Only (V30: No You Gave / You Got boxes or buttons at top) */}
+              <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+                <div className="text-[12px] font-bold uppercase tracking-wide text-slate-600">
+                  Total Balance
                 </div>
-                <div className="rounded-xl bg-white border border-green-200 px-2.5 py-2 min-w-0">
-                  <div className="text-[11px] font-bold text-green-700 truncate">Total You Got</div>
-                  <div className="text-[14px] font-black font-mono tabular-nums text-green-600 truncate mt-0.5">
-                    {formatCurrency(selectedPartyStats.totalRecovered, settings.currency)}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-white border border-blue-200 px-2.5 py-2 min-w-0">
-                  <div className="text-[11px] font-bold text-blue-700 truncate">Net Balance</div>
-                  <div className={`text-[14px] font-black font-mono tabular-nums truncate mt-0.5 ${partyColor.textClass}`}>
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <span className={`text-[16px] sm:text-[18px] font-black font-mono tabular-nums ${partyColor.textClass}`}>
                     {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
-                  </div>
-                  <div className={`text-[10px] font-bold truncate ${partyColor.textClass}`}>
-                    {partyColor.shortHint}
-                  </div>
+                  </span>
+                  <span className={`text-[11px] font-extrabold uppercase ${partyColor.textClass}`}>
+                    {partyColor.englishFull}
+                  </span>
                 </div>
-              </div>
-
-              {/* Compact Equal Action Buttons: [ + ] You Give  |  [ - ] You Got (36px x 36px icons) */}
-              <div className="px-3 py-3 bg-white flex items-center justify-center gap-3 print:hidden shrink-0">
-                <button
-                  type="button"
-                  disabled={!isOnline}
-                  onClick={() => openEntryModal('advance_given', selectedParty.id)}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 cursor-pointer transition min-w-0 disabled:opacity-50"
-                >
-                  <span className="w-9 h-9 max-w-[36px] max-h-[36px] rounded-lg bg-[#16A34A] text-white inline-flex items-center justify-center shrink-0 shadow-xs">
-                    <Plus className="w-4 h-4" />
-                  </span>
-                  <span className="text-[14px] font-bold text-emerald-800 whitespace-nowrap">You Give</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!isOnline}
-                  onClick={() => openEntryModal('advance_recovered', selectedParty.id)}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 cursor-pointer transition min-w-0 disabled:opacity-50"
-                >
-                  <span className="w-9 h-9 max-w-[36px] max-h-[36px] rounded-lg bg-[#DC2626] text-white inline-flex items-center justify-center shrink-0 shadow-xs">
-                    <Minus className="w-4 h-4" />
-                  </span>
-                  <span className="text-[14px] font-bold text-rose-800 whitespace-nowrap">You Got</span>
-                </button>
               </div>
 
               {/* Auto-Match Prompt Banner */}
               {selectedPartyAutoMatch && (
-                <div className="px-3 py-2 bg-blue-50 border-t border-blue-200 flex flex-wrap items-center justify-between gap-2 print:hidden shrink-0">
+                <div className="px-3 py-2 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 print:hidden shrink-0">
                   <div className="flex items-center gap-1.5 text-xs">
                     <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                     <span className="font-bold text-slate-800">
@@ -1217,116 +1489,68 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
               )}
 
-              {/* Clean Compact Strip: Toggle Entries + Quick Icons */}
-              <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 print:hidden shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowPanelEntries(prev => !prev)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 text-[13px] font-bold text-blue-700 cursor-pointer"
-                >
-                  <span>Entries ({selectedPartyKhataRows.length})</span>
-                  {showPanelEntries ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={!isOnline}
-                    onClick={() => {
-                      setLinkSearch('');
-                      setLinkingParty(selectedParty);
-                    }}
-                    title={linkBtnLabel}
-                    aria-label={linkBtnLabel}
-                    className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 cursor-pointer disabled:opacity-50"
-                  >
-                    <Link2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportPartyKhataExcel}
-                    title="Excel"
-                    aria-label="Excel"
-                    className="p-1.5 rounded-lg bg-white border border-slate-200 text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadAdvancePartyKhataPdf({
-                        party: selectedParty,
-                        categoryLabel: getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta),
-                        stats: selectedPartyStats,
-                        rows: buildAdvancePartyKhataRows(
-                          selectedParty.id,
-                          advanceEntries,
-                          selectedParty.openingBalance,
-                          selectedParty.createdAt,
-                          selectedParty.note
-                        ),
-                        settings
-                      })
-                    }
-                    title="PDF Report"
-                    aria-label="PDF Report"
-                    className="p-1.5 rounded-lg bg-white border border-slate-200 text-blue-700 hover:bg-blue-50 cursor-pointer"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Collapsible Entries Table inside Left Panel */}
-              {showPanelEntries && (
-                <div className="border-t border-slate-200 flex flex-col max-h-[380px]">
-                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 print:hidden shrink-0">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                      <input
-                        type="text"
-                        placeholder="Search entries..."
-                        value={khataSearch}
-                        onChange={e => setKhataSearch(e.target.value)}
-                        className="w-full pl-8 pr-3 py-1.5 text-[13px] rounded-lg border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
-                      />
-                    </div>
+              {/* Search + Full-Height Scrollable Entries Report Table */}
+              <div className="flex-1 min-h-0 flex flex-col">
+                <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 print:hidden shrink-0 flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="Search entries..."
+                      value={khataSearch}
+                      onChange={e => setKhataSearch(e.target.value)}
+                      className="w-full pl-8 pr-3 py-1.5 text-[12px] rounded-lg border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
+                    />
                   </div>
-                  <DragScrollDiv className="bg-white flex-1 overflow-auto min-h-[160px]">
-                    {selectedPartyKhataRows.length === 0 ? (
-                      <div className="py-8 px-4 text-center text-slate-400 text-[13px]">No entries yet.</div>
-                    ) : (
-                      <div className="divide-y divide-slate-200">
-                        {selectedPartyKhataRows.map(row => {
+                  <span className="text-[11px] font-bold text-blue-700 whitespace-nowrap">
+                    {selectedPartyKhataRows.length} Entries
+                  </span>
+                </div>
+
+                <DragScrollDiv className="flex-1 min-h-0 overflow-y-scroll overflow-x-auto bg-white">
+                  <table className="w-full text-left border-collapse text-[12px]">
+                    <thead className="sticky top-0 z-10 bg-blue-50 border-b border-blue-200 text-blue-900 font-bold uppercase tracking-wide text-[11px]">
+                      <tr>
+                        <th className="px-2.5 py-2 whitespace-nowrap">Date</th>
+                        <th className="px-2.5 py-2">Detail</th>
+                        <th className="px-2.5 py-2 text-right whitespace-nowrap">You Gave</th>
+                        <th className="px-2.5 py-2 text-right whitespace-nowrap">You Got</th>
+                        <th className="px-2.5 py-2 text-right whitespace-nowrap">Balance</th>
+                        <th className="px-2 py-2 w-12 print:hidden" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {selectedPartyKhataRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-10 text-center text-slate-400 text-[13px]">
+                            No entries yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        selectedPartyKhataRows.map(row => {
                           const rowColor = getBalanceColor(row.balance);
                           const cleanDetail = sanitizeLedgerText(row.detail);
                           const isSyntheticOpening = row.entry.id.startsWith('__opening_');
                           return (
-                            <div
-                              key={row.entry.id}
-                              className="px-3 py-2.5 bg-white hover:bg-blue-50/40 transition flex items-start justify-between gap-2"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="text-[11px] text-slate-500 truncate">
-                                  {formatKhataDateTime(row.date, row.createdAt)}
-                                </div>
-                                <div className="text-[13px] font-bold text-slate-900 truncate">
-                                  {row.refNo && row.refNo !== '-' ? `#${row.refNo} · ` : ''}{cleanDetail}
-                                </div>
-                                <div className={`text-[11px] font-mono font-bold ${rowColor.textClass}`}>
-                                  Bal: {formatCurrency(Math.abs(row.balance), settings.currency)} ({rowColor.shortHint})
-                                </div>
-                              </div>
-                              <div className="text-right shrink-0 space-y-1">
-                                <div className="font-mono text-[13px] font-bold">
-                                  {row.givenDebit > 0 && (
-                                    <div className={YOU_GAVE_TEXT_CLASS}>-{formatCurrency(row.givenDebit, settings.currency)}</div>
-                                  )}
-                                  {row.recoveredCredit > 0 && (
-                                    <div className={YOU_GOT_TEXT_CLASS}>+{formatCurrency(row.recoveredCredit, settings.currency)}</div>
-                                  )}
-                                </div>
+                            <tr key={row.entry.id} className="bg-white hover:bg-blue-50/40 transition">
+                              <td className="px-2.5 py-1.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                {row.date && row.date !== '-' ? formatDDMMYYYY(row.date) : 'Opening'}
+                              </td>
+                              <td className="px-2.5 py-1.5 font-semibold text-slate-900 max-w-[140px] truncate" title={cleanDetail}>
+                                {row.refNo && row.refNo !== '-' ? `#${row.refNo} · ` : ''}{cleanDetail}
+                              </td>
+                              <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.givenDebit > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                                {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
+                              </td>
+                              <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.recoveredCredit > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                                {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
+                              </td>
+                              <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowColor.textClass}`}>
+                                {formatCurrency(Math.abs(row.balance), settings.currency)}
+                              </td>
+                              <td className="px-1.5 py-1.5 text-right whitespace-nowrap print:hidden">
                                 {!isSyntheticOpening && (
-                                  <div className="flex items-center justify-end gap-1 print:hidden">
+                                  <div className="inline-flex items-center gap-0.5">
                                     <button
                                       type="button"
                                       disabled={!isOnline}
@@ -1337,346 +1561,74 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                         setCorrectionReason('');
                                         setCorrectionDate(getTodayKarachiDate());
                                       }}
-                                      className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-[10px] font-bold text-blue-700 cursor-pointer disabled:opacity-50"
+                                      title="Edit Entry"
+                                      aria-label="Edit Entry"
+                                      className="p-1 rounded text-blue-600 hover:bg-blue-50 cursor-pointer disabled:opacity-50"
                                     >
-                                      Edit
+                                      <Pencil className="w-3 h-3" />
                                     </button>
                                     {canDeleteRecords && (
                                       <button
                                         type="button"
                                         disabled={!isOnline}
                                         onClick={() => setEntryToDelete(row.entry)}
-                                        className="p-0.5 rounded text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-50"
                                         title="Delete Entry"
+                                        aria-label="Delete Entry"
+                                        className="p-1 rounded text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-50"
                                       >
                                         <Trash2 className="w-3 h-3" />
                                       </button>
                                     )}
                                   </div>
                                 )}
-                              </div>
-                            </div>
+                              </td>
+                            </tr>
                           );
-                        })}
-                      </div>
-                    )}
-                  </DragScrollDiv>
-                </div>
-              )}
-            </div>
-          );
-        })()}
+                        })
+                      )}
+                    </tbody>
+                    <tfoot className="sticky bottom-0 z-10 bg-blue-50 border-t-2 border-blue-200 font-black text-[11px] text-slate-900">
+                      <tr>
+                        <td className="px-2.5 py-2 whitespace-nowrap">TOTAL</td>
+                        <td className="px-2.5 py-2 text-blue-700 whitespace-nowrap">{selectedPartyKhataRows.length} Entries</td>
+                        <td className="px-2.5 py-2 text-right font-mono tabular-nums text-red-700 whitespace-nowrap">
+                          {formatCurrency(selectedPartyStats.totalGiven, settings.currency)}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono tabular-nums text-green-700 whitespace-nowrap">
+                          {formatCurrency(selectedPartyStats.totalRecovered, settings.currency)}
+                        </td>
+                        <td className={`px-2.5 py-2 text-right font-mono tabular-nums whitespace-nowrap ${partyColor.textClass}`}>
+                          {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
+                        </td>
+                        <td className="print:hidden" />
+                      </tr>
+                    </tfoot>
+                  </table>
+                </DragScrollDiv>
+              </div>
 
-        {/* RIGHT SIDE (Split View) OR FULL WIDTH (Initial / Full Screen List): ADVANCE PARTIES LIST */}
-        <div className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col w-full lg:flex-1 min-w-0 print:hidden ${
-          isListFullScreen
-            ? 'lg:max-h-[calc(100dvh-var(--erp-header-h,72px)-2.5rem)] min-h-[500px]'
-            : 'lg:max-h-[calc(100dvh-var(--erp-header-h,72px)-6.5rem)] min-h-[440px]'
-        }`}>
-          {/* Clean Blue Header */}
-          <div className="bg-blue-700 text-white px-4 py-3 shrink-0 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {isListFullScreen && (
-                <button
-                  type="button"
-                  onClick={() => setIsListFullScreen(false)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white text-[14px] font-bold cursor-pointer shrink-0 transition"
-                  title="Back to Split View"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Back</span>
-                </button>
-              )}
-              <h3 className="text-[18px] font-bold tracking-tight truncate">
-                ADVANCE LEDGER - Parties List
-              </h3>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {!isListFullScreen && (
-                <span className="hidden sm:inline text-[14px] font-bold text-blue-100 whitespace-nowrap">
-                  {filteredPartyRows.length} Parties
-                </span>
-              )}
-              {selectedParty && !isListFullScreen && (
-                <button
-                  type="button"
-                  onClick={() => setIsListFullScreen(true)}
-                  title="Expand List Full Screen"
-                  aria-label="Expand List Full Screen"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white text-[14px] font-bold cursor-pointer shrink-0 transition"
-                >
-                  <Maximize2 className="w-4 h-4" />
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-
-            {/* Search Bar + [ + Add Party ] + Category Strip */}
-            <div className="px-4 py-3 border-b border-slate-200 space-y-2.5 bg-blue-50/40 shrink-0">
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <div className="relative flex-1 min-w-0">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    placeholder="Search party name, phone or bill no..."
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 text-[14px] rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
+              {/* Bottom Fixed 2 Buttons (V30: YOU GAVE Rs. Red + YOU GOT Rs. Green) */}
+              <div className="shrink-0 bg-white border-t border-slate-200 p-2.5 grid grid-cols-2 gap-2.5 print:hidden">
                 <button
                   type="button"
                   disabled={!isOnline}
-                  onClick={() => openAddPartyModal()}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[14px] font-bold shadow-xs cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                  onClick={() => openEntryModal('advance_given', selectedParty.id)}
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl ${YOU_GAVE_BTN_CLASS} inline-flex items-center justify-center gap-1.5 text-[14px] font-black shadow-xs cursor-pointer transition disabled:opacity-50`}
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Party</span>
+                  <span>YOU GAVE {settings.currency}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!isOnline}
+                  onClick={() => openEntryModal('advance_recovered', selectedParty.id)}
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl ${YOU_GOT_BTN_CLASS} inline-flex items-center justify-center gap-1.5 text-[14px] font-black shadow-xs cursor-pointer transition disabled:opacity-50`}
+                >
+                  <span>YOU GOT {settings.currency}</span>
                 </button>
               </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCombinedCategoryKeys(null);
-                    setActiveCategory('all');
-                  }}
-                  className={`px-2.5 py-1 rounded-md text-[14px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border ${
-                    !isCombineActive && activeCategory === 'all'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
-                  }`}
-                >
-                  All ({categoryCounts.all || 0})
-                </button>
-                {categoryTabs.map(cat => {
-                  const isActive = !isCombineActive && activeCategory === cat.key;
-                  const isMenuOpen = openCategoryMenuKey === cat.key;
-                  return (
-                    <div
-                      key={cat.key}
-                      onPointerDown={() => startCatLongPress(cat.key)}
-                      onPointerUp={clearCatLongPress}
-                      onPointerLeave={clearCatLongPress}
-                      onPointerCancel={clearCatLongPress}
-                      className={`group relative inline-flex items-center gap-0.5 rounded-md border px-2.5 py-1 text-[14px] font-bold transition shrink-0 ${
-                        isActive
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (longPressTriggeredRef.current) {
-                            longPressTriggeredRef.current = false;
-                            return;
-                          }
-                          setCombinedCategoryKeys(null);
-                          setActiveCategory(cat.key);
-                        }}
-                        className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? 'bg-white' : cat.colorDotClass}`} />
-                        <span>{cat.name} ({categoryCounts[cat.key] || 0})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          setOpenCategoryMenuKey(prev => (prev === cat.key ? null : cat.key));
-                        }}
-                        title={`Options for ${cat.name}`}
-                        aria-label={`Options for ${cat.name}`}
-                        className={`p-0.5 rounded cursor-pointer transition-opacity ${
-                          isActive ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200/80 text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        <MoreVertical className="w-3 h-3" />
-                      </button>
-                      {isMenuOpen && (
-                        <div
-                          onClick={e => e.stopPropagation()}
-                          className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditCategory(cat.key)}
-                            className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>Edit Name</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenDeleteCategory(cat.key)}
-                            className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete Category</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={handleOpenAddCategory}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-[14px] font-bold text-blue-700 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Category</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsCombineModalOpen(true)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[14px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition ${
-                    isCombineActive
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                      : 'bg-white hover:bg-blue-50 border-blue-200 text-blue-700'
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Combine Data</span>
-                </button>
-              </div>
-
-              {isCombineActive && (
-                <div className="rounded-lg bg-white border border-blue-200 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
-                  <div className="min-w-0">
-                    <span className="font-black text-blue-700 truncate">{activeCategoryName}</span>
-                    <span className="text-[11px] text-slate-500 ml-2">{filteredPartyRows.length} Parties A-Z</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCombinedCategoryKeys(null)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-rose-50 border border-blue-200 text-xs font-bold text-blue-800 hover:text-rose-700 cursor-pointer shrink-0"
-                  >
-                    <X className="w-3 h-3" />
-                    <span>Clear</span>
-                  </button>
-                </div>
-              )}
             </div>
-
-            {/* Parties List Rows: Party Name | You Give | You Got | Balance | [ > ] */}
-            <DragScrollDiv className="flex-1 overflow-auto bg-white min-h-[280px]">
-              <div className="hidden md:grid md:grid-cols-[minmax(0,2fr)_minmax(100px,1fr)_minmax(100px,1fr)_minmax(120px,1fr)_44px] items-center gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-[14px] font-bold text-slate-600 sticky top-0 z-10">
-                <div>Party Name</div>
-                <div className={`text-right ${YOU_GAVE_TEXT_CLASS}`}>You Give</div>
-                <div className={`text-right ${YOU_GOT_TEXT_CLASS}`}>You Got</div>
-                <div className="text-right text-slate-800">Balance</div>
-                <div />
-              </div>
-
-              {filteredPartyRows.length === 0 ? (
-                <div className="py-14 px-4 text-center text-slate-400 text-[14px]">
-                  <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                  <p>No advance parties found in this section.</p>
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-200">
-                  {filteredPartyRows.map(row => {
-                    const rowBalColor = getBalanceColor(row.balance);
-                    const isSelectedRow = selectedParty?.id === row.party.id;
-                    const openPartyDetail = () => {
-                      setSelectedPartyId(row.party.id);
-                      setIsListFullScreen(false);
-                      setKhataSearch('');
-                    };
-
-                    return (
-                      <div
-                        key={row.party.id}
-                        onClick={openPartyDetail}
-                        className={`px-4 py-3 transition cursor-pointer flex flex-col md:grid md:grid-cols-[minmax(0,2fr)_minmax(100px,1fr)_minmax(100px,1fr)_minmax(120px,1fr)_44px] md:items-center gap-2.5 md:gap-3 ${
-                          isSelectedRow
-                            ? 'bg-blue-50 ring-1 ring-inset ring-blue-300'
-                            : 'hover:bg-blue-50/50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-10 h-10 rounded-full font-black text-sm flex items-center justify-center shrink-0 border bg-blue-50 text-blue-700 border-blue-200">
-                            {getMonogram(row.party.name)}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-bold text-[15px] sm:text-base text-slate-900 truncate">
-                                {row.party.name}
-                              </span>
-                              {row.party.linkedTargetName && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700">
-                                  <Link2 className="w-3 h-3" />
-                                  <span className="truncate max-w-[100px]">{row.party.linkedTargetName}</span>
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-xs text-slate-500 mt-0.5 truncate">
-                              {formatKhataDateTime(row.lastActivityDate, row.lastActivityTs)} &bull;{' '}
-                              <span className="font-bold text-blue-700">{row.categoryLabel}</span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              openPartyDetail();
-                            }}
-                            aria-label={`Open ${row.party.name}`}
-                            className="md:hidden w-9 h-9 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white inline-flex items-center justify-center shrink-0 transition cursor-pointer"
-                          >
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-2 md:contents text-[14px]">
-                          <div className="md:text-right">
-                            <span className="md:hidden block text-[11px] font-bold text-slate-500">You Give</span>
-                            <span className={`font-mono font-bold tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
-                              {formatCurrency(row.totalGiven, settings.currency)}
-                            </span>
-                          </div>
-                          <div className="md:text-right">
-                            <span className="md:hidden block text-[11px] font-bold text-slate-500">You Got</span>
-                            <span className={`font-mono font-bold tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
-                              {formatCurrency(row.totalRecovered, settings.currency)}
-                            </span>
-                          </div>
-                          <div className="md:text-right">
-                            <span className="md:hidden block text-[11px] font-bold text-slate-500">Balance</span>
-                            <div className={`font-mono font-black tabular-nums ${rowBalColor.textClass}`}>
-                              {formatCurrency(Math.abs(row.balance), settings.currency)}
-                            </div>
-                            <div className={`text-[11px] font-bold ${rowBalColor.textClass}`}>
-                              {rowBalColor.shortHint}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="hidden md:flex justify-end">
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              openPartyDetail();
-                            }}
-                            aria-label={`Open ${row.party.name}`}
-                            className="w-9 h-9 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white inline-flex items-center justify-center shrink-0 transition cursor-pointer"
-                          >
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </DragScrollDiv>
-        </div>
+          );
+        })()}
       </div>
 
       {/* =====================================================================
@@ -2597,30 +2549,61 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         }}
       />
 
-      {/* Orange View Report Modal (All Advance Categories except Job Holder Adv) */}
+      {/* 5-Column View Report Modal (All Advance Categories) */}
       <OrangeViewReportModal
         isOpen={isOrangeReportOpen}
         title={`${activeCategoryName} — Advance Report`}
         currency={settings.currency}
         companyName={settings.factoryName}
+        initialIncludeZeroBalance={orangeReportIncludeZero}
         rows={filteredPartyRows.map(r => ({
           id: r.party.id,
           partyName: r.party.name,
           category: r.categoryLabel,
           lastActivity: r.lastActivityDate || r.lastActivityTs,
           youGave: r.totalGiven,
-          youGot: r.totalRecovered
+          youGot: r.totalRecovered,
+          balance: r.balance
         }))}
         onClose={() => setIsOrangeReportOpen(false)}
       />
 
-      {/* JOB HOLDER ADV Specific Report Modal (ONLY when Job Holder Adv is active) */}
-      <JobHolderReportModal
-        isOpen={isJobHolderReportOpen}
-        tabLabel={activeCategoryName}
-        rows={filteredPartyRows}
-        settings={settings}
-        onClose={() => setIsJobHolderReportOpen(false)}
+      {/* View Report Options Prompt (WITHOUT ZERO / WITH ZERO / CANCEL) */}
+      <AllPartiesPdfOptionsModal
+        isOpen={isReportOptionsOpen}
+        mode="report"
+        title="Advance Ledger — View Report"
+        subtitle="Choose which parties to show in View Report:"
+        totalCount={filteredPartyRows.length}
+        zeroCount={filteredPartyRows.filter(r => Math.abs(Number(r.balance) || 0) < 0.005).length}
+        onClose={() => setIsReportOptionsOpen(false)}
+        onSelect={includeZero => {
+          setIsReportOptionsOpen(false);
+          setOrangeReportIncludeZero(includeZero);
+          setIsOrangeReportOpen(true);
+        }}
+      />
+
+      {/* All-Parties PDF Options Modal (WITHOUT ZERO / WITH ZERO / CANCEL) */}
+      <AllPartiesPdfOptionsModal
+        isOpen={isPdfOptionsModalOpen}
+        mode="pdf"
+        title="Advance Ledger — All Parties PDF"
+        totalCount={filteredPartyRows.length}
+        zeroCount={filteredPartyRows.filter(r => Math.abs(Number(r.balance) || 0) < 0.005).length}
+        onClose={() => setIsPdfOptionsModalOpen(false)}
+        onSelect={includeZeroBalance => {
+          setIsPdfOptionsModalOpen(false);
+          downloadAdvancePartyListPdf({
+            tabLabel: activeCategoryName,
+            categoryKey: activeCategory,
+            rows: filteredPartyRows,
+            totalBalance: dashboardTotals.totalBalance,
+            settings,
+            includeZeroBalance
+          });
+          showToast('Opened Advance Party List PDF');
+        }}
       />
 
       {/* Full Screen Debit / Credit / Balance Party Statement */}
@@ -2650,6 +2633,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             }))}
           currency={settings.currency}
           companyName={settings.factoryName}
+          onYouGave={isOnline ? () => openEntryModal('advance_given', selectedParty.id) : undefined}
+          onYouGot={isOnline ? () => openEntryModal('advance_recovered', selectedParty.id) : undefined}
           onClose={() => setIsFullScreenOpen(false)}
         />
       )}

@@ -673,7 +673,7 @@ export const AuthFlow: React.FC = () => {
                       Create New Account
                     </button>
                     <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-xs text-left">
-                      <span className="font-semibold text-slate-700">App Password change karna hai?</span>
+                      <span className="font-semibold text-slate-700">Need to change App Password?</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -828,7 +828,7 @@ export const AuthFlow: React.FC = () => {
                       </button>
 
                       <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex items-center justify-between gap-2 text-xs text-left">
-                        <span className="font-semibold text-slate-700">App Password change karna hai?</span>
+                        <span className="font-semibold text-slate-700">Need to change App Password?</span>
                         <button
                           type="button"
                           onClick={() => {

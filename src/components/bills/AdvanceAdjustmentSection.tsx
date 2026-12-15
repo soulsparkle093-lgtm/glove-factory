@@ -137,11 +137,11 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
   if (advanceParties.length === 0) return null;
 
   return (
-    <div className="rounded-xl border-2 border-orange-200 bg-gradient-to-br from-orange-50/80 via-amber-50/40 to-purple-50/60 p-3.5 space-y-3">
+    <div className="rounded-xl border-2 border-blue-200 bg-gradient-to-br from-blue-50/80 via-indigo-50/40 to-slate-50/60 p-3.5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Coins className="w-4 h-4 text-orange-600 shrink-0" />
-          <span className="font-black text-xs uppercase text-orange-900">
+          <Coins className="w-4 h-4 text-blue-600 shrink-0" />
+          <span className="font-black text-xs uppercase text-blue-900">
             Advance Adjustment - From Advance Ledger
           </span>
         </div>
@@ -184,7 +184,7 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
                 }
               }
             }}
-            className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-white text-xs font-bold text-slate-800"
+            className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white text-xs font-bold text-slate-800"
           >
             <option value="__none__">-- No Advance Ledger Party --</option>
             {advanceParties.map(p => {
@@ -198,7 +198,7 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
           </select>
         </div>
 
-        <div className="rounded-lg bg-white border border-orange-200 px-3 py-1.5 flex items-center justify-between">
+        <div className="rounded-lg bg-white border border-blue-200 px-3 py-1.5 flex items-center justify-between">
           <span className="text-[11px] font-bold text-slate-600">Advance Balance:</span>
           <span
             className={`text-sm font-black font-mono ${
@@ -211,23 +211,23 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
       </div>
 
       {activeAdvanceParty && liveAdvanceBalance > 0 && isOnline && (
-        <div className="space-y-2.5 pt-1 border-t border-orange-200/70">
+        <div className="space-y-2.5 pt-1 border-t border-blue-200/70">
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <label className="inline-flex items-center gap-1.5 font-bold text-slate-800 cursor-pointer">
               <input
                 type="checkbox"
                 checked={currentMode === 'full'}
                 onChange={() => handleSelectMode(currentMode === 'full' ? 'none' : 'full')}
-                className="rounded border-orange-400 text-orange-600"
+                className="rounded border-blue-400 text-blue-600"
               />
-              <span>Full Advance Cut Karo</span>
+              <span>Deduct Full Advance</span>
             </label>
             <label className="inline-flex items-center gap-1.5 font-bold text-slate-800 cursor-pointer">
               <input
                 type="checkbox"
                 checked={currentMode === 'partial'}
                 onChange={() => handleSelectMode(currentMode === 'partial' ? 'none' : 'partial')}
-                className="rounded border-orange-400 text-orange-600"
+                className="rounded border-blue-400 text-blue-600"
               />
               <span>Partial Cut</span>
             </label>
@@ -238,13 +238,13 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
                 onChange={() => handleSelectMode('none')}
                 className="rounded border-slate-400 text-slate-600"
               />
-              <span>Advance Mat Kato</span>
+              <span>Do Not Deduct Advance</span>
             </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
             <div>
-              <label className="block text-[10px] font-bold uppercase text-orange-800 mb-1">
+              <label className="block text-[10px] font-bold uppercase text-blue-800 mb-1">
                 Advance to Cut (Max {formatCurrency(maxCut, currency)})
               </label>
               <input
@@ -263,20 +263,20 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
                     cutAmount: raw
                   });
                 }}
-                className="w-full px-3 py-1.5 rounded-lg border border-orange-300 bg-white font-mono font-black text-sm text-rose-700 disabled:bg-slate-100 disabled:text-slate-400"
+                className="w-full px-3 py-1.5 rounded-lg border border-blue-300 bg-white font-mono font-black text-sm text-rose-700 disabled:bg-slate-100 disabled:text-slate-400"
               />
             </div>
 
-            <div className="rounded-lg bg-white border-2 border-purple-200 px-3 py-2 flex items-center justify-between">
-              <span className="text-[11px] font-black uppercase text-purple-900">Payable Now:</span>
-              <span className="text-sm font-black font-mono text-purple-800">
+            <div className="rounded-lg bg-white border-2 border-indigo-200 px-3 py-2 flex items-center justify-between">
+              <span className="text-[11px] font-black uppercase text-indigo-900">Payable Now:</span>
+              <span className="text-sm font-black font-mono text-indigo-800">
                 {formatCurrency(payableNow, currency)}
               </span>
             </div>
           </div>
 
           {currentCutAmount > 0 && (
-            <div className="text-[11px] font-bold text-slate-700 bg-white/80 rounded-lg px-2.5 py-1.5 border border-orange-200">
+            <div className="text-[11px] font-bold text-slate-700 bg-white/80 rounded-lg px-2.5 py-1.5 border border-blue-200">
               Bill {formatCurrency(cleanBillAmt, currency)} - Advance Cut{' '}
               {formatCurrency(currentCutAmount, currency)} = Payable{' '}
               {formatCurrency(payableNow, currency)}

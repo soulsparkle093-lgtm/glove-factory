@@ -41,12 +41,14 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
 }) => {
   const [filterKind, setFilterKind] = useState<'all' | 'party' | 'banda'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [includeZeroBalance, setIncludeZeroBalance] = useState<boolean>(false);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rows
       .filter(r => {
         if (filterKind !== 'all' && r.entityKind !== filterKind) return false;
+        if (!includeZeroBalance && Math.abs(r.balance) < 0.005) return false;
         if (!q) return true;
         return (
           r.name.toLowerCase().includes(q) ||
@@ -56,7 +58,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
         );
       })
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-  }, [rows, filterKind, searchQuery]);
+  }, [rows, filterKind, searchQuery, includeZeroBalance]);
 
   const totals = useMemo(() => {
     let totalGive = 0;
@@ -76,24 +78,24 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
 
-    doc.setFillColor(29, 78, 216);
-    doc.rect(0, 0, pageWidth, 26, 'F');
+    doc.setDrawColor(15, 23, 42);
+    doc.rect(14, 10, pageWidth - 28, 16, 'S');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.setTextColor(255, 255, 255);
-    doc.text(`${sellerName} — All Parties List`, 14, 12);
-    doc.setFontSize(9.5);
+    doc.setFontSize(13.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${sellerName} — All Parties List`, 18, 17.5);
+    doc.setFontSize(9);
     doc.text(
       `Parties: ${filteredRows.length}   |   You Will Give: ${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}   |   You Will Get: ${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
-      14,
-      20
+      18,
+      23
     );
 
     autoTable(doc, {
-      startY: 32,
+      startY: 31,
       margin: { left: 14, right: 14, bottom: 16 },
       theme: 'grid',
-      head: [['Party / Individual Name', 'Category / Type', 'Last Activity', 'You Will Give', 'You Will Get', 'Balance']],
+      head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
       body:
         filteredRows.length > 0
           ? filteredRows.map(r => {
@@ -101,37 +103,33 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
               const give = bal < 0 ? Math.abs(bal) : 0;
               const get = bal > 0 ? bal : 0;
               const typeStr = r.category || (r.entityKind === 'banda' ? 'Individual' : 'Party');
-              const lastAct = r.lastActivity ? formatJobHolderDateNoTime(r.lastActivity, r.lastActivity) : '-';
-              const balLabel = bal === 0 ? '0 (Settled)' : `${fmtAmt(bal, currency)} (${bal > 0 ? 'Get' : 'Give'})`;
+              const balLabel = bal === 0 ? `${currency} 0 (Settled)` : `${fmtAmt(bal, currency)} (${bal > 0 ? 'You Will Get' : 'You Will Give'})`;
               return [
                 r.name,
                 typeStr,
-                lastAct,
-                give > 0 ? `${currency} ${Math.round(give).toLocaleString('en-US')}` : '0',
-                get > 0 ? `${currency} ${Math.round(get).toLocaleString('en-US')}` : '0',
+                give > 0 ? `${currency} ${Math.round(give).toLocaleString('en-US')}` : `${currency} 0`,
+                get > 0 ? `${currency} ${Math.round(get).toLocaleString('en-US')}` : `${currency} 0`,
                 balLabel
               ];
             })
-          : [['No parties found', '-', '-', '0', '0', '0']],
+          : [['No parties found', '-', `${currency} 0`, `${currency} 0`, `${currency} 0 (Settled)`]],
       foot: [
         [
-          `GRAND TOTAL (${filteredRows.length})`,
-          filterKind === 'all' ? 'All' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only',
-          '',
+          'GRAND TOTAL',
+          `${filteredRows.length} Parties`,
           `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`,
           `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
-          `${fmtAmt(totals.netBalance, currency)} (${totals.netBalance >= 0 ? 'Get' : 'Give'})`
+          `${fmtAmt(totals.netBalance, currency)} (${totals.netBalance >= 0 ? 'You Will Get' : 'You Will Give'})`
         ]
       ],
-      styles: { fontSize: 8.2, cellPadding: 2.3, textColor: [15, 23, 42] },
-      headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold' },
-      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold' },
+      styles: { fontSize: 8.2, cellPadding: 2.2, textColor: [15, 23, 42], lineColor: [71, 85, 105] },
+      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [30, 41, 59] },
+      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [30, 41, 59] },
       columnStyles: {
         1: { cellWidth: 28 },
-        2: { cellWidth: 24 },
-        3: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [220, 38, 38] },
-        4: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [22, 163, 74] },
-        5: { halign: 'right', cellWidth: 30, fontStyle: 'bold' }
+        2: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [220, 38, 38] },
+        3: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [22, 163, 74] },
+        4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
       }
     });
 
@@ -149,10 +147,11 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs sm:text-sm font-black text-white cursor-pointer shrink-0 print:hidden"
+              title="Back"
+              aria-label="Back"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer shrink-0 print:hidden"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Back</span>
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -181,22 +180,46 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
             </div>
           </div>
 
-          <div className="flex items-center gap-2 print:hidden">
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <div className="inline-flex items-center rounded-xl bg-white/15 border border-white/25 p-0.5 text-[11px] font-bold">
+              <span className="px-2 text-blue-100 whitespace-nowrap">Zero Bal:</span>
+              <button
+                type="button"
+                onClick={() => setIncludeZeroBalance(false)}
+                className={`px-2 py-1 rounded-lg transition cursor-pointer ${
+                  !includeZeroBalance ? 'bg-white text-blue-800 shadow-2xs' : 'text-white hover:bg-white/15'
+                }`}
+              >
+                NO
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncludeZeroBalance(true)}
+                className={`px-2 py-1 rounded-lg transition cursor-pointer ${
+                  includeZeroBalance ? 'bg-white text-blue-800 shadow-2xs' : 'text-white hover:bg-white/15'
+                }`}
+              >
+                YES
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs sm:text-sm font-bold text-white cursor-pointer"
+              title="Print"
+              aria-label="Print"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer transition"
             >
               <Printer className="w-4 h-4" />
-              <span>Print</span>
             </button>
             <button
               type="button"
               onClick={handleDownloadPdf}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-blue-800 hover:bg-blue-50 text-xs sm:text-sm font-black shadow-xs cursor-pointer"
+              title="Download PDF"
+              aria-label="Download PDF"
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-white text-blue-800 hover:bg-blue-50 text-xs font-black shadow-xs cursor-pointer transition"
             >
               <Download className="w-4 h-4" />
-              <span>Download PDF</span>
+              <span>PDF</span>
             </button>
           </div>
         </div>

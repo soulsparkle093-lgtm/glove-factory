@@ -209,7 +209,7 @@ export const MoveBillToOrderModal: React.FC<MoveBillToOrderModalProps> = ({
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[11px] text-emerald-900 flex items-start gap-2">
                 <PackageCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                 <span>
-                  Bill <strong>{bill.billNo}</strong>, matching delivery pairs, and Khata account balance will transfer cleanly to{' '}
+                  Bill <strong>{bill.billNo}</strong>, matching delivery pairs, and Ledger account balance will transfer cleanly to{' '}
                   <strong>{selectedCustomer}</strong> ({targetOrder?.orderNo || 'selected order'}) without double-counting stock.
                 </span>
               </div>

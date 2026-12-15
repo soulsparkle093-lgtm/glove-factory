@@ -403,47 +403,47 @@ export const GlobalPdfViewerModal: React.FC = () => {
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold transition cursor-pointer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 transition cursor-pointer"
             title="Print PDF"
+            aria-label="Print PDF"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Print</span>
+            <Printer className="w-4 h-4" />
           </button>
 
-          {/* View in New Browser Tab (NO download attribute -> Views instead of downloading) */}
+          {/* View in New Browser Tab */}
           {blobUrl && (
             <a
               href={blobUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold transition"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 transition"
               title="View PDF in Full Tab"
+              aria-label="View PDF in Full Tab"
             >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>View</span>
+              <ExternalLink className="w-4 h-4" />
             </a>
           )}
 
-          {/* Explicit Download Button - ONLY trigger for file save */}
+          {/* Explicit Download Button */}
           <button
             type="button"
             onClick={handleExplicitDownload}
-            className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-sm transition cursor-pointer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition cursor-pointer"
             title={`Download ${request.fileName}`}
+            aria-label={`Download ${request.fileName}`}
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download PDF</span>
+            <Download className="w-4 h-4" />
           </button>
 
           {/* Close Viewer */}
           <button
             type="button"
             onClick={handleClose}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold transition cursor-pointer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-700 hover:bg-slate-600 text-white transition cursor-pointer"
             title="Close PDF Viewer (Esc)"
+            aria-label="Close PDF Viewer"
           >
             <X className="w-4 h-4" />
-            <span className="hidden sm:inline">Close</span>
           </button>
         </div>
       </div>

@@ -96,6 +96,7 @@ import {
   verifyOrderSyncConsistency
 } from '../utils/deliveryCalculations';
 import { doesBillBelongToOrder } from '../utils/orderBillCalculations';
+import { isNonStockLedgerEntryName } from '../utils/stockFilters';
 import {
   emailToDocKey,
   hashPasswordPBKDF2,
@@ -1759,7 +1760,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const products = useMemo(
     () =>
       rawProducts.filter(
-        p => isSameCompany(p, activeCompanyId) && !deletedProductNames.has((p.gloveName || '').trim().toLowerCase())
+        p =>
+          isSameCompany(p, activeCompanyId) &&
+          !deletedProductNames.has((p.gloveName || '').trim().toLowerCase()) &&
+          !isNonStockLedgerEntryName(p.gloveName)
       ),
     [rawProducts, activeCompanyId, deletedProductNames]
   );
@@ -1823,7 +1827,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           !deletedCuttingIdSet.has(l.id.replace(/^stk-/, '')) &&
           (!l.referenceId || (!deletedCuttingIdSet.has(l.referenceId) && !deletedDeliveryIdSet.has(l.referenceId))) &&
           (!l.orderId || !deletedOrderIdSet.has(l.orderId)) &&
-          !deletedProductNames.has((l.productName || '').trim().toLowerCase())
+          !deletedProductNames.has((l.productName || '').trim().toLowerCase()) &&
+          !isNonStockLedgerEntryName(l.productName)
       ),
     [rawStockLedger, activeCompanyId, deletedCuttingIdSet, deletedDeliveryIdSet, deletedOrderIdSet, deletedProductNames]
   );
@@ -1833,7 +1838,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         .filter(
           s =>
             isSameCompany(s, activeCompanyId) &&
-            !deletedProductNames.has((s.article || s.articleName || '').trim().toLowerCase())
+            !deletedProductNames.has((s.article || s.articleName || '').trim().toLowerCase()) &&
+            !isNonStockLedgerEntryName(s.article || s.articleName)
         )
         .map(s => ({
           ...s,
@@ -1846,7 +1852,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     () =>
       rawArticleStock
         .filter(
-          a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has((a.articleName || '').trim().toLowerCase())
+          a =>
+            isSameCompany(a, activeCompanyId) &&
+            !deletedProductNames.has((a.articleName || '').trim().toLowerCase()) &&
+            !isNonStockLedgerEntryName(a.articleName)
         )
         .map(a => ({
           ...a,
@@ -1866,28 +1875,38 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           isSameCompany(d, activeCompanyId) &&
           !deletedDeliveryIdSet.has(d.id) &&
           (!d.orderId || !deletedOrderIdSet.has(d.orderId)) &&
-          (!d.customerOrderId || !deletedOrderIdSet.has(d.customerOrderId))
+          (!d.customerOrderId || !deletedOrderIdSet.has(d.customerOrderId)) &&
+          !isNonStockLedgerEntryName(d.article)
       ),
     [rawDeliveryHistory, activeCompanyId, deletedDeliveryIdSet, deletedOrderIdSet]
   );
   const articlesMaster = useMemo(
     () =>
       rawArticlesMaster.filter(
-        a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has(a.articleName.trim().toLowerCase())
+        a =>
+          isSameCompany(a, activeCompanyId) &&
+          !deletedProductNames.has(a.articleName.trim().toLowerCase()) &&
+          !isNonStockLedgerEntryName(a.articleName)
       ),
     [rawArticlesMaster, activeCompanyId, deletedProductNames]
   );
   const articleCatalog = useMemo(
     () =>
       rawArticleCatalog.filter(
-        a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has(a.articleName.trim().toLowerCase())
+        a =>
+          isSameCompany(a, activeCompanyId) &&
+          !deletedProductNames.has(a.articleName.trim().toLowerCase()) &&
+          !isNonStockLedgerEntryName(a.articleName)
       ),
     [rawArticleCatalog, activeCompanyId, deletedProductNames]
   );
   const legacyArticleMaster = useMemo(
     () =>
       rawLegacyArticleMaster.filter(
-        a => isSameCompany(a, activeCompanyId) && !deletedProductNames.has(a.articleName.trim().toLowerCase())
+        a =>
+          isSameCompany(a, activeCompanyId) &&
+          !deletedProductNames.has(a.articleName.trim().toLowerCase()) &&
+          !isNonStockLedgerEntryName(a.articleName)
       ),
     [rawLegacyArticleMaster, activeCompanyId, deletedProductNames]
   );
@@ -18421,6 +18440,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     articlesMaster.forEach(a => {
+      if (isNonStockLedgerEntryName(a.articleName)) return;
       const norm = a.articleName.trim().toLowerCase();
       if (!norm) return;
       if (hasFilter ? targetNorms.has(norm) : !deletedProductNames.has(norm)) {
@@ -18430,6 +18450,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     activeCuttingMap.forEach(entry => {
       if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
+      if (isNonStockLedgerEntryName(entry.article)) return;
       const artRec = ensureArticleAgg(entry.article);
       const sizeRec = ensureSizeAgg(entry.article, entry.size);
       if (entry.type === 'RECEIVE') {
@@ -18477,7 +18498,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
       const art = (item.productName || ledgerAny.article || '').trim();
-      if (!art) return;
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const norm = art.toLowerCase();
       if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
       const qty = Math.abs(Number(item.qty ?? ledgerAny.quantity) || 0);
@@ -18505,7 +18526,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (del.orderId && deletedOrderIdsRef.current.has(del.orderId)) return;
       if (del.customerOrderId && deletedOrderIdsRef.current.has(del.customerOrderId)) return;
       const art = (del.article || '').trim();
-      if (!art) return;
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const norm = art.toLowerCase();
       if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
       const absQty = Math.abs(Number(del.quantity) || 0);
@@ -18542,7 +18563,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const bBillNoLow = (b.billNo || '').trim().toLowerCase();
       (b.items || []).forEach((itm, idx) => {
         const art = (itm.article || '').trim();
-        if (!art) return;
+        if (!art || isNonStockLedgerEntryName(art)) return;
         const norm = art.toLowerCase();
         if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
         const alreadyInDel = deliveryHistory.some(
@@ -19257,7 +19278,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const getStockInHistory = (articleName: string): StockInHistoryItem[] => {
-    if (!articleName) return [];
+    if (!articleName || isNonStockLedgerEntryName(articleName)) return [];
     const target = articleName.trim().toLowerCase();
     const items: StockInHistoryItem[] = [];
     const seenIds = new Set<string>();
@@ -19459,7 +19480,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const getStockOutHistory = (articleName: string): StockOutHistoryItem[] => {
-    if (!articleName) return [];
+    if (!articleName || isNonStockLedgerEntryName(articleName)) return [];
     const target = articleName.trim().toLowerCase();
     const items: StockOutHistoryItem[] = [];
     const seenIds = new Set<string>();
@@ -19573,6 +19594,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
       const bBillNoLow = (b.billNo || '').trim().toLowerCase();
       (b.items || []).forEach((itm, idx) => {
+        if (isNonStockLedgerEntryName(itm.article)) return;
         if ((itm.article || '').trim().toLowerCase() !== target) return;
         const alreadyInDel = (deliveryHistory || []).some(
           d =>
@@ -19625,8 +19647,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!rawName) return '';
       const trimmed = String(rawName).trim();
       if (!trimmed) return '';
-      // Skip comma-joined legacy display strings or UI placeholders
-      if (trimmed.includes(',') || /^size matrix$/i.test(trimmed)) return '';
+      // Skip comma-joined legacy display strings, UI placeholders, or non-stock ledger terms (e.g. Freight 50 rial, Discount, Cash)
+      if (trimmed.includes(',') || isNonStockLedgerEntryName(trimmed)) return '';
       return trimmed;
     };
 

@@ -404,7 +404,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                 onClick={onToggleFullScreen}
                 title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
                 aria-label={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
-                className={`inline-flex items-center gap-1 px-2 h-7 rounded-lg text-xs font-bold cursor-pointer transition whitespace-nowrap ${
+                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg text-xs font-bold cursor-pointer transition ${
                   isFullScreen
                     ? 'bg-blue-700 text-white hover:bg-blue-800'
                     : 'text-blue-800 hover:bg-blue-100'
@@ -415,7 +415,6 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                 ) : (
                   <Maximize2 className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span className="hidden sm:inline">{isFullScreen ? 'Exit Full' : 'Full Screen'}</span>
               </button>
 
               <button
@@ -424,10 +423,9 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                 disabled={zoomPercent === 100}
                 title="Reset Zoom to 100% Medium (Ctrl + 0)"
                 aria-label="Reset Zoom to 100%"
-                className="inline-flex items-center gap-1 px-2 h-7 rounded-lg text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition whitespace-nowrap"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition"
               >
                 <RotateCcw className="w-3 h-3 shrink-0" />
-                <span className="hidden sm:inline">Reset</span>
               </button>
             </div>
 

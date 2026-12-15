@@ -1814,20 +1814,22 @@ export const DailyActivityReportPage: React.FC = () => {
                       setModuleFormError('');
                       setIsAddModuleModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-black border border-dashed border-blue-400 bg-blue-50 text-blue-700 hover:bg-blue-100 transition cursor-pointer shrink-0"
+                    title="Add Module"
+                    aria-label="Add Module"
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-dashed border-blue-400 bg-blue-50 text-blue-700 hover:bg-blue-100 transition cursor-pointer shrink-0"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Module</span>
+                    <Plus className="w-4 h-4" />
                   </button>
 
                   {activeCustomModule && (
                     <button
                       type="button"
                       onClick={() => openAddCustomEntryModal(activeCustomModule.id)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-black bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer shrink-0 ml-auto"
+                      title={`Add ${activeCustomModule.name} Entry`}
+                      aria-label={`Add ${activeCustomModule.name} Entry`}
+                      className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition cursor-pointer shrink-0 ml-auto"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add {activeCustomModule.name} Entry</span>
+                      <Plus className="w-4 h-4" />
                     </button>
                   )}
                 </div>
@@ -1844,10 +1846,11 @@ export const DailyActivityReportPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openAddCustomEntryModal()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 px-2.5 py-1 text-[11px] font-bold text-teal-800 cursor-pointer transition"
+                        title="Add Custom Entry"
+                        aria-label="Add Custom Entry"
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-700 cursor-pointer transition"
                       >
-                        <Plus className="w-3 h-3" />
-                        <span>Add Custom Entry</span>
+                        <Plus className="w-4 h-4" />
                       </button>
                     )}
                     <div className="text-[11px] font-semibold text-slate-500">
@@ -2056,10 +2059,11 @@ export const DailyActivityReportPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setSelectedDiaryDate(null)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 cursor-pointer"
+                    title="Back"
+                    aria-label="Back"
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back</span>
+                    <ArrowLeft className="w-4 h-4" />
                   </button>
                   <div className="text-xs sm:text-sm font-black text-slate-900 flex flex-wrap items-center gap-2">
                     <span>Date: <span className="font-mono">{formatDate(activeDiaryDay.date)}</span></span>
@@ -2076,10 +2080,11 @@ export const DailyActivityReportPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openAddCustomEntryModal(activeCustomModule?.id, activeDiaryDay.date)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 px-3.5 py-1.5 text-xs font-black text-white shadow-xs cursor-pointer"
+                    title={`Add ${activeCustomModule ? activeCustomModule.name : 'Custom'} Entry`}
+                    aria-label={`Add ${activeCustomModule ? activeCustomModule.name : 'Custom'} Entry`}
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer transition"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add {activeCustomModule ? activeCustomModule.name : 'Custom'} Entry</span>
+                    <Plus className="w-4 h-4" />
                   </button>
                 )}
               </div>

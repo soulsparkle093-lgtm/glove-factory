@@ -23,6 +23,7 @@ import { Product } from '../types/factory';
 import { ActionConfirmModal } from '../components/common/ActionConfirmModal';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useSubmitLock } from '../utils/formHelpers';
+import { isNonStockLedgerEntryName } from '../utils/stockFilters';
 
 export const StockPage: React.FC = () => {
   const { 
@@ -76,9 +77,11 @@ export const StockPage: React.FC = () => {
   const [salePrice, setSalePrice] = useState('');
   const [lowStockLimit, setLowStockLimit] = useState('');
 
-  // Filter out any products on the persistent deleted products blocklist
+  // Filter out any products on the persistent deleted products blocklist or non-stock ledger terms
   const visibleProducts = products.filter(
-    p => !deletedProductsList.some(d => d.name === p.gloveName.trim().toLowerCase())
+    p =>
+      !isNonStockLedgerEntryName(p.gloveName) &&
+      !deletedProductsList.some(d => d.name === p.gloveName.trim().toLowerCase())
   );
 
   // Calculations
@@ -98,6 +101,7 @@ export const StockPage: React.FC = () => {
   });
 
   const filteredLedger = stockLedger.filter(s => {
+    if (isNonStockLedgerEntryName(s.productName)) return false;
     if (search.trim()) {
       const q = search.toLowerCase();
       return s.productName.toLowerCase().includes(q) || 

@@ -6,22 +6,8 @@ export type ZoomLevel = (typeof ZOOM_LEVELS)[number];
 const ZOOM_STORAGE_KEY = 'erp_ui_zoom_percent';
 const BASE_MEDIUM_PX = 16;
 
-const parseStoredZoom = (): ZoomLevel => {
-  try {
-    const raw = localStorage.getItem(ZOOM_STORAGE_KEY);
-    if (!raw) return 100;
-    const parsed = Number(raw);
-    if ((ZOOM_LEVELS as readonly number[]).includes(parsed)) {
-      return parsed as ZoomLevel;
-    }
-  } catch {
-    // ignore storage read error
-  }
-  return 100;
-};
-
 export const useAppZoom = () => {
-  const [zoomPercent, setZoomPercentState] = useState<ZoomLevel>(parseStoredZoom);
+  const [zoomPercent, setZoomPercentState] = useState<ZoomLevel>(100);
   const [isBrowserFullScreen, setIsBrowserFullScreen] = useState<boolean>(() => {
     if (typeof document === 'undefined') return false;
     return Boolean(document.fullscreenElement);
@@ -34,9 +20,9 @@ export const useAppZoom = () => {
       document.documentElement.setAttribute('data-erp-zoom', String(nextZoom));
     }
     try {
-      localStorage.setItem(ZOOM_STORAGE_KEY, String(nextZoom));
+      localStorage.removeItem(ZOOM_STORAGE_KEY);
     } catch {
-      // ignore storage write error
+      // ignore storage cleanup error
     }
   }, []);
 

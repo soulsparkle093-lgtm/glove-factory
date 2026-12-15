@@ -548,7 +548,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                 <button
                   type="button"
                   onClick={handleAddAdvanceRow}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-black text-[11px] cursor-pointer shadow-2xs"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-black text-[11px] cursor-pointer shadow-2xs"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>+ Advance Row</span>
@@ -697,10 +697,10 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
             </datalist>
           </div>
 
-          {/* ORANGE Advance Rows Section */}
+          {/* BLUE Advance Rows Section */}
           {advanceRows.length > 0 && (
-            <div className="rounded-xl border-2 border-orange-300 bg-orange-50/70 overflow-hidden">
-              <div className="px-4 py-2 bg-orange-600 text-white font-black text-[11px] uppercase flex items-center justify-between">
+            <div className="rounded-xl border-2 border-blue-300 bg-blue-50/70 overflow-hidden">
+              <div className="px-4 py-2 bg-blue-700 text-white font-black text-[11px] uppercase flex items-center justify-between">
                 <span>Advance Rows (Deducted From Bill Total)</span>
                 <span className="font-mono">- {formatCurrency(calc.advanceRowsTotal, currency)}</span>
               </div>
@@ -708,10 +708,10 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                 {advanceRows.map((ar, idx) => (
                   <div
                     key={ar.id}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white border border-orange-200 rounded-lg p-2"
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white border border-blue-200 rounded-lg p-2"
                   >
                     <div className="sm:col-span-2">
-                      <span className="inline-block px-2 py-0.5 rounded bg-orange-100 text-orange-800 border border-orange-300 text-[10px] font-black uppercase">
+                      <span className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-300 text-[10px] font-black uppercase">
                         ADVANCE -
                       </span>
                     </div>
@@ -725,7 +725,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                           setAdvanceRows(prev => prev.map((x, i) => (i === idx ? { ...x, description: v } : x)));
                         }}
                         placeholder="Advance description (e.g. Cash Advance Taken) *"
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-white font-semibold text-xs"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white font-semibold text-xs"
                       />
                     </div>
                     <div className="sm:col-span-3">
@@ -741,14 +741,14 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                           setAdvanceInput('');
                         }}
                         placeholder="Amount *"
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-white font-mono font-bold text-right text-orange-800 text-xs"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white font-mono font-bold text-right text-blue-800 text-xs"
                       />
                     </div>
                     <div className="sm:col-span-1 text-right">
                       <button
                         type="button"
                         onClick={() => setAdvanceRows(prev => prev.filter((_, i) => i !== idx))}
-                        className="p-1.5 text-orange-600 hover:text-rose-700 cursor-pointer"
+                        className="p-1.5 text-blue-600 hover:text-rose-700 cursor-pointer"
                         title="Delete Advance Row"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -761,9 +761,9 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
           )}
 
           {/* Advance Balance Tracking Card */}
-          <div className="rounded-xl border border-orange-200 bg-orange-50/40 p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-[10px] font-black uppercase text-orange-800 mb-1">
+              <label className="block text-[10px] font-black uppercase text-blue-800 mb-1">
                 Total Advance Previously ({currency})
               </label>
               <input
@@ -775,22 +775,22 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                   setAdvanceBeforeTouched(true);
                   setAdvanceBeforeInput(e.target.value);
                 }}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-orange-300 bg-white font-mono font-bold text-xs text-slate-900"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white font-mono font-bold text-xs text-slate-900"
               />
             </div>
             <div>
-              <span className="block text-[10px] font-black uppercase text-orange-800 mb-1">
+              <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">
                 Advance Deducted In This Bill
               </span>
-              <div className="px-2.5 py-1.5 rounded-lg border border-orange-200 bg-white font-mono font-black text-xs text-orange-700">
+              <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-blue-700">
                 - {formatCurrency(calc.advance, currency)}
               </div>
             </div>
             <div>
-              <span className="block text-[10px] font-black uppercase text-orange-800 mb-1">
+              <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">
                 Remaining Advance Balance
               </span>
-              <div className="px-2.5 py-1.5 rounded-lg border border-orange-200 bg-white font-mono font-black text-xs text-slate-900">
+              <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-slate-900">
                 {formatSigned(calc.advanceAfter, currency)}
               </div>
             </div>
@@ -886,10 +886,10 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                     className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
                   />
                 </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3 bg-orange-50/50">
-                  <span className="font-bold text-orange-800">Advance (Deducted)</span>
+                <div className="px-3.5 py-2 flex items-center justify-between gap-3 bg-blue-50/50">
+                  <span className="font-bold text-blue-800">Advance (Deducted)</span>
                   {advanceRows.length > 0 ? (
-                    <span className="font-mono font-black text-orange-700">
+                    <span className="font-mono font-black text-blue-700">
                       - {formatCurrency(calc.advance, currency)}
                     </span>
                   ) : (
@@ -900,7 +900,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                       value={advanceInput}
                       onChange={e => setAdvanceInput(e.target.value)}
                       placeholder="0"
-                      className="w-32 px-2.5 py-1 rounded-lg border border-orange-300 font-mono font-bold text-right text-orange-800"
+                      className="w-32 px-2.5 py-1 rounded-lg border border-blue-300 font-mono font-bold text-right text-blue-800"
                     />
                   )}
                 </div>
