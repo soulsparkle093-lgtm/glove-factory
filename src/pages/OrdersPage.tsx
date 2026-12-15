@@ -23,8 +23,7 @@ import {
   Lock,
   MoreVertical,
   Eye,
-  ClipboardList,
-  Maximize2
+  ClipboardList
 } from 'lucide-react';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useFactory } from '../context/FactoryContext';
@@ -150,8 +149,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   const canReopenClosedOrder = !currentUser || currentUser.role === 'admin';
 
-  // Dual View Mode: Default is 'all_orders' (Mixed All Orders); can toggle to 'by_companies'
-  const [ordersViewMode, setOrdersViewMode] = useState<'all_orders' | 'by_companies'>('all_orders');
+  // Dual View Mode: Default is 'by_companies' (2-Column Company Cards); can toggle to 'all_orders'
+  const [ordersViewMode, setOrdersViewMode] = useState<'all_orders' | 'by_companies'>('by_companies');
   const [allOrdersSearch, setAllOrdersSearch] = useState('');
   const [allOrdersFilterTab, setAllOrdersFilterTab] = useState<'all' | 'active' | 'completed'>('all');
   const [showAllOrdersList, setShowAllOrdersList] = useState(false);
@@ -159,7 +158,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // Step 1 & 2 search / filters
   const [companySearch, setCompanySearch] = useState('');
   const [companyFilterTab, setCompanyFilterTab] = useState<'all' | 'active' | 'completed'>('all');
-  const [isCompanyListFullScreen, setIsCompanyListFullScreen] = useState(false);
+  const [, setIsCompanyListFullScreen] = useState(false);
 
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
@@ -640,24 +639,40 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     );
   };
 
-  // Companies stats enriched with live Stock & Cutting counts
+  // Companies stats enriched with live Active Stock Ban Gaya / Rehta Hai & Order counts
   const allCompanyStats = useMemo(() => {
     const stats = getCompanyStats();
     return stats.map((comp: CompanyOrderStats) => {
       let companyCuttingReceived = 0;
       let companyDispatched = 0;
+      let activeStockBanGaya = 0;
 
       comp.allOrders.forEach(ord => {
         const m = getOrderLiveMetrics(ord);
         companyCuttingReceived += m.cuttingReceived;
         companyDispatched += m.dispatched;
+        if (!isOrderInactiveStatus(ord.status)) {
+          activeStockBanGaya += m.cuttingReceived;
+        }
       });
 
       const companyInStock = Math.max(0, companyCuttingReceived - companyDispatched);
+      const activeStockRehtaHai = Math.max(0, comp.activeOrderedPairs - activeStockBanGaya);
+      const activeOrderNosText =
+        comp.activeOrders
+          .map(o => o.orderNo || o.poNo || '')
+          .filter(Boolean)
+          .join(', ') || 'None';
+      const derivedActiveCount = Math.max(0, comp.totalOrdersCount - comp.completedOrdersCount);
+
       return {
         ...comp,
         companyCuttingReceived,
-        companyInStock
+        companyInStock,
+        activeStockBanGaya,
+        activeStockRehtaHai,
+        activeOrderNosText,
+        derivedActiveCount
       };
     });
   }, [getCompanyStats, liveCuttingByOrderId, liveDeliveriesByOrderId, stitchingHistory, stitchingOrders, stockLedger]);
@@ -1106,7 +1121,29 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // DUAL VIEW: ALL ORDERS MIXED (DEFAULT) OR BY COMPANIES
   // =========================================================================
   return (
-    <div className="space-y-6 w-full min-w-0 pb-16">
+    <div className="space-y-4 sm:space-y-5 w-full min-w-0 pb-16">
+      {/* Shaded Top Header Banner */}
+      <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-100 via-blue-50/80 to-slate-100 px-4 py-3.5 sm:px-5 sm:py-4 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center shadow-xs shrink-0">
+            <Building2 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-xl font-black text-slate-900 tracking-tight uppercase truncate">
+              CUSTOMER ORDERS
+            </h1>
+            <p className="text-[11px] sm:text-xs text-slate-600 font-medium truncate">
+              Buyer companies, active order pipelines, cutting &amp; dispatch status
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-black font-mono text-slate-800 shadow-2xs">
+            Active: {sortedAllOrders.length - closedOrdersTotalCount} &bull; Closed: {closedOrdersTotalCount}
+          </span>
+        </div>
+      </div>
+
       {/* Top KPI Summary — 2x2 on Mobile/Tablet, 4 Columns on Laptop */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200 shadow-xs min-w-0">
@@ -1150,29 +1187,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
       {/* Main Container Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-3.5 sm:p-6 space-y-4 sm:space-y-5">
-        {/* Top Header + Static/Relative 2-Line Non-Overlapping Action Buttons */}
+        {/* Top Header + Clear Action Buttons */}
         <div className="relative space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h1 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight erp-wrap-text">
+              <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight erp-wrap-text">
                 {ordersViewMode === 'all_orders'
                   ? 'Customer Orders — All Orders'
-                  : 'Customer Orders - By Companies'}
-              </h1>
+                  : 'Customer Orders — By Companies'}
+              </h2>
               <p className="text-xs text-slate-500 mt-0.5 erp-wrap-text">
                 {ordersViewMode === 'all_orders'
                   ? 'Active orders appear at the top (newest first); completed & closed orders appear at the bottom. Click any order for full details.'
-                  : 'Click any company card to open its dedicated orders list. Totals show Active Orders only.'}
+                  : 'Click any company card to open its orders & generate its Purchase Order Status Report.'}
               </p>
             </div>
-            <span className="rounded-xl bg-slate-100 border border-slate-200 px-3 py-1.5 text-xs font-black font-mono text-slate-800">
-              Active: {sortedAllOrders.length - closedOrdersTotalCount} - Closed: {closedOrdersTotalCount}
-            </span>
           </div>
 
           {/* Static 2-Line Button Layout for Both Laptop & Mobile */}
-          <div className="relative flex flex-col gap-2 pt-1">
-            {/* Line 1: [ All Orders ] [ By Companies ] */}
+          <div className="relative flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1">
+            {/* View Mode Toggle: [ All Orders ] [ By Company ] */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1183,7 +1217,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   setExpandedOrderId(null);
                   setOpenOrderMenu(null);
                 }}
-                className={`inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border transition cursor-pointer ${
+                className={`inline-flex w-auto min-w-[116px] items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] rounded-xl font-bold border transition cursor-pointer ${
                   !isCompanySplitView
                     ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
                     : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white hover:text-blue-700'
@@ -1210,14 +1244,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   setExpandedOrderId(null);
                   setOpenOrderMenu(null);
                 }}
-                className={`inline-flex w-auto min-w-[120px] items-center justify-center gap-1.5 px-[14px] py-[8px] text-[13px] rounded-xl font-bold border transition cursor-pointer ${
+                className={`inline-flex w-auto min-w-[116px] items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] rounded-xl font-bold border transition cursor-pointer ${
                   isCompanySplitView
                     ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
                     : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white hover:text-blue-700'
                 }`}
               >
                 <Building2 className="w-4 h-4 shrink-0" />
-                <span>By Companies</span>
+                <span>By Company</span>
                 <span
                   className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
                     isCompanySplitView
@@ -1230,36 +1264,37 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </button>
             </div>
 
-            {/* Line 2: Icon-only Add Company / PO Order / New Order */}
+            {/* Action Buttons: [ + Add Company ] [ PO Order ] [ + New Order ] */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setIsAddCompanyOpen(true)}
                 title="Add Company"
                 aria-label="Add Company"
-                className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl font-bold border border-slate-300 bg-white hover:bg-slate-50 text-blue-700 transition cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs sm:text-[13px] rounded-xl font-bold border border-slate-300 bg-white hover:bg-slate-50 text-blue-700 transition cursor-pointer"
               >
-                <Building2 className="w-4 h-4 shrink-0" />
                 <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add Company</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveModule('po_orders')}
                 title="PO Order"
                 aria-label="PO Order"
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[13px] rounded-xl font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 transition cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs sm:text-[13px] rounded-xl font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 transition cursor-pointer"
               >
                 <ClipboardList className="w-4 h-4 text-indigo-600 shrink-0" />
                 <span>PO Order</span>
               </button>
               <button
                 type="button"
-                onClick={() => onOpenCreateOrder()}
+                onClick={() => onOpenCreateOrder(selectedCompanyName || undefined)}
                 title="New Order"
                 aria-label="New Order"
-                className="inline-flex items-center justify-center w-9 h-9 rounded-xl font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:text-[13px] rounded-xl font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
+                <span>New Order</span>
               </button>
             </div>
           </div>
@@ -1860,7 +1895,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </div>
         ) : (() => {
           /* =============================================================== */
-          /* VIEW 2: BY COMPANIES SPLIT VIEW + COMPACT ORDERS LIST           */
+          /* VIEW 2: BY COMPANIES — 2-COLUMN CARDS GRID & COMPANY DETAIL     */
           /* =============================================================== */
           const compStats = selectedCompanyName
             ? allCompanyStats.find(c => c.normalizedName === normalizeKey(selectedCompanyName))
@@ -1894,563 +1929,588 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
             return true;
           });
 
-          return (
-            <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-start w-full min-w-0 pt-2 border-t border-slate-100">
-              {/* LEFT SIDE (Desktop) / TOP (Mobile): COMPACT COMPANY DETAIL + ORDERS LIST */}
-              {selectedCompanyName && !isCompanyListFullScreen && (
-                <div className="w-full lg:w-[calc(35%-0.375rem)] shrink-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-                  {/* Compact Company Blue Header */}
-                  <div className="px-4 py-3 bg-blue-700 text-white flex items-center justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCompanyName(null);
-                          setExpandedOrderId(null);
-                        }}
-                        className="lg:hidden inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0"
-                        title="Back to Companies"
-                        aria-label="Back to Companies"
-                      >
-                        <ArrowLeft className="w-4 h-4" />
-                      </button>
-                      <div className="min-w-0 flex-1">
-                        <h2 className="text-[17px] font-bold text-white truncate">
-                          {compStats?.name || selectedCompanyName}
-                        </h2>
-                        <div className="text-[11px] font-mono text-blue-100 truncate">
-                          {compStats?.activeOrdersCount ?? 0} Active &middot; {compStats?.completedOrdersCount ?? 0} Done
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setIsCompanyActivePreviewOpen(true)}
-                        className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
-                        title="Preview Active Orders"
-                        aria-label="Preview Active Orders"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenCreateOrder(compStats?.name || selectedCompanyName)}
-                        className="p-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-white cursor-pointer"
-                        title="New Order"
-                        aria-label="New Order"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                      {compStats && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditCompany(compStats.company)}
-                            className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
-                            title="Edit Company"
-                            aria-label="Edit Company"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          {canDeleteRecords && (
-                            <button
-                              type="button"
-                              onClick={() => handleRequestDeleteCompany(compStats)}
-                              className="p-1.5 rounded-lg text-blue-100 hover:text-rose-200 hover:bg-white/15 cursor-pointer"
-                              title="Delete Company"
-                              aria-label="Delete Company"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCompanyName(null);
-                          setExpandedOrderId(null);
-                        }}
-                        className="p-1.5 rounded-lg text-blue-100 hover:text-white hover:bg-white/15 cursor-pointer"
-                        title="Close"
-                        aria-label="Close"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+          if (selectedCompanyName) {
+            const companyLabel = compStats?.name || selectedCompanyName;
+            const companyAddress = compStats?.company?.address || '';
+            const companyInStock = compStats?.companyInStock ?? 0;
 
-                  {/* Compact 4-Metric Strip */}
-                  <div className="p-3 bg-slate-50 border-b border-slate-200 grid grid-cols-2 gap-2 shrink-0">
-                    <div className="rounded-xl bg-white border border-blue-200 px-2.5 py-2 min-w-0">
-                      <div className="text-[10px] font-bold uppercase text-blue-700 truncate">Active Pairs</div>
-                      <div className="text-sm font-black font-mono tabular-nums text-blue-800 truncate">
-                        {(compStats?.activeOrderedPairs ?? 0).toLocaleString()}
-                      </div>
-                    </div>
-                    <div className="rounded-xl bg-white border border-emerald-200 px-2.5 py-2 min-w-0">
-                      <div className="text-[10px] font-bold uppercase text-emerald-700 truncate">Fulfilled / Pending</div>
-                      <div className="text-sm font-black font-mono tabular-nums text-emerald-800 truncate">
-                        {(compStats?.activeDeliveredPairs ?? 0).toLocaleString()} / {(compStats?.activePendingPairs ?? 0).toLocaleString()}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Compact Search & Stage Filter inside Company Orders List */}
-                  <div className="px-3 py-2.5 bg-white border-b border-slate-200 flex items-center gap-2 shrink-0">
-                    <div className="relative flex-1 min-w-0">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        placeholder="Search order #..."
-                        value={orderSearch}
-                        onChange={e => setOrderSearch(e.target.value)}
-                        className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
-                      />
-                    </div>
-                    <select
-                      value={orderStatusFilter}
-                      onChange={e => setOrderStatusFilter(e.target.value)}
-                      className="px-2 py-1.5 text-[11px] font-bold rounded-lg border border-slate-300 bg-white"
-                    >
-                      <option value="all">All</option>
-                      <option value="Pending">Pending</option>
-                      <option value="In-Production">In-Prod</option>
-                      <option value="Stock-Ready">Ready</option>
-                      <option value="Partial-Billed">Partial</option>
-                      <option value="Completed">Done</option>
-                      <option value="Closed">Closed</option>
-                    </select>
-                  </div>
-
-                  {/* Compact Orders List (Detail inside List form — click row to expand details inline) */}
-                  <DragScrollDiv className="bg-white overflow-auto max-h-[65dvh] lg:max-h-[460px] divide-y divide-slate-200">
-                    {filteredCompanyOrders.length === 0 ? (
-                      <div className="py-10 px-4 text-center text-slate-400 text-xs space-y-2">
-                        <FileText className="w-8 h-8 text-slate-300 mx-auto" />
-                        <p>No orders found for {compStats?.name || selectedCompanyName}.</p>
-                        <button
-                          type="button"
-                          onClick={() => onOpenCreateOrder(compStats?.name || selectedCompanyName)}
-                          title="New Order"
-                          aria-label="New Order"
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ) : (
-                      filteredCompanyOrders.map(ord => {
-                        const isExpanded = expandedOrderId === ord.id;
-                        const live = getOrderLiveMetrics(ord);
-                        const isOrdClosed = live.rowStage === 'closed';
-                        const isOrdCompleted = live.rowStage === 'completed';
-                        const isOrdCuttingDone = live.rowStage === 'cutting_done';
-                        const dotColorClass = isOrdClosed
-                          ? 'bg-slate-400 border-slate-500'
-                          : isOrdCompleted
-                            ? 'bg-emerald-500 border-emerald-600'
-                            : isOrdCuttingDone
-                              ? 'bg-amber-400 border-amber-500'
-                              : 'bg-white border-slate-400';
-                        const dispatchedPct =
-                          live.totalOriginal > 0
-                            ? Math.max(0, Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100)))
-                            : 0;
-                        const sizeRows = extractOrderSizeRows(ord);
-                        const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));
-
-                        return (
-                          <div key={ord.id} className={isOrdClosed ? 'bg-slate-900 text-slate-100' : 'bg-white'}>
-                            <div
-                              onClick={() => setExpandedOrderId(isExpanded ? null : ord.id)}
-                              className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition ${
-                                isOrdClosed
-                                  ? 'hover:bg-slate-800/90'
-                                  : isExpanded
-                                    ? 'bg-blue-50/80'
-                                    : 'hover:bg-blue-50/40'
-                              }`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${dotColorClass}`} />
-                                  <span className={`font-mono font-black text-xs ${isOrdClosed ? 'text-white' : 'text-blue-700'}`}>
-                                    {ord.orderNo}
-                                  </span>
-                                  <span className={`text-[11px] font-mono ${isOrdClosed ? 'text-slate-300' : 'text-slate-500'}`}>
-                                    {formatDate(ord.orderDate)}
-                                  </span>
-                                </div>
-                                <div className={`text-[11px] truncate mt-0.5 ${isOrdClosed ? 'text-slate-300' : 'text-slate-600'}`}>
-                                  {uniqueArticles.length > 0 ? uniqueArticles.join(', ') : 'Customer Order'}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <div className="text-right">
-                                  <div className={`font-mono font-black text-xs ${isOrdClosed ? 'text-white' : 'text-slate-900'}`}>
-                                    {live.totalOriginal.toLocaleString()}
-                                  </div>
-                                  <div className={`text-[10px] font-mono font-bold ${isOrdClosed ? 'text-emerald-300' : 'text-emerald-700'}`}>
-                                    {dispatchedPct}%
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    handleOpenFullOrder(ord);
-                                  }}
-                                  title="Open Order"
-                                  aria-label="Open Order"
-                                  className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </button>
-                                {isExpanded ? <ChevronDown className="w-4 h-4 text-slate-400" /> : <ChevronRight className="w-4 h-4 text-slate-400" />}
-                              </div>
-                            </div>
-
-                            {/* Expanded Compact Order Detail inside List */}
-                            {isExpanded && (
-                              <div className="bg-slate-50 px-3 py-3 border-t border-slate-200 space-y-2.5 text-xs text-slate-800">
-                                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                  <div className="flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => onEditOrder?.(ord)}
-                                      title="Edit Order"
-                                      aria-label="Edit Order"
-                                      className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                                    >
-                                      <Pencil className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => onOpenCuttingForOrder(ord.id)}
-                                      title="Receive Cutting"
-                                      aria-label="Receive Cutting"
-                                      className="p-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 cursor-pointer"
-                                    >
-                                      <Scissors className="w-3.5 h-3.5" />
-                                    </button>
-                                    {isOrdClosed ? (
-                                      canReopenClosedOrder && (
-                                        <button
-                                          type="button"
-                                          onClick={() => setPendingReopenOrder(ord)}
-                                          title="Re-Open Order"
-                                          aria-label="Re-Open Order"
-                                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-                                        >
-                                          <RotateCcw className="w-3.5 h-3.5" />
-                                        </button>
-                                      )
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleRequestCloseOrder(ord)}
-                                        title="Close Order"
-                                        aria-label="Close Order"
-                                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white cursor-pointer"
-                                      >
-                                        <Lock className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                    {canDeleteRecords && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setOrderToDelete(ord)}
-                                        title="Delete Order"
-                                        aria-label="Delete Order"
-                                        className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                  <span className="font-mono text-[11px] font-bold text-slate-600">
-                                    Cut: {live.cuttingReceived.toLocaleString()} &middot; Del: {live.dispatched.toLocaleString()} &middot; Rem: {live.remaining.toLocaleString()}
-                                  </span>
-                                </div>
-
-                                <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-                                  <table className="w-full text-left text-[11px]">
-                                    <thead className="bg-slate-100 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-600">
-                                      <tr>
-                                        <th className="px-2.5 py-1.5">Article</th>
-                                        <th className="px-2.5 py-1.5">Size</th>
-                                        <th className="px-2.5 py-1.5 text-right">Pairs</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                      {sizeRows.length === 0 ? (
-                                        <tr>
-                                          <td colSpan={3} className="px-2.5 py-2 text-center text-slate-400">
-                                            No article rows.
-                                          </td>
-                                        </tr>
-                                      ) : (
-                                        sizeRows.map((sr, idx) => (
-                                          <tr key={idx}>
-                                            <td className="px-2.5 py-1.5 font-bold text-slate-900">{sr.article}</td>
-                                            <td className="px-2.5 py-1.5 font-mono text-slate-700">{sr.size}</td>
-                                            <td className="px-2.5 py-1.5 text-right font-mono font-bold text-slate-900">
-                                              {sr.ordered.toLocaleString()}
-                                            </td>
-                                          </tr>
-                                        ))
-                                      )}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
-                    )}
-                  </DragScrollDiv>
-
-                  <CompanyActiveOrdersPreviewModal
-                    isOpen={isCompanyActivePreviewOpen}
-                    onClose={() => setIsCompanyActivePreviewOpen(false)}
-                    companyName={compStats?.name || selectedCompanyName}
-                    factoryName={settings.factoryName}
-                    orders={companyOrdersRaw}
-                    deliveryHistory={deliveryHistory}
-                    orderDispatchHistory={orderDispatchHistory}
-                    deletedDeliveryIds={deletedDeliveryIdSet}
-                    onDownloaded={() => showToast('Active Orders PDF downloaded!')}
-                  />
-                </div>
-              )}
-
-              {/* RIGHT SIDE (Split View) OR FULL WIDTH (Initial / Full Screen): COMPANIES LIST */}
-              <div
-                className={`bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 ${
-                  selectedCompanyName && !isCompanyListFullScreen ? 'hidden lg:flex lg:w-[calc(65%-0.375rem)]' : 'flex lg:flex-1'
-                } ${
-                  isCompanyListFullScreen
-                    ? 'lg:max-h-[calc(100dvh-var(--erp-header-h,72px)-3rem)] min-h-[500px]'
-                    : 'lg:max-h-[calc(100dvh-var(--erp-header-h,72px)-6.5rem)] min-h-[440px]'
-                }`}
-              >
-                {/* Blue Header */}
-                <div
-                  className="bg-blue-700 text-white px-4 py-3 shrink-0 flex items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {isCompanyListFullScreen && (
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          setIsCompanyListFullScreen(false);
-                        }}
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/30 text-white cursor-pointer shrink-0 transition"
-                        title="Split View"
-                        aria-label="Split View"
-                      >
-                        <ArrowLeft className="w-4 h-4" />
-                      </button>
-                    )}
-                    <h3 className="text-[17px] font-bold tracking-tight truncate">
-                      CUSTOMERS - Companies List
-                    </h3>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {!isCompanyListFullScreen && (
-                      <span className="hidden sm:inline text-[13px] font-bold text-blue-100 whitespace-nowrap mr-1">
-                        {filteredCompanies.length} Companies
-                      </span>
-                    )}
-                    {!isCompanyListFullScreen && (
-                      <button
-                        type="button"
-                        onClick={() => setIsCompanyListFullScreen(true)}
-                        title="Expand List"
-                        aria-label="Expand List"
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
-                      >
-                        <Maximize2 className="w-4 h-4" />
-                      </button>
-                    )}
+            return (
+              <div className="space-y-4 pt-2 border-t border-slate-100">
+                {/* Company Top Header Bar with [ < Back ], Company Info, [ + New Order ], [ Report ] */}
+                <div className="rounded-2xl bg-slate-900 text-white p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 shadow-sm">
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
                     <button
                       type="button"
-                      onClick={() => setIsAddCompanyOpen(true)}
-                      title="Add Company"
-                      aria-label="Add Company"
-                      className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/20 hover:bg-white/30 border border-white/35 text-white cursor-pointer shrink-0 transition"
+                      onClick={() => {
+                        setSelectedCompanyName(null);
+                        setExpandedOrderId(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer shrink-0 transition"
                     >
-                      <Plus className="w-4 h-4" />
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
                     </button>
-                  </div>
-                </div>
-
-                {/* Search + Filter Strip */}
-                <div className="px-4 py-3 border-b border-slate-200 space-y-2.5 bg-blue-50/40 shrink-0">
-                  <div className="flex flex-col sm:flex-row items-center gap-2.5">
-                    <div className="relative flex-1 w-full">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        placeholder="Search Company or Order No e.g. OSAKA TRADER..."
-                        value={companySearch}
-                        onChange={e => setCompanySearch(e.target.value)}
-                        className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-white"
-                      />
-                    </div>
-                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto shrink-0">
-                      {(
-                        [
-                          ['all', `All (${allCompanyStats.length})`],
-                          ['active', `Active (${activeCompaniesCount})`],
-                          ['completed', `Done (${allCompanyStats.length - activeCompaniesCount})`]
-                        ] as const
-                      ).map(([key, label]) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => setCompanyFilterTab(key)}
-                          className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                            companyFilterTab === key
-                              ? 'bg-white text-blue-700 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base sm:text-xl font-black text-white truncate">
+                          {companyLabel}
+                        </h3>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            compStats?.isCompleted
+                              ? 'bg-slate-700 text-slate-200'
+                              : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
                           }`}
                         >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Quick Order Matches when searching by Order No */}
-                  {companySearch.trim() && matchingOrdersFromSearch.length > 0 && (
-                    <div className="rounded-xl border border-blue-200 bg-white p-2.5 space-y-1.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-800 block">
-                        Matching Orders ({matchingOrdersFromSearch.length})
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {matchingOrdersFromSearch.slice(0, 8).map(ord => (
-                          <button
-                            key={ord.id}
-                            type="button"
-                            onClick={() => handleOpenFullOrder(ord)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 hover:border-blue-400 text-xs font-bold text-slate-800 transition cursor-pointer"
-                          >
-                            <span className="font-mono text-blue-700">{ord.orderNo}</span>
-                            <span className="text-slate-400">&middot;</span>
-                            <span>{ord.customerName}</span>
-                          </button>
-                        ))}
+                          {compStats?.isCompleted ? 'Completed' : 'Active'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        <span className="font-mono">
+                          {compStats?.activeOrdersCount ?? 0} Active &bull; {compStats?.completedOrdersCount ?? 0} Done
+                        </span>
+                        {companyAddress && (
+                          <span className="inline-flex items-center gap-1 text-slate-300 truncate max-w-md">
+                            <MapPin className="w-3 h-3 shrink-0 text-slate-400" />
+                            <span className="truncate">{companyAddress}</span>
+                          </span>
+                        )}
                       </div>
                     </div>
-                  )}
-                </div>
-
-                {/* Clickable Companies Table List */}
-                <DragScrollDiv className="flex-1 overflow-auto bg-white min-h-[280px]">
-                  <div className="hidden md:grid md:grid-cols-[minmax(0,2fr)_90px_110px_110px_44px] items-center gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 sticky top-0 z-10">
-                    <div>Company Name</div>
-                    <div className="text-right">Active</div>
-                    <div className="text-right text-blue-700">Ordered</div>
-                    <div className="text-right text-amber-700">Pending</div>
-                    <div />
                   </div>
 
-                  {filteredCompanies.length === 0 ? (
-                    <div className="py-14 px-4 text-center text-slate-400 text-sm">
-                      <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                      <p>No companies found matching your search.</p>
+                  {/* Action Buttons: [ + New Order ] [ Report ] + Edit / Complete / Delete */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCreateOrder(companyLabel)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black shadow-xs transition cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>New Order</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCompanyActivePreviewOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-xs transition cursor-pointer"
+                    >
+                      <ClipboardList className="w-4 h-4" />
+                      <span>Report</span>
+                    </button>
+                    {compStats && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditCompany(compStats.company)}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition cursor-pointer"
+                          title="Edit Company"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleCompanyComplete(compStats.name, !compStats.isCompleted)}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition cursor-pointer"
+                          title={compStats.isCompleted ? 'Re-Open Company' : 'Complete Company'}
+                        >
+                          {compStats.isCompleted ? <RotateCcw className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                          <span className="hidden sm:inline">{compStats.isCompleted ? 'Re-Open' : 'Complete'}</span>
+                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteCompany(compStats)}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-xs font-bold transition cursor-pointer"
+                            title="Delete Company"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Company KPI Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                  <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Total Orders</div>
+                    <div className="text-base font-black font-mono text-slate-900 mt-0.5">
+                      {compStats?.totalOrdersCount ?? companyOrdersRaw.length}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase text-blue-700">Total Ordered</div>
+                    <div className="text-base font-black font-mono text-blue-800 mt-0.5">
+                      {(compStats?.activeOrderedPairs ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase text-emerald-700">Delivered</div>
+                    <div className="text-base font-black font-mono text-emerald-800 mt-0.5">
+                      {(compStats?.activeDeliveredPairs ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase text-amber-800">Pending</div>
+                    <div className="text-base font-black font-mono text-red-700 mt-0.5">
+                      {(compStats?.activePendingPairs ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 px-3 py-2.5 col-span-2 sm:col-span-1">
+                    <div className="text-[10px] font-bold uppercase text-indigo-700">In Stock</div>
+                    <div className="text-base font-black font-mono text-indigo-900 mt-0.5">
+                      {companyInStock.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Search & Stage Filter inside Company Orders List */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Search PO # or article inside company..."
+                      value={orderSearch}
+                      onChange={e => setOrderSearch(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <select
+                    value={orderStatusFilter}
+                    onChange={e => setOrderStatusFilter(e.target.value)}
+                    className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option value="all">All Stages ({companyOrdersSorted.length})</option>
+                    <option value="Pending">Pending</option>
+                    <option value="In-Production">In-Production</option>
+                    <option value="Stock-Ready">Stock-Ready</option>
+                    <option value="Partial-Billed">Partial-Billed</option>
+                    <option value="Completed">Completed</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+                </div>
+
+                {/* Company Orders List */}
+                <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden divide-y divide-slate-200">
+                  {filteredCompanyOrders.length === 0 ? (
+                    <div className="py-12 px-4 text-center text-slate-400 text-xs space-y-2">
+                      <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p>No orders found for {companyLabel}.</p>
                       <button
                         type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          setIsAddCompanyOpen(true);
-                        }}
-                        title="Add Company"
-                        aria-label="Add Company"
-                        className="mt-3 inline-flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                        onClick={() => onOpenCreateOrder(companyLabel)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
+                        <span>New Order</span>
                       </button>
                     </div>
                   ) : (
-                    <div className="divide-y divide-slate-200">
-                      {filteredCompanies.map(comp => {
-                        const isSelected = Boolean(
-                          selectedCompanyName && normalizeKey(selectedCompanyName) === comp.normalizedName
-                        );
-                        return (
+                    filteredCompanyOrders.map(ord => {
+                      const isExpanded = expandedOrderId === ord.id;
+                      const live = getOrderLiveMetrics(ord);
+                      const isOrdClosed = live.rowStage === 'closed';
+                      const isOrdCompleted = live.rowStage === 'completed';
+                      const isOrdCuttingDone = live.rowStage === 'cutting_done';
+                      const dotColorClass = isOrdClosed
+                        ? 'bg-slate-400 border-slate-500'
+                        : isOrdCompleted
+                          ? 'bg-emerald-500 border-emerald-600'
+                          : isOrdCuttingDone
+                            ? 'bg-amber-400 border-amber-500'
+                            : 'bg-white border-slate-400';
+                      const dispatchedPct =
+                        live.totalOriginal > 0
+                          ? Math.max(0, Math.min(100, Math.round((live.dispatched / live.totalOriginal) * 100)))
+                          : 0;
+                      const sizeRows = extractOrderSizeRows(ord);
+                      const uniqueArticles = Array.from(new Set(sizeRows.map(r => r.article)));
+
+                      return (
+                        <div key={ord.id} className={isOrdClosed ? 'bg-slate-900 text-slate-100' : 'bg-white'}>
                           <div
-                            key={comp.normalizedName}
-                            onClick={() => handleSelectCompany(comp.name)}
-                            className={`px-4 py-3 cursor-pointer transition grid grid-cols-1 md:grid-cols-[minmax(0,2fr)_90px_110px_110px_44px] items-center gap-2 md:gap-3 ${
-                              isSelected
-                                ? 'bg-blue-50/90 border-l-4 border-l-blue-600'
-                                : 'bg-white hover:bg-blue-50/40'
+                            onClick={() => setExpandedOrderId(isExpanded ? null : ord.id)}
+                            className={`px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer transition ${
+                              isOrdClosed
+                                ? 'hover:bg-slate-800/90'
+                                : isExpanded
+                                  ? 'bg-blue-50/80'
+                                  : 'hover:bg-blue-50/40'
                             }`}
                           >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="font-bold text-sm text-slate-900 truncate">{comp.name}</span>
-                                <span
-                                  className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    comp.isCompleted
-                                      ? 'bg-slate-200 text-slate-700'
-                                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  }`}
-                                >
-                                  {comp.isCompleted ? 'Done' : 'Active'}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className={`w-2.5 h-2.5 rounded-full border shrink-0 ${dotColorClass}`} />
+                                <span className={`font-mono font-black text-xs sm:text-sm ${isOrdClosed ? 'text-white' : 'text-blue-700'}`}>
+                                  {ord.orderNo}
                                 </span>
+                                <span className={`text-[11px] font-mono ${isOrdClosed ? 'text-slate-300' : 'text-slate-500'}`}>
+                                  {formatDate(ord.orderDate)}
+                                </span>
+                                {ord.deliveryDate && (
+                                  <span className={`text-[11px] font-mono ${isOrdClosed ? 'text-slate-400' : 'text-slate-400'}`}>
+                                    &bull; Del: {formatDate(ord.deliveryDate)}
+                                  </span>
+                                )}
                               </div>
-                              {(comp.company.contactPerson || comp.company.phone) && (
-                                <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                  {[comp.company.contactPerson, comp.company.phone].filter(Boolean).join(' · ')}
+                              <div className={`text-xs truncate mt-0.5 ${isOrdClosed ? 'text-slate-300' : 'text-slate-600'}`}>
+                                {uniqueArticles.length > 0 ? uniqueArticles.join(', ') : 'Customer Order'}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <div className="text-right">
+                                <div className={`font-mono font-black text-xs sm:text-sm ${isOrdClosed ? 'text-white' : 'text-slate-900'}`}>
+                                  {live.totalOriginal.toLocaleString()} Pairs
                                 </div>
-                              )}
-                            </div>
-
-                            <div className="hidden md:block text-right font-mono font-bold text-xs text-slate-800">
-                              {comp.activeOrdersCount}
-                            </div>
-                            <div className="hidden md:block text-right font-mono font-bold text-xs text-blue-700">
-                              {comp.activeOrderedPairs.toLocaleString()}
-                            </div>
-                            <div className="hidden md:block text-right font-mono font-bold text-xs text-red-700">
-                              {comp.activePendingPairs.toLocaleString()}
-                            </div>
-
-                            <div className="flex items-center justify-end gap-1" onClick={e => e.stopPropagation()}>
+                                <div className={`text-[11px] font-mono font-bold ${isOrdClosed ? 'text-emerald-300' : 'text-emerald-700'}`}>
+                                  {dispatchedPct}% ({live.dispatched.toLocaleString()} Del)
+                                </div>
+                              </div>
                               <button
                                 type="button"
-                                onClick={() => onOpenCreateOrder(comp.name)}
-                                title="New Order"
-                                aria-label="New Order"
-                                className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-100 cursor-pointer"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  handleOpenFullOrder(ord);
+                                }}
+                                title="Open Full Order"
+                                aria-label="Open Full Order"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
                               >
-                                <Plus className="w-4 h-4" />
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Open</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleSelectCompany(comp.name)}
-                                title={comp.name}
-                                aria-label={comp.name}
-                                className="p-1.5 rounded-lg text-slate-500 hover:text-blue-700 hover:bg-blue-100 cursor-pointer"
-                              >
-                                <ChevronRight className="w-4 h-4" />
-                              </button>
+                              {isExpanded ? <ChevronDown className="w-4 h-4 text-slate-400" /> : <ChevronRight className="w-4 h-4 text-slate-400" />}
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
+
+                          {isExpanded && (
+                            <div className="bg-slate-50 px-4 py-3 border-t border-slate-200 space-y-2.5 text-xs text-slate-800">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditOrder?.(ord)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenCuttingForOrder(ord.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    <Scissors className="w-3 h-3" />
+                                    <span>Cutting</span>
+                                  </button>
+                                  {isOrdClosed ? (
+                                    canReopenClosedOrder && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPendingReopenOrder(ord)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        <span>Re-Open</span>
+                                      </button>
+                                    )
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRequestCloseOrder(ord)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold cursor-pointer"
+                                    >
+                                      <Lock className="w-3 h-3" />
+                                      <span>Close</span>
+                                    </button>
+                                  )}
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setOrderToDelete(ord)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Delete</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <span className="font-mono text-[11px] font-bold text-slate-600">
+                                  Cut: {live.cuttingReceived.toLocaleString()} &middot; Del: {live.dispatched.toLocaleString()} &middot; Rem: {live.remaining.toLocaleString()}
+                                </span>
+                              </div>
+
+                              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                                <table className="w-full text-left text-[11px]">
+                                  <thead className="bg-slate-100 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-600">
+                                    <tr>
+                                      <th className="px-3 py-1.5">Article</th>
+                                      <th className="px-3 py-1.5">Size</th>
+                                      <th className="px-3 py-1.5 text-right">Pairs</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {sizeRows.length === 0 ? (
+                                      <tr>
+                                        <td colSpan={3} className="px-3 py-2 text-center text-slate-400">
+                                          No article rows.
+                                        </td>
+                                      </tr>
+                                    ) : (
+                                      sizeRows.map((sr, idx) => (
+                                        <tr key={idx}>
+                                          <td className="px-3 py-1.5 font-bold text-slate-900">{sr.article}</td>
+                                          <td className="px-3 py-1.5 font-mono text-slate-700">{sr.size}</td>
+                                          <td className="px-3 py-1.5 text-right font-mono font-bold text-slate-900">
+                                            {sr.ordered.toLocaleString()}
+                                          </td>
+                                        </tr>
+                                      ))
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
-                </DragScrollDiv>
+                </div>
+
+                <CompanyActiveOrdersPreviewModal
+                  isOpen={isCompanyActivePreviewOpen}
+                  onClose={() => setIsCompanyActivePreviewOpen(false)}
+                  companyName={companyLabel}
+                  companyAddress={companyAddress}
+                  factoryName={settings.factoryName}
+                  orders={companyOrdersRaw}
+                  deliveryHistory={deliveryHistory}
+                  orderDispatchHistory={orderDispatchHistory}
+                  deletedDeliveryIds={deletedDeliveryIdSet}
+                  onEditOrder={onEditOrder}
+                  onShowToast={showToast}
+                  onDownloaded={() => showToast('Purchase Order Status PDF downloaded!')}
+                />
               </div>
+            );
+          }
+
+          return (
+            <div className="space-y-4 pt-3 border-t border-slate-100">
+              {/* Search + Filter Strip */}
+              <div className="flex flex-col sm:flex-row items-center gap-2.5">
+                <div className="relative flex-1 w-full">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Search Company or Order No e.g. OSAKA TRADER..."
+                    value={companySearch}
+                    onChange={e => setCompanySearch(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/20 bg-white"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto shrink-0">
+                  {(
+                    [
+                      ['all', `All (${allCompanyStats.length})`],
+                      ['active', `Active (${activeCompaniesCount})`],
+                      ['completed', `Done (${allCompanyStats.length - activeCompaniesCount})`]
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setCompanyFilterTab(key)}
+                      className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                        companyFilterTab === key
+                          ? 'bg-white text-blue-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Quick Order Matches when searching by Order No */}
+              {companySearch.trim() && matchingOrdersFromSearch.length > 0 && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 space-y-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-blue-800 block">
+                    Matching Orders ({matchingOrdersFromSearch.length})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {matchingOrdersFromSearch.slice(0, 8).map(ord => (
+                      <button
+                        key={ord.id}
+                        type="button"
+                        onClick={() => handleOpenFullOrder(ord)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-blue-200 hover:border-blue-400 text-xs font-bold text-slate-800 transition cursor-pointer"
+                      >
+                        <span className="font-mono text-blue-700">{ord.orderNo}</span>
+                        <span className="text-slate-400">&middot;</span>
+                        <span>{ord.customerName}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 2-Column Company Cards Grid (grid-cols-1 md:grid-cols-2) */}
+              {filteredCompanies.length === 0 ? (
+                <div className="py-14 px-4 text-center text-slate-400 text-sm border border-dashed border-slate-200 rounded-2xl">
+                  <Building2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                  <p>No companies found matching your search.</p>
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setIsAddCompanyOpen(true);
+                    }}
+                    className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Company</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredCompanies.map(comp => (
+                    <div
+                      key={comp.normalizedName}
+                      onClick={() => handleSelectCompany(comp.name)}
+                      className={`rounded-2xl border p-4 sm:p-5 transition cursor-pointer flex flex-col justify-between gap-4 shadow-2xs hover:shadow-md ${
+                        comp.isCompleted
+                          ? 'bg-slate-50/90 border-slate-200 hover:border-slate-300'
+                          : 'bg-white border-slate-200 hover:border-blue-400'
+                      }`}
+                    >
+                      {/* Top Row: Company Name + Active/Done Badge */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-base sm:text-lg font-black text-slate-900 truncate">
+                              {comp.name}
+                            </h3>
+                            <span
+                              className={`shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                comp.isCompleted
+                                  ? 'bg-slate-200 text-slate-700'
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              }`}
+                            >
+                              {comp.isCompleted ? 'Done' : 'Active'}
+                            </span>
+                          </div>
+                          {(comp.company.contactPerson || comp.company.phone || comp.company.address) && (
+                            <p className="text-[11px] text-slate-500 truncate mt-1">
+                              {[comp.company.contactPerson, comp.company.phone, comp.company.address]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                        <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
+                      </div>
+
+                      {/* 4 Stat Boxes: ACTIVE ORDER NO. | TOTAL ACTIVE PAIRS | TOTAL/COMPLETE/ACTIVE | STOCK BAN GAYA/REHTA HAI */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-2 min-w-0">
+                          <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 block truncate">
+                            ACTIVE ORDER NO.
+                          </span>
+                          <div
+                            className="text-xs sm:text-sm font-black font-mono text-slate-900 mt-0.5 truncate"
+                            title={comp.activeOrderNosText}
+                          >
+                            {comp.activeOrderNosText}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-2.5 py-2 min-w-0">
+                          <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-blue-700 block truncate">
+                            TOTAL ACTIVE PAIRS
+                          </span>
+                          <div className="text-sm sm:text-base font-black font-mono text-blue-800 mt-0.5 truncate">
+                            {comp.activeOrderedPairs.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-2 min-w-0">
+                          <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 block truncate">
+                            ORDERS STATUS
+                          </span>
+                          <div className="text-[11px] font-bold text-slate-800 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+                            <span>Total: <strong>{comp.totalOrdersCount}</strong></span>
+                            <span className="text-emerald-700">Complete: <strong>{comp.completedOrdersCount}</strong></span>
+                            <span className="text-blue-700">Active: <strong>{comp.derivedActiveCount}</strong></span>
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-2.5 py-2 min-w-0">
+                          <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-emerald-700 block truncate">
+                            STOCK STATUS
+                          </span>
+                          <div className="text-[11px] font-bold mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
+                            <span className="text-emerald-800">
+                              Ban Gaya: <strong>{comp.activeStockBanGaya.toLocaleString()}</strong>
+                            </span>
+                            <span className="text-amber-700">
+                              Rehta Hai: <strong>{comp.activeStockRehtaHai.toLocaleString()}</strong>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bottom Row: 4 Action Buttons [ Edit ] [ Delete ] [ Complete ] [ New Order ] */}
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100"
+                        onClick={e => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditCompany(comp.company)}
+                          className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 transition cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3 text-slate-500" />
+                          <span>Edit</span>
+                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteCompany(comp)}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-bold text-rose-700 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleCompanyComplete(comp.name, !comp.isCompleted)}
+                          className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                            comp.isCompleted
+                              ? 'border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700'
+                              : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                          }`}
+                        >
+                          {comp.isCompleted ? <RotateCcw className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
+                          <span>{comp.isCompleted ? 'Re-Open' : 'Complete'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCreateOrder(comp.name)}
+                          className="ml-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shadow-2xs transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>New Order</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })()}

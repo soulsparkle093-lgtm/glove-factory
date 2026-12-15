@@ -6,6 +6,8 @@ import {
   ExternalLink,
   FileText,
   Loader2,
+  Maximize2,
+  Minimize2,
   Printer,
   RotateCcw,
   X,
@@ -27,6 +29,10 @@ interface RenderedPageData {
   height: number;
 }
 
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3.0;
+const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(z.toFixed(2))));
+
 export const GlobalPdfViewerModal: React.FC = () => {
   const [request, setRequest] = useState<PdfViewerRequest | null>(null);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -34,13 +40,21 @@ export const GlobalPdfViewerModal: React.FC = () => {
   const [numPages, setNumPages] = useState<number>(0);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [zoom, setZoom] = useState<number>(1);
+  const [pinchPreviewScale, setPinchPreviewScale] = useState<number>(1);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [viewportResizeTick, setViewportResizeTick] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [renderedPages, setRenderedPages] = useState<RenderedPageData[]>([]);
 
+  const modalRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const printFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchBaseZoomRef = useRef<number>(1);
+  const pinchScaleRef = useRef<number>(1);
+  const lastTapTimeRef = useRef<number>(0);
 
   useEffect(() => {
     return subscribePdfViewer(nextReq => {
@@ -49,8 +63,43 @@ export const GlobalPdfViewerModal: React.FC = () => {
   }, []);
 
   const handleClose = useCallback(() => {
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+    setIsFullscreen(false);
     closePdfViewer();
   }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      setViewportResizeTick(t => t + 1);
+    };
+    const onResize = () => setViewportResizeTick(t => t + 1);
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
+  const toggleFullscreen = async () => {
+    const root = modalRootRef.current;
+    try {
+      if (!document.fullscreenElement && root?.requestFullscreen) {
+        await root.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      } else {
+        setIsFullscreen(prev => !prev);
+      }
+    } catch {
+      setIsFullscreen(prev => !prev);
+    }
+  };
 
   // Escape key closes viewer without downloading
   useEffect(() => {
@@ -95,6 +144,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
       setRenderedPages([]);
       setCurrentPage(1);
       setZoom(1);
+      setPinchPreviewScale(1);
 
       try {
         let bytes: Uint8Array;
@@ -170,7 +220,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
     };
   }, [request]);
 
-  // Render pages cleanly whenever pdfDoc or zoom changes
+  // Render pages cleanly whenever pdfDoc, zoom, or viewport width changes
   useEffect(() => {
     if (!pdfDoc || numPages <= 0) {
       setRenderedPages([]);
@@ -181,17 +231,17 @@ export const GlobalPdfViewerModal: React.FC = () => {
     const renderAllPages = async () => {
       setIsLoading(true);
       try {
-        const containerW = scrollContainerRef.current
-          ? Math.max(280, scrollContainerRef.current.clientWidth - 32)
-          : 780;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const rawClientW = scrollContainerRef.current?.clientWidth || window.innerWidth || 780;
+        const sidePad = rawClientW < 640 ? 12 : 36;
+        const containerW = Math.max(280, rawClientW - sidePad);
+        const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 3.5);
         const pagesOut: RenderedPageData[] = [];
 
         for (let pageNo = 1; pageNo <= pdfDoc.numPages; pageNo++) {
           if (cancelled) return;
           const page = await pdfDoc.getPage(pageNo);
           const baseViewport = page.getViewport({ scale: 1 });
-          const fitScale = Math.min(1.65, containerW / baseViewport.width);
+          const fitScale = Math.min(2.6, Math.max(0.5, containerW / baseViewport.width));
           const displayScale = Math.max(0.45, fitScale * zoom);
           const displayViewport = page.getViewport({ scale: displayScale });
           const renderViewport = page.getViewport({ scale: displayScale * dpr });
@@ -234,7 +284,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, numPages, zoom]);
+  }, [pdfDoc, numPages, zoom, viewportResizeTick]);
 
   const handleScroll = () => {
     const container = scrollContainerRef.current;
@@ -248,6 +298,60 @@ export const GlobalPdfViewerModal: React.FC = () => {
       }
     }
     setCurrentPage(active);
+  };
+
+  // Laptop/Desktop Ctrl+Wheel zoom support
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.15 : -0.15;
+      setZoom(z => clampZoom(z + delta));
+    }
+  };
+
+  // Mobile 2-finger pinch zoom + double-tap toggle zoom (100% <-> 185%)
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDistRef.current = Math.hypot(dx, dy);
+      pinchBaseZoomRef.current = zoom;
+      pinchScaleRef.current = 1;
+      setPinchPreviewScale(1);
+    } else if (e.touches.length === 1) {
+      const now = Date.now();
+      if (now - lastTapTimeRef.current < 280) {
+        lastTapTimeRef.current = 0;
+        setZoom(z => (z > 1.25 ? 1 : 1.85));
+      } else {
+        lastTapTimeRef.current = now;
+      }
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchStartDistRef.current && pinchStartDistRef.current > 0) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const rawRatio = dist / pinchStartDistRef.current;
+      const nextZoom = clampZoom(pinchBaseZoomRef.current * rawRatio);
+      const appliedScale = nextZoom / pinchBaseZoomRef.current;
+      pinchScaleRef.current = appliedScale;
+      setPinchPreviewScale(appliedScale);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (pinchStartDistRef.current !== null) {
+      const nextZoom = clampZoom(pinchBaseZoomRef.current * pinchScaleRef.current);
+      pinchStartDistRef.current = null;
+      pinchScaleRef.current = 1;
+      setPinchPreviewScale(1);
+      if (Math.abs(nextZoom - zoom) >= 0.03) {
+        setZoom(nextZoom);
+      }
+    }
   };
 
   // Download ONLY happens when user explicitly clicks Download button
@@ -321,14 +425,15 @@ export const GlobalPdfViewerModal: React.FC = () => {
 
   if (!request) return null;
 
-  const zoomPercent = Math.round(zoom * 100);
+  const zoomPercent = Math.round(zoom * pinchPreviewScale * 100);
 
   return (
     <div
+      ref={modalRootRef}
       onClick={e => {
         if (e.target === e.currentTarget) handleClose();
       }}
-      className="fixed inset-0 z-[9999] flex flex-col bg-slate-950/90 backdrop-blur-xs"
+      className="fixed inset-0 z-[9999] flex flex-col bg-slate-950/95 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label={`PDF Viewer - ${request.fileName}`}
@@ -341,13 +446,13 @@ export const GlobalPdfViewerModal: React.FC = () => {
         aria-hidden="true"
       />
 
-      {/* Top Toolbar */}
+      {/* Single-Line Top Toolbar */}
       <div
         onClick={e => e.stopPropagation()}
-        className="shrink-0 bg-slate-900 border-b border-slate-700/80 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-white shadow-lg"
+        className="shrink-0 bg-slate-900 border-b border-slate-700/80 px-2.5 sm:px-5 py-2 flex items-center justify-between gap-2 text-white shadow-lg"
       >
         {/* Document Identity + Page Counter */}
-        <div className="flex items-center gap-2.5 min-w-0 max-w-full sm:max-w-[42%]">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <div className="w-8 h-8 rounded-lg bg-rose-500/20 border border-rose-400/30 flex items-center justify-center shrink-0">
             <FileText className="w-4 h-4 text-rose-300" />
           </div>
@@ -355,25 +460,25 @@ export const GlobalPdfViewerModal: React.FC = () => {
             <div className="font-mono font-bold text-xs sm:text-sm text-white truncate" title={request.fileName}>
               {request.title || request.fileName}
             </div>
-            <div className="flex items-center gap-2 text-[11px] text-slate-300 truncate">
-              <span className="truncate font-mono">{request.fileName}</span>
+            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-300 truncate">
+              <span className="truncate font-mono hidden sm:inline">{request.fileName}</span>
               {numPages > 0 && (
                 <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 font-mono text-[10px]">
-                  Page {currentPage} / {numPages}
+                  {currentPage} / {numPages}
                 </span>
               )}
             </div>
           </div>
         </div>
 
-        {/* Viewer Action Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {/* Viewer Action Controls — Single-line scrollable row */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 flex-nowrap overflow-x-auto no-scrollbar">
           {/* Zoom Out / Reset / Zoom In */}
-          <div className="inline-flex items-center rounded-lg bg-slate-800 border border-slate-700 p-0.5">
+          <div className="inline-flex items-center rounded-lg bg-slate-800 border border-slate-700 p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => setZoom(z => Math.max(0.6, Number((z - 0.2).toFixed(2))))}
-              disabled={zoom <= 0.6}
+              onClick={() => setZoom(z => clampZoom(z - 0.25))}
+              disabled={zoom <= MIN_ZOOM}
               className="p-1.5 rounded-md text-slate-200 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
               title="Zoom Out"
             >
@@ -382,7 +487,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setZoom(1)}
-              className="px-2 py-1 text-[11px] font-mono font-bold text-slate-200 hover:bg-slate-700 rounded-md cursor-pointer inline-flex items-center gap-1"
+              className="px-1.5 sm:px-2 py-1 text-[11px] font-mono font-bold text-slate-200 hover:bg-slate-700 rounded-md cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
               title="Reset Zoom (100%)"
             >
               <span>{zoomPercent}%</span>
@@ -390,8 +495,8 @@ export const GlobalPdfViewerModal: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setZoom(z => Math.min(2.2, Number((z + 0.2).toFixed(2))))}
-              disabled={zoom >= 2.2}
+              onClick={() => setZoom(z => clampZoom(z + 0.25))}
+              disabled={zoom >= MAX_ZOOM}
               className="p-1.5 rounded-md text-slate-200 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
               title="Zoom In"
             >
@@ -399,11 +504,22 @@ export const GlobalPdfViewerModal: React.FC = () => {
             </button>
           </div>
 
+          {/* Full Screen Toggle */}
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 transition cursor-pointer shrink-0"
+            title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+            aria-label={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+
           {/* Print */}
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 transition cursor-pointer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 transition cursor-pointer shrink-0"
             title="Print PDF"
             aria-label="Print PDF"
           >
@@ -416,7 +532,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
               href={blobUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 transition"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 transition shrink-0"
               title="View PDF in Full Tab"
               aria-label="View PDF in Full Tab"
             >
@@ -428,7 +544,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
           <button
             type="button"
             onClick={handleExplicitDownload}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition cursor-pointer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition cursor-pointer shrink-0"
             title={`Download ${request.fileName}`}
             aria-label={`Download ${request.fileName}`}
           >
@@ -439,7 +555,7 @@ export const GlobalPdfViewerModal: React.FC = () => {
           <button
             type="button"
             onClick={handleClose}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-700 hover:bg-slate-600 text-white transition cursor-pointer"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-700 hover:bg-slate-600 text-white transition cursor-pointer shrink-0"
             title="Close PDF Viewer (Esc)"
             aria-label="Close PDF Viewer"
           >
@@ -448,12 +564,17 @@ export const GlobalPdfViewerModal: React.FC = () => {
         </div>
       </div>
 
-      {/* Scrollable Document Viewport */}
+      {/* Scrollable Document Viewport with Pinch-Zoom & Ctrl+Scroll */}
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
         onClick={e => e.stopPropagation()}
-        className="flex-1 overflow-auto bg-slate-800/95 p-3 sm:p-6 flex flex-col items-center gap-4"
+        style={{ touchAction: 'pan-x pan-y' }}
+        className="flex-1 overflow-auto bg-slate-800/95 p-1.5 sm:p-4 flex flex-col items-center gap-4"
       >
         {isLoading && renderedPages.length === 0 && (
           <div className="my-auto flex flex-col items-center gap-3 text-slate-200 py-12">
@@ -463,14 +584,14 @@ export const GlobalPdfViewerModal: React.FC = () => {
         )}
 
         {renderError && blobUrl && (
-          <div className="w-full max-w-4xl flex-1 min-h-[70vh] flex flex-col items-center gap-3">
+          <div className="w-full max-w-5xl flex-1 min-h-[75vh] flex flex-col items-center gap-3">
             <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 px-4 py-2.5 text-xs text-amber-200 font-semibold text-center">
               {renderError}
             </div>
             <iframe
               src={blobUrl}
               title={request.fileName}
-              className="w-full flex-1 min-h-[70vh] rounded-xl bg-white border border-slate-600 shadow-2xl"
+              className="w-full flex-1 min-h-[75vh] rounded-xl bg-white border border-slate-600 shadow-2xl"
             />
           </div>
         )}
@@ -481,30 +602,37 @@ export const GlobalPdfViewerModal: React.FC = () => {
           </div>
         )}
 
-        {renderedPages.map((page, idx) => (
-          <div
-            key={page.pageNumber}
-            ref={el => {
-              pageRefs.current[idx] = el;
-            }}
-            className="relative bg-white rounded-md shadow-2xl border border-slate-600/40 overflow-hidden shrink-0"
-            style={{ width: `${page.width}px`, maxWidth: 'none' }}
-          >
-            <img
-              src={page.dataUrl}
-              alt={`${request.fileName} - Page ${page.pageNumber}`}
-              width={page.width}
-              height={page.height}
-              className="block w-full h-auto select-none"
-              draggable={false}
-            />
-            {numPages > 1 && (
-              <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/75 text-white font-mono text-[10px] font-bold pointer-events-none">
-                {page.pageNumber} / {numPages}
-              </div>
-            )}
-          </div>
-        ))}
+        <div
+          className="flex flex-col items-center gap-4 origin-top"
+          style={{
+            transform: pinchPreviewScale !== 1 ? `scale(${pinchPreviewScale})` : undefined
+          }}
+        >
+          {renderedPages.map((page, idx) => (
+            <div
+              key={page.pageNumber}
+              ref={el => {
+                pageRefs.current[idx] = el;
+              }}
+              className="relative bg-white rounded-md shadow-2xl border border-slate-600/40 overflow-hidden shrink-0"
+              style={{ width: `${page.width}px`, maxWidth: 'none' }}
+            >
+              <img
+                src={page.dataUrl}
+                alt={`${request.fileName} - Page ${page.pageNumber}`}
+                width={page.width}
+                height={page.height}
+                className="block w-full h-auto select-none"
+                draggable={false}
+              />
+              {numPages > 1 && (
+                <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-slate-900/75 text-white font-mono text-[10px] font-bold pointer-events-none">
+                  {page.pageNumber} / {numPages}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

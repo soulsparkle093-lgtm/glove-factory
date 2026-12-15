@@ -84,26 +84,31 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
 
-    doc.setFillColor(29, 78, 216);
-    doc.rect(0, 0, pageWidth, 26, 'F');
-    doc.setTextColor(255, 255, 255);
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.45);
+    doc.rect(10, 10, pageWidth - 20, 22, 'S');
+    doc.setTextColor(0, 0, 0);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
-    doc.text(sellerName, 14, 10.5);
+    doc.setFontSize(15);
+    doc.text(sellerName, 14, 18);
     doc.setFontSize(11);
-    doc.text(fullPartyHeading, 14, 18.5);
+    doc.setTextColor(30, 64, 175);
+    doc.text(fullPartyHeading, 14, 26);
+    doc.setTextColor(0, 0, 0);
+    doc.setFontSize(10.5);
     doc.text(
-      `Net Balance: ${fmtAmt(currentBalance, currency)} (${balColor.englishFull})`,
+      `Total Balance: ${fmtAmt(currentBalance, currency)} (${balColor.englishFull})`,
       pageWidth - 14,
-      18.5,
+      26,
       { align: 'right' }
     );
 
     autoTable(doc, {
-      startY: 32,
-      margin: { left: 14, right: 14, bottom: 16 },
+      startY: 36,
+      margin: { left: 10, right: 10, bottom: 14 },
       theme: 'grid',
-      head: [['Date', 'Detail / Description', 'You Gave (Debit)', 'You Got (Credit)', 'Balance']],
+      head: [['Date', 'Detail / Description', 'You Gave', 'You Got', 'Balance']],
       body:
         displayRows.length > 0
           ? displayRows.map(r => {
@@ -119,21 +124,21 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
           : [['-', 'No entries found', `${currency} 0`, `${currency} 0`, `${currency} 0 (Settled)`]],
       foot: [
         [
-          'FINAL BALANCE',
+          'GRAND TOTAL',
           `${chronologicalRows.length} Entries`,
           fmtAmt(totals.totalDebit, currency),
           fmtAmt(totals.totalCredit, currency),
           `${fmtAmt(currentBalance, currency)} (${balColor.englishFull})`
         ]
       ],
-      headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8.5 },
-      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 8.5 },
-      styles: { fontSize: 8.2, cellPadding: 2.3, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 9.5, lineColor: [30, 41, 59] },
+      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 9.5, lineColor: [30, 41, 59] },
+      styles: { fontSize: 9.5, cellPadding: 2.5, textColor: [0, 0, 0], lineColor: [71, 85, 105], fontStyle: 'bold' },
       columnStyles: {
-        0: { cellWidth: 28 },
-        2: { halign: 'right', cellWidth: 28, textColor: [220, 38, 38], fontStyle: 'bold' },
-        3: { halign: 'right', cellWidth: 30, textColor: [22, 163, 74], fontStyle: 'bold' },
-        4: { halign: 'right', cellWidth: 40, fontStyle: 'bold' }
+        0: { cellWidth: 26 },
+        2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38], fontStyle: 'bold' },
+        3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74], fontStyle: 'bold' },
+        4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
       }
     });
 

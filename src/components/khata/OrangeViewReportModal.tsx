@@ -138,65 +138,66 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
     const pageWidth = doc.internal.pageSize.getWidth();
 
     // Clean Receipt Header (White background, Crisp Dark Ink)
-    doc.setDrawColor(30, 41, 59);
-    doc.setLineWidth(0.4);
-    doc.rect(14, 10, pageWidth - 28, 17, 'S');
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.45);
+    doc.rect(10, 10, pageWidth - 20, 17, 'S');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text(sellerName, 18, 17);
-    doc.setFontSize(9.5);
+    doc.setFontSize(15);
+    doc.setTextColor(0, 0, 0);
+    doc.text(sellerName, 14, 17.5);
+    doc.setFontSize(10.5);
     doc.setTextColor(30, 64, 175);
-    doc.text(reportTitle, 18, 23);
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
+    doc.text(reportTitle, 14, 24);
+    doc.setFontSize(9);
+    doc.setTextColor(51, 65, 85);
     doc.text(
       new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      pageWidth - 18,
-      23,
+      pageWidth - 14,
+      24,
       { align: 'right' }
     );
 
     // 3 Summary Boxes: Total You Will Give | Total You Will Get | Net Balance
-    const boxY = 31;
+    const boxY = 30.5;
     const gap = 3.5;
-    const boxW = (pageWidth - 28 - gap * 2) / 3;
+    const boxW = (pageWidth - 20 - gap * 2) / 3;
 
     // Box 1: Total You Will Give
     doc.setFillColor(254, 242, 242);
     doc.setDrawColor(220, 38, 38);
-    doc.roundedRect(14, boxY, boxW, 17, 1.5, 1.5, 'FD');
-    doc.setFontSize(7.5);
+    doc.roundedRect(10, boxY, boxW, 17, 1.5, 1.5, 'FD');
+    doc.setFontSize(8);
     doc.setTextColor(185, 28, 28);
-    doc.text('TOTAL YOU WILL GIVE', 17, boxY + 6);
-    doc.setFontSize(10.5);
-    doc.text(fmtAmt(computed.totalGive, currency), 17, boxY + 13);
+    doc.text('TOTAL YOU WILL GIVE', 13, boxY + 6);
+    doc.setFontSize(11);
+    doc.text(fmtAmt(computed.totalGive, currency), 13, boxY + 13);
 
     // Box 2: Total You Will Get
     doc.setFillColor(240, 253, 244);
     doc.setDrawColor(22, 163, 74);
-    doc.roundedRect(14 + boxW + gap, boxY, boxW, 17, 1.5, 1.5, 'FD');
-    doc.setFontSize(7.5);
+    doc.roundedRect(10 + boxW + gap, boxY, boxW, 17, 1.5, 1.5, 'FD');
+    doc.setFontSize(8);
     doc.setTextColor(21, 128, 61);
-    doc.text('TOTAL YOU WILL GET', 17 + boxW + gap, boxY + 6);
-    doc.setFontSize(10.5);
-    doc.text(fmtAmt(computed.totalGet, currency), 17 + boxW + gap, boxY + 13);
+    doc.text('TOTAL YOU WILL GET', 13 + boxW + gap, boxY + 6);
+    doc.setFontSize(11);
+    doc.text(fmtAmt(computed.totalGet, currency), 13 + boxW + gap, boxY + 13);
 
     // Box 3: Net Balance
     doc.setFillColor(239, 246, 255);
     doc.setDrawColor(37, 99, 235);
-    doc.roundedRect(14 + (boxW + gap) * 2, boxY, boxW, 17, 1.5, 1.5, 'FD');
-    doc.setFontSize(7.5);
+    doc.roundedRect(10 + (boxW + gap) * 2, boxY, boxW, 17, 1.5, 1.5, 'FD');
+    doc.setFontSize(8);
     doc.setTextColor(29, 78, 216);
-    doc.text('NET BALANCE', 17 + (boxW + gap) * 2, boxY + 6);
-    doc.setFontSize(10);
+    doc.text('NET BALANCE', 13 + (boxW + gap) * 2, boxY + 6);
+    doc.setFontSize(10.5);
     doc.setTextColor(isNetZero ? 71 : isNetGet ? 21 : 185, isNetZero ? 85 : isNetGet ? 128 : 28, isNetZero ? 105 : isNetGet ? 61 : 28);
-    doc.text(`${fmtAmt(computed.netBalance, currency)} (${netDirLabel})`, 17 + (boxW + gap) * 2, boxY + 13);
+    doc.text(`${fmtAmt(computed.netBalance, currency)} (${netDirLabel})`, 13 + (boxW + gap) * 2, boxY + 13);
 
     // Strict 5-Column Receipt Table: Party Name | Category | You Gave | You Got | Total Balance
     autoTable(doc, {
-      startY: 52,
-      margin: { left: 14, right: 14, bottom: 16 },
+      startY: 51,
+      margin: { left: 10, right: 10, bottom: 14 },
       theme: 'grid',
       head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
       body:
@@ -220,14 +221,14 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
           `${fmtAmt(computed.netBalance, currency)} (${netDirLabel})`
         ]
       ],
-      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 8.5, lineColor: [51, 65, 85] },
-      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 8.5, lineColor: [51, 65, 85] },
-      styles: { fontSize: 8.2, cellPadding: 2.3, textColor: [15, 23, 42], lineColor: [148, 163, 184] },
+      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 9.5, lineColor: [30, 41, 59] },
+      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 9.5, lineColor: [30, 41, 59] },
+      styles: { fontSize: 9.5, cellPadding: 2.5, textColor: [0, 0, 0], lineColor: [71, 85, 105], fontStyle: 'bold' },
       columnStyles: {
         1: { cellWidth: 28 },
-        2: { halign: 'right', cellWidth: 30, textColor: [220, 38, 38], fontStyle: 'bold' },
-        3: { halign: 'right', cellWidth: 30, textColor: [22, 163, 74], fontStyle: 'bold' },
-        4: { halign: 'right', fontStyle: 'bold', cellWidth: 42 }
+        2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38], fontStyle: 'bold' },
+        3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74], fontStyle: 'bold' },
+        4: { halign: 'right', fontStyle: 'bold', cellWidth: 46 }
       },
       didParseCell: data => {
         if (data.section === 'body' && data.column.index === 4) {

@@ -2458,8 +2458,15 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
   deliveryHistory: DeliveryHistoryEntry[];
   orderDispatchHistory?: OrderDispatchHistory[];
   deletedDeliveryIds?: Set<string> | string[];
+  mode?: 'active' | 'pending';
 }): CompanyActiveOrderPreviewRow[] => {
-  const { orders, deliveryHistory, orderDispatchHistory = [], deletedDeliveryIds } = params;
+  const {
+    orders,
+    deliveryHistory,
+    orderDispatchHistory = [],
+    deletedDeliveryIds,
+    mode = 'pending'
+  } = params;
   const activeOrders = (orders || []).filter(o => !isOrderInactiveStatus(o.status));
   const rows: CompanyActiveOrderPreviewRow[] = [];
 
@@ -2471,6 +2478,11 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
       deletedDeliveryIds
     });
 
+    const isPendingOrder =
+      normalizeTextKey(order.status) === 'pending' && delBreakdown.netDeliveredPairs <= 0;
+    if (mode === 'pending' && !isPendingOrder) return;
+    if (mode === 'active' && isPendingOrder) return;
+
     const poNo = order.orderNo || order.poNo || order.id;
     const items = order.items || [];
     if (items.length === 0) {
@@ -2480,7 +2492,8 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
       const article = (order.article || 'Glove Article').trim();
       const articleName = (order.articleName || article).trim() || article;
       const rate = Number(order.rate ?? order.articleRate ?? 0) || 0;
-      if (balance > 0) {
+      const shouldInclude = mode === 'active' ? (ordered > 0 || delivered > 0) : balance > 0;
+      if (shouldInclude) {
         rows.push({
           key: `${order.id}__default`,
           orderId: order.id,
@@ -2571,7 +2584,8 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
     groupMap.forEach(g => {
       const delivered = delBreakdown.deliveredByArticle.get(g.artNorm) || 0;
       const balance = Math.max(0, g.totalOrdered - delivered);
-      if (balance <= 0) return;
+      if (mode === 'pending' && balance <= 0) return;
+      if (mode === 'active' && g.totalOrdered <= 0 && delivered <= 0) return;
       const rate = Number(g.rate) || 0;
       rows.push({
         key: `${g.orderId}___${g.artNorm}`,
@@ -2599,15 +2613,17 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
 
 export const generateCompanyActiveOrdersPdf = (params: {
   companyName: string;
+  companyAddress?: string;
   factoryName?: string;
+  reportMode?: 'active' | 'pending';
   rows: CompanyActiveOrderPreviewRow[];
 }): GeneratedOrderPdfResult => {
-  const { companyName, factoryName, rows } = params;
+  const { companyName, reportMode = 'active', rows } = params;
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 8;
-  const contentTopY = 30;
+  const contentTopY = 31;
   const marginBottom = 14;
   const todayStr = formatDate(getTodayKarachiDate()) || getTodayKarachiDate();
 
@@ -2654,45 +2670,46 @@ export const generateCompanyActiveOrdersPdf = (params: {
       'PO #',
       'PO Date',
       'Delivery Date',
-      'Article',
-      'Article Name',
+      'Item Code',
+      'Item Name',
       'Order Qty',
       'Rate',
       'Order Amount',
-      'Rec. Qty',
+      'Rcv. Qty',
       'Amount',
       'Balance Qty',
       'Balance Amount'
     ]],
     body,
     styles: {
-      fontSize: 7.6,
+      fontSize: 7.5,
       cellPadding: 1.8,
       textColor: [15, 23, 42],
-      lineColor: [148, 163, 184],
+      lineColor: [203, 213, 225],
       lineWidth: 0.2,
+      fillColor: [255, 255, 255],
       valign: 'middle'
     },
     headStyles: {
-      fillColor: [241, 245, 249],
+      fillColor: [248, 250, 252],
       textColor: [15, 23, 42],
       fontStyle: 'bold',
-      fontSize: 7.5,
-      lineColor: [71, 85, 105],
+      fontSize: 7.4,
+      lineColor: [100, 116, 139],
       lineWidth: 0.3
     },
     columnStyles: {
-      0: { cellWidth: 20, fontStyle: 'bold' },
-      1: { cellWidth: 21 },
+      0: { cellWidth: 19, fontStyle: 'bold' },
+      1: { cellWidth: 20 },
       2: { cellWidth: 21 },
-      3: { cellWidth: 29, fontStyle: 'bold' },
-      4: { cellWidth: 38 },
+      3: { cellWidth: 27, fontStyle: 'bold' },
+      4: { cellWidth: 40 },
       5: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
       6: { cellWidth: 16, halign: 'right' },
-      7: { cellWidth: 24, halign: 'right' },
+      7: { cellWidth: 25, halign: 'right' },
       8: { cellWidth: 19, halign: 'right' },
       9: { cellWidth: 22, halign: 'right' },
-      10: { cellWidth: 22, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
+      10: { cellWidth: 23, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
       11: { cellWidth: 29, halign: 'right', fontStyle: 'bold' }
     },
     didParseCell: data => {
@@ -2702,62 +2719,56 @@ export const generateCompanyActiveOrdersPdf = (params: {
         data.cell.styles.fontStyle = 'bold';
         data.cell.styles.textColor = [15, 23, 42];
       } else if (firstVal === 'Grand Total') {
-        data.cell.styles.fillColor = [226, 232, 240];
+        data.cell.styles.fillColor = [239, 246, 255];
         data.cell.styles.fontStyle = 'bold';
-        data.cell.styles.textColor = [15, 23, 42];
+        data.cell.styles.textColor = [29, 78, 216];
       }
     }
   });
 
   const totalPages = doc.getNumberOfPages();
-  const customSub =
-    factoryName && factoryName.trim() && factoryName.trim().toLowerCase() !== 'glove factory erp'
-      ? factoryName.trim()
-      : '';
+  const modeLabel = reportMode === 'pending' ? 'PENDING ORDERS' : 'ACTIVE ORDERS';
 
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     doc.setPage(pageNum);
 
-    // Left: Company Name
+    // Left: Bold Company Name ONLY (No SAWANS badge, No VENDOR NAME prefix, No Address)
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
+    doc.setFontSize(15);
     doc.setTextColor(15, 23, 42);
-    doc.text(companyName.toUpperCase(), marginX, 11.5);
-    if (customSub) {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(71, 85, 105);
-      doc.text(customSub, marginX, 16.5);
-    }
+    doc.text(companyName.toUpperCase(), marginX, 16);
 
-    // Right: Bold Boxed PURCHASE ORDER STATUS
-    const boxW = 74;
+    // Right Top: Solid Black Rectangle with White Bold PURCHASE ORDER STATUS
+    const boxW = 80;
     const boxH = 10.5;
     const boxX = pageWidth - marginX - boxW;
-    const boxY = 6;
-    doc.setDrawColor(15, 23, 42);
-    doc.setLineWidth(0.5);
-    doc.setFillColor(248, 250, 252);
-    doc.rect(boxX, boxY, boxW, boxH, 'FD');
+    const boxY = 5.5;
+    doc.setFillColor(15, 23, 42);
+    doc.rect(boxX, boxY, boxW, boxH, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text('PURCHASE ORDER STATUS', boxX + boxW / 2, boxY + 6.8, { align: 'center' });
+    doc.setTextColor(255, 255, 255);
+    doc.text('PURCHASE ORDER STATUS', boxX + boxW / 2, boxY + 6.9, { align: 'center' });
 
-    // Below: Date
-    doc.setDrawColor(148, 163, 184);
-    doc.setLineWidth(0.25);
-    doc.line(marginX, 20, pageWidth - marginX, 20);
+    // Right Below Box: Date & Report Mode
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(`Date: ${todayStr}`, marginX, 25.5);
+    doc.text(`Date : ${todayStr}`, pageWidth - marginX, 20.5, { align: 'right' });
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(modeLabel, pageWidth - marginX, 24.5, { align: 'right' });
+
+    // Subtle divider above table
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.3);
+    doc.line(marginX, 27.5, pageWidth - marginX, 27.5);
 
     drawPageNumberBottom(doc, pageNum, totalPages, marginX, pageWidth, pageHeight);
   }
 
   const safeCompany = companyName.replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const fileName = `${safeCompany}_Purchase_Order_Status_${getTodayKarachiDate()}.pdf`;
+  const fileName = `${safeCompany}_Purchase_Order_Status_${reportMode}_${getTodayKarachiDate()}.pdf`;
   const blob = doc.output('blob');
   const blobUrl = URL.createObjectURL(blob);
   return { doc, blob, blobUrl, fileName };

@@ -102,15 +102,17 @@ const formatRs = (amount: number, currency = 'Rs.'): string => {
 const drawWhiteHeader = (doc: jsPDF, sellerName: string, subtitle: string) => {
   const pageWidth = doc.internal.pageSize.getWidth();
   doc.setFillColor(255, 255, 255);
-  doc.setDrawColor(0, 0, 0);
-  doc.rect(14, 12, pageWidth - 28, 16, 'S');
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.45);
+  doc.rect(10, 10, pageWidth - 20, 17, 'S');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
+  doc.setFontSize(15);
   doc.setTextColor(0, 0, 0);
-  doc.text(sellerName, 18, 21);
+  doc.text(sellerName, 14, 20.5);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text(subtitle, pageWidth - 18, 21, { align: 'right' });
+  doc.setFontSize(10.5);
+  doc.setTextColor(30, 64, 175);
+  doc.text(subtitle, pageWidth - 14, 20.5, { align: 'right' });
 };
 
 export const downloadExportPartyListPdf = (params: {
@@ -148,26 +150,27 @@ export const downloadExportPartyListPdf = (params: {
   const cleanNetTotal = totalWillGet - totalWillGive;
   const netDir = Math.abs(cleanNetTotal) < 0.005 ? 'Settled' : cleanNetTotal > 0 ? 'You Will Get' : 'You Will Give';
 
-  drawWhiteHeader(doc, sellerName, `${ledgerLabel} — ${tabLabel}`);
+  drawWhiteHeader(doc, sellerName, `${ledgerLabel.toUpperCase()} — ${tabLabel}`);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
+  doc.setFontSize(10);
   doc.setTextColor(0, 0, 0);
   doc.text(
     `Total You Will Give: ${formatRs(totalWillGive, currency)}   |   Total You Will Get: ${formatRs(totalWillGet, currency)}   |   Net: ${formatRs(cleanNetTotal, currency)} (${netDir})`,
-    14,
-    35
+    10,
+    34
   );
-  doc.setFontSize(8);
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
   doc.text(
     `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
-    14,
-    40.5
+    10,
+    39.5
   );
 
   autoTable(doc, {
-    startY: 45,
-    margin: { left: 14, right: 14, bottom: 16 },
+    startY: 43.5,
+    margin: { left: 10, right: 10, bottom: 14 },
     theme: 'grid',
     head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
     body:
@@ -197,10 +200,10 @@ export const downloadExportPartyListPdf = (params: {
       ]
     ],
     styles: {
-      fontSize: 8.2,
-      cellPadding: 2.2,
+      fontSize: 9.5,
+      cellPadding: 2.5,
       fillColor: [255, 255, 255],
-      textColor: [15, 23, 42],
+      textColor: [0, 0, 0],
       lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
@@ -208,19 +211,21 @@ export const downloadExportPartyListPdf = (params: {
       fillColor: [241, 245, 249],
       textColor: [15, 23, 42],
       lineColor: [30, 41, 59],
-      fontStyle: 'bold'
+      fontStyle: 'bold',
+      fontSize: 9.5
     },
     footStyles: {
       fillColor: [239, 246, 255],
       textColor: [15, 23, 42],
       lineColor: [30, 41, 59],
-      fontStyle: 'bold'
+      fontStyle: 'bold',
+      fontSize: 9.5
     },
     columnStyles: {
       1: { cellWidth: 28 },
-      2: { halign: 'right', cellWidth: 28, textColor: [220, 38, 38] },
-      3: { halign: 'right', cellWidth: 28, textColor: [22, 163, 74] },
-      4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
+      2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
+      4: { halign: 'right', cellWidth: 46, fontStyle: 'bold' }
     }
   });
 
@@ -244,9 +249,10 @@ export const downloadExportPartyKhataPdf = (params: {
     balance: number;
   }>;
   liveBalance?: number;
+  ledgerLabel?: string;
   settings: FactorySettings;
 }) => {
-  const { party, rows, liveBalance, settings } = params;
+  const { party, rows, liveBalance, ledgerLabel = 'EXPORT LEDGER', settings } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const sellerName = getExportSellerName(settings.factoryName);
@@ -266,28 +272,32 @@ export const downloadExportPartyKhataPdf = (params: {
   const totalGaveSum = chronological.reduce((s, r) => s + Number(r.youGave ?? r.billAmount ?? 0), 0);
   const totalGotSum = chronological.reduce((s, r) => s + Number(r.youGot ?? r.paymentReceived ?? 0), 0);
 
-  drawWhiteHeader(doc, sellerName, 'Party Ledger Receipt');
+  drawWhiteHeader(doc, sellerName, ledgerLabel.toUpperCase());
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
+  doc.setFontSize(11.5);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Party: ${party.name}`, 14, 35);
-  doc.setFontSize(8.5);
+  doc.text(`Party: ${party.name}`, 10, 34);
+  doc.setFontSize(9);
   doc.setTextColor(51, 65, 85);
-  doc.text(`Phone: ${party.phone || '-'}  |  Entries: ${chronological.length}`, 14, 40.5);
+  doc.text(
+    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Phone: ${party.phone || '-'}  |  Entries: ${chronological.length}`,
+    10,
+    39.5
+  );
 
-  doc.setFontSize(10);
+  doc.setFontSize(10.5);
   doc.setTextColor(0, 0, 0);
   doc.text(
-    `Remaining Balance: ${formatRs(cleanFinalBal, currency)} (${balLabel})`,
-    pageWidth - 14,
-    35,
+    `Total Balance: ${formatRs(cleanFinalBal, currency)} (${balLabel})`,
+    pageWidth - 10,
+    34,
     { align: 'right' }
   );
 
   autoTable(doc, {
-    startY: 45,
-    margin: { left: 14, right: 14, bottom: 16 },
+    startY: 43.5,
+    margin: { left: 10, right: 10, bottom: 14 },
     theme: 'grid',
     head: [['Date', 'Detail', 'You Gave', 'You Got', 'Balance']],
     body:
@@ -317,10 +327,10 @@ export const downloadExportPartyKhataPdf = (params: {
       ]
     ],
     styles: {
-      fontSize: 8.2,
-      cellPadding: 2.1,
+      fontSize: 9.5,
+      cellPadding: 2.5,
       fillColor: [255, 255, 255],
-      textColor: [15, 23, 42],
+      textColor: [0, 0, 0],
       lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
@@ -328,25 +338,27 @@ export const downloadExportPartyKhataPdf = (params: {
       fillColor: [241, 245, 249],
       textColor: [15, 23, 42],
       lineColor: [30, 41, 59],
-      fontStyle: 'bold'
+      fontStyle: 'bold',
+      fontSize: 9.5
     },
     footStyles: {
       fillColor: [239, 246, 255],
       textColor: [15, 23, 42],
       lineColor: [30, 41, 59],
-      fontStyle: 'bold'
+      fontStyle: 'bold',
+      fontSize: 9.5
     },
     columnStyles: {
-      0: { cellWidth: 24 },
-      2: { halign: 'right', cellWidth: 27 },
-      3: { halign: 'right', cellWidth: 27 },
-      4: { halign: 'right', cellWidth: 34, fontStyle: 'bold' }
+      0: { cellWidth: 25 },
+      2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
+      4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
     }
   });
 
   const slug = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   openPdfInViewer(doc, `${slug}-ledger-report.pdf`, {
-    title: `Party Ledger — ${party.name}`
+    title: `${ledgerLabel} — ${party.name}`
   });
 };
 

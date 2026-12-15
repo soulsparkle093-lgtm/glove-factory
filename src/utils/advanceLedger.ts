@@ -607,27 +607,29 @@ export const downloadAdvancePartyListPdf = (params: {
   // Clean Receipt Top Header Box
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(15, 23, 42);
-  doc.rect(14, 12, pageWidth - 28, 16, 'S');
+  doc.setLineWidth(0.45);
+  doc.rect(10, 10, pageWidth - 20, 17, 'S');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(15, 23, 42);
-  doc.text(sellerName, 18, 22);
-  doc.setFontSize(9.5);
-  doc.text(`ADVANCE LEDGER — ${tabLabel}`, pageWidth - 18, 22, { align: 'right' });
+  doc.setFontSize(15);
+  doc.setTextColor(0, 0, 0);
+  doc.text(sellerName, 14, 20.5);
+  doc.setFontSize(10.5);
+  doc.setTextColor(30, 64, 175);
+  doc.text(`ADVANCE LEDGER — ${tabLabel}`, pageWidth - 14, 20.5, { align: 'right' });
 
-  doc.setFontSize(9.5);
-  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(10);
+  doc.setTextColor(0, 0, 0);
   doc.text(
     `Total You Will Give: ${formatRs(totalWillGive, currency)}   |   Total You Will Get: ${formatRs(totalWillGet, currency)}   |   Net: ${formatRs(cleanNet, currency)} (${netDir})`,
-    14,
-    35
+    10,
+    34
   );
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105);
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
   doc.text(
     `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
-    14,
-    40.5
+    10,
+    39.5
   );
 
   // Strict 5-Column Receipt Table with Remaining-Only Balances
@@ -650,8 +652,8 @@ export const downloadAdvancePartyListPdf = (params: {
       : [['No advance parties found', '-', `${currency} 0`, `${currency} 0`, `${currency} 0 (Settled)`]];
 
   autoTable(doc, {
-    startY: 45,
-    margin: { left: 14, right: 14, bottom: 16 },
+    startY: 43.5,
+    margin: { left: 10, right: 10, bottom: 14 },
     theme: 'grid',
     head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
     body: tableBody,
@@ -663,10 +665,10 @@ export const downloadAdvancePartyListPdf = (params: {
       `${formatRs(cleanNet, currency)} (${netDir})`
     ]],
     styles: {
-      fontSize: 8.2,
-      cellPadding: 2.2,
+      fontSize: 9.5,
+      cellPadding: 2.5,
       fillColor: [255, 255, 255],
-      textColor: [15, 23, 42],
+      textColor: [0, 0, 0],
       lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
@@ -674,20 +676,21 @@ export const downloadAdvancePartyListPdf = (params: {
       fillColor: [241, 245, 249],
       textColor: [15, 23, 42],
       lineColor: [30, 41, 59],
-      fontStyle: 'bold'
+      fontStyle: 'bold',
+      fontSize: 9.5
     },
     footStyles: {
       fillColor: [239, 246, 255],
       textColor: [15, 23, 42],
       lineColor: [30, 41, 59],
       fontStyle: 'bold',
-      fontSize: 8.5
+      fontSize: 9.5
     },
     columnStyles: {
       1: { cellWidth: 28 },
-      2: { halign: 'right', cellWidth: 28, textColor: [220, 38, 38] },
-      3: { halign: 'right', cellWidth: 28, textColor: [22, 163, 74] },
-      4: { halign: 'right', fontStyle: 'bold', cellWidth: 42 }
+      2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
+      4: { halign: 'right', fontStyle: 'bold', cellWidth: 46 }
     }
   });
 
@@ -712,29 +715,31 @@ export const downloadAdvancePartyKhataPdf = (params: {
 
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(15, 23, 42);
-  doc.rect(14, 12, pageWidth - 28, 16, 'S');
+  doc.setLineWidth(0.45);
+  doc.rect(10, 10, pageWidth - 20, 17, 'S');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(15, 23, 42);
-  doc.text(sellerName, 18, 22);
-  doc.setFontSize(9.5);
-  doc.text('ADVANCE PARTY LEDGER RECEIPT', pageWidth - 18, 22, { align: 'right' });
-
-  doc.setFontSize(11);
+  doc.setFontSize(15);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Party: ${party.name} (${categoryLabel})`, 14, 35);
+  doc.text(sellerName, 14, 20.5);
+  doc.setFontSize(10.5);
+  doc.setTextColor(30, 64, 175);
+  doc.text('ADVANCE LEDGER', pageWidth - 14, 20.5, { align: 'right' });
+
+  doc.setFontSize(11.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text(`Party: ${party.name} (${categoryLabel})`, 10, 34);
 
   const cleanBal = Math.abs(stats.balance) < 0.005 ? 0 : stats.balance;
   const statusText = cleanBal > 0 ? 'You Will Get' : cleanBal < 0 ? 'You Will Give' : 'Settled';
-  doc.setFontSize(10);
-  doc.text(`Remaining Balance: ${formatRs(cleanBal, currency)} (${statusText})`, pageWidth - 14, 35, { align: 'right' });
+  doc.setFontSize(10.5);
+  doc.text(`Total Balance: ${formatRs(cleanBal, currency)} (${statusText})`, pageWidth - 10, 34, { align: 'right' });
 
-  doc.setFontSize(8.5);
+  doc.setFontSize(9);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    `Phone: ${party.phone || '-'}   |   Entries: ${rows.length}`,
-    14,
-    40.5
+    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}   |   Phone: ${party.phone || '-'}   |   Entries: ${rows.length}`,
+    10,
+    39.5
   );
 
   // Chronological oldest->newest for clean statement printing
@@ -756,8 +761,8 @@ export const downloadAdvancePartyKhataPdf = (params: {
       : [['-', 'No entries recorded yet', '-', '-', `${currency} 0`]];
 
   autoTable(doc, {
-    startY: 45,
-    margin: { left: 14, right: 14, bottom: 16 },
+    startY: 43.5,
+    margin: { left: 10, right: 10, bottom: 14 },
     theme: 'grid',
     head: [['Date', 'Detail', 'You Gave', 'You Got', 'Balance']],
     body: tableBody,
@@ -769,10 +774,214 @@ export const downloadAdvancePartyKhataPdf = (params: {
       `${formatRs(cleanBal, currency)} (${statusText})`
     ]],
     styles: {
-      fontSize: 8.2,
-      cellPadding: 2.1,
+      fontSize: 9.5,
+      cellPadding: 2.5,
       fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [71, 85, 105],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [241, 245, 249],
       textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 9.5
+    },
+    footStyles: {
+      fillColor: [239, 246, 255],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 9.5
+    },
+    columnStyles: {
+      0: { cellWidth: 25 },
+      2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
+      4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
+    }
+  });
+
+  const slug = (party.name || 'party').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  openPdfInViewer(doc, `advance-ledger-${slug}-${party.id.slice(-4)}.pdf`, {
+    title: `ADVANCE LEDGER — ${party.name}`
+  });
+};
+
+export const downloadAdvanceBillsListPdf = (params: {
+  entries: AdvanceEntry[];
+  partyBalanceById: Map<string, number>;
+  settings: FactorySettings;
+  titleLabel?: string;
+}) => {
+  const { entries, partyBalanceById, settings, titleLabel = 'ADVANCE BILLS LIST' } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const sellerName = getExportSellerName(settings.factoryName);
+  const currency = settings.currency || 'Rs.';
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.45);
+  doc.rect(10, 10, pageWidth - 20, 17, 'S');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(0, 0, 0);
+  doc.text(sellerName, 14, 20.5);
+  doc.setFontSize(10.5);
+  doc.setTextColor(30, 64, 175);
+  doc.text(`ADVANCE LEDGER — ${titleLabel}`, pageWidth - 14, 20.5, { align: 'right' });
+
+  const totalGiven = entries.reduce((s, e) => s + (Number(e.amount) > 0 ? Number(e.amount) : 0), 0);
+  const totalRecovered = entries.reduce((s, e) => s + (Number(e.amount) < 0 ? Math.abs(Number(e.amount)) : 0), 0);
+
+  doc.setFontSize(10);
+  doc.setTextColor(0, 0, 0);
+  doc.text(
+    `Entries: ${entries.length}   |   Total Advance Given: ${formatRs(totalGiven, currency)}   |   Recovered: ${formatRs(totalRecovered, currency)}`,
+    10,
+    34
+  );
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`,
+    10,
+    39.5
+  );
+
+  autoTable(doc, {
+    startY: 43.5,
+    margin: { left: 10, right: 10, bottom: 14 },
+    theme: 'grid',
+    head: [['Bill / Ref', 'Date', 'Party Name', 'Detail', 'Amount', 'Status']],
+    body:
+      entries.length > 0
+        ? entries.map(e => {
+            const amt = Number(e.amount) || 0;
+            const pBal = partyBalanceById.get(e.partyId) ?? 0;
+            const status =
+              amt < 0
+                ? 'PAID / RECOVERED'
+                : Math.abs(pBal) < 0.005
+                  ? 'PAID'
+                  : 'UNPAID';
+            return [
+              e.refNo || e.billNo || e.linkedBillNo || '-',
+              formatJobHolderDateNoTime(e.date, e.createdAt),
+              e.partyName || '-',
+              sanitizeLedgerText(e.detail || e.note || '-', 'Advance'),
+              formatRs(Math.abs(amt), currency),
+              status
+            ];
+          })
+        : [['-', '-', 'No bills/entries found', '-', `${currency} 0`, '-']],
+    foot: [[
+      'GRAND TOTAL',
+      `${entries.length} Bills`,
+      'Advance Given / Recovered',
+      `Given: ${formatRs(totalGiven, currency)}`,
+      `Rec: ${formatRs(totalRecovered, currency)}`,
+      `Net: ${formatRs(totalGiven - totalRecovered, currency)}`
+    ]],
+    styles: {
+      fontSize: 9,
+      cellPadding: 2.3,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [71, 85, 105],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 9
+    },
+    footStyles: {
+      fillColor: [239, 246, 255],
+      textColor: [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 9
+    },
+    columnStyles: {
+      0: { cellWidth: 22 },
+      1: { cellWidth: 26 },
+      4: { halign: 'right', cellWidth: 30 },
+      5: { halign: 'center', cellWidth: 28 }
+    }
+  });
+
+  openPdfInViewer(doc, 'advance-bills-list.pdf', {
+    title: 'ADVANCE LEDGER — Bills & Entries List'
+  });
+};
+
+export const downloadAdvanceSingleBillPdf = (params: {
+  entry: AdvanceEntry;
+  party?: AdvanceParty | null;
+  partyBalance?: number;
+  settings: FactorySettings;
+}) => {
+  const { entry, party, partyBalance = 0, settings } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const sellerName = getExportSellerName(settings.factoryName);
+  const currency = settings.currency || 'Rs.';
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const sellerAddress = [settings.address, settings.city].filter(Boolean).join(', ');
+
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.45);
+  doc.rect(10, 10, pageWidth - 20, 22, 'S');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(0, 0, 0);
+  doc.text(sellerName, 14, 18.5);
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    [settings.phone || '', sellerAddress].filter(Boolean).join('  |  ') || 'ADVANCE LEDGER RECEIPT',
+    14,
+    24.5
+  );
+  doc.setFontSize(10.5);
+  doc.setTextColor(30, 64, 175);
+  doc.text('ADVANCE BILL', pageWidth - 14, 18.5, { align: 'right' });
+
+  const refLabel = entry.refNo || entry.billNo || entry.linkedBillNo || entry.id.slice(-4).toUpperCase();
+  const amt = Number(entry.amount) || 0;
+  const absAmt = Math.abs(amt);
+  const isPaid = amt < 0 || Math.abs(partyBalance) < 0.005;
+  const statusText = amt < 0 ? 'PAID / RECOVERED' : isPaid ? 'PAID' : 'UNPAID';
+  const partyName = entry.partyName || party?.name || 'Advance Party';
+
+  doc.setFontSize(10);
+  doc.setTextColor(0, 0, 0);
+  doc.text(`Bill # ${refLabel}   |   Date: ${formatJobHolderDateNoTime(entry.date, entry.createdAt)}   |   Status: ${statusText}`, 10, 39);
+  doc.text(`Party: ${partyName}${party?.phone ? `   |   Phone: ${party.phone}` : ''}`, 10, 45);
+  if (party?.address) {
+    doc.setFontSize(9);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Address: ${party.address}`, 10, 50.5);
+  }
+
+  const detailText = sanitizeLedgerText(entry.detail || entry.note || '-', 'Advance');
+  autoTable(doc, {
+    startY: party?.address ? 55 : 50,
+    margin: { left: 10, right: 10, bottom: 16 },
+    theme: 'grid',
+    head: [['#', 'ITEM / DETAIL', 'QTY', 'RATE', 'AMOUNT']],
+    body: [['1', detailText, '1', formatRs(absAmt, currency), formatRs(absAmt, currency)]],
+    foot: [['', 'TOTAL', '1', '-', formatRs(absAmt, currency)]],
+    styles: {
+      fontSize: 10,
+      cellPadding: 3,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
       lineColor: [71, 85, 105],
       fontStyle: 'bold'
     },
@@ -786,19 +995,18 @@ export const downloadAdvancePartyKhataPdf = (params: {
       fillColor: [239, 246, 255],
       textColor: [15, 23, 42],
       lineColor: [30, 41, 59],
-      fontStyle: 'bold',
-      fontSize: 8.5
+      fontStyle: 'bold'
     },
     columnStyles: {
-      0: { cellWidth: 24 },
-      2: { halign: 'right', cellWidth: 27 },
-      3: { halign: 'right', cellWidth: 27 },
-      4: { halign: 'right', cellWidth: 34, fontStyle: 'bold' }
+      0: { cellWidth: 12, halign: 'center' },
+      2: { cellWidth: 22, halign: 'right' },
+      3: { cellWidth: 34, halign: 'right' },
+      4: { cellWidth: 38, halign: 'right' }
     }
   });
 
-  const slug = (party.name || 'party').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  openPdfInViewer(doc, `advance-ledger-${slug}-${party.id.slice(-4)}.pdf`, {
-    title: `Advance Ledger - ${party.name}`
+  openPdfInViewer(doc, `advance-bill-${refLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`, {
+    title: `Advance Bill #${refLabel} — ${partyName}`
   });
 };
+
