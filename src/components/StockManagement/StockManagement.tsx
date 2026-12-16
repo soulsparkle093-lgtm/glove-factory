@@ -6143,20 +6143,10 @@ export const StockManagement: React.FC = () => {
     <div className={`space-y-6 ${activeStockReport ? 'print:hidden' : ''}`}>
       {/* Top Section - Total Stock Report Card (Light Theme) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-100 pb-5">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-md bg-blue-100 p-1.5 text-blue-700">
-                <Boxes className="h-5 w-5" />
-              </span>
-              <h1 className="text-xl font-black text-slate-900 sm:text-2xl">
-                Stock Management System
-              </h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              Automated glove stock tracking, receive cutting synchronization, and delivery management.
-            </p>
-          </div>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
+          <p className="text-xs text-slate-500 font-medium">
+            Automated glove stock tracking, receive cutting synchronization, and delivery management.
+          </p>
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
             <div className="relative" ref={reportDropdownRef}>
               <button

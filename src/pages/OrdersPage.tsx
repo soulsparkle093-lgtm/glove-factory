@@ -196,6 +196,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   // Add / Edit Company Modals
   const [isAddCompanyOpen, setIsAddCompanyOpen] = useState(false);
   const [isCompanyActivePreviewOpen, setIsCompanyActivePreviewOpen] = useState(false);
+  const [isAllCompaniesReportOpen, setIsAllCompaniesReportOpen] = useState(false);
   const [addCompanyForm, setAddCompanyForm] = useState({
     name: '',
     contactPerson: '',
@@ -745,6 +746,22 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     [sortedAllOrders]
   );
 
+  const allCompaniesActiveOrdersSorted = useMemo(() => {
+    return [...orders]
+      .filter(o => !isOrderInactiveStatus(o.status))
+      .sort((a, b) => {
+        const compCmp = String(a.customerName || '').localeCompare(String(b.customerName || ''), undefined, {
+          sensitivity: 'base'
+        });
+        if (compCmp !== 0) return compCmp;
+        const dateCmp = safeStringCompare(b.orderDate || b.createdAt, a.orderDate || a.createdAt);
+        if (dateCmp !== 0) return dateCmp;
+        const createdCmp = safeStringCompare(b.createdAt, a.createdAt);
+        if (createdCmp !== 0) return createdCmp;
+        return safeStringCompare(b.orderNo, a.orderNo);
+      });
+  }, [orders]);
+
   const filteredAllOrders = useMemo(() => {
     const q = allOrdersSearch.trim().toLowerCase();
     return sortedAllOrders.filter(ord => {
@@ -1268,8 +1285,18 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
               </button>
             </div>
 
-            {/* Action Buttons: [ + Add Company ] [ PO Order ] [ + New Order ] */}
+            {/* Action Buttons: [ REPORT ] [ + Add Company ] [ PO Order ] [ + New Order ] */}
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsAllCompaniesReportOpen(true)}
+                title="All Companies Active Orders Report"
+                aria-label="REPORT"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:text-[13px] rounded-xl font-black border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>REPORT</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setIsAddCompanyOpen(true)}
@@ -2764,6 +2791,29 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           )}
         </div>
       )}
+
+      <CompanyActiveOrdersPreviewModal
+        isOpen={isAllCompaniesReportOpen}
+        onClose={() => setIsAllCompaniesReportOpen(false)}
+        isAllCompanies={true}
+        companyName="ALL COMPANIES - ACTIVE ORDERS REPORT"
+        factoryName={settings.factoryName}
+        orders={allCompaniesActiveOrdersSorted}
+        deliveryHistory={deliveryHistory}
+        orderDispatchHistory={orderDispatchHistory}
+        deletedDeliveryIds={deletedDeliveryIdSet}
+        cuttingEntries={cuttingEntries}
+        cuttingTransactions={cuttingTransactions}
+        cuttings={cuttings}
+        deletedCuttingIds={deletedCuttingIdSet}
+        extraCuttingTransfers={extraCuttingTransfers}
+        cuttingStockTransfers={cuttingStockTransfers}
+        extraCuttingSales={extraCuttingSales}
+        exportBills={exportBills}
+        onEditOrder={onEditOrder}
+        onShowToast={showToast}
+        onDownloaded={() => showToast('All Companies Active Orders PDF downloaded!')}
+      />
 
       {sharedDeleteModalsJSX}
     </div>

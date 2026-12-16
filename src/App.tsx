@@ -74,46 +74,6 @@ const AccessDeniedView: React.FC<{ title?: string; message?: string; backLabel?:
   </div>
 );
 
-const getModuleBannerTitle = (activeModule: string): string => {
-  switch (activeModule) {
-    case 'orders':
-    case 'order_companies':
-    case 'company_detail':
-    case 'order_detail':
-      return 'CUSTOMER ORDERS';
-    case 'po_orders':
-      return 'PURCHASE ORDERS';
-    case 'cuttings':
-      return 'CUTTING MANAGEMENT';
-    case 'daily_activity':
-      return 'DAILY ACTIVITY REPORT';
-    case 'stitching':
-      return 'STITCHING MANAGEMENT';
-    case 'stock_management':
-      return 'STOCK MANAGEMENT';
-    case 'purchase':
-      return 'LEATHER & MATERIAL PURCHASES';
-    case 'local_ledger':
-      return 'LOCAL LEDGER';
-    case 'export_ledger':
-      return 'EXPORT LEDGER';
-    case 'khata':
-      return 'LEDGER BOOK';
-    case 'staff':
-      return 'FACTORY STAFF & CUTTERS';
-    case 'expense':
-      return 'FACTORY EXPENSES';
-    case 'recycle_bin':
-      return 'RECYCLE BIN';
-    case 'users':
-      return 'ADMIN USERS & APPROVALS';
-    case 'settings':
-      return 'SYSTEM SETTINGS';
-    default:
-      return String(activeModule || 'MODULE').replace(/_/g, ' ').toUpperCase();
-  }
-};
-
 const FactoryAppContent: React.FC = () => {
   const {
     activeModule,
@@ -286,9 +246,9 @@ const FactoryAppContent: React.FC = () => {
     setIsAppUnlocked(lockState.lockMode === 'unlock');
   }, [currentUser?.id]);
 
-  // Re-lock Dashboard and System Settings whenever leaving those pages, and reset header height var off-dashboard
+  // Re-lock Dashboard and System Settings whenever leaving those pages
   useEffect(() => {
-    if (typeof window !== 'undefined' && activeModule !== 'dashboard') {
+    if (typeof window !== 'undefined') {
       document.documentElement.style.setProperty('--erp-header-h', '0px');
     }
     if (activeModule !== 'dashboard') {
@@ -616,29 +576,28 @@ const FactoryAppContent: React.FC = () => {
               : 'md:pl-72'
         } flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 md:pb-0 transition-all duration-200`}
       >
-        {activeModule === 'dashboard' && (
-          <FactoryHeader
-            onOpenMobileMenu={() => setIsSidebarOpen(true)}
-            isSidebarCollapsed={isSidebarCollapsed}
-            onToggleSidebarCollapse={handleToggleSidebarCollapse}
-            onOpenNewOrder={handleOpenNewOrder}
-            onOpenNewCutting={() => handleOpenCutting()}
-            onOpenNewStitching={() => window.dispatchEvent(new Event('factory:open-stitching-order'))}
-            onLockApp={handleLockApp}
-            userLockMode={userLockMode}
-            onOpenModCircle={handleOpenModCircle}
-            zoomPercent={zoomPercent}
-            zoomLevels={zoomLevels}
-            onSelectZoom={setZoomPercent}
-            onZoomIn={zoomIn}
-            onZoomOut={zoomOut}
-            onResetZoom={resetZoom}
-            canZoomIn={canZoomIn}
-            canZoomOut={canZoomOut}
-            isFullScreen={isFullScreen}
-            onToggleFullScreen={toggleFullScreen}
-          />
-        )}
+        <FactoryHeader
+          onOpenMobileMenu={() => setIsSidebarOpen(true)}
+          isSidebarCollapsed={isSidebarCollapsed}
+          onToggleSidebarCollapse={handleToggleSidebarCollapse}
+          onOpenNewOrder={handleOpenNewOrder}
+          onOpenNewCutting={() => handleOpenCutting()}
+          onOpenNewStitching={() => window.dispatchEvent(new Event('factory:open-stitching-order'))}
+          onLockApp={handleLockApp}
+          userLockMode={userLockMode}
+          onOpenModCircle={handleOpenModCircle}
+          zoomPercent={zoomPercent}
+          zoomLevels={zoomLevels}
+          onSelectZoom={setZoomPercent}
+          onZoomIn={zoomIn}
+          onZoomOut={zoomOut}
+          onResetZoom={resetZoom}
+          canZoomIn={canZoomIn}
+          canZoomOut={canZoomOut}
+          isFullScreen={isFullScreen}
+          onToggleFullScreen={toggleFullScreen}
+          khataModeLabel={activeModule === 'khata' ? khataModeBannerLabel : undefined}
+        />
 
         <main className={`flex-1 min-w-0 w-full max-w-full overflow-x-clip bg-white ${
           isLedgerRoute ? 'p-0 sm:p-3 lg:p-4' : 'p-2 sm:p-3 lg:p-4'
@@ -671,20 +630,6 @@ const FactoryAppContent: React.FC = () => {
             />
           ) : (
             <>
-              {activeModule !== 'dashboard' && (
-                <div
-                  className={`print:hidden rounded-xl bg-gradient-to-r from-blue-50 via-blue-100/80 to-indigo-50 border border-blue-200 px-3 py-2 text-center shadow-2xs ${
-                    isLedgerRoute ? 'mx-2 mt-2 mb-1.5 sm:mx-0 sm:mt-0 sm:mb-2.5' : 'mb-2.5 sm:mb-3'
-                  }`}
-                >
-                  <h1 className="text-sm sm:text-base font-black tracking-wide text-blue-950 uppercase">
-                    {activeModule === 'khata' && khataModeBannerLabel
-                      ? khataModeBannerLabel
-                      : getModuleBannerTitle(activeModule)}
-                  </h1>
-                </div>
-              )}
-
               {activeModule === 'dashboard' && (
                 !isDashboardUnlocked ? (
                   <div className="max-w-md mx-auto mt-6 sm:mt-10 rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden">

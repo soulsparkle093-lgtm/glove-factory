@@ -159,21 +159,11 @@ export const RecycleBinPage: React.FC = () => {
 
   return (
     <div className="space-y-6 w-full min-w-0">
-      {/* Header Banner */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-start gap-3.5">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 border border-rose-200">
-            <Trash2 className="h-6 w-6" />
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              Recycle Bin
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              All deleted items are safely stored here. You can <strong>Restore</strong> any item back to its module or permanently delete it using your Private Key.
-            </p>
-          </div>
-        </div>
+      {/* Toolbar & Deleted Items Count */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <p className="text-xs sm:text-sm text-slate-600">
+          All deleted items are safely stored here. You can <strong>Restore</strong> any item back to its module or permanently delete it using your Private Key.
+        </p>
         <div className="flex flex-wrap items-center gap-3">
           {isAdminUser && recycleBin.length > 0 && (
             <button

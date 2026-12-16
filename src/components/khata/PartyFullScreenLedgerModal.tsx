@@ -12,6 +12,10 @@ export interface FullScreenLedgerRow {
   id: string;
   date: string;
   detail: string;
+  isRealBill?: boolean;
+  billNoLabel?: string | null;
+  detailText?: string;
+  itemsLabel?: string | null;
   debit: number;
   credit: number;
   balance: number;
@@ -113,9 +117,13 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
         displayRows.length > 0
           ? displayRows.map(r => {
               const rowBalColor = getBalanceColor(r.balance);
+              const detailStr =
+                r.isRealBill && r.billNoLabel
+                  ? [`${r.billNoLabel} [BILL]`, r.itemsLabel, r.detailText].filter(Boolean).join(' · ')
+                  : r.detail || '-';
               return [
                 r.date && r.date !== '-' ? formatJobHolderDateNoTime(r.date) : '-',
-                r.detail || '-',
+                detailStr,
                 fmtZeroOrAmt(r.debit, currency),
                 fmtZeroOrAmt(r.credit, currency),
                 `${fmtAmt(r.balance, currency)} (${rowBalColor.shortHint})`
@@ -139,6 +147,14 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
         2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38], fontStyle: 'bold' },
         3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74], fontStyle: 'bold' },
         4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        if (data.section === 'body' && data.column.index === 1) {
+          const rowItem = displayRows[data.row.index];
+          if (rowItem?.isRealBill) {
+            data.cell.styles.textColor = [6, 95, 70];
+          }
+        }
       }
     });
 
@@ -247,7 +263,22 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                           {row.date && row.date !== '-' ? formatJobHolderDateNoTime(row.date) : '-'}
                         </td>
                         <td className="px-4 py-3 font-semibold text-slate-900">
-                          {row.detail || '-'}
+                          {row.isRealBill && row.billNoLabel ? (
+                            <div className="inline-flex flex-wrap items-center gap-1.5">
+                              <span className="font-black text-slate-900">{row.billNoLabel}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[10px] uppercase tracking-wide">
+                                BILL
+                              </span>
+                              {row.itemsLabel && (
+                                <span className="text-xs font-semibold text-slate-500">· {row.itemsLabel}</span>
+                              )}
+                              {row.detailText && (
+                                <span className="text-slate-700">· {row.detailText}</span>
+                              )}
+                            </div>
+                          ) : (
+                            row.detail || '-'
+                          )}
                         </td>
                         <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.debit > 0 ? 'text-red-600' : 'text-slate-400'}`}>
                           {fmtZeroOrAmt(row.debit, currency)}

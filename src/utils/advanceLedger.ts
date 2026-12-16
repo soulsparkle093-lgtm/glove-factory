@@ -4,7 +4,7 @@ import { AdvanceEntry, AdvanceParty, CustomPartyCategory } from '../types/factor
 import { FactorySettings } from '../data/initialFactoryData';
 import { formatDDMMYYYY, formatKhataDateTime, getExportSellerName } from './exportLedgerPdf';
 import { openPdfInViewer } from './pdfViewerBus';
-import { sanitizeLedgerText } from './ledgerBalanceColor';
+import { formatLedgerEntryDisplay, sanitizeLedgerText, stripHashes } from './ledgerBalanceColor';
 import { toComparableString, toPlainDateYMD } from './factoryFormatters';
 
 export const DEFAULT_ADVANCE_CATEGORIES: Array<{ key: string; name: string; colorDotClass: string }> = [
@@ -466,6 +466,7 @@ export const buildAdvancePartyKhataRows = (
   createdAt: string;
   refNo: string;
   detail: string;
+  isRealBill: boolean;
   givenDebit: number;
   recoveredCredit: number;
   balance: number;
@@ -508,6 +509,10 @@ export const buildAdvancePartyKhataRows = (
     running = Number((running + amt).toFixed(2));
     const givenDebit = amt > 0 ? amt : 0;
     const recoveredCredit = amt < 0 ? Math.abs(amt) : 0;
+    const isRealBill =
+      !entry.id.startsWith('__opening_') &&
+      entry.entryKind !== 'random_entry' &&
+      Boolean(entry.refNo || entry.billNo || entry.linkedBillNo);
     return {
       entry,
       date: toPlainDateYMD(entry.date) || toPlainDateYMD(entry.createdAt) || '-',
@@ -517,6 +522,7 @@ export const buildAdvancePartyKhataRows = (
         entry.detail || entry.note || (amt >= 0 ? 'Advance Given' : 'Advance Recovered'),
         amt >= 0 ? 'Advance Given' : 'Advance Recovered'
       ),
+      isRealBill,
       givenDebit,
       recoveredCredit,
       balance: running
@@ -747,8 +753,15 @@ export const downloadAdvancePartyKhataPdf = (params: {
   const tableBody =
     chronological.length > 0
       ? chronological.map(r => {
-          const cleanDetail = sanitizeLedgerText(r.detail, 'Entry');
-          const detailText = r.refNo && r.refNo !== '-' ? `#${r.refNo} - ${cleanDetail}` : cleanDetail;
+          const disp = formatLedgerEntryDisplay({
+            isRealBill: Boolean(r.isRealBill),
+            billNo: r.refNo,
+            detail: r.detail,
+            fallback: 'Entry'
+          });
+          const detailText = disp.billNoLabel
+            ? [`${disp.billNoLabel}  [BILL]`, disp.detailText].filter(Boolean).join(' · ')
+            : disp.detailText;
           const rBal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
           return [
             r.date && r.date !== '-' ? formatDDMMYYYY(r.date) : 'Opening',
@@ -800,6 +813,14 @@ export const downloadAdvancePartyKhataPdf = (params: {
       2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
       3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
       4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && data.column.index === 1) {
+        const rowItem = chronological[data.row.index];
+        if (rowItem?.isRealBill) {
+          data.cell.styles.textColor = [6, 95, 70];
+        }
+      }
     }
   });
 
@@ -868,7 +889,7 @@ export const downloadAdvanceBillsListPdf = (params: {
                   ? 'PAID'
                   : 'UNPAID';
             return [
-              e.refNo || e.billNo || e.linkedBillNo || '-',
+              stripHashes(e.refNo || e.billNo || e.linkedBillNo) || '-',
               formatJobHolderDateNoTime(e.date, e.createdAt),
               e.partyName || '-',
               sanitizeLedgerText(e.detail || e.note || '-', 'Advance'),
@@ -952,7 +973,7 @@ export const downloadAdvanceSingleBillPdf = (params: {
   doc.setTextColor(30, 64, 175);
   doc.text('ADVANCE BILL', pageWidth - 14, 18.5, { align: 'right' });
 
-  const refLabel = entry.refNo || entry.billNo || entry.linkedBillNo || entry.id.slice(-4).toUpperCase();
+  const refLabel = stripHashes(entry.refNo || entry.billNo || entry.linkedBillNo || entry.id.slice(-4).toUpperCase());
   const amt = Number(entry.amount) || 0;
   const absAmt = Math.abs(amt);
   const isPaid = amt < 0 || Math.abs(partyBalance) < 0.005;
@@ -961,7 +982,7 @@ export const downloadAdvanceSingleBillPdf = (params: {
 
   doc.setFontSize(10);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Bill # ${refLabel}   |   Date: ${formatJobHolderDateNoTime(entry.date, entry.createdAt)}   |   Status: ${statusText}`, 10, 39);
+  doc.text(`Bill No. ${refLabel}   |   Date: ${formatJobHolderDateNoTime(entry.date, entry.createdAt)}   |   Status: ${statusText}`, 10, 39);
   doc.text(`Party: ${partyName}${party?.phone ? `   |   Phone: ${party.phone}` : ''}`, 10, 45);
   if (party?.address) {
     doc.setFontSize(9);
@@ -1006,7 +1027,7 @@ export const downloadAdvanceSingleBillPdf = (params: {
   });
 
   openPdfInViewer(doc, `advance-bill-${refLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`, {
-    title: `Advance Bill #${refLabel} — ${partyName}`
+    title: `Advance Bill No. ${refLabel} — ${partyName}`
   });
 };
 

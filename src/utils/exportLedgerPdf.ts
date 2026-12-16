@@ -7,7 +7,7 @@ import { splitBillItemsAndAdjustments } from './billAdjustments';
 
 import { toPlainDateYMD } from './factoryFormatters';
 import { openPdfInViewer } from './pdfViewerBus';
-import { sanitizeLedgerText } from './ledgerBalanceColor';
+import { formatLedgerEntryDisplay, sanitizeLedgerText, stripHashes } from './ledgerBalanceColor';
 
 const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -243,6 +243,9 @@ export const downloadExportPartyKhataPdf = (params: {
     createdAt?: string;
     billNo: string;
     description: string;
+    entryLabel?: string;
+    itemsCount?: number;
+    isRealBill?: boolean;
     billAmount?: number;
     paymentReceived?: number;
     youGave?: number;
@@ -304,8 +307,16 @@ export const downloadExportPartyKhataPdf = (params: {
     body:
       chronological.length > 0
         ? chronological.map(r => {
-            const cleanDesc = sanitizeLedgerText(formatGloveItemName(r.description), 'Entry');
-            const detailText = r.billNo && r.billNo !== '-' ? `#${r.billNo} - ${cleanDesc}` : cleanDesc;
+            const disp = formatLedgerEntryDisplay({
+              isRealBill: Boolean(r.isRealBill),
+              billNo: r.billNo,
+              detail: formatGloveItemName(r.entryLabel || r.description),
+              itemsCount: r.itemsCount,
+              fallback: 'Entry'
+            });
+            const detailText = disp.billNoLabel
+              ? [`${disp.billNoLabel}  [BILL]`, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+              : disp.detailText;
             const gaveAmt = Number(r.youGave ?? r.billAmount ?? 0);
             const gotAmt = Number(r.youGot ?? r.paymentReceived ?? 0);
             const rBal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
@@ -354,6 +365,14 @@ export const downloadExportPartyKhataPdf = (params: {
       2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
       3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
       4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && data.column.index === 1) {
+        const rowItem = chronological[data.row.index];
+        if (rowItem?.isRealBill) {
+          data.cell.styles.textColor = [6, 95, 70];
+        }
+      }
     }
   });
 
@@ -414,7 +433,8 @@ export const downloadExportBillPdf = (params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.text(bill.isCancelled ? `${bill.billNo} (CANCELLED)` : bill.billNo, pageWidth - 14, 44, { align: 'right' });
+  const cleanBillNoPdf = stripHashes(bill.billNo);
+  doc.text(bill.isCancelled ? `${cleanBillNoPdf} (CANCELLED)` : cleanBillNoPdf, pageWidth - 14, 44, { align: 'right' });
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.text(formatDDMMYYYY(bill.date), pageWidth - 14, 56, { align: 'right' });
@@ -602,7 +622,7 @@ export const downloadExportBillPdf = (params: {
 
   const slug = (bill.billNo || 'bill').replace(/[^a-z0-9_-]+/gi, '-');
   openPdfInViewer(doc, `bill-${slug}.pdf`, {
-    title: `Bill #${bill.billNo} — ${bill.companyName}`
+    title: `Bill No. ${stripHashes(bill.billNo)} — ${bill.companyName}`
   });
 };
 
@@ -645,7 +665,7 @@ export const downloadAllExportBillsPdf = (params: {
       return [
         idx + 1,
         formatDDMMYYYY(b.date),
-        b.billNo,
+        stripHashes(b.billNo),
         b.companyName,
         b.isCancelled ? `${desc} [DELIVERY CANCELLED]` : desc,
         (b.isCancelled ? 0 : (Number(b.totalPairs) || 0)).toLocaleString(),
@@ -776,10 +796,10 @@ export const downloadExportPaymentsPdf = (params: {
     body: transactions.map((t, idx) => [
       idx + 1,
       formatKhataDateTime(t.date, t.createdAt),
-      t.billNo || '-',
+      stripHashes(t.billNo) || '-',
       t.partyName || partyNameById.get(t.partyId) || '-',
       t.type === 'debit' ? 'You Gave' : 'You Got',
-      formatGloveItemName(t.description || '-'),
+      sanitizeLedgerText(formatGloveItemName(t.description || '-'), '-'),
       formatRs(Number(t.amount) || 0, currency)
     ]),
     styles: {

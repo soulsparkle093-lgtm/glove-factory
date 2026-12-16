@@ -51,6 +51,7 @@ interface FactoryHeaderProps {
   canZoomOut?: boolean;
   isFullScreen?: boolean;
   onToggleFullScreen?: () => void;
+  khataModeLabel?: string;
 }
 
 export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
@@ -71,7 +72,8 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   canZoomIn = true,
   canZoomOut = true,
   isFullScreen = false,
-  onToggleFullScreen
+  onToggleFullScreen,
+  khataModeLabel
 }) => {
   const {
     activeModule,
@@ -114,20 +116,8 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   const headerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    const el = headerRef.current;
-    if (!el || typeof window === 'undefined') return;
-    const updateHeaderVar = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height || 68);
-      document.documentElement.style.setProperty('--erp-header-h', `${h}px`);
-    };
-    updateHeaderVar();
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(updateHeaderVar);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    window.addEventListener('resize', updateHeaderVar);
-    return () => window.removeEventListener('resize', updateHeaderVar);
+    if (typeof window === 'undefined') return;
+    document.documentElement.style.setProperty('--erp-header-h', '0px');
   }, []);
 
   useEffect(() => {
@@ -164,43 +154,54 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   const getModuleTitle = () => {
     switch (activeModule) {
       case 'dashboard':
-        return { en: 'Factory Dashboard', sub: 'Overview & Production Metrics' };
+        return { en: 'Factory Dashboard', sub: 'Overview & Metrics', desc: 'Leather Gloves Manufacturing ERP System' };
       case 'orders':
       case 'order_companies':
       case 'company_detail':
-        return { en: 'Customer Orders', sub: 'Customers, Orders & Production' };
+        return { en: 'Customer Orders', sub: 'Orders & Production', desc: 'Customers, purchase orders, cutting & delivery tracking' };
       case 'po_orders':
-        return { en: 'Purchase Orders (PO)', sub: 'Customer PO Intake & Conversion' };
+        return { en: 'Purchase Orders (PO)', sub: 'PO Intake', desc: 'Customer PO intake, rates & conversion to orders' };
       case 'order_detail':
-        return { en: 'Customer Orders', sub: 'Full Order Detail & History' };
+        return { en: 'Customer Orders', sub: 'Order Detail', desc: 'Full order progress, cutting, stitching & dispatch history' };
       case 'cuttings':
-        return { en: 'Cutting Management', sub: 'Factory Workers & Outside Contractors' };
+        return { en: 'Cutting Management', sub: 'Cutters & Makers', desc: 'In-house cutting men, outside makers & material units' };
       case 'daily_activity':
-        return { en: 'Daily Activity Report', sub: 'Daily Cutting, Export / Out & Closing Report' };
+        return { en: 'Daily Activity Report', sub: 'Diary & Closing', desc: 'Daily cutting, export / out dispatch & closing register' };
       case 'stitching':
-        return { en: 'Stitching Management', sub: 'Stitching Orders & Stitcher Ledger' };
+        return { en: 'Stitching Management', sub: 'Stitcher Ledger', desc: 'Stitching orders, issues, receives & piece-rate balances' };
       case 'stock_management':
-        return { en: 'Stock Management', sub: 'Cutting Stock, Deliveries & Returns' };
+        return { en: 'Stock Management', sub: 'Inventory & Stock', desc: 'Available glove stock, cutting sync, deliveries & returns' };
       case 'purchase':
-        return { en: 'Leather & Material Purchases', sub: 'Raw Hides & Supplies' };
+        return { en: 'Leather & Material Purchases', sub: 'Raw Hides', desc: 'Raw leather hides, supplies & supplier payments' };
       case 'export_ledger':
-        return { en: 'Export Ledger', sub: 'Export Buyers, Bills & Ledger' };
+        return { en: 'Export Ledger', sub: 'Export Buyers', desc: 'Export customers, invoices, bills & balances' };
       case 'local_ledger':
-        return { en: 'Local Ledger', sub: 'Local Parties, Suppliers & Bills' };
-      case 'khata':
-        return { en: 'Ledger Book', sub: 'Receivables & Payables' };
+        return { en: 'Local Ledger', sub: 'Local Parties', desc: 'Local buyers, suppliers, receive bills & balances' };
+      case 'khata': {
+        const cleanLabel = (khataModeLabel || '').trim();
+        if (/export/i.test(cleanLabel)) {
+          return { en: 'Export Ledger', sub: 'Export Buyers', desc: 'Export customers, bills, statements & balances' };
+        }
+        if (/local/i.test(cleanLabel)) {
+          return { en: 'Local Ledger', sub: 'Local Parties', desc: 'Local parties, supplier bills, receive bills & balances' };
+        }
+        if (/advance/i.test(cleanLabel)) {
+          return { en: 'Advance Ledger', sub: 'Advances', desc: 'Advance payments, recoveries, bills & party balances' };
+        }
+        return { en: 'Ledger Book', sub: 'Receivables & Payables', desc: 'Local, Export & Advance customer/supplier accounts' };
+      }
       case 'staff':
-        return { en: 'Factory Staff & Cutters', sub: 'Piece-rate Wages & Attendance' };
+        return { en: 'Factory Staff & Cutters', sub: 'Wages & Staff', desc: 'Staff salaries, piece-rate wages & attendance' };
       case 'expense':
-        return { en: 'Factory Expenses', sub: 'Operational Overheads' };
+        return { en: 'Factory Expenses', sub: 'Overheads', desc: 'Daily factory expenses & overhead register' };
       case 'recycle_bin':
-        return { en: 'Recycle Bin', sub: 'Restore or Permanently Delete Records' };
+        return { en: 'Recycle Bin', sub: 'Deleted Records', desc: 'Restore deleted records or permanently remove with Private Key' };
       case 'users':
-        return { en: 'Admin Users & Approvals', sub: 'Approve, Reject & Block Users' };
+        return { en: 'Admin Users & Approvals', sub: 'Access Control', desc: 'Approve users and configure module & action permissions' };
       case 'settings':
-        return { en: 'System Settings', sub: 'Factory Profile, Security & Access' };
+        return { en: 'System Settings', sub: 'Configuration', desc: 'Factory profile, invoice prefixes, security & backup preferences' };
       default:
-        return { en: 'Glove Factory ERP', sub: 'Industrial System' };
+        return { en: 'Glove Factory ERP', sub: 'Industrial System', desc: 'Leather Gloves Manufacturing ERP System' };
     }
   };
 
@@ -284,7 +285,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
     <>
       <header
         ref={headerRef}
-        className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-md border-b border-slate-200 print:hidden"
+        className="relative z-30 w-full bg-white border-b border-slate-200 print:hidden"
       >
         <div className="px-3 sm:px-5 lg:px-7 min-h-14 sm:min-h-16 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 min-w-0">
           {/* Left: Mobile Toggle & Page Title */}
@@ -322,11 +323,9 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                   {title.sub}
                 </span>
               </div>
-              {activeModule !== 'settings' && activeModule !== 'users' && (
-                <p className="text-xs text-slate-500 font-medium truncate">
-                  Leather Gloves Manufacturing ERP System
-                </p>
-              )}
+              <p className="text-xs text-slate-500 font-medium truncate">
+                {title.desc}
+              </p>
             </div>
           </div>
 

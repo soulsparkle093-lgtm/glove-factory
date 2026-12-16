@@ -928,6 +928,7 @@ interface FactoryContextType {
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
     entryType: 'give' | 'take';
+    entryKind?: 'bill' | 'random_entry';
     ledgerScope?: 'export' | 'local';
     isPaperBill?: boolean;
     items?: Array<{
@@ -1051,6 +1052,7 @@ interface FactoryContextType {
     orderId?: string;
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
+    entryKind?: 'bill' | 'random_entry';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
     adjustments?: ExportBillAdjustment[];
     subTotal?: number;
@@ -1160,6 +1162,7 @@ interface FactoryContextType {
     billNo?: string;
     description?: string;
     ledgerScope?: 'export' | 'local';
+    entryKind?: 'bill' | 'random_entry';
   }) => Promise<void>;
   addExportDirectDebit: (params: {
     partyId: string;
@@ -1169,15 +1172,17 @@ interface FactoryContextType {
     billNo?: string;
     description?: string;
     ledgerScope?: 'export' | 'local';
+    entryKind?: 'bill' | 'random_entry';
   }) => Promise<void>;
   addLocalLedgerEntry: (params: {
     partyId: string;
     partyName: string;
     entryKind: 'you_gave' | 'you_got';
-    billNo: string;
+    billNo?: string;
     amount: number;
     date: string;
     description: string;
+    entryKindMode?: 'bill' | 'random_entry';
   }) => Promise<PartyTransaction>;
   cancelExportBill: (billId: string, reason?: string) => Promise<ExportBill>;
   moveExportBillToOrder: (params: {
@@ -6328,6 +6333,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
     entryType: 'give' | 'take';
+    entryKind?: 'bill' | 'random_entry';
     ledgerScope?: 'export' | 'local';
     isPaperBill?: boolean;
     items?: Array<{
@@ -6574,6 +6580,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderNo: params.orderNo || '',
       entryMode: params.entryMode || 'manual',
       entryType: effEntryType,
+      entryKind: params.entryKind || 'bill',
       ledgerScope: effScope,
       ...(isLocalPaper ? {
         isPaperBill: Boolean(params.isPaperBill),
@@ -6653,6 +6660,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalPairs: pairs,
         exportBillId: billId,
         entryType: effEntryType,
+        entryKind: params.entryKind || 'bill',
         createdAt: now
       });
 
@@ -8424,6 +8432,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderId?: string;
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
+    entryKind?: 'bill' | 'random_entry';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
     adjustments?: ExportBillAdjustment[];
     subTotal?: number;
@@ -8555,6 +8564,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderId: params.orderId || undefined,
       orderNo: params.orderNo || undefined,
       entryMode: params.entryMode || (cleanItems ? 'automatic' : 'manual'),
+      entryKind: params.entryKind || 'bill',
       items: cleanItems,
       ...(cleanAdjustments.length > 0 ? { adjustments: cleanAdjustments } : {}),
       subTotal: itemsSubTotal,
@@ -8612,6 +8622,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         orderNo: params.orderNo || undefined,
         totalPairs: qtyNum,
         receiveDate: effDate,
+        entryKind: params.entryKind || 'bill',
         createdAt: now
       });
 
@@ -10089,6 +10100,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     billNo?: string;
     description?: string;
     ledgerScope?: 'export' | 'local';
+    entryKind?: 'bill' | 'random_entry';
   }): Promise<void> => {
     const amount = Number(params.amount) || 0;
     if (!params.partyId || amount <= 0) {
@@ -10115,6 +10127,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ledgerScope: effScope,
       billNo: resolvedBillNo || undefined,
       exportBillId: matchedBill?.id,
+      entryKind: params.entryKind || 'random_entry',
       createdAt: now
     };
 
@@ -10179,6 +10192,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     billNo?: string;
     description?: string;
     ledgerScope?: 'export' | 'local';
+    entryKind?: 'bill' | 'random_entry';
   }): Promise<void> => {
     const amount = Number(params.amount) || 0;
     if (!params.partyId || amount <= 0) {
@@ -10198,6 +10212,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       description: params.description?.trim() || 'Cash / Direct Payment Given',
       referenceType: 'cash_payment',
       ledgerScope: effScope,
+      entryKind: params.entryKind || 'random_entry',
       createdAt: now
     };
 
@@ -10233,16 +10248,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     partyId: string;
     partyName: string;
     entryKind: 'you_gave' | 'you_got';
-    billNo: string;
+    billNo?: string;
     amount: number;
     date: string;
     description: string;
+    entryKindMode?: 'bill' | 'random_entry';
   }): Promise<PartyTransaction> => {
     const amount = Number(params.amount) || 0;
     const cleanBillNo = (params.billNo || '').trim();
     const cleanDesc = (params.description || '').trim();
-    if (!params.partyId || amount <= 0 || !cleanBillNo || !cleanDesc) {
-      throw new Error('Party, Bill No., Description, and positive Amount are required.');
+    if (!params.partyId || amount <= 0 || !cleanDesc) {
+      throw new Error('Party, Description, and positive Amount are required.');
     }
     const now = new Date().toISOString();
     const txId = uniqueId('ptx-loc');
@@ -10256,11 +10272,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       type: txType,
       amount,
       date: params.date || now.slice(0, 10),
-      billNo: cleanBillNo,
+      billNo: cleanBillNo || undefined,
       description: cleanDesc,
       referenceType: 'cash_payment',
       ledgerScope: 'local',
       entryType: params.entryKind === 'you_gave' ? 'give' : 'take',
+      entryKind: params.entryKindMode || 'random_entry',
       createdAt: now
     };
 
@@ -10289,7 +10306,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         prev.map(p => (p.id === params.partyId ? { ...p, currentBalance: computedBal, updatedAt: now } : p))
       );
     }
-    showToast(`${params.entryKind === 'you_gave' ? 'You Gave' : 'You Got'} Rs. ${amount.toLocaleString()} saved (${cleanBillNo})`);
+    showToast(`${params.entryKind === 'you_gave' ? 'You Gave' : 'You Got'} Rs. ${amount.toLocaleString()} saved${cleanBillNo ? ` (${cleanBillNo})` : ''}`);
     return newTx;
   };
 

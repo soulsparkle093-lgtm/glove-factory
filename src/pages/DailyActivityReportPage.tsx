@@ -1553,17 +1553,11 @@ export const DailyActivityReportPage: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-8">
-      {/* TOP MODULE HEADER & VIEW MODE SWITCHER */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
-            <BookOpen className="w-5 h-5 text-rose-600" />
-            <span>Daily Activity Register (Diary)</span>
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Date-wise Daily Register Pages &amp; ERP Auto-Sync + Daily Closing Summary
-          </p>
-        </div>
+      {/* VIEW MODE SWITCHER */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <p className="text-xs text-slate-500 font-medium">
+          Date-wise Daily Register Pages &amp; ERP Auto-Sync + Daily Closing Summary
+        </p>
 
         <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200 self-start md:self-auto">
           <button

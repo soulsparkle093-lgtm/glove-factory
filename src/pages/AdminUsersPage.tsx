@@ -243,8 +243,8 @@ export const AdminUsersPage: React.FC = () => {
 
   return (
     <div className="space-y-4 sm:space-y-5 max-w-6xl mx-auto">
-      {/* Heading with Back button to System Settings */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 flex items-center gap-3">
+      {/* Back to System Settings Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-3.5 sm:p-4 flex items-center gap-3">
         <button
           type="button"
           onClick={() => setActiveModule('settings')}
@@ -254,14 +254,9 @@ export const AdminUsersPage: React.FC = () => {
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
-        <div>
-          <h2 className="text-lg sm:text-xl font-black text-slate-900">
-            Admin Users &amp; Staff Permissions
-          </h2>
-          <p className="text-xs text-slate-500">
-            Approve users and expand any staff card to configure granular module &amp; action permissions.
-          </p>
-        </div>
+        <p className="text-xs text-slate-600 font-medium">
+          Approve users and expand any staff card to configure granular module &amp; action permissions.
+        </p>
       </div>
 
       {/* Users List */}

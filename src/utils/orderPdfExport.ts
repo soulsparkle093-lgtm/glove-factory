@@ -2448,6 +2448,7 @@ export interface CompanyActiveOrderPreviewRow {
   key: string;
   orderId: string;
   orderNo: string;
+  companyName?: string;
   issueDate: string;
   closeDate: string;
   article: string;
@@ -2459,6 +2460,7 @@ export interface CompanyActiveOrderPreviewRow {
   deliveryBalance: number;
   isFirstInOrder: boolean;
   isFirstInArticle: boolean;
+  orderGroupIndex: number;
   status: string;
 }
 
@@ -2517,8 +2519,10 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
     mode === 'complete' ? isOrderInactiveStatus(o.status) : !isOrderInactiveStatus(o.status)
   );
   const rows: CompanyActiveOrderPreviewRow[] = [];
+  let orderGroupCounter = 0;
 
   targetOrders.forEach(order => {
+    const currentOrderGroupIndex = orderGroupCounter++;
     const metrics = getOrderDerivedMetrics({
       order,
       deliveryHistory,
@@ -2535,6 +2539,7 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
     });
 
     const orderNoDisplay = order.orderNo || order.poNo || order.id;
+    const companyDisplay = (order.customerName || '-').trim() || '-';
     const issueDate = order.orderDate || (order.createdAt ? order.createdAt.slice(0, 10) : '');
     const closeDate = order.deliveryDate || '';
 
@@ -2556,6 +2561,7 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
         key: `${order.id}__default`,
         orderId: order.id,
         orderNo: orderNoDisplay,
+        companyName: companyDisplay,
         issueDate,
         closeDate,
         article: fallbackArticle,
@@ -2564,9 +2570,10 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
         cuttingReceiveQty,
         cuttingBalance: orderQty - cuttingReceiveQty,
         deliveryQty,
-        deliveryBalance: cuttingReceiveQty - deliveryQty,
+        deliveryBalance: orderQty - deliveryQty,
         isFirstInOrder: true,
         isFirstInArticle: true,
+        orderGroupIndex: currentOrderGroupIndex,
         status: order.status || (mode === 'complete' ? 'Completed' : 'Active')
       });
       return;
@@ -2605,6 +2612,7 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
           key: `${order.id}___${sr.key}`,
           orderId: order.id,
           orderNo: orderNoDisplay,
+          companyName: companyDisplay,
           issueDate,
           closeDate,
           article: group.article,
@@ -2613,9 +2621,10 @@ export const buildCompanyActiveOrdersPreviewRows = (params: {
           cuttingReceiveQty,
           cuttingBalance: orderQty - cuttingReceiveQty,
           deliveryQty,
-          deliveryBalance: cuttingReceiveQty - deliveryQty,
+          deliveryBalance: orderQty - deliveryQty,
           isFirstInOrder,
           isFirstInArticle,
+          orderGroupIndex: currentOrderGroupIndex,
           status: order.status || (mode === 'complete' ? 'Completed' : 'Active')
         });
       });
@@ -2630,9 +2639,11 @@ export const generateCompanyActiveOrdersPdf = (params: {
   companyAddress?: string;
   factoryName?: string;
   reportMode?: 'active' | 'complete';
+  isAllCompanies?: boolean;
   rows: CompanyActiveOrderPreviewRow[];
 }): GeneratedOrderPdfResult => {
-  const { companyName, reportMode = 'active', rows } = params;
+  const { companyName, reportMode = 'active', isAllCompanies = false, rows } = params;
+  const effectiveMode = isAllCompanies ? 'active' : reportMode;
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -2648,52 +2659,114 @@ export const generateCompanyActiveOrdersPdf = (params: {
   const totalDeliveryQty = rows.reduce((s, r) => s + r.deliveryQty, 0);
   const totalDeliveryBalance = rows.reduce((s, r) => s + r.deliveryBalance, 0);
 
-  const body: Array<Array<string | number>> = rows.map(r => [
-    r.isFirstInOrder ? r.orderNo : '',
-    r.isFirstInOrder ? formatCompactReportDate(r.issueDate) : '',
-    r.isFirstInOrder ? formatCompactReportDate(r.closeDate) : '',
-    r.isFirstInArticle ? r.article : '',
-    r.size || '-',
-    formatPoStatusNum(r.orderQty),
-    formatPoStatusNum(r.cuttingReceiveQty),
-    formatPoStatusNum(r.cuttingBalance),
-    formatPoStatusNum(r.deliveryQty),
-    formatPoStatusNum(r.deliveryBalance)
-  ]);
+  const cuttingBalColIdx = isAllCompanies ? 8 : 7;
+  const deliveryBalColIdx = isAllCompanies ? 10 : 9;
 
-  body.push([
-    'TOTAL',
-    `ORDERS: ${totalOrdersCount}`,
-    '',
-    '',
-    '',
-    formatPoStatusNum(totalOrderQty),
-    formatPoStatusNum(totalCuttingReceive),
-    formatPoStatusNum(totalCuttingBalance),
-    formatPoStatusNum(totalDeliveryQty),
-    formatPoStatusNum(totalDeliveryBalance)
-  ]);
+  const body: Array<Array<string | number>> = rows.map(r =>
+    isAllCompanies
+      ? [
+          r.isFirstInOrder ? r.orderNo : '',
+          r.isFirstInOrder ? r.companyName || '-' : '',
+          r.isFirstInOrder ? formatCompactReportDate(r.issueDate) : '',
+          r.isFirstInOrder ? formatCompactReportDate(r.closeDate) : '',
+          r.isFirstInArticle ? r.article : '',
+          r.size || '-',
+          formatPoStatusNum(r.orderQty),
+          formatPoStatusNum(r.cuttingReceiveQty),
+          formatPoStatusNum(r.cuttingBalance),
+          formatPoStatusNum(r.deliveryQty),
+          formatPoStatusNum(r.deliveryBalance)
+        ]
+      : [
+          r.isFirstInOrder ? r.orderNo : '',
+          r.isFirstInOrder ? formatCompactReportDate(r.issueDate) : '',
+          r.isFirstInOrder ? formatCompactReportDate(r.closeDate) : '',
+          r.isFirstInArticle ? r.article : '',
+          r.size || '-',
+          formatPoStatusNum(r.orderQty),
+          formatPoStatusNum(r.cuttingReceiveQty),
+          formatPoStatusNum(r.cuttingBalance),
+          formatPoStatusNum(r.deliveryQty),
+          formatPoStatusNum(r.deliveryBalance)
+        ]
+  );
+
+  body.push(
+    isAllCompanies
+      ? [
+          'TOTAL',
+          `ORDERS: ${totalOrdersCount}`,
+          '',
+          '',
+          '',
+          '',
+          formatPoStatusNum(totalOrderQty),
+          formatPoStatusNum(totalCuttingReceive),
+          formatPoStatusNum(totalCuttingBalance),
+          formatPoStatusNum(totalDeliveryQty),
+          formatPoStatusNum(totalDeliveryBalance)
+        ]
+      : [
+          'TOTAL',
+          `ORDERS: ${totalOrdersCount}`,
+          '',
+          '',
+          '',
+          formatPoStatusNum(totalOrderQty),
+          formatPoStatusNum(totalCuttingReceive),
+          formatPoStatusNum(totalCuttingBalance),
+          formatPoStatusNum(totalDeliveryQty),
+          formatPoStatusNum(totalDeliveryBalance)
+        ]
+  );
+
+  const bodyFontSize =
+    rows.length <= 10
+      ? isAllCompanies ? 8.6 : 9.2
+      : rows.length <= 20
+        ? isAllCompanies ? 8.0 : 8.5
+        : isAllCompanies ? 7.6 : 8.0;
+  const bodyCellPadding = rows.length <= 8 ? 3.2 : rows.length <= 16 ? 2.5 : 2.0;
 
   autoTable(doc, {
     startY: contentTopY,
     margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+    tableWidth: pageWidth - marginX * 2,
     theme: 'grid',
-    head: [[
-      'Order No',
-      'Issue Date',
-      'Close Date',
-      'Article',
-      'Size',
-      'Order Qty',
-      'Cutting Receive Qty',
-      'Cutting Balance',
-      'Delivery Qty',
-      'Delivery Balance'
-    ]],
+    showHead: 'everyPage',
+    rowPageBreak: 'avoid',
+    head: [
+      isAllCompanies
+        ? [
+            'Order No',
+            'Company Name',
+            'Issue Date',
+            'Close Date',
+            'Article',
+            'Size',
+            'Order Qty',
+            'Cutting Receive Qty',
+            'Cutting Balance',
+            'Delivery Qty',
+            'Delivery Balance'
+          ]
+        : [
+            'Order No',
+            'Issue Date',
+            'Close Date',
+            'Article',
+            'Size',
+            'Order Qty',
+            'Cutting Receive Qty',
+            'Cutting Balance',
+            'Delivery Qty',
+            'Delivery Balance'
+          ]
+    ],
     body,
     styles: {
-      fontSize: 8,
-      cellPadding: 2,
+      fontSize: bodyFontSize,
+      cellPadding: bodyCellPadding,
       textColor: [15, 23, 42],
       lineColor: [203, 213, 225],
       lineWidth: 0.2,
@@ -2701,52 +2774,66 @@ export const generateCompanyActiveOrdersPdf = (params: {
       valign: 'middle'
     },
     headStyles: {
-      fillColor: [23, 37, 84],
+      fillColor: [30, 58, 138],
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 7.8,
-      lineColor: [30, 58, 138],
+      fontSize: isAllCompanies ? 8.0 : 8.4,
+      cellPadding: 2.6,
+      lineColor: [30, 64, 175],
       lineWidth: 0.3
     },
-    columnStyles: {
-      0: { cellWidth: 24, fontStyle: 'bold' },
-      1: { cellWidth: 21 },
-      2: { cellWidth: 21 },
-      3: { cellWidth: 52, fontStyle: 'bold' },
-      4: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
-      5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
-      6: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
-      7: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
-      8: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
-      9: { cellWidth: 29, halign: 'right', fontStyle: 'bold' }
-    },
+    columnStyles: isAllCompanies
+      ? {
+          0: { cellWidth: 22, fontStyle: 'bold' },
+          1: { cellWidth: 34, fontStyle: 'bold' },
+          2: { cellWidth: 19 },
+          3: { cellWidth: 19 },
+          4: { cellWidth: 42, fontStyle: 'bold' },
+          5: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+          6: { cellWidth: 23, halign: 'right', fontStyle: 'bold' },
+          7: { cellWidth: 27, halign: 'right', fontStyle: 'bold' },
+          8: { cellWidth: 25, halign: 'right', fontStyle: 'bold' },
+          9: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+          10: { cellWidth: 26, halign: 'right', fontStyle: 'bold' }
+        }
+      : {
+          0: { cellWidth: 24, fontStyle: 'bold' },
+          1: { cellWidth: 21 },
+          2: { cellWidth: 21 },
+          3: { cellWidth: 52, fontStyle: 'bold' },
+          4: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+          5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+          6: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
+          7: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
+          8: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
+          9: { cellWidth: 29, halign: 'right', fontStyle: 'bold' }
+        },
     didParseCell: data => {
       if (data.section === 'head') {
-        if (data.column.index === 7 || data.column.index === 9) {
-          data.cell.styles.fillColor = [6, 95, 70];
-        }
         return;
       }
 
       if (data.section === 'body') {
         const isTotalRow = data.row.index === rows.length;
         if (isTotalRow) {
-          data.cell.styles.fillColor = [23, 37, 84];
-          data.cell.styles.textColor = [255, 255, 255];
+          data.cell.styles.fillColor = [219, 234, 254];
+          data.cell.styles.textColor = [30, 58, 138];
           data.cell.styles.fontStyle = 'bold';
           return;
         }
 
         const sourceRow = rows[data.row.index];
         if (sourceRow) {
-          // Light blue on first line of each order/article, white on subsequent sizes
-          if (sourceRow.isFirstInArticle) {
-            data.cell.styles.fillColor = [239, 246, 255];
-          }
-          // Balance columns light green highlight
-          if (data.column.index === 7 || data.column.index === 9) {
-            data.cell.styles.fillColor = [220, 252, 231];
-            const val = data.column.index === 7 ? sourceRow.cuttingBalance : sourceRow.deliveryBalance;
+          // Per-order alternating White (even order) and Light Sky Blue (odd order)
+          const isSkyOrder = (sourceRow.orderGroupIndex ?? 0) % 2 === 1;
+          data.cell.styles.fillColor = isSkyOrder ? [232, 244, 253] : [255, 255, 255];
+
+          // Balance columns keep per-order background with crisp dark-green (or red if negative) text
+          if (data.column.index === cuttingBalColIdx || data.column.index === deliveryBalColIdx) {
+            const val =
+              data.column.index === cuttingBalColIdx
+                ? sourceRow.cuttingBalance
+                : sourceRow.deliveryBalance;
             data.cell.styles.textColor = val < 0 ? [185, 28, 28] : [6, 95, 70];
           }
         }
@@ -2756,47 +2843,59 @@ export const generateCompanyActiveOrdersPdf = (params: {
 
   const totalPages = doc.getNumberOfPages();
   const modeLabel =
-    reportMode === 'complete'
+    effectiveMode === 'complete'
       ? `COMPLETE ORDERS (${totalOrdersCount})`
       : `ACTIVE ORDERS (${totalOrdersCount})`;
 
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     doc.setPage(pageNum);
 
-    // Top Blue Header Banner
-    doc.setFillColor(29, 78, 216);
-    doc.rect(marginX, 5, pageWidth - marginX * 2, 14, 'F');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(16);
-    doc.setTextColor(255, 255, 255);
-    doc.text(companyName.toUpperCase(), marginX + 4, 14);
+    // Top White Header Banner with Big Blue Company Name
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.rect(marginX, 5, pageWidth - marginX * 2, 14, 'FD');
 
-    // Black PURCHASE ORDER STATUS Box + Date on top right / sub-bar
-    const boxW = 72;
+    // Measure PURCHASE ORDER STATUS Box dynamically so it NEVER clips
+    const statusBoxTitle = 'PURCHASE ORDER STATUS';
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    const measuredStatusW = doc.getTextWidth(statusBoxTitle);
+    const boxW = Math.max(66, Math.ceil(measuredStatusW + 12));
     const boxH = 8.5;
     const boxX = pageWidth - marginX - boxW - 3;
     const boxY = 7.7;
+
+    // Company Name constrained cleanly to left of status box
+    const upperCompany = companyName.toUpperCase();
+    const maxCompanyW = Math.max(60, boxX - marginX - 10);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(upperCompany.length > 36 ? 13 : 15.5);
+    doc.setTextColor(29, 78, 216);
+    doc.text(upperCompany, marginX + 4, 14, { maxWidth: maxCompanyW });
+
     doc.setFillColor(15, 23, 42);
     doc.rect(boxX, boxY, boxW, boxH, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(255, 255, 255);
-    doc.text('PURCHASE ORDER STATUS', boxX + boxW / 2, boxY + 5.7, { align: 'center' });
+    doc.text(statusBoxTitle, boxX + boxW / 2, boxY + 5.7, { align: 'center' });
 
     // Sub-bar: Mode Badge + Date
     doc.setFillColor(241, 245, 249);
     doc.rect(marginX, 20.5, pageWidth - marginX * 2, 9.5, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(9.5);
+    doc.setTextColor(37, 99, 235);
     doc.text(modeLabel, marginX + 4, 26.7);
+    doc.setTextColor(51, 65, 85);
     doc.text(`Date : ${todayStr}`, pageWidth - marginX - 4, 26.7, { align: 'right' });
 
     drawPageNumberBottom(doc, pageNum, totalPages, marginX, pageWidth, pageHeight);
   }
 
   const safeCompany = companyName.replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const fileName = `${safeCompany}_Purchase_Order_Status_${reportMode}_${getTodayKarachiDate()}.pdf`;
+  const fileName = `${safeCompany}_Purchase_Order_Status_${effectiveMode}_${getTodayKarachiDate()}.pdf`;
   const blob = doc.output('blob');
   const blobUrl = URL.createObjectURL(blob);
   return { doc, blob, blobUrl, fileName };

@@ -612,9 +612,9 @@ export const POOrdersPage: React.FC = () => {
   return (
     <div className="space-y-6 pb-10">
       {/* Header */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={() => setActiveModule('orders')}
@@ -623,15 +623,9 @@ export const POOrdersPage: React.FC = () => {
               <ArrowLeft className="w-4 h-4" />
               <span>Customer Orders</span>
             </button>
-            <div>
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-                <ClipboardList className="w-6 h-6 text-indigo-600 shrink-0" />
-                <span>PO Orders - All PO Orders</span>
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Record customer purchase orders with size-wise rates & convert directly into Customer Orders
-              </p>
-            </div>
+            <p className="text-xs text-slate-500">
+              Record customer purchase orders with size-wise rates &amp; convert directly into Customer Orders
+            </p>
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:items-center gap-2.5 text-xs">

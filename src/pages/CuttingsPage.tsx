@@ -484,14 +484,16 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
   const filteredCutters = useMemo(() => {
     const q = searchQuery.toLowerCase();
-    return categoryCutters.filter(c => {
-      const active = c.isActive !== false;
-      const matchesStatus = cutterFilter === 'all' || (cutterFilter === 'active' ? active : !active);
-      const matchesSearch = !q || c.name.toLowerCase().includes(q) ||
-        (c.phone && c.phone.toLowerCase().includes(q)) ||
-        (c.khataName && c.khataName.toLowerCase().includes(q));
-      return matchesStatus && matchesSearch;
-    });
+    return categoryCutters
+      .filter(c => {
+        const active = c.isActive !== false;
+        const matchesStatus = cutterFilter === 'all' || (cutterFilter === 'active' ? active : !active);
+        const matchesSearch = !q || c.name.toLowerCase().includes(q) ||
+          (c.phone && c.phone.toLowerCase().includes(q)) ||
+          (c.khataName && c.khataName.toLowerCase().includes(q));
+        return matchesStatus && matchesSearch;
+      })
+      .sort((a, b) => Number(b.isActive !== false) - Number(a.isActive !== false));
   }, [categoryCutters, searchQuery, cutterFilter]);
 
   // Active cutter details
@@ -3195,7 +3197,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               Cutter Maker / Outside Die Maker Contractors
             </p>
             <div className="mt-2 text-xs font-bold text-blue-800">
-              {cutters.filter(c => c.cutterType === 'cutting_maker').length} Active Makers
+              {cutters.filter(c => c.cutterType === 'cutting_maker' && c.isActive !== false).length} Active Makers
             </div>
           </button>
 
@@ -3224,7 +3226,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               Material Product related cutting & fabrication
             </p>
             <div className="mt-2 text-xs font-bold text-indigo-800">
-              {cutters.filter(c => c.cutterType === 'product').length} Active Units
+              {cutters.filter(c => c.cutterType === 'product' && c.isActive !== false).length} Active Units
             </div>
           </button>
         </div>

@@ -618,6 +618,7 @@ export interface PartyTransaction {
   exportBillId?: string;
   receiveBillId?: string;
   entryType?: 'give' | 'take';
+  entryKind?: 'bill' | 'random_entry';
   paymentMethod?: string;
   bankName?: string;
   receiptNo?: string;

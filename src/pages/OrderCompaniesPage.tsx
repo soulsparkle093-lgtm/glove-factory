@@ -39,7 +39,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
 }) => {
   const {
     getCompanyStats,
-    computeOrderDerivedMetrics,
+    getOrderDerivedMetrics: computeOrderDerivedMetrics,
     updateCompanyAndSyncOrders,
     toggleCompanyComplete,
     upsertOrderCompany,

@@ -85,9 +85,17 @@ export const YOU_GOT_BTN_CLASS = 'bg-[#16A34A] hover:bg-green-700 text-white';
  * Strips Urdu/Arabic script, Roman-Urdu words (e.g. "Lena", "Dena", "Hissa", "Cash Wusooli"),
  * and verbose cash/bank filler labels without modifying any persisted Firestore records or amounts.
  */
+export const stripHashes = (raw?: string | null): string =>
+  String(raw || '')
+    .replace(/#/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
 export const sanitizeLedgerText = (raw?: string | null, fallback = ''): string => {
   if (!raw) return fallback;
   let cleaned = String(raw)
+    // Remove all # hash characters cleanly
+    .replace(/#/g, '')
     // Remove Arabic/Urdu Unicode script ranges
     .replace(/[\u0600-\u06FF\uFB50-\uFEFF\u0750-\u077F]+/g, ' ')
     // Remove Roman-Urdu ledger phrases/words
@@ -102,7 +110,6 @@ export const sanitizeLedgerText = (raw?: string | null, fallback = ''): string =
     .replace(/\bcash\s+v[uao]s[oo]l[iy]*\b/gi, ' ')
     .replace(/\b[wv][uao]s[oo]l[iy]+\b/gi, ' ')
     .replace(/\bwasool\b/gi, ' ')
-    .replace(/\bcash\s+at\s+home\b/gi, ' ')
     .replace(/\bcash\s+in\s+hand\b/gi, ' ')
     .replace(/\bpetty\s+cash\b/gi, ' ')
     .replace(/\(\s*cash\s*\/\s*bank\s*\)/gi, ' ')
@@ -120,5 +127,87 @@ export const sanitizeLedgerText = (raw?: string | null, fallback = ''): string =
     .trim();
 
   return cleaned || fallback;
+};
+
+/**
+ * Single source of truth for displaying ledger entry titles without "#" hashes
+ * and clearly separating real Bills from Payments / Random Entries.
+ */
+export const formatLedgerEntryDisplay = (params: {
+  isRealBill: boolean;
+  billNo?: string | null;
+  detail?: string | null;
+  itemsCount?: number;
+  fallback?: string;
+}): {
+  billNoLabel: string | null;
+  cleanBillNo: string;
+  detailText: string;
+  itemsLabel: string | null;
+} => {
+  const rawBill = stripHashes(params.billNo).trim();
+  let erpFromBill = '';
+  const billWithoutPrefix = rawBill && rawBill !== '-' ? rawBill.replace(/^bill\s*(?:no\.?)?\s*/i, '').trim() : '';
+  const erpMatch = billWithoutPrefix.match(/^(.+?)\s*-\s*(erp)$/i);
+  const cleanBillNo = params.isRealBill && erpMatch ? erpMatch[1].trim() : billWithoutPrefix;
+  if (params.isRealBill && erpMatch) {
+    erpFromBill = erpMatch[2].toUpperCase();
+  }
+
+  const cleanedDetail = sanitizeLedgerText(
+    params.detail,
+    params.fallback || (params.isRealBill ? 'Bill' : 'Entry')
+  );
+
+  if (params.isRealBill && cleanBillNo) {
+    const itemsLabel =
+      params.itemsCount && params.itemsCount > 0
+        ? `${params.itemsCount} Item${params.itemsCount === 1 ? '' : 's'}`
+        : null;
+    const escapedBill = cleanBillNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const strippedDetail = cleanedDetail
+      .replace(new RegExp(`^bill\\s*(?:no\\.?\\s*)?${escapedBill}\\s*[-•·:|]*\\s*`, 'i'), '')
+      .replace(new RegExp(`^${escapedBill}\\s*[-•·:|]*\\s*`, 'i'), '')
+      .trim();
+    const meaningfulNote =
+      strippedDetail &&
+      strippedDetail.toLowerCase() !== 'bill' &&
+      strippedDetail.toLowerCase() !== `bill no. ${cleanBillNo}`.toLowerCase()
+        ? strippedDetail
+        : erpFromBill;
+
+    return {
+      billNoLabel: `Bill No. ${cleanBillNo}`,
+      cleanBillNo,
+      detailText: meaningfulNote,
+      itemsLabel
+    };
+  }
+
+  // Non-bill / Payment / Random Entry: NO Bill No., NO Bill tag, NO #
+  let finalDetail = cleanedDetail.trim();
+  if (cleanBillNo && !/^\d+$/.test(cleanBillNo)) {
+    const lowerBill = cleanBillNo.toLowerCase();
+    const lowerDet = finalDetail.toLowerCase();
+    if (!lowerDet || lowerDet === 'entry' || lowerDet === 'payment') {
+      finalDetail = cleanBillNo;
+    } else if (!lowerDet.includes(lowerBill)) {
+      finalDetail = `${cleanBillNo} - ${finalDetail}`;
+    }
+  } else if (cleanBillNo && /^\d+$/.test(cleanBillNo)) {
+    // Strip leading numeric ref token if detail started with "<num> " or "<num> -"
+    const escapedNum = cleanBillNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const withoutLeadingNum = finalDetail.replace(new RegExp(`^${escapedNum}\\s*[-•·:]?\\s*`, 'i'), '').trim();
+    if (withoutLeadingNum) {
+      finalDetail = withoutLeadingNum;
+    }
+  }
+
+  return {
+    billNoLabel: null,
+    cleanBillNo: '',
+    detailText: finalDetail || params.fallback || 'Entry',
+    itemsLabel: null
+  };
 };
 

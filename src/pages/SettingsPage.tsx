@@ -383,13 +383,10 @@ export const SettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-5xl mx-auto">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
-        <div className="min-w-0">
-          <h2 className="text-lg sm:text-xl font-bold text-slate-900">Factory Profile &amp; System Settings</h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Configure Gloves Factory legal details, invoice prefixes, and currency preferences.
-          </p>
-        </div>
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
+        <p className="text-xs text-slate-500 min-w-0">
+          Configure Gloves Factory legal details, invoice prefixes, and currency preferences.
+        </p>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
           <button
             type="button"

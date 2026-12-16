@@ -74,16 +74,18 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
 
   const filteredCutters = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return categoryCutters.filter(c => {
-      if (!c) return false;
-      const active = c.isActive !== false;
-      const matchesStatus = statusFilter === 'all' || (statusFilter === 'active' ? active : !active);
-      const matchesSearch = !q || 
-        c.name.toLowerCase().includes(q) ||
-        (c.phone && c.phone.toLowerCase().includes(q)) ||
-        (c.khataName && c.khataName.toLowerCase().includes(q));
-      return matchesStatus && matchesSearch;
-    });
+    return categoryCutters
+      .filter(c => {
+        if (!c) return false;
+        const active = c.isActive !== false;
+        const matchesStatus = statusFilter === 'all' || (statusFilter === 'active' ? active : !active);
+        const matchesSearch = !q ||
+          c.name.toLowerCase().includes(q) ||
+          (c.phone && c.phone.toLowerCase().includes(q)) ||
+          (c.khataName && c.khataName.toLowerCase().includes(q));
+        return matchesStatus && matchesSearch;
+      })
+      .sort((a, b) => Number(b.isActive !== false) - Number(a.isActive !== false));
   }, [categoryCutters, searchQuery, statusFilter]);
 
   // CRITICAL REQUIREMENT 2: Check if cutter.id exists before navigating. Wrap ledger loading in try-catch.
@@ -105,10 +107,7 @@ export const FactoryCuttersRoster: React.FC<FactoryCuttersRosterProps> = ({
       {/* Top Category Selectors */}
       <div>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
-          <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-black text-slate-900">Cutting Management System</h2>
-            <p className="text-xs text-slate-500">Select cutting category to manage rosters and notebooks.</p>
-          </div>
+          <p className="text-xs text-slate-500">Select cutting category to manage rosters and notebooks.</p>
           <button
             type="button"
             onClick={onOpenAddCutter}

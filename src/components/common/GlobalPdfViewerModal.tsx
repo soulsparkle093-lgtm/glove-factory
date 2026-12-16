@@ -379,6 +379,9 @@ export const GlobalPdfViewerModal: React.FC = () => {
     if (renderedPages.length > 0) {
       const doc = frame.contentDocument || frame.contentWindow?.document;
       if (doc) {
+        const firstPage = renderedPages[0];
+        const isLandscape = firstPage.width > firstPage.height;
+        const pageOrientation = isLandscape ? 'landscape' : 'portrait';
         const imgsHtml = renderedPages
           .map(
             p =>
@@ -388,11 +391,11 @@ export const GlobalPdfViewerModal: React.FC = () => {
         doc.open();
         doc.write(`<!doctype html><html><head><title>${request?.fileName || 'PDF'}</title>
           <style>
-            @page { margin: 0; }
+            @page { size: A4 ${pageOrientation}; margin: 0; }
             html, body { margin: 0; padding: 0; background: #fff; }
-            .page { page-break-after: always; display: flex; justify-content: center; align-items: flex-start; }
+            .page { page-break-after: always; width: 100%; height: 100vh; display: flex; justify-content: center; align-items: center; overflow: hidden; }
             .page:last-child { page-break-after: auto; }
-            img { width: 100%; height: auto; display: block; }
+            img { max-width: 100%; max-height: 100vh; width: auto; height: auto; object-fit: contain; display: block; }
           </style>
         </head><body>${imgsHtml}</body></html>`);
         doc.close();
