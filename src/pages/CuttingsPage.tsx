@@ -360,6 +360,30 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [pdfFromDate, setPdfFromDate] = useState('');
   const [pdfToDate, setPdfToDate] = useState('');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pendingPdfCustomerPrompt, setPendingPdfCustomerPrompt] = useState<{
+    rows: Array<{
+      id: string;
+      kind: 'cutting' | 'payment' | 'advance_given';
+      date: string;
+      billNo?: string;
+      customer: string;
+      orderNo?: string;
+      article: string;
+      size: string;
+      pairs: string | number;
+      average: string;
+      rate: string | number;
+      amount: number;
+      advanceDeducted?: number;
+      advBalanceAfter?: number;
+      runningBal: number;
+      advRunningBal?: number;
+      type?: string;
+      paymentType?: string;
+    }>;
+    fileName: string;
+    rangeLabel: string;
+  } | null>(null);
   const [ledgerDateFilter, setLedgerDateFilter] = useState<LedgerDateFilter>('All Time');
   const [filterFromDate, setFilterFromDate] = useState('');
   const [filterToDate, setFilterToDate] = useState('');
@@ -449,6 +473,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         else if (cutterStatusTarget) setCutterStatusTarget(null);
         else if (isAddCutterOpen) setIsAddCutterOpen(false);
         else if (txModalType) handleCloseTxModal();
+        else if (pendingPdfCustomerPrompt) setPendingPdfCustomerPrompt(null);
         else if (pdfExportMode) setPdfExportMode(null);
       }
     };
@@ -473,6 +498,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     cutterStatusTarget,
     isAddCutterOpen,
     txModalType,
+    pendingPdfCustomerPrompt,
     pdfExportMode
   ]);
 
@@ -2222,7 +2248,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       paymentType?: string;
     }>,
     fileName: string,
-    rangeLabel: string
+    rangeLabel: string,
+    showCustomerColumn: boolean = true
   ) => {
     let totalPairsCount = 0;
     const advGivenRowIndices = new Set<number>();
@@ -2276,7 +2303,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       return [
         formatDate(row.date),
         billDisplay,
-        row.customer || '-',
+        ...(showCustomerColumn ? [row.customer || '-'] : []),
         row.orderNo || (isCutting ? 'Stock - No Order' : '—'),
         row.article || '-',
         row.size || '-',
@@ -2290,7 +2317,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       ];
     });
 
-    const doc = new jsPDF({ orientation: 'landscape' });
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
     doc.setFontSize(14);
     doc.text(`Cutting Ledger - ${activeCutter?.name || 'All'}`, 14, 14);
@@ -2312,25 +2339,45 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'normal');
 
+    const headColumns = [
+      'DATE',
+      'BILL / GATE PASS NO',
+      ...(showCustomerColumn ? ['CUSTOMER'] : []),
+      'ORDER NO / PO NO',
+      'ARTICLE',
+      'SIZE',
+      'PAIRS',
+      'AVERAGE',
+      'RATE',
+      'CUTTING AMOUNT',
+      'ADVANCE DEDUCTED',
+      'REMAINING ADVANCE',
+      'BALANCE'
+    ];
+
+    const footRow = [
+      'TOTAL',
+      '',
+      ...(showCustomerColumn ? [''] : []),
+      `Paid: Rs. ${totalPaid.toLocaleString()}`,
+      '',
+      '',
+      `${totalPairsCount.toLocaleString()} Pairs`,
+      '',
+      '',
+      `Rs. ${cuttingEntriesBillsTotal.toLocaleString()}`,
+      activeCutterAdvanceSummary.used > 0 ? `-Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}` : 'Rs. 0',
+      `Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
+      `Pending: Rs. ${remainingBalance.toLocaleString()}`
+    ];
+
     autoTable(doc, {
-      head: [['DATE', 'BILL / GATE PASS NO', 'CUSTOMER', 'ORDER NO / PO NO', 'ARTICLE', 'SIZE', 'PAIRS', 'AVERAGE', 'RATE', 'CUTTING AMOUNT', 'ADVANCE DEDUCTED', 'REMAINING ADVANCE', 'BALANCE']],
+      head: [headColumns],
       body: tableRows,
-      foot: [[
-        'TOTAL',
-        '',
-        '',
-        `Paid: Rs. ${totalPaid.toLocaleString()}`,
-        '',
-        '',
-        `${totalPairsCount.toLocaleString()} Pairs`,
-        '',
-        '',
-        `Rs. ${cuttingEntriesBillsTotal.toLocaleString()}`,
-        activeCutterAdvanceSummary.used > 0 ? `-Rs. ${activeCutterAdvanceSummary.used.toLocaleString()}` : 'Rs. 0',
-        `Rs. ${activeCutterAdvanceSummary.balance.toLocaleString()}`,
-        `Pending: Rs. ${remainingBalance.toLocaleString()}`
-      ]],
+      foot: [footRow],
       startY: 36,
+      margin: { left: 14, right: 14 },
+      tableWidth: 'auto',
       styles: { fontSize: 7.5 },
       headStyles: { fillColor: [30, 64, 175] },
       footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
@@ -2360,12 +2407,12 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       ? `${filterFromDate || 'start'}-to-${filterToDate || 'end'}`
       : ledgerDateFilter.replace(/\s+/g, '_');
     const dateSuffix = getTodayKarachiDate();
-    // Full Ledger PDF must match the screen entries (unifiedLedgerRows) exactly
-    exportLedgerPdf(
-      unifiedLedgerRows,
-      `Cutting_FullLedger_${filterName}_${dateSuffix}.pdf`,
-      formatLedgerRange(ledgerDateFilter, filterFromDate, filterToDate)
-    );
+    // Ask every time before generating PDF whether to show or hide Customer Name column
+    setPendingPdfCustomerPrompt({
+      rows: unifiedLedgerRows,
+      fileName: `Cutting_FullLedger_${filterName}_${dateSuffix}.pdf`,
+      rangeLabel: formatLedgerRange(ledgerDateFilter, filterFromDate, filterToDate)
+    });
   };
 
   const handleFullLedgerExcel = async () => {
@@ -2616,20 +2663,27 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       showToast('Enter a valid start and end date.', 'error');
       return;
     }
+    const filtered = unifiedLedgerRows.filter(row => row.date >= pdfFromDate && row.date <= pdfToDate);
+    if (filtered.length === 0) {
+      showToast('No entries were found in this date range.', 'error');
+      return;
+    }
+    const range = `${formatConfirmationDate(pdfFromDate)} to ${formatConfirmationDate(pdfToDate)}`;
+    setPdfExportMode(null);
+    setPendingPdfCustomerPrompt({
+      rows: filtered,
+      fileName: `Cutting_DateRange_${pdfFromDate}-to-${pdfToDate}.pdf`,
+      rangeLabel: `Date: ${range}`
+    });
+  };
+
+  const handleConfirmCuttingPdfCustomerChoice = (showCustomerColumn: boolean) => {
+    if (!pendingPdfCustomerPrompt) return;
+    const req = pendingPdfCustomerPrompt;
+    setPendingPdfCustomerPrompt(null);
     setIsGeneratingPdf(true);
     try {
-      const filtered = unifiedLedgerRows.filter(row => row.date >= pdfFromDate && row.date <= pdfToDate);
-      if (filtered.length === 0) {
-        showToast('No entries were found in this date range.', 'error');
-        return;
-      }
-      const range = `${formatConfirmationDate(pdfFromDate)} to ${formatConfirmationDate(pdfToDate)}`;
-      exportLedgerPdf(
-        filtered,
-        `Cutting_DateRange_${pdfFromDate}-to-${pdfToDate}.pdf`,
-        `Date: ${range}`
-      );
-      setPdfExportMode(null);
+      exportLedgerPdf(req.rows, req.fileName, req.rangeLabel, showCustomerColumn);
     } catch (error) {
       console.error('Error generating cutting ledger PDF:', error);
       showToast('The PDF could not be generated. Please try again.', 'error');
@@ -5711,6 +5765,74 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {pendingPdfCustomerPrompt && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingPdfCustomerPrompt(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-5 sm:p-6 shadow-2xl border border-slate-200 my-auto animate-in fade-in zoom-in-95 duration-150"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cutting-pdf-customer-prompt-title"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700 border border-blue-200">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 id="cutting-pdf-customer-prompt-title" className="text-base font-black text-slate-900">
+                    Cutting PDF Options
+                  </h3>
+                  <p className="text-xs font-medium text-slate-500">
+                    {pendingPdfCustomerPrompt.rangeLabel}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingPdfCustomerPrompt(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition cursor-pointer"
+                aria-label="Close"
+                title="Close (Esc)"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p className="text-sm font-bold text-slate-900 leading-relaxed">
+                Kya aap PDF me CUSTOMER NAME wala Column Show karna chahti hain?
+              </p>
+              <p className="mt-1.5 text-xs text-slate-600">
+                Ye sirf is PDF ke liye hai — Screen par Customer Name wesa hi dikhta rahega.
+              </p>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleConfirmCuttingPdfCustomerChoice(true)}
+                className="w-full rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition cursor-pointer"
+              >
+                Show Karna Hai
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmCuttingPdfCustomerChoice(false)}
+                className="w-full rounded-xl bg-slate-800 hover:bg-slate-900 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition cursor-pointer"
+              >
+                Show NAHI Karna
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
