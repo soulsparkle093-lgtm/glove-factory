@@ -45,6 +45,7 @@ import {
   ExtraCuttingTransfer,
   ExtraCuttingSale,
   ExportBill,
+  ExportBillAdjustment,
   ReceiveBill,
   BalanceTransfer,
   ArticleSizeStockSummary,
@@ -959,6 +960,12 @@ interface FactoryContextType {
     advanceRows?: Array<{ id: string; description: string; amount: number }>;
     advanceBalanceBefore?: number;
     advanceBalanceAfter?: number;
+    adjustments?: ExportBillAdjustment[];
+    glovesAmount?: number;
+    totalExpensePlus?: number;
+    totalFreightPlus?: number;
+    totalOtherPlus?: number;
+    totalAdjustmentsMinus?: number;
     billAmount: number;
     description?: string;
     markPaid?: boolean;
@@ -1008,6 +1015,12 @@ interface FactoryContextType {
       advanceRows?: Array<{ id: string; description: string; amount: number }>;
       advanceBalanceBefore?: number;
       advanceBalanceAfter?: number;
+      adjustments?: ExportBillAdjustment[];
+      glovesAmount?: number;
+      totalExpensePlus?: number;
+      totalFreightPlus?: number;
+      totalOtherPlus?: number;
+      totalAdjustmentsMinus?: number;
       billAmount: number;
       description?: string;
       markPaid?: boolean;
@@ -1039,6 +1052,8 @@ interface FactoryContextType {
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+    adjustments?: ExportBillAdjustment[];
+    subTotal?: number;
     totalPairs?: number;
     qty?: number;
     rate?: number;
@@ -1087,6 +1102,7 @@ interface FactoryContextType {
     isPossibleDuplicate?: boolean;
     correctionOfEntryId?: string;
     correctionReason?: string;
+    entryKind?: 'bill' | 'random_entry';
   }) => Promise<AdvanceEntry>;
   deleteAdvanceEntry: (entryId: string, options?: { reason?: string }) => Promise<void>;
   syncAdvanceLedgerFromServer: () => Promise<void>;
@@ -1105,6 +1121,8 @@ interface FactoryContextType {
       orderNo?: string;
       entryMode?: 'automatic' | 'manual';
       items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+      adjustments?: ExportBillAdjustment[];
+      subTotal?: number;
       totalPairs?: number;
       qty?: number;
       rate?: number;
@@ -6324,6 +6342,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       discount?: number;
       amount: number;
     }>;
+    adjustments?: ExportBillAdjustment[];
+    glovesAmount?: number;
+    totalExpensePlus?: number;
+    totalFreightPlus?: number;
+    totalOtherPlus?: number;
+    totalAdjustmentsMinus?: number;
     totalPairs: number;
     totalPlusAmount?: number;
     totalMinusAmount?: number;
@@ -6383,19 +6407,43 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             };
           })
       : undefined;
+    const cleanAdjustments: ExportBillAdjustment[] = Array.isArray(params.adjustments)
+      ? params.adjustments
+          .filter(a => a && ((a.description || '').trim() || Number(a.amount) > 0))
+          .map((a, idx) => ({
+            id: a.id || `adj-${Date.now()}-${idx}`,
+            category: a.category || 'Expense',
+            description: (a.description || '').trim() || a.category || 'Expense',
+            ...(Number(a.qty) > 0 ? { qty: Number(a.qty) } : {}),
+            ...(a.size?.trim() ? { size: a.size.trim() } : {}),
+            amount: Math.max(0, Number(a.amount) || 0),
+            sign: a.sign === 'minus' ? 'minus' : 'plus'
+          }))
+      : [];
     const plusItems = cleanItems ? cleanItems.filter(it => it.rowType !== 'minus') : [];
     const minusItems = cleanItems ? cleanItems.filter(it => it.rowType === 'minus') : [];
-    const hasPlusMinus = effScope === 'local' && (minusItems.length > 0 || params.totalPlusAmount !== undefined || params.totalMinusAmount !== undefined);
-    const plusPairs = plusItems.reduce((s, it) => s + it.qty, 0);
-    const minusPairs = minusItems.reduce((s, it) => s + it.qty, 0);
+    const glovesPlusItems = plusItems.filter(it => !isNonStockLedgerEntryName(it.article));
+    const glovesMinusItems = minusItems.filter(it => !isNonStockLedgerEntryName(it.article));
+    const hasPlusMinus =
+      (effScope === 'local' && (minusItems.length > 0 || params.totalPlusAmount !== undefined || params.totalMinusAmount !== undefined)) ||
+      cleanAdjustments.some(a => a.sign === 'minus');
+    const plusPairs = glovesPlusItems.reduce((s, it) => s + it.qty, 0);
+    const minusPairs = glovesMinusItems.reduce((s, it) => s + it.qty, 0);
     const pairs = cleanItems && cleanItems.length > 0
-      ? (minusItems.length > 0 ? Math.max(0, plusPairs - minusPairs) : plusPairs)
-      : (Number(params.totalPairs) || 0);
+      ? (glovesMinusItems.length > 0 ? Math.max(0, plusPairs - minusPairs) : plusPairs)
+      : (cleanAdjustments.length > 0 ? 0 : (Number(params.totalPairs) || 0));
     const computedPlusAmt = plusItems.reduce((s, it) => s + it.amount, 0);
     const computedMinusAmt = minusItems.reduce((s, it) => s + it.amount, 0);
+    const adjExpensePlus = Number(cleanAdjustments.filter(a => a.sign === 'plus' && a.category === 'Expense').reduce((s, a) => s + a.amount, 0).toFixed(2));
+    const adjFreightPlus = Number(cleanAdjustments.filter(a => a.sign === 'plus' && a.category === 'Freight').reduce((s, a) => s + a.amount, 0).toFixed(2));
+    const adjOtherPlus = Number(cleanAdjustments.filter(a => a.sign === 'plus' && a.category !== 'Expense' && a.category !== 'Freight').reduce((s, a) => s + a.amount, 0).toFixed(2));
+    const adjPlusTotal = Number((adjExpensePlus + adjFreightPlus + adjOtherPlus).toFixed(2));
+    const adjMinusTotal = Number(cleanAdjustments.filter(a => a.sign === 'minus').reduce((s, a) => s + a.amount, 0).toFixed(2));
     const itemsSum = cleanItems && cleanItems.length > 0
-      ? computedPlusAmt - computedMinusAmt
-      : (Number(params.subTotal ?? params.billAmount) || 0);
+      ? Number((computedPlusAmt - computedMinusAmt).toFixed(2))
+      : cleanAdjustments.length > 0
+        ? (Number(params.glovesAmount) || 0)
+        : (Number(params.subTotal ?? params.billAmount) || 0);
     const hasAdvanceRowsInput = effScope === 'local' && Array.isArray(params.advanceRows) && params.advanceRows.some(r => r && (r.description.trim() || Number(r.amount) > 0));
     const isLocalPaper = effScope === 'local' && Boolean(
       params.isPaperBill ||
@@ -6409,11 +6457,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
     const othersAmt = isLocalPaper ? Math.max(0, Number(params.othersAmount) || 0) : 0;
     const specDiscAmt = isLocalPaper ? Math.max(0, Number(params.specialDiscount) || 0) : 0;
-    const rawAmount = isLocalPaper
+    const baseBeforeAdj = isLocalPaper
       ? itemsSum + othersAmt - specDiscAmt
-      : (cleanItems && cleanItems.length > 0 ? itemsSum : (Number(params.billAmount) || 0));
+      : (cleanItems && cleanItems.length > 0 ? itemsSum : (cleanAdjustments.length > 0 ? (Number(params.glovesAmount) || 0) : (Number(params.billAmount) || 0)));
+    const rawAmount = Number((baseBeforeAdj + adjPlusTotal - adjMinusTotal).toFixed(2));
     const amount = hasPlusMinus ? rawAmount : Math.max(0, rawAmount);
-    const hasPositivePlusOrMinus = hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0);
+    const hasPositivePlusOrMinus =
+      (hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0)) ||
+      (cleanAdjustments.length > 0 && (adjPlusTotal > 0 || adjMinusTotal > 0));
     if (!params.billNo.trim() || (!hasPositivePlusOrMinus && amount <= 0)) {
       throw new Error('Bill No and positive Bill Amount are required.');
     }
@@ -6554,6 +6605,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         payableNowAmount
       } : {}),
       items: cleanItems,
+      ...(cleanAdjustments.length > 0
+        ? {
+            adjustments: cleanAdjustments,
+            glovesAmount: itemsSum,
+            totalExpensePlus: adjExpensePlus,
+            totalFreightPlus: adjFreightPlus,
+            totalOtherPlus: adjOtherPlus,
+            totalAdjustmentsMinus: adjMinusTotal
+          }
+        : {}),
       totalPairs: pairs,
       billAmount: amount,
       paidAmount: initialPaidAmt,
@@ -6898,6 +6959,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         discount?: number;
         amount: number;
       }>;
+      adjustments?: ExportBillAdjustment[];
+      glovesAmount?: number;
+      totalExpensePlus?: number;
+      totalFreightPlus?: number;
+      totalOtherPlus?: number;
+      totalAdjustmentsMinus?: number;
       totalPairs: number;
       totalPlusAmount?: number;
       totalMinusAmount?: number;
@@ -6946,22 +7013,46 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             };
           })
       : existing.items;
+    const resolvedAdjustments: ExportBillAdjustment[] =
+      updates.adjustments !== undefined
+        ? updates.adjustments
+            .filter(a => a && ((a.description || '').trim() || Number(a.amount) > 0))
+            .map((a, idx) => ({
+              id: a.id || `adj-${Date.now()}-${idx}`,
+              category: a.category || 'Expense',
+              description: (a.description || '').trim() || a.category || 'Expense',
+              ...(Number(a.qty) > 0 ? { qty: Number(a.qty) } : {}),
+              ...(a.size?.trim() ? { size: a.size.trim() } : {}),
+              amount: Math.max(0, Number(a.amount) || 0),
+              sign: a.sign === 'minus' ? 'minus' : 'plus'
+            }))
+        : (existing.adjustments || []);
     const plusItems = cleanItems ? cleanItems.filter(it => it.rowType !== 'minus') : [];
     const minusItems = cleanItems ? cleanItems.filter(it => it.rowType === 'minus') : [];
+    const glovesPlusItems = plusItems.filter(it => !isNonStockLedgerEntryName(it.article));
+    const glovesMinusItems = minusItems.filter(it => !isNonStockLedgerEntryName(it.article));
     const nextScope: 'export' | 'local' = updates.ledgerScope || existing.ledgerScope || 'export';
     const hasPlusMinus =
-      nextScope === 'local' &&
-      (minusItems.length > 0 || updates.totalPlusAmount !== undefined || updates.totalMinusAmount !== undefined);
-    const plusPairs = plusItems.reduce((s, it) => s + it.qty, 0);
-    const minusPairs = minusItems.reduce((s, it) => s + it.qty, 0);
+      (nextScope === 'local' &&
+        (minusItems.length > 0 || updates.totalPlusAmount !== undefined || updates.totalMinusAmount !== undefined)) ||
+      resolvedAdjustments.some(a => a.sign === 'minus');
+    const plusPairs = glovesPlusItems.reduce((s, it) => s + it.qty, 0);
+    const minusPairs = glovesMinusItems.reduce((s, it) => s + it.qty, 0);
     const newPairs = cleanItems && cleanItems.length > 0
-      ? (minusItems.length > 0 ? Math.max(0, plusPairs - minusPairs) : plusPairs)
-      : (Number(updates.totalPairs) || 0);
+      ? (glovesMinusItems.length > 0 ? Math.max(0, plusPairs - minusPairs) : plusPairs)
+      : (resolvedAdjustments.length > 0 ? 0 : (Number(updates.totalPairs) || 0));
     const computedPlusAmt = plusItems.reduce((s, it) => s + it.amount, 0);
     const computedMinusAmt = minusItems.reduce((s, it) => s + it.amount, 0);
+    const adjExpensePlus = Number(resolvedAdjustments.filter(a => a.sign === 'plus' && a.category === 'Expense').reduce((s, a) => s + a.amount, 0).toFixed(2));
+    const adjFreightPlus = Number(resolvedAdjustments.filter(a => a.sign === 'plus' && a.category === 'Freight').reduce((s, a) => s + a.amount, 0).toFixed(2));
+    const adjOtherPlus = Number(resolvedAdjustments.filter(a => a.sign === 'plus' && a.category !== 'Expense' && a.category !== 'Freight').reduce((s, a) => s + a.amount, 0).toFixed(2));
+    const adjPlusTotal = Number((adjExpensePlus + adjFreightPlus + adjOtherPlus).toFixed(2));
+    const adjMinusTotal = Number(resolvedAdjustments.filter(a => a.sign === 'minus').reduce((s, a) => s + a.amount, 0).toFixed(2));
     const itemsSum = cleanItems && cleanItems.length > 0
-      ? computedPlusAmt - computedMinusAmt
-      : (Number(updates.subTotal ?? updates.billAmount) || 0);
+      ? Number((computedPlusAmt - computedMinusAmt).toFixed(2))
+      : resolvedAdjustments.length > 0
+        ? (Number(updates.glovesAmount ?? existing.glovesAmount) || 0)
+        : (Number(updates.subTotal ?? updates.billAmount) || 0);
 
     const oldPartyId = (existing.partyId || '').trim();
     const nextPartyId = updates.partyId !== undefined ? updates.partyId.trim() : oldPartyId;
@@ -6993,11 +7084,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextSpecDiscAmt = isLocalPaperUpdate
       ? Math.max(0, Number(updates.specialDiscount ?? existing.specialDiscount) || 0)
       : existing.specialDiscount;
-    const rawNewAmount = isLocalPaperUpdate
+    const baseBeforeAdj = isLocalPaperUpdate
       ? itemsSum + (nextOthersAmt || 0) - (nextSpecDiscAmt || 0)
-      : (cleanItems && cleanItems.length > 0 ? itemsSum : (Number(updates.billAmount) || 0));
+      : (cleanItems && cleanItems.length > 0 ? itemsSum : (resolvedAdjustments.length > 0 ? (Number(updates.glovesAmount ?? existing.glovesAmount) || 0) : (Number(updates.billAmount) || 0)));
+    const rawNewAmount = Number((baseBeforeAdj + adjPlusTotal - adjMinusTotal).toFixed(2));
     const newAmount = hasPlusMinus ? rawNewAmount : Math.max(0, rawNewAmount);
-    const hasPositivePlusOrMinus = hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0);
+    const hasPositivePlusOrMinus =
+      (hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0)) ||
+      (resolvedAdjustments.length > 0 && (adjPlusTotal > 0 || adjMinusTotal > 0));
     if (!updates.billNo.trim() || (!hasPositivePlusOrMinus && newAmount <= 0)) {
       throw new Error('Bill No and positive Bill Amount are required.');
     }
@@ -7162,6 +7256,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...(updates.finalTotalAmount !== undefined ? { finalTotalAmount: updates.finalTotalAmount } : {})
       } : {}),
       items: cleanItems,
+      adjustments: resolvedAdjustments,
+      glovesAmount: itemsSum,
+      totalExpensePlus: adjExpensePlus,
+      totalFreightPlus: adjFreightPlus,
+      totalOtherPlus: adjOtherPlus,
+      totalAdjustmentsMinus: adjMinusTotal,
       totalPairs: newPairs,
       billAmount: newAmount,
       paidAmount: nextPaidAmount,
@@ -8325,6 +8425,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+    adjustments?: ExportBillAdjustment[];
+    subTotal?: number;
     totalPairs?: number;
     qty?: number;
     rate?: number;
@@ -8354,14 +8456,32 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             };
           })
       : undefined;
+    const cleanAdjustments: ExportBillAdjustment[] = Array.isArray(params.adjustments)
+      ? params.adjustments
+          .filter(a => a && a.description.trim() && Number(a.amount) > 0)
+          .map(a => ({
+            id: a.id || `radj-${Math.random().toString(36).slice(2, 7)}`,
+            category: a.category || 'other',
+            description: a.description.trim(),
+            amount: Number(Number(a.amount).toFixed(2)) || 0,
+            sign: a.sign === 'minus' ? 'minus' : 'plus'
+          }))
+      : [];
     const totalPairsNum = cleanItems && cleanItems.length > 0
       ? cleanItems.reduce((s, it) => s + it.qty, 0)
       : (params.totalPairs && Number(params.totalPairs) > 0
           ? Number(params.totalPairs)
           : (params.qty && Number(params.qty) > 0 ? Number(params.qty) : undefined));
-    const amount = cleanItems && cleanItems.length > 0
-      ? cleanItems.reduce((s, it) => s + it.amount, 0)
-      : (Number(params.amount) || 0);
+    const itemsSubTotal = cleanItems && cleanItems.length > 0
+      ? Number(cleanItems.reduce((s, it) => s + it.amount, 0).toFixed(2))
+      : (Number(params.subTotal ?? params.amount) || 0);
+    const adjNet = cleanAdjustments.reduce(
+      (s, a) => s + (a.sign === 'minus' ? -a.amount : a.amount),
+      0
+    );
+    const amount = cleanAdjustments.length > 0
+      ? Math.max(0, Number((itemsSubTotal + adjNet).toFixed(2)))
+      : itemsSubTotal;
     const cleanBillNo = (params.billNo || '').trim();
     if (!cleanBillNo || amount <= 0) {
       throw new Error('Bill No. and a positive Bill Amount are required.');
@@ -8436,6 +8556,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderNo: params.orderNo || undefined,
       entryMode: params.entryMode || (cleanItems ? 'automatic' : 'manual'),
       items: cleanItems,
+      ...(cleanAdjustments.length > 0 ? { adjustments: cleanAdjustments } : {}),
+      subTotal: itemsSubTotal,
       totalPairs: totalPairsNum,
       qty: qtyNum,
       rate: rateNum,
@@ -9036,6 +9158,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     isPossibleDuplicate?: boolean;
     correctionOfEntryId?: string;
     correctionReason?: string;
+    entryKind?: 'bill' | 'random_entry';
   }): Promise<AdvanceEntry> => {
     assertOnlineForAdvance();
     const party = advanceParties.find(p => p.id === data.partyId);
@@ -9083,6 +9206,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       partyId: party.id,
       partyName: party.name,
       type: data.type,
+      ...(data.entryKind ? { entryKind: data.entryKind } : {}),
       amount: signedAmount,
       date: entryDate,
       refNo: (data.refNo || '').trim() || undefined,
@@ -9333,6 +9457,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderNo?: string;
       entryMode?: 'automatic' | 'manual';
       items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
+      adjustments?: ExportBillAdjustment[];
+      subTotal?: number;
       totalPairs?: number;
       qty?: number;
       rate?: number;
@@ -9376,14 +9502,32 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             };
           })
       : undefined;
+    const cleanAdjustments: ExportBillAdjustment[] = Array.isArray(params.adjustments)
+      ? params.adjustments
+          .filter(a => a && a.description.trim() && Number(a.amount) > 0)
+          .map(a => ({
+            id: a.id || `radj-${Math.random().toString(36).slice(2, 7)}`,
+            category: a.category || 'other',
+            description: a.description.trim(),
+            amount: Number(Number(a.amount).toFixed(2)) || 0,
+            sign: a.sign === 'minus' ? 'minus' : 'plus'
+          }))
+      : [];
     const totalPairsNum = cleanItems && cleanItems.length > 0
       ? cleanItems.reduce((s, it) => s + it.qty, 0)
       : (params.totalPairs && Number(params.totalPairs) > 0
           ? Number(params.totalPairs)
           : (params.qty && Number(params.qty) > 0 ? Number(params.qty) : undefined));
-    const amount = cleanItems && cleanItems.length > 0
-      ? cleanItems.reduce((s, it) => s + it.amount, 0)
-      : (Number(params.amount) || 0);
+    const itemsSubTotal = cleanItems && cleanItems.length > 0
+      ? Number(cleanItems.reduce((s, it) => s + it.amount, 0).toFixed(2))
+      : (Number(params.subTotal ?? params.amount) || 0);
+    const adjNet = cleanAdjustments.reduce(
+      (s, a) => s + (a.sign === 'minus' ? -a.amount : a.amount),
+      0
+    );
+    const amount = cleanAdjustments.length > 0
+      ? Math.max(0, Number((itemsSubTotal + adjNet).toFixed(2)))
+      : itemsSubTotal;
     const cleanBillNo = (params.billNo || '').trim();
     if (!cleanBillNo || amount <= 0) {
       throw new Error('Bill No. and a positive Bill Amount are required.');
@@ -9413,6 +9557,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderNo: params.orderNo || undefined,
       entryMode: params.entryMode || existing.entryMode || 'automatic',
       items: cleanItems,
+      adjustments: cleanAdjustments,
+      subTotal: itemsSubTotal,
       totalPairs: totalPairsNum,
       qty: totalPairsNum,
       rate: rateNum,
@@ -18596,8 +18742,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     (exportBills || []).forEach(b => {
       if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
       if (b.orderId && deletedOrderIdsRef.current.has(b.orderId)) return;
-      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
       const bBillNoLow = (b.billNo || '').trim().toLowerCase();
+      const linkedSet = new Set(b.linkedDeliveryIds || []);
       (b.items || []).forEach((itm, idx) => {
         const art = (itm.article || '').trim();
         if (!art || isNonStockLedgerEntryName(art)) return;
@@ -18608,7 +18754,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             !deletedDeliveryIdsRef.current.has(d.id) &&
             d.entryType !== 'return_inward' &&
             (d.article || '').trim().toLowerCase() === norm &&
-            ((bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
+            (linkedSet.has(d.id) ||
+              (bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
               (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
         );
         if (alreadyInDel) return;
@@ -18709,7 +18856,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         order: ord,
         deliveryHistory,
         orderDispatchHistory,
-        deletedDeliveryIds: deletedDeliveryIdsRef.current
+        deletedDeliveryIds: deletedDeliveryIdsRef.current,
+        exportBills
       }).netDeliveredPairs;
       const totalOrdPairs = ord.totalPairs || ord.totalQty || 0;
       const nextRem = Math.max(0, totalOrdPairs - deliveredSum);
@@ -19628,8 +19776,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     (exportBills || []).forEach(b => {
       if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
       if (b.orderId && deletedOrderIdSet.has(b.orderId)) return;
-      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
       const bBillNoLow = (b.billNo || '').trim().toLowerCase();
+      const linkedSet = new Set(b.linkedDeliveryIds || []);
       (b.items || []).forEach((itm, idx) => {
         if (isNonStockLedgerEntryName(itm.article)) return;
         if ((itm.article || '').trim().toLowerCase() !== target) return;
@@ -19638,7 +19786,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             !deletedDeliveryIdSet.has(d.id) &&
             d.entryType !== 'return_inward' &&
             (d.article || '').trim().toLowerCase() === target &&
-            ((bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
+            (linkedSet.has(d.id) ||
+              (bBillNoLow && (d.billNo || '').trim().toLowerCase() === bBillNoLow) ||
               (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
         );
         if (alreadyInDel) return;
@@ -19893,6 +20042,27 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
+    // 7. Export Bills (Direct or order-linked bills introducing new/existing glove articles)
+    (exportBills || []).forEach(b => {
+      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.orderId && deletedOrderIdSet.has(b.orderId)) return;
+      const linkedOrd = b.orderId ? orders.find(o => o.id === b.orderId) : undefined;
+      (b.items || []).forEach((itm, idx) => {
+        const art = (itm.article || '').trim();
+        if (!art || isNonStockLedgerEntryName(art)) return;
+        const expId = `expbill-${b.id}-${idx}`;
+        if (deletedDeliveryIdSet.has(expId)) return;
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty <= 0) return;
+        recordArticle(art, itm.size || 'Standard', Number(itm.rate) || 0, {
+          date: b.date || b.createdAt,
+          orderNo: b.orderNo || linkedOrd?.orderNo || '',
+          customerName: b.companyName || linkedOrd?.customerName || '',
+          source: 'Export Bill'
+        });
+      });
+    });
+
     const result: DistinctArticleStock[] = [];
 
     articleMap.forEach(({ displayName, sizes, sampleRate, lastOrderNo, lastCustomerName, lastUsedSource }) => {
@@ -20053,6 +20223,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if ((p.gloveName || '').trim().toLowerCase() === targetArtNorm && p.size) {
         splitCanonicalSizes(p.size).forEach(sz => ensureSize(sz));
       }
+    });
+    (exportBills || []).forEach(b => {
+      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      (b.items || []).forEach(itm => {
+        if (isNonStockLedgerEntryName(itm.article)) return;
+        if ((itm.article || '').trim().toLowerCase() === targetArtNorm) {
+          splitCanonicalSizes(itm.size || 'Standard').forEach(sz => ensureSize(sz));
+        }
+      });
     });
 
     // 3. Accumulate Cutting Wusool (+), Wapsi (+), Delivered / Export (-), Cutter Return (-)
@@ -20764,7 +20943,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             order: o,
             deliveryHistory,
             orderDispatchHistory,
-            deletedDeliveryIds: deletedDeliveryIdSet
+            deletedDeliveryIds: deletedDeliveryIdSet,
+            exportBills
           })
         );
       }, 0);
@@ -20780,7 +20960,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             order: o,
             deliveryHistory,
             orderDispatchHistory,
-            deletedDeliveryIds: deletedDeliveryIdSet
+            deletedDeliveryIds: deletedDeliveryIdSet,
+            exportBills
           })
         );
       }, 0);

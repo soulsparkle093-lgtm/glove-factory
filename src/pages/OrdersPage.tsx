@@ -112,7 +112,9 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 }) => {
   const {
     orders,
+    cuttings = [],
     cuttingEntries,
+    cuttingTransactions = [],
     deliveryHistory,
     stitchingHistory,
     stitchingOrders,
@@ -305,6 +307,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   }, [cuttingEntries, orders, deletedCuttingIdsList]);
 
   const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
+  const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
 
   // Single Source of Truth: deduplicated Net Delivered (Gross Delivered - Return Inward) per order
   const deliveryBreakdownByOrderId = useMemo(() => {
@@ -316,12 +319,13 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           order,
           deliveryHistory,
           orderDispatchHistory,
-          deletedDeliveryIds: deletedDeliveryIdSet
+          deletedDeliveryIds: deletedDeliveryIdSet,
+          exportBills
         })
       );
     });
     return map;
-  }, [deliveryHistory, orderDispatchHistory, orders, deletedDeliveryIdSet]);
+  }, [deliveryHistory, orderDispatchHistory, exportBills, orders, deletedDeliveryIdSet]);
 
   const liveDeliveriesByOrderId = useMemo(() => {
     const map = new Map<string, number>();
@@ -1995,7 +1999,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-xs transition cursor-pointer"
                     >
                       <ClipboardList className="w-4 h-4" />
-                      <span>Report</span>
+                      <span>REPORT</span>
                     </button>
                     {compStats && (
                       <>
@@ -2291,6 +2295,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   deliveryHistory={deliveryHistory}
                   orderDispatchHistory={orderDispatchHistory}
                   deletedDeliveryIds={deletedDeliveryIdSet}
+                  cuttingEntries={cuttingEntries}
+                  cuttingTransactions={cuttingTransactions}
+                  cuttings={cuttings}
+                  deletedCuttingIds={deletedCuttingIdSet}
+                  extraCuttingTransfers={extraCuttingTransfers}
+                  cuttingStockTransfers={cuttingStockTransfers}
+                  extraCuttingSales={extraCuttingSales}
+                  exportBills={exportBills}
                   onEditOrder={onEditOrder}
                   onShowToast={showToast}
                   onDownloaded={() => showToast('Purchase Order Status PDF downloaded!')}
@@ -2417,14 +2429,17 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
                       </div>
 
-                      {/* 4 Stat Boxes: ACTIVE ORDER NO. | TOTAL ACTIVE PAIRS | TOTAL/COMPLETE/ACTIVE | STOCK BAN GAYA/REHTA HAI */}
+                      {/* 4 Active-Only Stat Boxes: ACTIVE ORDERS | TOTAL PAIRS | STOCK COMPLETE | PENDING PAIRS */}
                       <div className="grid grid-cols-2 gap-2">
                         <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-2 min-w-0">
                           <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 block truncate">
-                            ACTIVE ORDER NO.
+                            ACTIVE ORDERS
                           </span>
+                          <div className="text-sm sm:text-base font-black font-mono text-slate-900 mt-0.5 leading-tight">
+                            {comp.activeOrders.length}
+                          </div>
                           <div
-                            className="text-xs sm:text-sm font-black font-mono text-slate-900 mt-0.5 truncate"
+                            className="text-[10px] font-mono font-bold text-slate-500 mt-0.5 truncate"
                             title={comp.activeOrderNosText}
                           >
                             {comp.activeOrderNosText}
@@ -2432,33 +2447,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         </div>
                         <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-2.5 py-2 min-w-0">
                           <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-blue-700 block truncate">
-                            TOTAL ACTIVE PAIRS
+                            TOTAL PAIRS
                           </span>
                           <div className="text-sm sm:text-base font-black font-mono text-blue-800 mt-0.5 truncate">
                             {comp.activeOrderedPairs.toLocaleString()}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-2 min-w-0">
-                          <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 block truncate">
-                            ORDERS STATUS
-                          </span>
-                          <div className="text-[11px] font-bold text-slate-800 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
-                            <span>Total: <strong>{comp.totalOrdersCount}</strong></span>
-                            <span className="text-emerald-700">Complete: <strong>{comp.completedOrdersCount}</strong></span>
-                            <span className="text-blue-700">Active: <strong>{comp.derivedActiveCount}</strong></span>
-                          </div>
-                        </div>
                         <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-2.5 py-2 min-w-0">
                           <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-emerald-700 block truncate">
-                            STOCK STATUS
+                            STOCK COMPLETE
                           </span>
-                          <div className="text-[11px] font-bold mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono">
-                            <span className="text-emerald-800">
-                              Ban Gaya: <strong>{comp.activeStockBanGaya.toLocaleString()}</strong>
-                            </span>
-                            <span className="text-amber-700">
-                              Rehta Hai: <strong>{comp.activeStockRehtaHai.toLocaleString()}</strong>
-                            </span>
+                          <div className="text-sm sm:text-base font-black font-mono text-emerald-800 mt-0.5 truncate">
+                            {comp.activeStockBanGaya.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-2.5 py-2 min-w-0">
+                          <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-amber-800 block truncate">
+                            PENDING PAIRS
+                          </span>
+                          <div className="text-sm sm:text-base font-black font-mono text-amber-800 mt-0.5 truncate">
+                            {comp.activeStockRehtaHai.toLocaleString()}
                           </div>
                         </div>
                       </div>

@@ -9,10 +9,22 @@ import {
   X,
   ZoomIn
 } from 'lucide-react';
-import { CustomerOrder, DeliveryHistoryEntry, OrderDispatchHistory } from '../../types/factory';
+import {
+  CustomerOrder,
+  Cutting,
+  CuttingEntry,
+  CuttingStockTransfer,
+  CuttingTransaction,
+  DeliveryHistoryEntry,
+  ExportBill,
+  ExtraCuttingSale,
+  ExtraCuttingTransfer,
+  OrderDispatchHistory
+} from '../../types/factory';
 import { formatDate, getTodayKarachiDate } from '../../utils/factoryFormatters';
 import {
   buildCompanyActiveOrdersPreviewRows,
+  formatCompactReportDate,
   generateCompanyActiveOrdersPdf
 } from '../../utils/orderPdfExport';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
@@ -29,6 +41,14 @@ interface CompanyActiveOrdersPreviewModalProps {
   deliveryHistory: DeliveryHistoryEntry[];
   orderDispatchHistory?: OrderDispatchHistory[];
   deletedDeliveryIds?: Set<string> | string[];
+  cuttingEntries?: CuttingEntry[];
+  cuttingTransactions?: CuttingTransaction[];
+  cuttings?: Cutting[];
+  deletedCuttingIds?: Set<string> | string[];
+  extraCuttingTransfers?: ExtraCuttingTransfer[];
+  cuttingStockTransfers?: CuttingStockTransfer[];
+  extraCuttingSales?: ExtraCuttingSale[];
+  exportBills?: ExportBill[];
   onEditOrder?: (order: CustomerOrder) => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   onDownloaded?: () => void;
@@ -47,11 +67,19 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
   deliveryHistory,
   orderDispatchHistory = [],
   deletedDeliveryIds,
+  cuttingEntries = [],
+  cuttingTransactions = [],
+  cuttings = [],
+  deletedCuttingIds,
+  extraCuttingTransfers = [],
+  cuttingStockTransfers = [],
+  extraCuttingSales = [],
+  exportBills = [],
   onEditOrder,
   onShowToast,
   onDownloaded
 }) => {
-  const [reportMode, setReportMode] = useState<'active' | 'pending'>('active');
+  const [reportMode, setReportMode] = useState<'active' | 'complete'>('active');
   const [isUploadingCloud, setIsUploadingCloud] = useState(false);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [isEditPickerOpen, setIsEditPickerOpen] = useState(false);
@@ -64,27 +92,69 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
         deliveryHistory,
         orderDispatchHistory,
         deletedDeliveryIds,
+        cuttingEntries,
+        cuttingTransactions,
+        cuttings,
+        deletedCuttingIds,
+        extraCuttingTransfers,
+        cuttingStockTransfers,
+        extraCuttingSales,
+        exportBills,
         mode: 'active'
       }),
-    [orders, deliveryHistory, orderDispatchHistory, deletedDeliveryIds]
+    [
+      orders,
+      deliveryHistory,
+      orderDispatchHistory,
+      deletedDeliveryIds,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds,
+      extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
+      exportBills
+    ]
   );
 
-  const pendingRows = useMemo(
+  const completeRows = useMemo(
     () =>
       buildCompanyActiveOrdersPreviewRows({
         orders,
         deliveryHistory,
         orderDispatchHistory,
         deletedDeliveryIds,
-        mode: 'pending'
+        cuttingEntries,
+        cuttingTransactions,
+        cuttings,
+        deletedCuttingIds,
+        extraCuttingTransfers,
+        cuttingStockTransfers,
+        extraCuttingSales,
+        exportBills,
+        mode: 'complete'
       }),
-    [orders, deliveryHistory, orderDispatchHistory, deletedDeliveryIds]
+    [
+      orders,
+      deliveryHistory,
+      orderDispatchHistory,
+      deletedDeliveryIds,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds,
+      extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
+      exportBills
+    ]
   );
 
   const activeOrderCount = useMemo(() => new Set(activeRows.map(r => r.orderId)).size, [activeRows]);
-  const pendingOrderCount = useMemo(() => new Set(pendingRows.map(r => r.orderId)).size, [pendingRows]);
+  const completeOrderCount = useMemo(() => new Set(completeRows.map(r => r.orderId)).size, [completeRows]);
 
-  const previewRows = reportMode === 'pending' ? pendingRows : activeRows;
+  const previewRows = reportMode === 'complete' ? completeRows : activeRows;
 
   const ordersInReport = useMemo(() => {
     const orderIds = new Set(previewRows.map(r => r.orderId));
@@ -94,20 +164,18 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
   const totals = useMemo(() => {
     return previewRows.reduce(
       (acc, r) => ({
-        orderQty: acc.orderQty + r.totalOrdered,
-        orderAmount: acc.orderAmount + r.orderAmount,
-        recQty: acc.recQty + r.delivered,
-        recAmount: acc.recAmount + r.recAmount,
-        balanceQty: acc.balanceQty + r.balance,
-        balanceAmount: acc.balanceAmount + r.balanceAmount
+        orderQty: acc.orderQty + r.orderQty,
+        cuttingReceiveQty: acc.cuttingReceiveQty + r.cuttingReceiveQty,
+        cuttingBalance: acc.cuttingBalance + r.cuttingBalance,
+        deliveryQty: acc.deliveryQty + r.deliveryQty,
+        deliveryBalance: acc.deliveryBalance + r.deliveryBalance
       }),
       {
         orderQty: 0,
-        orderAmount: 0,
-        recQty: 0,
-        recAmount: 0,
-        balanceQty: 0,
-        balanceAmount: 0
+        cuttingReceiveQty: 0,
+        cuttingBalance: 0,
+        deliveryQty: 0,
+        deliveryBalance: 0
       }
     );
   }, [previewRows]);
@@ -151,7 +219,7 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
     setIsMoreOpen(false);
     openPdfInViewer(result.doc, result.fileName, {
       title: `${companyName.toUpperCase()} — PURCHASE ORDER STATUS`,
-      subtitle: `${reportMode === 'pending' ? 'Pending Orders' : 'Active Orders'} • Date: ${todayStr}`
+      subtitle: `${reportMode === 'complete' ? 'Complete Orders' : 'Active Orders'} • Date: ${todayStr}`
     });
   };
 
@@ -195,6 +263,7 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
           companyAddress: companyAddress || '',
           reportMode,
           reportDate: getTodayKarachiDate(),
+          totalOrders: ordersInReport.length,
           rowCount: previewRows.length,
           totals,
           rows: previewRows,
@@ -216,9 +285,9 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
     const result = buildPdfResult();
     const summaryText = [
       `${companyName.toUpperCase()} - PURCHASE ORDER STATUS (${reportMode.toUpperCase()})`,
-      `Date: ${todayStr}`,
-      `Order Qty: ${fmtNum(totals.orderQty)} | Rcv Qty: ${fmtNum(totals.recQty)} | Balance Qty: ${fmtNum(totals.balanceQty)}`,
-      `Order Amount: ${fmtNum(totals.orderAmount)} | Balance Amount: ${fmtNum(totals.balanceAmount)}`
+      `Date: ${todayStr} | Orders: ${ordersInReport.length}`,
+      `Order Qty: ${fmtNum(totals.orderQty)} | Cutting Receive: ${fmtNum(totals.cuttingReceiveQty)} | Cutting Bal: ${fmtNum(totals.cuttingBalance)}`,
+      `Delivery Qty: ${fmtNum(totals.deliveryQty)} | Delivery Bal: ${fmtNum(totals.deliveryBalance)}`
     ].join('\n');
 
     try {
@@ -269,7 +338,7 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
 
   const handleEditClick = () => {
     if (!onEditOrder || ordersInReport.length === 0) {
-      onShowToast?.('No active order available to edit.', 'info');
+      onShowToast?.('No order available to edit.', 'info');
       return;
     }
     if (ordersInReport.length === 1) {
@@ -283,203 +352,194 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
 
   return (
     <div
-      className="fixed inset-0 z-[110] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-[110] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-0 sm:p-3 overflow-y-auto"
       onClick={e => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white rounded-none sm:rounded-2xl w-full sm:max-w-[97vw] border-0 sm:border border-slate-300 shadow-2xl overflow-hidden flex flex-col h-[100dvh] sm:h-auto sm:max-h-[94dvh] relative">
+      <div className="bg-white rounded-none sm:rounded-2xl w-full sm:max-w-[97vw] border-0 sm:border border-slate-300 shadow-2xl overflow-hidden flex flex-col h-[100dvh] sm:h-auto sm:max-h-[95dvh] relative">
         <iframe ref={printFrameRef} title="Print Purchase Order Status" className="hidden" />
 
-        {/* Top Modal Bar: [ ACTIVE ORDERS (X) ] [ PENDING ORDERS (Y) ] in 1 line + Close */}
-        <div className="px-3 sm:px-5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
+        {/* Blue Picture-Style Top Header */}
+        <div className="bg-gradient-to-r from-blue-700 via-blue-700 to-blue-800 text-white px-4 sm:px-6 pt-3.5 pb-3 shrink-0">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xl sm:text-3xl font-black uppercase tracking-tight text-white leading-tight truncate">
+                {companyName}
+              </h2>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <span className="inline-block bg-slate-950 text-white px-3.5 py-1 rounded text-[11px] sm:text-xs font-black uppercase tracking-wider">
+                  PURCHASE ORDER STATUS
+                </span>
+                <span className="text-xs font-bold text-blue-100 font-mono">
+                  Date: {todayStr}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer shrink-0"
+              aria-label="Close Report"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Two Mode Buttons: ACTIVE ORDERS (X) | COMPLETE ORDERS (Y) */}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setReportMode('active')}
-              className={`px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-black uppercase tracking-wide whitespace-nowrap transition cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide whitespace-nowrap transition cursor-pointer ${
                 reportMode === 'active'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-white/10 text-slate-300 hover:bg-white/20 hover:text-white'
+                  ? 'bg-white text-blue-800 shadow-sm'
+                  : 'bg-blue-900/60 text-blue-100 hover:bg-blue-900'
               }`}
             >
               ACTIVE ORDERS ({activeOrderCount})
             </button>
             <button
               type="button"
-              onClick={() => setReportMode('pending')}
-              className={`px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-black uppercase tracking-wide whitespace-nowrap transition cursor-pointer ${
-                reportMode === 'pending'
-                  ? 'bg-amber-500 text-slate-950 shadow-xs'
-                  : 'bg-white/10 text-slate-300 hover:bg-white/20 hover:text-white'
+              onClick={() => setReportMode('complete')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-black uppercase tracking-wide whitespace-nowrap transition cursor-pointer ${
+                reportMode === 'complete'
+                  ? 'bg-emerald-400 text-slate-950 shadow-sm'
+                  : 'bg-blue-900/60 text-blue-100 hover:bg-blue-900'
               }`}
             >
-              PENDING ORDERS ({pendingOrderCount})
+              COMPLETE ORDERS ({completeOrderCount})
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition cursor-pointer shrink-0"
-            aria-label="Close Preview"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
-        {/* White Paper Report Area */}
-        <div className="flex-1 overflow-auto bg-white">
-          {/* Bold Company Name ONLY (Left/Center) | Black PURCHASE ORDER STATUS + Date (Right) */}
-          <div className="px-4 sm:px-6 pt-4 pb-3 border-b-2 border-slate-300 bg-white">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              {/* Left Block: Company Name Only (No SAWANS badge, No VENDOR NAME prefix, No Address) */}
-              <div className="min-w-0 flex-1 flex items-center justify-center sm:justify-start">
-                <h3 className="text-xl sm:text-2xl font-black text-slate-950 uppercase tracking-tight leading-snug text-center sm:text-left">
-                  {companyName}
-                </h3>
-              </div>
-
-              {/* Right Block: Solid Black PURCHASE ORDER STATUS Box + Date */}
-              <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
-                <div className="bg-slate-950 text-white px-5 py-2 font-black text-xs sm:text-sm tracking-wider uppercase text-center">
-                  PURCHASE ORDER STATUS
-                </div>
-                <div className="text-xs font-bold text-slate-900 sm:text-right">
-                  Date : <span className="font-mono">{todayStr}</span>
-                </div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase sm:text-right">
-                  {reportMode === 'pending' ? 'PENDING ORDERS' : 'ACTIVE ORDERS'} &bull; {previewRows.length} Lines
-                </div>
-              </div>
+        {/* Report Body: 10-Column Horizontal Scrollable Table */}
+        <div className="flex-1 overflow-auto bg-white p-2.5 sm:p-4">
+          {previewRows.length === 0 ? (
+            <div className="py-16 text-center text-slate-500 text-sm border border-dashed border-slate-300 rounded-xl">
+              {reportMode === 'complete'
+                ? `No complete orders found for ${companyName}.`
+                : `No active orders found for ${companyName}.`}
             </div>
-          </div>
-
-          {/* 12-Column Crisp White Table */}
-          <div className="p-3 sm:p-5 bg-white">
-            {previewRows.length === 0 ? (
-              <div className="py-16 text-center text-slate-500 text-sm border border-dashed border-slate-300 rounded-xl">
-                {reportMode === 'pending'
-                  ? `No pending orders with remaining balance (> 0) for ${companyName}.`
-                  : `No active orders found for ${companyName}.`}
-              </div>
-            ) : (
-              <DragScrollDiv className="border border-slate-300 rounded-xl overflow-x-auto bg-white">
-                <table className="w-full min-w-[1140px] border-collapse text-left text-xs bg-white">
-                  <thead className="bg-slate-50 text-slate-900 uppercase tracking-wider text-[11px] border-b-2 border-slate-400">
-                    <tr>
-                      <th className="px-2.5 py-2.5 font-black border-b border-slate-300">PO #</th>
-                      <th className="px-2.5 py-2.5 font-black border-b border-slate-300">PO Date</th>
-                      <th className="px-2.5 py-2.5 font-black border-b border-slate-300">Delivery Date</th>
-                      <th className="px-2.5 py-2.5 font-black border-b border-slate-300">Item Code</th>
-                      <th className="px-2.5 py-2.5 font-black border-b border-slate-300">Item Name</th>
-                      <th className="px-2.5 py-2.5 font-black text-right border-b border-slate-300">Order Qty</th>
-                      <th className="px-2.5 py-2.5 font-black text-right border-b border-slate-300">Rate</th>
-                      <th className="px-2.5 py-2.5 font-black text-right border-b border-slate-300">Order Amount</th>
-                      <th className="px-2.5 py-2.5 font-black text-right border-b border-slate-300">Rcv. Qty</th>
-                      <th className="px-2.5 py-2.5 font-black text-right border-b border-slate-300">Amount</th>
-                      <th className="px-2.5 py-2.5 font-black text-right border-b border-slate-300">Balance Qty</th>
-                      <th className="px-2.5 py-2.5 font-black text-right border-b border-slate-300">Balance Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 bg-white">
-                    {previewRows.map(row => (
-                      <tr key={row.key} className="hover:bg-blue-50/40 bg-white">
-                        <td className="px-2.5 py-2 font-mono font-black text-slate-900 whitespace-nowrap">
-                          {row.orderNo}
-                        </td>
-                        <td className="px-2.5 py-2 font-mono text-slate-700 whitespace-nowrap">
-                          {formatDate(row.orderDate) || '-'}
-                        </td>
-                        <td className="px-2.5 py-2 font-mono text-slate-700 whitespace-nowrap">
-                          {formatDate(row.deliveryDate) || '-'}
-                        </td>
-                        <td className="px-2.5 py-2 font-bold text-slate-900">
-                          {row.article}
-                        </td>
-                        <td className="px-2.5 py-2 text-slate-800">
-                          {row.articleName || row.article}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900">
-                          {fmtNum(row.totalOrdered)}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono text-slate-800">
-                          {fmtNum(row.rate)}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono text-slate-900">
-                          {fmtNum(row.orderAmount)}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono text-emerald-700 font-semibold">
-                          {fmtNum(row.delivered)}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono text-emerald-800">
-                          {fmtNum(row.recAmount)}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono font-black text-red-700">
-                          {fmtNum(row.balance)}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900">
-                          {fmtNum(row.balanceAmount)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot className="border-t-2 border-slate-400">
-                    {/* Vendor Total Row (Bold Black) */}
-                    <tr className="bg-slate-50 font-black text-slate-950 border-b border-slate-300">
-                      <td className="px-2.5 py-2.5" colSpan={5}>
-                        Vendor Total
+          ) : (
+            <DragScrollDiv className="border border-slate-300 rounded-xl overflow-x-auto bg-white shadow-2xs">
+              <table className="w-full min-w-[960px] border-collapse text-left text-xs bg-white">
+                <thead>
+                  <tr className="bg-blue-950 text-white uppercase tracking-wider text-[11px]">
+                    <th className="px-2.5 py-3 font-black border-r border-blue-900 whitespace-nowrap">
+                      Order No
+                    </th>
+                    <th className="px-2.5 py-3 font-black border-r border-blue-900 whitespace-nowrap">
+                      Issue Date
+                    </th>
+                    <th className="px-2.5 py-3 font-black border-r border-blue-900 whitespace-nowrap">
+                      Close Date
+                    </th>
+                    <th className="px-2.5 py-3 font-black border-r border-blue-900 whitespace-nowrap">
+                      Article
+                    </th>
+                    <th className="px-2.5 py-3 font-black text-center border-r border-blue-900 whitespace-nowrap">
+                      Size
+                    </th>
+                    <th className="px-2.5 py-3 font-black text-right border-r border-blue-900 whitespace-nowrap">
+                      Order Qty
+                    </th>
+                    <th className="px-2.5 py-3 font-black text-right border-r border-blue-900 whitespace-nowrap">
+                      Cutting Receive Qty
+                    </th>
+                    <th className="px-2.5 py-3 font-black text-right border-r border-emerald-900 bg-emerald-900 text-emerald-50 whitespace-nowrap">
+                      Cutting Balance
+                    </th>
+                    <th className="px-2.5 py-3 font-black text-right border-r border-blue-900 whitespace-nowrap">
+                      Delivery Qty
+                    </th>
+                    <th className="px-2.5 py-3 font-black text-right bg-emerald-900 text-emerald-50 whitespace-nowrap">
+                      Delivery Balance
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {previewRows.map(row => (
+                    <tr
+                      key={row.key}
+                      className={`${
+                        row.isFirstInOrder
+                          ? 'bg-sky-50 border-t-2 border-t-blue-200'
+                          : row.isFirstInArticle
+                            ? 'bg-sky-50/75'
+                            : 'bg-white'
+                      } hover:bg-blue-50/60 transition-colors`}
+                    >
+                      <td className="px-2.5 py-2 font-mono font-black text-slate-900 border-r border-slate-200 whitespace-nowrap">
+                        {row.isFirstInOrder ? row.orderNo : ''}
                       </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.orderQty)}
+                      <td className="px-2.5 py-2 font-mono text-slate-700 border-r border-slate-200 whitespace-nowrap">
+                        {row.isFirstInOrder ? formatCompactReportDate(row.issueDate) : ''}
                       </td>
-                      <td className="px-2.5 py-2.5" />
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.orderAmount)}
+                      <td className="px-2.5 py-2 font-mono text-slate-700 border-r border-slate-200 whitespace-nowrap">
+                        {row.isFirstInOrder ? formatCompactReportDate(row.closeDate) : ''}
                       </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.recQty)}
+                      <td className="px-2.5 py-2 font-black text-slate-900 border-r border-slate-200">
+                        {row.isFirstInArticle ? row.article : ''}
                       </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.recAmount)}
+                      <td className="px-2.5 py-2 text-center font-mono font-bold text-slate-800 border-r border-slate-200 whitespace-nowrap">
+                        {row.size || '-'}
                       </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono text-red-700">
-                        {fmtNum(totals.balanceQty)}
+                      <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 border-r border-slate-200 tabular-nums whitespace-nowrap">
+                        {fmtNum(row.orderQty)}
                       </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.balanceAmount)}
+                      <td className="px-2.5 py-2 text-right font-mono font-bold text-blue-800 border-r border-slate-200 tabular-nums whitespace-nowrap">
+                        {fmtNum(row.cuttingReceiveQty)}
+                      </td>
+                      <td
+                        className={`px-2.5 py-2 text-right font-mono font-black border-r border-emerald-200 bg-emerald-50/85 tabular-nums whitespace-nowrap ${
+                          row.cuttingBalance < 0 ? 'text-rose-700' : 'text-emerald-900'
+                        }`}
+                      >
+                        {fmtNum(row.cuttingBalance)}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono font-bold text-slate-900 border-r border-slate-200 tabular-nums whitespace-nowrap">
+                        {fmtNum(row.deliveryQty)}
+                      </td>
+                      <td
+                        className={`px-2.5 py-2 text-right font-mono font-black bg-emerald-50/85 tabular-nums whitespace-nowrap ${
+                          row.deliveryBalance < 0 ? 'text-rose-700' : 'text-emerald-900'
+                        }`}
+                      >
+                        {fmtNum(row.deliveryBalance)}
                       </td>
                     </tr>
-                    {/* Grand Total Row (Bold Blue) */}
-                    <tr className="bg-blue-50/90 font-black text-blue-700">
-                      <td className="px-2.5 py-2.5" colSpan={5}>
-                        Grand Total
-                      </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.orderQty)}
-                      </td>
-                      <td className="px-2.5 py-2.5" />
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.orderAmount)}
-                      </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.recQty)}
-                      </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.recAmount)}
-                      </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.balanceQty)}
-                      </td>
-                      <td className="px-2.5 py-2.5 text-right font-mono">
-                        {fmtNum(totals.balanceAmount)}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </DragScrollDiv>
-            )}
-          </div>
+                  ))}
+                </tbody>
+                <tfoot className="border-t-2 border-blue-950">
+                  <tr className="bg-blue-950 text-white font-black text-xs">
+                    <td className="px-2.5 py-3 border-r border-blue-900 whitespace-nowrap">
+                      TOTAL
+                    </td>
+                    <td className="px-2.5 py-3 border-r border-blue-900 whitespace-nowrap" colSpan={4}>
+                      TOTAL ORDERS: {ordersInReport.length}
+                    </td>
+                    <td className="px-2.5 py-3 text-right font-mono border-r border-blue-900 tabular-nums whitespace-nowrap">
+                      {fmtNum(totals.orderQty)}
+                    </td>
+                    <td className="px-2.5 py-3 text-right font-mono border-r border-blue-900 tabular-nums whitespace-nowrap">
+                      {fmtNum(totals.cuttingReceiveQty)}
+                    </td>
+                    <td className="px-2.5 py-3 text-right font-mono border-r border-emerald-800 bg-emerald-900 text-emerald-100 tabular-nums whitespace-nowrap">
+                      {fmtNum(totals.cuttingBalance)}
+                    </td>
+                    <td className="px-2.5 py-3 text-right font-mono border-r border-blue-900 tabular-nums whitespace-nowrap">
+                      {fmtNum(totals.deliveryQty)}
+                    </td>
+                    <td className="px-2.5 py-3 text-right font-mono bg-emerald-900 text-emerald-100 tabular-nums whitespace-nowrap">
+                      {fmtNum(totals.deliveryBalance)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </DragScrollDiv>
+          )}
         </div>
 
         {/* Upward Popover: Edit PO Picker (when multiple orders) */}

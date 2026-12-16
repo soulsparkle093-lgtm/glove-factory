@@ -56,6 +56,8 @@ import {
   CustomCategoryColor,
   CustomPartyCategory,
   ExportBill,
+  ExportBillAdjustment,
+  ExportBillAdjustmentCategory,
   ExportPartyCategory,
   Party,
   PartyTransaction,
@@ -122,6 +124,11 @@ import {
   normalizePartyName,
   PartyLikeOption
 } from '../utils/partySimilarity';
+import {
+  BILL_ADJUSTMENT_CATEGORIES,
+  splitBillItemsAndAdjustments
+} from '../utils/billAdjustments';
+import { isNonStockLedgerEntryName } from '../utils/stockFilters';
 
 const EXPORT_INACTIVITY_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -197,8 +204,9 @@ const normBillRef = (val?: string | null) =>
     .trim()
     .toLowerCase();
 
-const normBillArt = (s?: string) => (s || '').trim().toLowerCase();
-const normBillSz = (s?: string) => (s || '').trim().replace(/^size\s*/i, '').trim().toLowerCase() || 'standard';
+const safeStr = (v?: unknown): string => (v === null || v === undefined ? '' : String(v));
+const normBillArt = (s?: string) => safeStr(s).trim().toLowerCase();
+const normBillSz = (s?: string) => safeStr(s).trim().replace(/^size\s*/i, '').trim().toLowerCase() || 'standard';
 
 interface KhataPageProps {
   initialMode?: 'home' | 'local' | 'export';
@@ -261,8 +269,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
   const {
     currentUser,
     isAuthLoading,
-    parties,
-    partyTransactions,
+    parties = [],
+    partyTransactions = [],
     exportBills = [],
     receiveBills = [],
     orders = [],
@@ -330,6 +338,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [fullScreenPartyScope, setFullScreenPartyScope] = useState<'local' | 'export' | null>(null);
   const [isLocalListFullScreen, setIsLocalListFullScreen] = useState(false);
   const [isExportListFullScreen, setIsExportListFullScreen] = useState(false);
+  const [isExportDetailFullScreen, setIsExportDetailFullScreen] = useState(false);
   const [showLocalPanelEntries, setShowLocalPanelEntries] = useState(true);
   const [showExportPanelEntries, setShowExportPanelEntries] = useState(true);
   const [hideBalances, setHideBalances] = useState(false);
@@ -557,6 +566,15 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     qty: string;
     rate: string;
   }>>([]);
+  const [billAdjustments, setBillAdjustments] = useState<Array<{
+    id: string;
+    category: ExportBillAdjustmentCategory;
+    description: string;
+    qty: string;
+    size: string;
+    amount: string;
+    sign: 'plus' | 'minus';
+  }>>([]);
   const [billPreBalanceInput, setBillPreBalanceInput] = useState('0');
   const [billPreBalanceTouched, setBillPreBalanceTouched] = useState(false);
   const [billAdvanceRows, setBillAdvanceRows] = useState<Array<{
@@ -616,6 +634,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [rcvItems, setRcvItems] = useState<
     Array<{ id: string; article: string; size: string; qty: string; rate: string }>
   >([{ id: 'rcv-row-1', article: '', size: '', qty: '', rate: '' }]);
+  const [rcvAdjustments, setRcvAdjustments] = useState<
+    Array<{ id: string; description: string; amount: string; sign: 'plus' | 'minus' }>
+  >([]);
   const [rcvMarkPaid, setRcvMarkPaid] = useState(false);
   const [rcvRateError, setRcvRateError] = useState('');
   const [rcvDesc, setRcvDesc] = useState('');
@@ -810,6 +831,20 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     return liveBalanceByPartyId.get(p.id) ?? (Number(p.openingBalance) || 0);
   };
 
+  // V63: Only genuine Bills appear in BILLS / ALL BILLS (never Cash, Freight, Old Balance, or plain Ledger entries)
+  const isGenuineBillRecord = (b: ExportBill | undefined | null): b is ExportBill => {
+    if (!b) return false;
+    if (b.isCancelled) return true;
+    const hasItems = (b.items || []).some(
+      it => (Number(it.qty) || 0) > 0 || (Number(it.amount) || 0) > 0
+    );
+    const hasAdjustments = (b.adjustments || []).some(
+      adj => (Number(adj.amount) || 0) > 0
+    );
+    const hasPairs = (Number(b.totalPairs) || 0) > 0 || (Number(b.originalTotalPairs) || 0) > 0;
+    return hasItems || hasAdjustments || hasPairs;
+  };
+
   // Strict scope separation for Bills & Receive Bills (Local vs Export never mix)
   const scopedExportBills = useMemo(
     () => exportBills.filter(b => b.ledgerScope !== 'local'),
@@ -821,124 +856,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     [exportBills]
   );
 
-  // V50: Unified Export + Local Bills (merges export_bills + unlinked debit/bill partyTransactions so ZERO historical or quick bills are missing)
+  // V63: Unified Export + Local Bills contain ONLY genuine Bills (no synthetic ledger transactions converted to fake bills)
   const { unifiedExportBills, unifiedLocalBills, syntheticTxByBillId } = useMemo(() => {
-    const txMap = new Map<string, PartyTransaction>();
-    const exportPartyIdSet = new Set(exportParties.map(p => p.id));
-    const localPartyIdSet = new Set(localParties.map(p => p.id));
-    const partyById = new Map<string, Party>();
-    parties.forEach(p => partyById.set(p.id, p));
-
-    const existingBillIds = new Set(exportBills.map(b => b.id));
-    const receiveBillIds = new Set(receiveBills.map(r => r.id));
-
-    const makePartyBillKey = (scope: 'export' | 'local', partyId: string, billNo?: string) => {
-      const ref = normBillRef(billNo);
-      if (!ref || ref === '-') return '';
-      return `${scope}::${partyId || ''}::${ref}`;
-    };
-
-    const existingPartyBillKeys = new Set<string>();
-    exportBills.forEach(b => {
-      const sc: 'export' | 'local' = b.ledgerScope === 'local' ? 'local' : 'export';
-      const k = makePartyBillKey(sc, b.partyId, b.billNo);
-      if (k) existingPartyBillKeys.add(k);
-    });
-
-    const receivePartyBillKeys = new Set<string>();
-    receiveBills.forEach(r => {
-      const sc: 'export' | 'local' = r.ledgerScope === 'local' ? 'local' : 'export';
-      const k = makePartyBillKey(sc, r.partyId, r.billNo);
-      if (k) receivePartyBillKeys.add(k);
-    });
-
-    const dedupedTxs = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
-    const syntheticExport: ExportBill[] = [];
-    const syntheticLocal: ExportBill[] = [];
-
-    dedupedTxs.forEach(tx => {
-      if (tx.billAdjustmentType) return;
-      if (tx.referenceType === 'receive_bill') return;
-      if (tx.receiveBillId && receiveBillIds.has(tx.receiveBillId)) return;
-      if (tx.referenceId && receiveBillIds.has(tx.referenceId)) return;
-      if (tx.exportBillId && existingBillIds.has(tx.exportBillId)) return;
-      if (tx.referenceType === 'export_bill' && tx.referenceId && existingBillIds.has(tx.referenceId)) return;
-
-      const scope: 'export' | 'local' =
-        tx.ledgerScope === 'local'
-          ? 'local'
-          : tx.ledgerScope === 'export'
-            ? 'export'
-            : exportPartyIdSet.has(tx.partyId)
-              ? 'export'
-              : localPartyIdSet.has(tx.partyId)
-                ? 'local'
-                : 'export';
-
-      const pbKey = makePartyBillKey(scope, tx.partyId, tx.billNo);
-      if (pbKey && (existingPartyBillKeys.has(pbKey) || receivePartyBillKeys.has(pbKey))) {
-        return;
-      }
-
-      const hasBillRef = Boolean(normBillRef(tx.billNo) && normBillRef(tx.billNo) !== '-');
-      const shouldInclude =
-        scope === 'export'
-          ? tx.referenceType === 'export_bill' || tx.type === 'debit' || tx.entryType === 'give'
-          : tx.referenceType === 'export_bill' || tx.entryType === 'give' || (tx.type === 'credit' && hasBillRef);
-
-      if (!shouldInclude) return;
-
-      const linkedParty = partyById.get(tx.partyId);
-      const amt = Number(tx.amount) || 0;
-      const cleanBillNo = (tx.billNo || '').trim() || `B-${tx.id.slice(-4).toUpperCase()}`;
-      const cleanDesc = formatGloveItemName(tx.description || (scope === 'local' ? 'Local Bill' : 'Export Bill'));
-
-      const synth: ExportBill = {
-        id: tx.id,
-        billNo: cleanBillNo,
-        date: tx.date || (tx.createdAt ? tx.createdAt.slice(0, 10) : getTodayKarachiDate()),
-        partyId: tx.partyId || '',
-        companyName: linkedParty?.name || tx.partyName || 'Unassigned',
-        orderId: '',
-        orderNo: tx.orderNo || '',
-        entryMode: 'manual',
-        entryType: tx.entryType || (scope === 'local' && tx.type === 'credit' ? 'give' : 'take'),
-        ledgerScope: scope,
-        items: [
-          {
-            id: `${tx.id}-item`,
-            article: cleanDesc,
-            size: 'Standard',
-            qty: Number(tx.totalPairs) || 1,
-            rate: amt,
-            amount: amt
-          }
-        ],
-        totalPairs: Number(tx.totalPairs) || 0,
-        billAmount: amt,
-        paidAmount: 0,
-        status: 'unpaid',
-        isDispatched: false,
-        dispatchedOn: '',
-        description: tx.description || cleanDesc,
-        createdAt: tx.createdAt,
-        updatedAt: tx.createdAt
-      };
-
-      txMap.set(synth.id, tx);
-      if (scope === 'local') {
-        syntheticLocal.push(synth);
-      } else {
-        syntheticExport.push(synth);
-      }
-    });
-
     return {
-      unifiedExportBills: [...scopedExportBills, ...syntheticExport],
-      unifiedLocalBills: [...scopedLocalBills, ...syntheticLocal],
-      syntheticTxByBillId: txMap
+      unifiedExportBills: scopedExportBills.filter(isGenuineBillRecord),
+      unifiedLocalBills: scopedLocalBills.filter(isGenuineBillRecord),
+      syntheticTxByBillId: new Map<string, PartyTransaction>()
     };
-  }, [exportBills, scopedExportBills, scopedLocalBills, partyTransactions, receiveBills, parties, exportParties, localParties]);
+  }, [scopedExportBills, scopedLocalBills]);
 
   const allUnifiedBills = useMemo(
     () => [...unifiedExportBills, ...unifiedLocalBills],
@@ -1180,7 +1105,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
             .reduce((s, t) => s + (Number(t.amount) || 0), 0) +
           Math.abs(Math.min(0, Number(p.openingBalance) || 0));
 
-        let lastActivityDate = (p.createdAt || '').slice(0, 10);
+        let lastActivityDate = safeStr(p.createdAt).slice(0, 10);
         let lastActivityTs = p.createdAt || '';
         let lastSortKey = toSortableDateTime(lastActivityDate, lastActivityTs);
 
@@ -1189,7 +1114,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           const sk = toSortableDateTime(b.date, ts);
           if (sk > lastSortKey) {
             lastSortKey = sk;
-            lastActivityDate = b.date || ts.slice(0, 10);
+            lastActivityDate = b.date || safeStr(ts).slice(0, 10);
             lastActivityTs = ts;
           }
         });
@@ -1198,17 +1123,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           const sk = toSortableDateTime(t.date, ts);
           if (sk > lastSortKey) {
             lastSortKey = sk;
-            lastActivityDate = t.date || ts.slice(0, 10);
+            lastActivityDate = t.date || safeStr(ts).slice(0, 10);
             lastActivityTs = ts;
           }
         });
 
         const billNoSet = new Set<string>();
         allCompBills.forEach(b => {
-          if (b.billNo) billNoSet.add(b.billNo.toLowerCase());
+          if (b.billNo) billNoSet.add(safeStr(b.billNo).toLowerCase());
         });
         compTxs.forEach(t => {
-          if (t.billNo) billNoSet.add(t.billNo.toLowerCase());
+          if (t.billNo) billNoSet.add(safeStr(t.billNo).toLowerCase());
         });
 
         const isAllOnly = p.customCategory === '__all_only__';
@@ -1242,7 +1167,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           lastActivityTs
         };
       })
-      .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
+      .sort((a, b) => safeStr(b.lastActivity).localeCompare(safeStr(a.lastActivity)));
   }, [exportParties, scopedExportBills, partyTransactions, liveBalanceByPartyId, customCatById, settings.ledgerCategoryMeta]);
 
   const isExportCombineActive = Boolean(exportCombinedCategoryKeys && exportCombinedCategoryKeys.length >= 2);
@@ -1268,14 +1193,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       }
       if (!q) return true;
       return (
-        row.party.name.toLowerCase().includes(q) ||
-        (row.party.phone || '').toLowerCase().includes(q) ||
+        safeStr(row.party.name).toLowerCase().includes(q) ||
+        safeStr(row.party.phone).toLowerCase().includes(q) ||
         row.billNos.some(bn => bn.includes(q))
       );
     });
     if (combineSet) {
       return [...filtered].sort((a, b) =>
-        a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' })
+        safeStr(a.party.name).localeCompare(safeStr(b.party.name), undefined, { sensitivity: 'base' })
       );
     }
     return filtered;
@@ -1349,7 +1274,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           compTxs.filter(t => t.type === 'debit').reduce((s, t) => s + (Number(t.amount) || 0), 0) +
           Math.max(0, opening);
 
-        let lastActivityDate = (p.createdAt || '').slice(0, 10);
+        let lastActivityDate = safeStr(p.createdAt).slice(0, 10);
         let lastActivityTs = p.createdAt || '';
         let lastSortKey = toSortableDateTime(lastActivityDate, lastActivityTs);
 
@@ -1358,7 +1283,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           const sk = toSortableDateTime(b.date, ts);
           if (sk > lastSortKey) {
             lastSortKey = sk;
-            lastActivityDate = b.date || ts.slice(0, 10);
+            lastActivityDate = b.date || safeStr(ts).slice(0, 10);
             lastActivityTs = ts;
           }
         });
@@ -1367,17 +1292,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           const sk = toSortableDateTime(t.date, ts);
           if (sk > lastSortKey) {
             lastSortKey = sk;
-            lastActivityDate = t.date || ts.slice(0, 10);
+            lastActivityDate = t.date || safeStr(ts).slice(0, 10);
             lastActivityTs = ts;
           }
         });
 
         const billNoSet = new Set<string>();
         allCompBills.forEach(b => {
-          if (b.billNo) billNoSet.add(b.billNo.toLowerCase());
+          if (b.billNo) billNoSet.add(safeStr(b.billNo).toLowerCase());
         });
         compTxs.forEach(t => {
-          if (t.billNo) billNoSet.add(t.billNo.toLowerCase());
+          if (t.billNo) billNoSet.add(safeStr(t.billNo).toLowerCase());
         });
 
         return {
@@ -1399,7 +1324,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           lastActivityTs
         };
       })
-      .sort((a, b) => b.lastActivity.localeCompare(a.lastActivity));
+      .sort((a, b) => safeStr(b.lastActivity).localeCompare(safeStr(a.lastActivity)));
   }, [localParties, scopedLocalBills, partyTransactions, liveBalanceByPartyId, customCatById, settings.ledgerCategoryMeta]);
 
   const isLocalCombineActive = Boolean(localCombinedCategoryKeys && localCombinedCategoryKeys.length >= 2);
@@ -1424,14 +1349,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       }
       if (!q) return true;
       return (
-        row.party.name.toLowerCase().includes(q) ||
-        (row.party.phone || '').toLowerCase().includes(q) ||
+        safeStr(row.party.name).toLowerCase().includes(q) ||
+        safeStr(row.party.phone).toLowerCase().includes(q) ||
         row.billNos.some(bn => bn.includes(q))
       );
     });
     if (combineSet) {
       return [...filtered].sort((a, b) =>
-        a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' })
+        safeStr(a.party.name).localeCompare(safeStr(b.party.name), undefined, { sensitivity: 'base' })
       );
     }
     return filtered;
@@ -1611,16 +1536,26 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     primaryBills: ExportBill[],
     fallbackBills: ExportBill[] = exportBills
   ): ExportBill | undefined => {
+    // Plain Cash / Direct Payment / Adjustment entries stay Ledger Entries — never treat as Bills
+    if (tx.referenceType === 'cash_payment' || tx.billAdjustmentType) {
+      return undefined;
+    }
     const idTarget = tx.exportBillId || tx.referenceId;
     if (idTarget) {
       const byId = primaryBills.find(b => b.id === idTarget) || fallbackBills.find(b => b.id === idTarget);
-      if (byId) return byId;
+      if (byId && isGenuineBillRecord(byId)) return byId;
+    }
+    // Only match by Bill No. for genuine bill transactions (not plain cash/freight entries)
+    if (tx.referenceType !== 'export_bill' && !tx.exportBillId) {
+      return undefined;
     }
     const partyNorm = normalizePartyName(party?.name || tx.partyName || '');
     const candidateBills = primaryBills.filter(
-      b => (party && b.partyId === party.id) || (partyNorm && normalizePartyName(b.companyName) === partyNorm)
+      b =>
+        isGenuineBillRecord(b) &&
+        ((party && b.partyId === party.id) || (partyNorm && normalizePartyName(b.companyName) === partyNorm))
     );
-    const searchPool = candidateBills.length > 0 ? candidateBills : primaryBills;
+    const searchPool = candidateBills.length > 0 ? candidateBills : primaryBills.filter(isGenuineBillRecord);
 
     const txBillNorm = normBillRef(tx.billNo);
     if (txBillNorm && txBillNorm !== '-') {
@@ -1926,10 +1861,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         if (billFilterDateTo && b.date > billFilterDateTo) return false;
         if (q) {
           return (
-            b.billNo.toLowerCase().includes(q) ||
-            (b.companyName || 'Unassigned').toLowerCase().includes(q) ||
-            (b.orderNo || '').toLowerCase().includes(q) ||
-            (b.description || '').toLowerCase().includes(q)
+            safeStr(b.billNo).toLowerCase().includes(q) ||
+            safeStr(b.companyName || 'Unassigned').toLowerCase().includes(q) ||
+            safeStr(b.orderNo).toLowerCase().includes(q) ||
+            safeStr(b.description).toLowerCase().includes(q)
           );
         }
         return true;
@@ -1946,21 +1881,21 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       .filter(r => {
         if (billFilterStatus === 'cancelled') return false;
         if (billFilterCompanyId === '__unassigned__') {
-          if (r.partyId && r.partyId.trim() !== '') return false;
+          if (r.partyId && safeStr(r.partyId).trim() !== '') return false;
         } else if (billFilterCompanyId !== 'all' && r.partyId !== billFilterCompanyId) {
           return false;
         }
         const status = r.status || 'unpaid';
         if ((billFilterStatus === 'paid' || billFilterStatus === 'unpaid') && status !== billFilterStatus) return false;
-        if (billFilterDateFrom && r.date < billFilterDateFrom) return false;
-        if (billFilterDateTo && r.date > billFilterDateTo) return false;
+        if (billFilterDateFrom && safeStr(r.date) < billFilterDateFrom) return false;
+        if (billFilterDateTo && safeStr(r.date) > billFilterDateTo) return false;
         if (q) {
           return (
-            r.billNo.toLowerCase().includes(q) ||
-            r.partyName.toLowerCase().includes(q) ||
-            (r.orderNo || '').toLowerCase().includes(q) ||
-            (r.itemCategory || '').toLowerCase().includes(q) ||
-            (r.description || '').toLowerCase().includes(q)
+            safeStr(r.billNo).toLowerCase().includes(q) ||
+            safeStr(r.partyName).toLowerCase().includes(q) ||
+            safeStr(r.orderNo).toLowerCase().includes(q) ||
+            safeStr(r.itemCategory).toLowerCase().includes(q) ||
+            safeStr(r.description).toLowerCase().includes(q)
           );
         }
         return true;
@@ -1978,7 +1913,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     return unifiedLocalBills
       .filter(b => {
         if (localBillFilterPartyId === '__unassigned__') {
-          if (b.partyId && b.partyId.trim() !== '') return false;
+          if (b.partyId && safeStr(b.partyId).trim() !== '') return false;
         } else if (localBillFilterPartyId !== 'all' && b.partyId !== localBillFilterPartyId) {
           return false;
         }
@@ -1986,14 +1921,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         if (localBillFilterStatus === 'cancelled' && !b.isCancelled) return false;
         if (localBillFilterStatus === 'paid' && (b.isCancelled || b.status !== 'paid')) return false;
         if (localBillFilterStatus === 'unpaid' && (b.isCancelled || b.status === 'paid')) return false;
-        if (localBillDateFrom && b.date < localBillDateFrom) return false;
-        if (localBillDateTo && b.date > localBillDateTo) return false;
+        if (localBillDateFrom && safeStr(b.date) < localBillDateFrom) return false;
+        if (localBillDateTo && safeStr(b.date) > localBillDateTo) return false;
         if (q) {
           return (
-            b.billNo.toLowerCase().includes(q) ||
-            (b.companyName || 'Unassigned').toLowerCase().includes(q) ||
-            (b.orderNo || '').toLowerCase().includes(q) ||
-            (b.description || '').toLowerCase().includes(q)
+            safeStr(b.billNo).toLowerCase().includes(q) ||
+            safeStr(b.companyName || 'Unassigned').toLowerCase().includes(q) ||
+            safeStr(b.orderNo).toLowerCase().includes(q) ||
+            safeStr(b.description).toLowerCase().includes(q)
           );
         }
         return true;
@@ -2030,6 +1965,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setSelectedLocalPartyId(null);
     setLocalMainTab('party');
     setIsLocalListFullScreen(false);
+    setIsExportListFullScreen(false);
+    setIsExportDetailFullScreen(false);
     setShowLocalPanelEntries(false);
     setLedgerMode('local');
   };
@@ -2041,6 +1978,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setSelectedAdvancePartyId(null);
     setIsLocalListFullScreen(false);
     setIsExportListFullScreen(false);
+    setIsExportDetailFullScreen(false);
     setLedgerMode('advance');
   };
 
@@ -2048,6 +1986,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setReturnToAllPartiesAfterDetail(false);
     setIsLocalListFullScreen(false);
     setIsExportListFullScreen(false);
+    setIsExportDetailFullScreen(false);
     setLedgerMode('all_parties');
   };
 
@@ -2055,6 +1994,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setHideBalances(false);
     setLedgerMode('export');
     setIsExportListFullScreen(false);
+    setIsExportDetailFullScreen(false);
     setShowExportPanelEntries(false);
     const targetBillId = billIdToOpen ?? selectedExportBillId;
     if (targetBillId) {
@@ -2746,10 +2686,6 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       showToast('Enter a valid amount greater than 0.', 'error');
       return;
     }
-    if (!txEditBillNo.trim()) {
-      showToast('Bill No. is required.', 'error');
-      return;
-    }
     await runWithTxEditLock(async () => {
       try {
         await updateExportTransaction(selectedKhataTx.id, {
@@ -3060,7 +2996,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setBillEntryMode('automatic');
     setBillEntryType(isGiveParty ? 'give' : 'take');
     setBillCompanyId(defaultPartyId);
-    setBillNoInput(autoNo);
+    setBillNoInput(allowQuickDebit ? '' : autoNo);
     setBillDateInput(today);
     setBillOrderNoInput('');
     setBillOrderIdInput('');
@@ -3075,6 +3011,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setBillItems([
       { id: `row-${Date.now()}`, rowType: 'plus', article: '', size: '', qty: '', rate: '' }
     ]);
+    setBillAdjustments([]);
     if (scope === 'local') {
       const autoPre = computePartyPreBalanceBeforeBill({
         party: targetParty || null,
@@ -3135,9 +3072,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       date: normalizedBillDate,
       desc: bill.description || ''
     };
-    if (bill.items && bill.items.length > 0) {
+    const billSplit = splitBillItemsAndAdjustments(bill);
+    if (billSplit.glovesItems.length > 0) {
       setBillItems(
-        bill.items.map((it, idx) => ({
+        billSplit.glovesItems.map((it, idx) => ({
           id: it.id || `edit-${idx}-${Date.now()}`,
           rowType: it.rowType === 'minus' ? 'minus' : 'plus',
           article: it.article || '',
@@ -3146,6 +3084,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           rate: String(it.rate || '')
         }))
       );
+    } else if (billSplit.adjustments.length > 0) {
+      setBillItems([
+        { id: `edit-0-${Date.now()}`, rowType: 'plus', article: '', size: '', qty: '', rate: '' }
+      ]);
     } else {
       const pairs = Number(bill.totalPairs) || 0;
       const derivedRate = pairs > 0 ? Number((bill.billAmount / pairs).toFixed(2)) : bill.billAmount;
@@ -3160,6 +3102,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         }
       ]);
     }
+    setBillAdjustments(
+      billSplit.adjustments.map((adj, idx) => ({
+        id: adj.id || `adj-edit-${idx}-${Date.now()}`,
+        category: adj.category || 'Expense',
+        description: adj.description || '',
+        qty: adj.qty ? String(adj.qty) : '',
+        size: adj.size || '',
+        amount: adj.amount ? String(adj.amount) : '',
+        sign: adj.sign === 'minus' ? 'minus' : 'plus'
+      }))
+    );
     if (scope === 'local') {
       const targetParty = localParties.find(p => p.id === bill.partyId) || null;
       const autoPre = computePartyPreBalanceBeforeBill({
@@ -3234,17 +3187,45 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       const qtyNum = Math.max(0, Number(it.qty) || 0);
       const rateNum = Math.max(0, Number(it.rate) || 0);
       const amount = Number((qtyNum * rateNum).toFixed(2));
+      const isNonStockRow = isNonStockLedgerEntryName(it.article);
       if (rowType === 'minus') {
-        minusPairs += qtyNum;
+        if (!isNonStockRow) minusPairs += qtyNum;
         totalMinusAmount += amount;
       } else {
-        plusPairs += qtyNum;
+        if (!isNonStockRow) plusPairs += qtyNum;
         totalPlusAmount += amount;
       }
       return { ...it, rowType, qtyNum, rateNum, amount };
     });
     const totalPairs = minusPairs > 0 ? Math.max(0, plusPairs - minusPairs) : plusPairs;
-    const netAmount = Number((totalPlusAmount - totalMinusAmount).toFixed(2));
+    const glovesAmount = Number((totalPlusAmount - totalMinusAmount).toFixed(2));
+
+    let totalExpensePlus = 0;
+    let totalFreightPlus = 0;
+    let totalOtherPlus = 0;
+    let totalAdjustmentsMinus = 0;
+    const adjustmentsParsed = billAdjustments.map(adj => {
+      const amountNum = Math.max(0, Number(adj.amount) || 0);
+      const qtyNum = Math.max(0, Number(adj.qty) || 0);
+      const sign: 'plus' | 'minus' = adj.sign === 'minus' ? 'minus' : 'plus';
+      if (sign === 'minus') {
+        totalAdjustmentsMinus += amountNum;
+      } else if (adj.category === 'Freight') {
+        totalFreightPlus += amountNum;
+      } else if (adj.category === 'Expense') {
+        totalExpensePlus += amountNum;
+      } else {
+        totalOtherPlus += amountNum;
+      }
+      return { ...adj, sign, qtyNum, amountNum };
+    });
+    totalExpensePlus = Number(totalExpensePlus.toFixed(2));
+    totalFreightPlus = Number(totalFreightPlus.toFixed(2));
+    totalOtherPlus = Number(totalOtherPlus.toFixed(2));
+    const totalAdjustmentsPlus = Number((totalExpensePlus + totalFreightPlus + totalOtherPlus).toFixed(2));
+    totalAdjustmentsMinus = Number(totalAdjustmentsMinus.toFixed(2));
+
+    const netAmount = Number((glovesAmount + totalAdjustmentsPlus - totalAdjustmentsMinus).toFixed(2));
     const advanceRowsParsed = billAdvanceRows.map(ar => ({
       ...ar,
       amountNum: Math.max(0, Number(ar.amount) || 0)
@@ -3257,19 +3238,26 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     const balanceRemainingAfterAdvance = Number((netAmount - totalAdvanceDeducted).toFixed(2));
     return {
       rows,
+      adjustmentsParsed,
       advanceRowsParsed,
       plusPairs,
       minusPairs,
       totalPairs,
       totalPlusAmount: Number(totalPlusAmount.toFixed(2)),
       totalMinusAmount: Number(totalMinusAmount.toFixed(2)),
+      glovesAmount,
+      totalExpensePlus,
+      totalFreightPlus,
+      totalOtherPlus,
+      totalAdjustmentsPlus,
+      totalAdjustmentsMinus,
       totalAmount: netAmount,
       totalAdvanceDeducted,
       advanceBeforeNum,
       remainingAdvanceBalance,
       balanceRemainingAfterAdvance
     };
-  }, [billItems, billAdvanceRows, billAdvanceBeforeInput]);
+  }, [billItems, billAdjustments, billAdvanceRows, billAdvanceBeforeInput]);
 
   const orderBillAnalysis = useMemo(() => {
     if (!billOrderIdInput) return null;
@@ -3282,6 +3270,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
 
   const overBaqayaCheck = useMemo(() => {
     const empty = { hasError: false, message: '', offendingRowIds: new Set<string>() };
+    if (billEntryMode === 'manual') return empty;
     if (!orderBillAnalysis || orderBillAnalysis.rows.length === 0) return empty;
 
     const offendingRowIds = new Set<string>();
@@ -3324,37 +3313,21 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       message: firstMessage,
       offendingRowIds
     };
-  }, [orderBillAnalysis, computedBillTotals]);
+  }, [billEntryMode, orderBillAnalysis, computedBillTotals]);
 
   const executeSaveDirectDebit = async (party: Party, amt: number, dateStr: string, billNo: string) => {
     await runWithExportBillLock(async () => {
       try {
-        // Save as ExportBill so 1 bill appears cleanly in BOTH Party Ledger & [BILLS] List
-        if (billModalScope === 'export') {
-          await addExportBill({
-            partyId: party.id,
-            companyName: party.name,
-            billNo: billNo.trim(),
-            date: dateStr,
-            entryMode: 'manual',
-            entryType: 'take',
-            ledgerScope: 'export',
-            items: [],
-            totalPairs: 0,
-            billAmount: amt,
-            description: billDescInput.trim() || 'You Gave'
-          });
-        } else {
-          await addExportDirectDebit({
-            partyId: party.id,
-            companyName: party.name,
-            amount: amt,
-            date: dateStr,
-            billNo,
-            ledgerScope: billModalScope,
-            description: billDescInput.trim() || 'You Gave'
-          });
-        }
+        // V63: Save Direct / You Gave entry ONLY to Ledger Transactions (never create a fake Bill in BILLS / ALL BILLS)
+        await addExportDirectDebit({
+          partyId: party.id,
+          companyName: party.name,
+          amount: amt,
+          date: dateStr,
+          billNo: billNo.trim() || undefined,
+          ledgerScope: billModalScope,
+          description: billDescInput.trim() || 'You Gave'
+        });
         setIsAddExportBillOpen(false);
       } catch (err: any) {
         showToast(err?.message || 'Could not save entry.', 'error');
@@ -3377,10 +3350,6 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       const amt = parseFloat(directDebitAmount) || 0;
       if (amt <= 0) {
         showToast('Enter a valid amount greater than 0.', 'error');
-        return;
-      }
-      if (!billNoInput.trim()) {
-        showToast('Bill No. is required.', 'error');
         return;
       }
       const cleanBillNo = billNoInput.trim();
@@ -3413,35 +3382,53 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       showToast('Enter Bill No.', 'error');
       return;
     }
-    if (billOrderIdInput && orderBillAnalysis?.isUndeliveredOrder) {
-      setBillRateError('No delivery recorded for this order yet (Delivered: 0) — cannot generate bill');
-      showToast('No delivery recorded for this order yet (Delivered: 0) — cannot generate bill', 'error');
-      return;
-    }
-    if (orderBillAnalysis && orderBillAnalysis.rows.length > 0) {
-      if (orderBillAnalysis.totalRemainingQty <= 0 && computedBillTotals.totalPairs > 0) {
+    if (billEntryMode !== 'manual') {
+      if (billOrderIdInput && orderBillAnalysis?.isUndeliveredOrder) {
+        setBillRateError('No delivery recorded for this order yet (Delivered: 0) — cannot generate bill');
+        showToast('No delivery recorded for this order yet (Delivered: 0) — cannot generate bill', 'error');
+        return;
+      }
+      if (orderBillAnalysis && orderBillAnalysis.rows.length > 0) {
+        if (orderBillAnalysis.totalRemainingQty <= 0 && computedBillTotals.totalPairs > 0) {
+          setBillRateError('This Order is already fully billed — Remaining: 0 Pairs');
+          return;
+        }
+        if (overBaqayaCheck.hasError) {
+          setBillRateError(overBaqayaCheck.message);
+          return;
+        }
+      }
+      if (orderBillAnalysis?.isFullyBilled && computedBillTotals.totalPairs <= 0) {
         setBillRateError('This Order is already fully billed — Remaining: 0 Pairs');
-        return;
-      }
-      if (overBaqayaCheck.hasError) {
-        setBillRateError(overBaqayaCheck.message);
+        showToast('This Order is already fully billed — Remaining: 0 Pairs', 'error');
         return;
       }
     }
-    if (orderBillAnalysis?.isFullyBilled && computedBillTotals.totalPairs <= 0) {
-      setBillRateError('This Order is already fully billed — Remaining: 0 Pairs');
-      showToast('This Order is already fully billed — Remaining: 0 Pairs', 'error');
+
+    const missingAdjDesc = computedBillTotals.adjustmentsParsed.some(
+      a => a.amountNum > 0 && !a.description.trim()
+    );
+    if (missingAdjDesc) {
+      setBillRateError('Description Likhen — kis cheez ke paise hain');
+      showToast('Description Likhen — kis cheez ke paise hain', 'error');
       return;
     }
+
+    const validAdjustments = computedBillTotals.adjustmentsParsed.filter(
+      a => a.description.trim() && a.amountNum > 0
+    );
     const billableRows = computedBillTotals.rows.filter(r => r.qtyNum > 0);
     const hasAnyLocalPairs =
       billModalScope === 'local' &&
       (computedBillTotals.plusPairs > 0 || computedBillTotals.minusPairs > 0);
-    if (billableRows.length === 0 || (!hasAnyLocalPairs && computedBillTotals.totalPairs <= 0)) {
+    if (
+      validAdjustments.length === 0 &&
+      (billableRows.length === 0 || (!hasAnyLocalPairs && computedBillTotals.totalPairs <= 0))
+    ) {
       showToast(
-        orderBillAnalysis?.isFullyBilled
+        billEntryMode !== 'manual' && orderBillAnalysis?.isFullyBilled
           ? 'This Order is already fully billed — Remaining: 0 Pairs'
-          : 'Add at least one item row with quantity greater than 0.',
+          : 'Add at least one item row with quantity greater than 0, or an adjustment amount.',
         'error'
       );
       return;
@@ -3494,10 +3481,28 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         amount: r.amount
       }));
 
+    const cleanAdjustments: ExportBillAdjustment[] = computedBillTotals.adjustmentsParsed
+      .filter(a => a.description.trim() && a.amountNum > 0)
+      .map(a => ({
+        id: a.id,
+        category: a.category,
+        description: a.description.trim(),
+        ...(a.qtyNum > 0 ? { qty: a.qtyNum } : {}),
+        ...(a.size.trim() ? { size: a.size.trim() } : {}),
+        amount: a.amountNum,
+        sign: a.sign
+      }));
+
     const hasLocalActivity =
       billModalScope === 'local' &&
       (computedBillTotals.totalPlusAmount > 0 || computedBillTotals.totalMinusAmount > 0);
-    if (validItems.length === 0 || (!hasLocalActivity && computedBillTotals.totalAmount <= 0)) {
+    const hasAdjActivity =
+      cleanAdjustments.length > 0 &&
+      (computedBillTotals.totalAdjustmentsPlus > 0 || computedBillTotals.totalAdjustmentsMinus > 0);
+    if (
+      (validItems.length === 0 && cleanAdjustments.length === 0) ||
+      (!hasLocalActivity && !hasAdjActivity && computedBillTotals.totalAmount <= 0)
+    ) {
       setBillRateError('Rate is required.');
       setIsConfirmSaveExportBillOpen(false);
       return;
@@ -3536,6 +3541,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
             entryType: billEntryType,
             ledgerScope: billModalScope,
             items: validItems,
+            adjustments: cleanAdjustments,
+            glovesAmount: computedBillTotals.glovesAmount,
+            totalExpensePlus: computedBillTotals.totalExpensePlus,
+            totalFreightPlus: computedBillTotals.totalFreightPlus,
+            totalOtherPlus: computedBillTotals.totalOtherPlus,
+            totalAdjustmentsMinus: computedBillTotals.totalAdjustmentsMinus,
             totalPairs: computedBillTotals.totalPairs,
             ...(billModalScope === 'local'
               ? {
@@ -3578,6 +3589,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
             entryType: billEntryType,
             ledgerScope: billModalScope,
             items: validItems,
+            adjustments: cleanAdjustments,
+            glovesAmount: computedBillTotals.glovesAmount,
+            totalExpensePlus: computedBillTotals.totalExpensePlus,
+            totalFreightPlus: computedBillTotals.totalFreightPlus,
+            totalOtherPlus: computedBillTotals.totalOtherPlus,
+            totalAdjustmentsMinus: computedBillTotals.totalAdjustmentsMinus,
             totalPairs: computedBillTotals.totalPairs,
             ...(billModalScope === 'local'
               ? {
@@ -3801,21 +3818,43 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
 
   const computedRcvTotals = useMemo(() => {
     let totalPairs = 0;
-    let totalAmount = 0;
+    let itemsSubTotal = 0;
     const rows = rcvItems.map(it => {
       const qtyNum = Math.max(0, Number(it.qty) || 0);
       const rateNum = Math.max(0, Number(it.rate) || 0);
       const amount = Number((qtyNum * rateNum).toFixed(2));
       totalPairs += qtyNum;
-      totalAmount += amount;
+      itemsSubTotal += amount;
       return { ...it, qtyNum, rateNum, amount };
     });
+    const subTotal = Number(itemsSubTotal.toFixed(2));
+    const adjustmentsParsed = rcvAdjustments.map(a => ({
+      ...a,
+      amountNum: Math.max(0, Number(a.amount) || 0)
+    }));
+    const totalPlus = Number(
+      adjustmentsParsed
+        .filter(a => a.sign === 'plus')
+        .reduce((s, a) => s + a.amountNum, 0)
+        .toFixed(2)
+    );
+    const totalMinus = Number(
+      adjustmentsParsed
+        .filter(a => a.sign === 'minus')
+        .reduce((s, a) => s + a.amountNum, 0)
+        .toFixed(2)
+    );
+    const totalAmount = Math.max(0, Number((subTotal + totalPlus - totalMinus).toFixed(2)));
     return {
       rows,
       totalPairs,
-      totalAmount: Number(totalAmount.toFixed(2))
+      subTotal,
+      adjustmentsParsed,
+      totalPlus,
+      totalMinus,
+      totalAmount
     };
-  }, [rcvItems]);
+  }, [rcvItems, rcvAdjustments]);
 
   const orderRcvBillAnalysis = useMemo(() => {
     if (!rcvOrderId) return null;
@@ -3895,6 +3934,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setRcvOrderId('');
     setRcvOrderNo('');
     setRcvItems([{ id: `rcv-row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }]);
+    setRcvAdjustments([]);
     setRcvMarkPaid(false);
     setRcvRateError('');
     setRcvDesc('');
@@ -3938,7 +3978,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       );
     } else {
       const pairs = Number(rb.totalPairs ?? rb.qty) || 0;
-      const derivedRate = pairs > 0 ? Number((rb.amount / pairs).toFixed(2)) : rb.rate || rb.amount;
+      const baseSub = rb.subTotal !== undefined ? Number(rb.subTotal) : rb.amount;
+      const derivedRate = pairs > 0 ? Number((baseSub / pairs).toFixed(2)) : rb.rate || baseSub;
       setRcvItems([
         {
           id: `rcv-edit-0-${Date.now()}`,
@@ -3949,6 +3990,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         }
       ]);
     }
+    setRcvAdjustments(
+      (rb.adjustments || []).map((adj, idx) => ({
+        id: adj.id || `rcv-adj-${idx}-${Date.now()}`,
+        description: adj.description || '',
+        amount: String(adj.amount || ''),
+        sign: adj.sign === 'minus' ? 'minus' : 'plus'
+      }))
+    );
     setRcvMarkPaid(rb.status === 'paid');
     setRcvRateError('');
     setRcvDesc(rb.description || '');
@@ -3975,9 +4024,22 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         rate: r.rateNum,
         amount: r.amount
       }));
+    const cleanAdjustments: ExportBillAdjustment[] = computedRcvTotals.adjustmentsParsed
+      .filter(a => a.description.trim() && a.amountNum > 0)
+      .map(a => ({
+        id: a.id,
+        category: 'other' as ExportBillAdjustmentCategory,
+        description: a.description.trim(),
+        amount: a.amountNum,
+        sign: a.sign
+      }));
 
     if (validItems.length === 0 || computedRcvTotals.totalAmount <= 0) {
-      setRcvRateError('Rate is required.');
+      setRcvRateError(
+        validItems.length > 0 && computedRcvTotals.totalAmount <= 0
+          ? 'Grand Total must be greater than 0.'
+          : 'Rate is required.'
+      );
       return;
     }
 
@@ -3995,6 +4057,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           orderNo: matchedOrder?.orderNo || (rcvOrderNo.trim() || undefined),
           entryMode: rcvEntryMode,
           items: validItems,
+          adjustments: cleanAdjustments,
+          subTotal: computedRcvTotals.subTotal,
           totalPairs: computedRcvTotals.totalPairs,
           amount: computedRcvTotals.totalAmount,
           markPaid: rcvMarkPaid,
@@ -4066,6 +4130,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     }
     if (activeRows.some(r => !r.rate.trim() || r.rateNum <= 0)) {
       setRcvRateError('Rate is required.');
+      return;
+    }
+    if (computedRcvTotals.adjustmentsParsed.some(a => a.amountNum > 0 && !a.description.trim())) {
+      setRcvRateError('Enter description / detail for every + / - line.');
+      return;
+    }
+    if (computedRcvTotals.totalAmount <= 0) {
+      setRcvRateError('Grand Total must be greater than 0.');
       return;
     }
     setRcvRateError('');
@@ -7261,6 +7333,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
 
                       const handleBackFromExportParty = () => {
                         setMobileExportSearchOpen(false);
+                        setIsExportDetailFullScreen(false);
                         if (returnToAllPartiesAfterDetail) {
                           setReturnToAllPartiesAfterDetail(false);
                           setSelectedExportPartyId(null);
@@ -7616,9 +7689,15 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                             </div>
                           </div>
 
-                          {/* DESKTOP UNCHANGED (lg+): Split-Panel Export Party Detail */}
-                          <div className="hidden lg:flex lg:flex-col w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden h-[calc(100dvh-5.5rem)]">
-                            {/* Top Fixed Party Header: [ < ] + Party Name | [ View Report ] [ PDF ] [ X ] */}
+                          {/* DESKTOP (lg+): Split-Panel Export Party Detail (Expandable Full-Screen via Arrow Button) */}
+                          <div
+                            className={
+                              isExportDetailFullScreen
+                                ? 'hidden lg:flex lg:flex-col fixed inset-0 z-[55] bg-white overflow-hidden'
+                                : 'hidden lg:flex lg:flex-col w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden h-[calc(100dvh-5.5rem)]'
+                            }
+                          >
+                            {/* Top Fixed Party Header: [ < ] + Party Name | [ View Report ] [ PDF ] [ Expand ] [ X ] */}
                             <div className="px-3 py-2.5 bg-blue-700 text-white flex items-center justify-between gap-2 shrink-0">
                               <div className="flex items-center gap-2 min-w-0 flex-1">
                                 <button
@@ -7666,7 +7745,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => setIsExportDetailFullScreen(prev => !prev)}
+                                  title={isExportDetailFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+                                  aria-label={isExportDetailFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+                                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer"
+                                >
+                                  {isExportDetailFullScreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => {
+                                    setIsExportDetailFullScreen(false);
                                     setSelectedExportPartyId(null);
                                     setExportView('list');
                                     setShowExportPanelEntries(true);
@@ -7825,7 +7914,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                             <td className="px-2.5 py-1.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                                               {row.date && row.date !== '-' ? formatDDMMYYYY(row.date) : 'Opening'}
                                             </td>
-                                            <td className="px-2.5 py-1.5 font-semibold text-slate-900 max-w-[160px] truncate" title={cleanDetail}>
+                                            <td className={`px-2.5 py-1.5 font-semibold text-slate-900 ${isExportDetailFullScreen ? 'max-w-none' : 'max-w-[160px] truncate'}`} title={cleanDetail}>
                                               {row.billNo && row.billNo !== '-' ? `#${row.billNo} · ` : ''}{cleanDetail}
                                             </td>
                                             <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.billAmount > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
@@ -8650,9 +8739,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               const linkedParty = exportParties.find(p => p.id === billDetail.partyId) || null;
               const sellerName = getExportSellerName(settings.factoryName);
               const sellerAddress = [settings.address, settings.city].filter(Boolean).join(', ');
+              const billSplit = splitBillItemsAndAdjustments(billDetail);
               const mobileItems =
-                billDetail.items && billDetail.items.length > 0
-                  ? billDetail.items.map((it, idx) => ({
+                billSplit.glovesItems.length > 0
+                  ? billSplit.glovesItems.map((it, idx) => ({
                       id: it.id || String(idx),
                       article: it.article,
                       subLabel: it.size && it.size.toLowerCase() !== 'standard' ? it.size : undefined,
@@ -8661,15 +8751,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       amount: Number(it.amount) || 0,
                       isMinus: it.rowType === 'minus'
                     }))
-                  : [
-                      {
-                        id: 'fallback-1',
-                        article: billDetail.description || 'Export Gloves',
-                        qty: Number(billDetail.totalPairs) || 0,
-                        rate: 0,
-                        amount: Number(billDetail.billAmount) || 0
-                      }
-                    ];
+                  : billSplit.hasAnyAdjustments
+                    ? []
+                    : [
+                        {
+                          id: 'fallback-1',
+                          article: billDetail.description || 'Export Gloves',
+                          qty: Number(billDetail.totalPairs) || 0,
+                          rate: 0,
+                          amount: Number(billDetail.billAmount) || 0
+                        }
+                      ];
               const isSyntheticBill = syntheticTxByBillId.has(billDetail.id);
               const mobileMoreActions = [
                 {
@@ -8738,7 +8830,13 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         : undefined
                     }
                     items={mobileItems}
-                    totalQty={Number(billDetail.totalPairs) || 0}
+                    adjustments={billSplit.adjustments}
+                    glovesAmount={billSplit.glovesAmount}
+                    totalExpensePlus={billSplit.totalExpensePlus}
+                    totalFreightPlus={billSplit.totalFreightPlus}
+                    totalOtherPlus={billSplit.totalOtherPlus}
+                    totalAdjustmentsMinus={billSplit.totalAdjustmentsMinus}
+                    totalQty={billSplit.glovesTotalPairs}
                     totalAmount={Number(billDetail.billAmount) || 0}
                     currency={settings.currency}
                     isCancelled={isCancelled}
@@ -8979,8 +9077,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {billDetail.items && billDetail.items.length > 0 ? (
-                            billDetail.items.map((it, idx) => (
+                          {billSplit.glovesItems.length > 0 ? (
+                            billSplit.glovesItems.map((it, idx) => (
                               <tr key={it.id || idx} className={isCancelled ? 'opacity-60 line-through' : ''}>
                                 <td className="py-2.5 px-3 text-center font-mono text-slate-500 whitespace-nowrap">{idx + 1}</td>
                                 <td className="py-2.5 px-3 font-bold text-slate-900">
@@ -9002,6 +9100,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 </td>
                               </tr>
                             ))
+                          ) : billSplit.hasAnyAdjustments ? (
+                            <tr>
+                              <td colSpan={5} className="py-3 px-3 text-center text-xs text-slate-500">
+                                No glove items — see itemized adjustments below
+                              </td>
+                            </tr>
                           ) : (
                             <tr className={isCancelled ? 'opacity-60 line-through' : ''}>
                               <td className="py-2.5 px-3 text-center font-mono text-slate-500 whitespace-nowrap">1</td>
@@ -9020,27 +9124,110 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </tbody>
                         <tfoot className={`border-t font-black ${isCancelled ? 'bg-rose-50/70 border-rose-200' : 'bg-blue-50/60 border-blue-200'}`}>
                           <tr>
-                            <td className="py-3 px-3 whitespace-nowrap" colSpan={2}>Total</td>
+                            <td className="py-3 px-3 whitespace-nowrap" colSpan={2}>
+                              {billSplit.hasAnyAdjustments ? 'Total Gloves' : 'Total'}
+                            </td>
                             <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
                               {isCancelled ? (
                                 <span>
                                   0{' '}
                                   <span className="text-[10px] font-normal line-through text-slate-400">
-                                    ({(Number(billDetail.originalTotalPairs ?? billDetail.totalPairs) || 0).toLocaleString()})
+                                    ({(Number(billDetail.originalTotalPairs ?? billSplit.glovesTotalPairs) || 0).toLocaleString()})
                                   </span>
                                 </span>
                               ) : (
-                                (Number(billDetail.totalPairs) || 0).toLocaleString()
+                                billSplit.glovesTotalPairs.toLocaleString()
                               )}
                             </td>
                             <td className="py-3 px-3 whitespace-nowrap" />
                             <td className={`py-3 px-3 text-right font-mono tabular-nums text-sm sm:text-base whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
-                              {isCancelled ? formatCurrency(0, settings.currency) : formatCurrency(billDetail.billAmount, settings.currency)}
+                              {isCancelled
+                                ? formatCurrency(0, settings.currency)
+                                : formatCurrency(billSplit.hasAnyAdjustments ? billSplit.glovesAmount : billDetail.billAmount, settings.currency)}
                             </td>
                           </tr>
                         </tfoot>
                       </table>
                     </DragScrollDiv>
+
+                    {billSplit.hasAnyAdjustments && (
+                      <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                        <div className="px-4 py-2 bg-slate-100 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-700">
+                          Additional Adjustments (Expense / Freight / Tax / Discount)
+                        </div>
+                        <DragScrollDiv className="overflow-x-auto touch-pan-x">
+                          <table className="w-full min-w-[540px] sm:min-w-full text-left text-xs border-collapse">
+                            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px]">
+                              <tr>
+                                <th className="py-2 px-3 w-10 text-center">#</th>
+                                <th className="py-2 px-3">Type</th>
+                                <th className="py-2 px-3">Description</th>
+                                <th className="py-2 px-3">Qty / Size</th>
+                                <th className="py-2 px-3 text-center">+ / -</th>
+                                <th className="py-2 px-3 text-right">Amount</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {billSplit.adjustments.map((adj, idx) => {
+                                const isMinus = adj.sign === 'minus';
+                                return (
+                                  <tr key={adj.id || idx} className={isMinus ? 'bg-rose-50/70' : 'bg-emerald-50/30'}>
+                                    <td className="py-2 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
+                                    <td className="py-2 px-3">
+                                      <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-black text-[10px] uppercase">
+                                        {adj.category}
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-3 font-bold text-slate-900">{adj.description}</td>
+                                    <td className="py-2 px-3 font-mono text-slate-600">
+                                      {[adj.qty ? Number(adj.qty).toLocaleString() : '', adj.size || ''].filter(Boolean).join(' • ') || '-'}
+                                    </td>
+                                    <td className="py-2 px-3 text-center">
+                                      <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${isMinus ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'}`}>
+                                        {isMinus ? '- MINUS' : '+ PLUS'}
+                                      </span>
+                                    </td>
+                                    <td className={`py-2 px-3 text-right font-mono tabular-nums font-black ${isMinus ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                      {isMinus ? '-' : '+'} {formatCurrency(Math.abs(Number(adj.amount) || 0), settings.currency)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </DragScrollDiv>
+                        <div className="p-3.5 bg-slate-50 border-t border-slate-200 font-mono text-xs space-y-1 max-w-sm ml-auto">
+                          <div className="flex justify-between font-bold text-slate-700">
+                            <span>Total Gloves Amount</span>
+                            <span className="tabular-nums text-slate-900">{formatCurrency(billSplit.glovesAmount, settings.currency)}</span>
+                          </div>
+                          <div className="flex justify-between font-bold text-emerald-700">
+                            <span>+ Total Expenses</span>
+                            <span className="tabular-nums">+ {formatCurrency(billSplit.totalExpensePlus, settings.currency)}</span>
+                          </div>
+                          <div className="flex justify-between font-bold text-emerald-700">
+                            <span>+ Total Freight</span>
+                            <span className="tabular-nums">+ {formatCurrency(billSplit.totalFreightPlus, settings.currency)}</span>
+                          </div>
+                          {billSplit.totalOtherPlus > 0 && (
+                            <div className="flex justify-between font-bold text-emerald-700">
+                              <span>+ Total Tax / Other</span>
+                              <span className="tabular-nums">+ {formatCurrency(billSplit.totalOtherPlus, settings.currency)}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between font-bold text-rose-700">
+                            <span>- Total Minus</span>
+                            <span className="tabular-nums">- {formatCurrency(billSplit.totalAdjustmentsMinus, settings.currency)}</span>
+                          </div>
+                          <div className="flex justify-between pt-1.5 border-t border-slate-300 text-sm font-black text-blue-700">
+                            <span>= TOTAL BALANCE</span>
+                            <span className="tabular-nums">
+                              {isCancelled ? formatCurrency(0, settings.currency) : formatCurrency(billDetail.billAmount, settings.currency)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     {(billDetail.paidAmount > 0 || billDetail.description) && (
                       <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-1.5">
@@ -9174,6 +9361,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 =============================================================== */}
             {exportView === 'bill_preview' && livePreviewBill && (() => {
               const pvBill = livePreviewBill;
+              const pvSplit = splitBillItemsAndAdjustments(pvBill);
               const linkedParty = exportParties.find(p => p.id === pvBill.partyId) || null;
               const sellerName = getExportSellerName(settings.factoryName);
               const sellerAddress = [settings.address, settings.city].filter(Boolean).join(', ');
@@ -9258,8 +9446,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </tr>
                         </thead>
                         <tbody>
-                          {pvBill.items && pvBill.items.length > 0 ? (
-                            pvBill.items.map((it, idx) => (
+                          {pvSplit.glovesItems.length > 0 ? (
+                            pvSplit.glovesItems.map((it, idx) => (
                               <tr key={it.id || idx}>
                                 <td className="border border-slate-300 px-3 py-2 text-center font-mono whitespace-nowrap">{idx + 1}</td>
                                 <td className="border border-slate-300 px-3 py-2 font-bold">
@@ -9277,6 +9465,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 </td>
                               </tr>
                             ))
+                          ) : pvSplit.hasAnyAdjustments ? (
+                            <tr>
+                              <td colSpan={5} className="border border-slate-300 px-3 py-3 text-center text-xs text-slate-500">
+                                No glove items — see itemized adjustments below
+                              </td>
+                            </tr>
                           ) : (
                             <tr>
                               <td className="border border-slate-300 px-3 py-2 text-center font-mono whitespace-nowrap">1</td>
@@ -9295,18 +9489,58 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </tbody>
                         <tfoot>
                           <tr className="bg-blue-50/70 font-black text-slate-900">
-                            <td className="border border-slate-300 px-3 py-2.5 whitespace-nowrap" colSpan={2}>Total</td>
+                            <td className="border border-slate-300 px-3 py-2.5 whitespace-nowrap" colSpan={2}>
+                              {pvSplit.hasAnyAdjustments ? 'Total Gloves' : 'Total'}
+                            </td>
                             <td className="border border-slate-300 px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                              {(Number(pvBill.totalPairs) || 0).toLocaleString()}
+                              {pvSplit.glovesTotalPairs.toLocaleString()}
                             </td>
                             <td className="border border-slate-300 px-3 py-2.5" />
                             <td className="border border-slate-300 px-3 py-2.5 text-right font-mono tabular-nums text-blue-700 whitespace-nowrap">
-                              {formatCurrency(pvBill.billAmount, settings.currency)}
+                              {formatCurrency(pvSplit.hasAnyAdjustments ? pvSplit.glovesAmount : pvBill.billAmount, settings.currency)}
                             </td>
                           </tr>
                         </tfoot>
                       </table>
                     </DragScrollDiv>
+
+                    {pvSplit.hasAnyAdjustments && (
+                      <DragScrollDiv className="overflow-x-auto touch-pan-x">
+                        <table className="w-full min-w-[560px] sm:min-w-full border-collapse border border-slate-300 text-xs">
+                          <thead>
+                            <tr className="bg-slate-100 text-slate-800 font-black uppercase text-[10px]">
+                              <th className="border border-slate-300 px-3 py-2 text-center w-10">#</th>
+                              <th className="border border-slate-300 px-3 py-2 text-left">Type</th>
+                              <th className="border border-slate-300 px-3 py-2 text-left">Description</th>
+                              <th className="border border-slate-300 px-3 py-2 text-left">Qty / Size</th>
+                              <th className="border border-slate-300 px-3 py-2 text-center">+ / -</th>
+                              <th className="border border-slate-300 px-3 py-2 text-right">Amount</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {pvSplit.adjustments.map((adj, idx) => {
+                              const isMinus = adj.sign === 'minus';
+                              return (
+                                <tr key={adj.id || idx} className={isMinus ? 'bg-rose-50/60' : 'bg-emerald-50/30'}>
+                                  <td className="border border-slate-300 px-3 py-1.5 text-center font-mono">{idx + 1}</td>
+                                  <td className="border border-slate-300 px-3 py-1.5 font-black uppercase">{adj.category}</td>
+                                  <td className="border border-slate-300 px-3 py-1.5 font-bold">{adj.description}</td>
+                                  <td className="border border-slate-300 px-3 py-1.5 font-mono">
+                                    {[adj.qty ? Number(adj.qty).toLocaleString() : '', adj.size || ''].filter(Boolean).join(' • ') || '-'}
+                                  </td>
+                                  <td className={`border border-slate-300 px-3 py-1.5 text-center font-black ${isMinus ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                    {isMinus ? '- MINUS' : '+ PLUS'}
+                                  </td>
+                                  <td className={`border border-slate-300 px-3 py-1.5 text-right font-mono tabular-nums font-bold ${isMinus ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                    {isMinus ? '-' : '+'} {formatCurrency(Math.abs(Number(adj.amount) || 0), settings.currency)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </DragScrollDiv>
+                    )}
 
                     {/* Total, Grand Total, Details */}
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pt-2">
@@ -9320,19 +9554,72 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </p>
                       </div>
 
-                      <div className="w-full sm:w-64 space-y-2 text-xs">
-                        <div className="flex justify-between">
-                          <span className="text-slate-600 font-semibold">Total</span>
-                          <span className="font-mono tabular-nums font-bold text-slate-900">
-                            {formatCurrency(pvBill.billAmount, settings.currency)}
-                          </span>
-                        </div>
+                      <div className="w-full sm:w-72 space-y-1.5 text-xs font-mono">
+                        {pvSplit.hasAnyAdjustments ? (
+                          <>
+                            <div className="flex justify-between">
+                              <span className="text-slate-600 font-semibold">Total Gloves Amount</span>
+                              <span className="tabular-nums font-bold text-slate-900">
+                                {formatCurrency(pvSplit.glovesAmount, settings.currency)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between text-emerald-700">
+                              <span className="font-semibold">+ Total Expenses</span>
+                              <span className="tabular-nums font-bold">
+                                + {formatCurrency(pvSplit.totalExpensePlus, settings.currency)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between text-emerald-700">
+                              <span className="font-semibold">+ Total Freight</span>
+                              <span className="tabular-nums font-bold">
+                                + {formatCurrency(pvSplit.totalFreightPlus, settings.currency)}
+                              </span>
+                            </div>
+                            {pvSplit.totalOtherPlus > 0 && (
+                              <div className="flex justify-between text-emerald-700">
+                                <span className="font-semibold">+ Total Tax / Other</span>
+                                <span className="tabular-nums font-bold">
+                                  + {formatCurrency(pvSplit.totalOtherPlus, settings.currency)}
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex justify-between text-rose-700">
+                              <span className="font-semibold">- Total Minus</span>
+                              <span className="tabular-nums font-bold">
+                                - {formatCurrency(pvSplit.totalAdjustmentsMinus, settings.currency)}
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="flex justify-between">
+                            <span className="text-slate-600 font-semibold">Total</span>
+                            <span className="tabular-nums font-bold text-slate-900">
+                              {formatCurrency(pvBill.billAmount, settings.currency)}
+                            </span>
+                          </div>
+                        )}
                         <div className="flex justify-between border-t-2 border-slate-200 pt-2 text-sm font-black">
-                          <span className="text-slate-900">Grand Total</span>
-                          <span className="font-mono tabular-nums text-blue-700">
+                          <span className="text-slate-900">{pvSplit.hasAnyAdjustments ? '= Total Balance' : 'Grand Total'}</span>
+                          <span className="tabular-nums text-blue-700">
                             {formatCurrency(pvBill.billAmount, settings.currency)}
                           </span>
                         </div>
+                        {(Number(pvBill.paidAmount) || 0) > 0 && (
+                          <>
+                            <div className="flex justify-between text-emerald-700 pt-1">
+                              <span className="font-semibold">Advance / Paid</span>
+                              <span className="tabular-nums font-bold">
+                                - {formatCurrency(Number(pvBill.paidAmount) || 0, settings.currency)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between text-rose-700 font-black">
+                              <span>Balance Due</span>
+                              <span className="tabular-nums">
+                                {formatCurrency(Math.max(0, (Number(pvBill.billAmount) || 0) - (Number(pvBill.paidAmount) || 0)), settings.currency)}
+                              </span>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -9756,13 +10043,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Bill No. *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Bill No. / Ref (Optional)</label>
                   <input
                     type="text"
-                    required
                     value={txEditBillNo}
                     onChange={e => setTxEditBillNo(e.target.value)}
-                    placeholder="e.g. Bill 191, EXP-001, Bill 101"
+                    placeholder="e.g. Bill 191, Cash, Freight"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-sm"
                   />
                 </div>
@@ -9782,7 +10068,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   )}
                   {(() => {
                     const txParty = parties.find(p => p.id === selectedKhataTx.partyId) || null;
-                    const linked = findLinkedBillForTx(selectedKhataTx, txParty, exportBills);
+                    const linked = findLinkedBillForTx(selectedKhataTx, txParty, unifiedExportBills, allUnifiedBills);
                     if (!linked) return null;
                     const isLocal = (linked.ledgerScope || 'export') === 'local';
                     return (
@@ -10203,13 +10489,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1">Bill No. *</label>
+                      <label className="block font-bold text-slate-700 mb-1">Ref / Slip No. (Optional)</label>
                       <input
                         type="text"
-                        required
                         value={billNoInput}
                         onChange={e => setBillNoInput(e.target.value)}
-                        placeholder="e.g. Bill 191, EXP-001, Bill 101"
+                        placeholder="Optional reference (leave empty for Cash / Ledger entry)"
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-sm"
                       />
                     </div>
@@ -10328,17 +10613,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                               };
                             }
                             setBillEntryMode('manual');
-                            setBillCompanyId('');
-                            setBillOrderIdInput('');
-                            setBillOrderNoInput('');
-                            setBillNoInput('');
-                            setBillDateInput(getTodayKarachiDate());
-                            setBillDescInput('');
-                            setBillMarkPaid(false);
                             setBillRateError('');
-                            setBillItems([
-                              { id: `row-${Date.now()}`, article: '', size: '', qty: '', rate: '' }
-                            ]);
+                            if (billItems.length === 0) {
+                              setBillItems([
+                                { id: `row-${Date.now()}`, rowType: 'plus', article: '', size: '', qty: '', rate: '' }
+                              ]);
+                            }
                           }}
                           className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                             billEntryMode === 'manual'
@@ -10894,25 +11174,275 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </DragScrollDiv>
                       <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 font-mono">
                         <span className="font-bold text-slate-700">
-                          Total Pairs:{' '}
+                          Total Gloves Pairs:{' '}
                           <span className="text-slate-900 font-black tabular-nums">
                             {computedBillTotals.totalPairs.toLocaleString()}
                           </span>
-                          {orderBillAnalysis && (
+                          {billEntryMode !== 'manual' && orderBillAnalysis && (
                             <span className="ml-2 text-[11px] font-bold text-blue-700">
                               — Remaining Bill
                             </span>
                           )}
                         </span>
                         <span className="font-bold text-slate-700">
-                          Total Bill Amount:{' '}
-                          <span className={`font-black tabular-nums text-sm ${computedBillTotals.totalAmount < 0 ? 'text-rose-700' : 'text-blue-700'}`}>
-                            {computedBillTotals.totalAmount < 0
-                              ? `-${formatCurrency(Math.abs(computedBillTotals.totalAmount), settings.currency)}`
-                              : formatCurrency(computedBillTotals.totalAmount, settings.currency)}
+                          Total Gloves Amount:{' '}
+                          <span className={`font-black tabular-nums text-sm ${computedBillTotals.glovesAmount < 0 ? 'text-rose-700' : 'text-blue-700'}`}>
+                            {computedBillTotals.glovesAmount < 0
+                              ? `-${formatCurrency(Math.abs(computedBillTotals.glovesAmount), settings.currency)}`
+                              : formatCurrency(computedBillTotals.glovesAmount, settings.currency)}
                           </span>
                         </span>
                       </div>
+                    </div>
+
+                    {/* BOTTOM [ + ADD ] EXPENSE / FREIGHT / TAX / DISCOUNT ADJUSTMENTS SECTION */}
+                    <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                      <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-black uppercase text-[11px] text-slate-800">
+                          Additional Expenses / Freight / Discounts (Non-Stock)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBillAdjustments(prev => [
+                              ...prev,
+                              {
+                                id: `adj-${Date.now()}-${prev.length}`,
+                                category: 'Expense',
+                                description: '',
+                                qty: '',
+                                size: '',
+                                amount: '',
+                                sign: 'plus'
+                              }
+                            ])
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] shadow-2xs cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>+ ADD</span>
+                        </button>
+                      </div>
+
+                      {billAdjustments.length > 0 && (
+                        <div className="p-3 space-y-2.5">
+                          {billAdjustments.map((adj, aIdx) => {
+                            const amtNum = Math.max(0, Number(adj.amount) || 0);
+                            const isMissingDesc = amtNum > 0 && !adj.description.trim();
+                            const isMinusAdj = adj.sign === 'minus';
+                            return (
+                              <div
+                                key={adj.id}
+                                className={`rounded-xl border p-2.5 space-y-2 ${
+                                  isMinusAdj
+                                    ? 'bg-rose-50/70 border-rose-200'
+                                    : 'bg-emerald-50/40 border-emerald-200'
+                                }`}
+                              >
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[9.5px] font-black uppercase text-slate-500 mb-0.5">
+                                      Type
+                                    </label>
+                                    <select
+                                      value={adj.category}
+                                      onChange={e => {
+                                        const v = e.target.value as ExportBillAdjustmentCategory;
+                                        setBillAdjustments(prev =>
+                                          prev.map((x, i) => (i === aIdx ? { ...x, category: v } : x))
+                                        );
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold"
+                                    >
+                                      {BILL_ADJUSTMENT_CATEGORIES.map(cat => (
+                                        <option key={cat} value={cat}>
+                                          {cat}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+
+                                  <div className="sm:col-span-4">
+                                    <label className="block text-[9.5px] font-black uppercase text-slate-500 mb-0.5">
+                                      Description *
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={adj.description}
+                                      onChange={e => {
+                                        const v = e.target.value;
+                                        setBillAdjustments(prev =>
+                                          prev.map((x, i) => (i === aIdx ? { ...x, description: v } : x))
+                                        );
+                                        if (billRateError) setBillRateError('');
+                                      }}
+                                      placeholder="e.g. Freight 50 rol / Loading / Discount *"
+                                      className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-semibold bg-white ${
+                                        isMissingDesc ? 'border-rose-500 bg-rose-50' : 'border-slate-300'
+                                      }`}
+                                    />
+                                    {isMissingDesc && (
+                                      <p className="text-[10px] font-bold text-rose-600 mt-0.5">
+                                        Description Likhen — kis cheez ke paise hain
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[9.5px] font-black uppercase text-slate-500 mb-0.5">
+                                      Qty / Size (Opt.)
+                                    </label>
+                                    <div className="flex gap-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="any"
+                                        value={adj.qty}
+                                        onChange={e => {
+                                          const v = e.target.value;
+                                          setBillAdjustments(prev =>
+                                            prev.map((x, i) => (i === aIdx ? { ...x, qty: v } : x))
+                                          );
+                                        }}
+                                        placeholder="Qty"
+                                        className="w-1/2 px-1.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs text-right"
+                                      />
+                                      <input
+                                        type="text"
+                                        value={adj.size}
+                                        onChange={e => {
+                                          const v = e.target.value;
+                                          setBillAdjustments(prev =>
+                                            prev.map((x, i) => (i === aIdx ? { ...x, size: v } : x))
+                                          );
+                                        }}
+                                        placeholder="Unit"
+                                        className="w-1/2 px-1.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[9.5px] font-black uppercase text-slate-500 mb-0.5">
+                                      Amount *
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      value={adj.amount}
+                                      onChange={e => {
+                                        const v = e.target.value;
+                                        setBillAdjustments(prev =>
+                                          prev.map((x, i) => (i === aIdx ? { ...x, amount: v } : x))
+                                        );
+                                        if (billRateError) setBillRateError('');
+                                      }}
+                                      onFocus={e => e.target.select()}
+                                      placeholder="0"
+                                      className={`w-full px-2.5 py-1.5 rounded-lg border font-mono font-bold text-right text-xs bg-white ${
+                                        isMinusAdj ? 'border-rose-300 text-rose-700' : 'border-emerald-300 text-emerald-700'
+                                      }`}
+                                    />
+                                  </div>
+
+                                  <div className="sm:col-span-2 flex items-end justify-between gap-1 pt-3 sm:pt-4">
+                                    <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-white">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setBillAdjustments(prev =>
+                                            prev.map((x, i) => (i === aIdx ? { ...x, sign: 'plus' } : x))
+                                          )
+                                        }
+                                        className={`px-2 py-1 text-[10px] font-black cursor-pointer transition ${
+                                          !isMinusAdj
+                                            ? 'bg-emerald-600 text-white'
+                                            : 'bg-white text-slate-600 hover:bg-emerald-50'
+                                        }`}
+                                      >
+                                        + PLUS
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setBillAdjustments(prev =>
+                                            prev.map((x, i) => (i === aIdx ? { ...x, sign: 'minus' } : x))
+                                          )
+                                        }
+                                        className={`px-2 py-1 text-[10px] font-black cursor-pointer transition ${
+                                          isMinusAdj
+                                            ? 'bg-rose-600 text-white'
+                                            : 'bg-white text-slate-600 hover:bg-rose-50'
+                                        }`}
+                                      >
+                                        - MINUS
+                                      </button>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setBillAdjustments(prev => prev.filter((_, i) => i !== aIdx))}
+                                      className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                      title="Delete Adjustment Row"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {(billAdjustments.length > 0 || billModalScope === 'export') && (
+                        <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 font-mono text-xs space-y-1">
+                          <div className="flex items-center justify-between font-bold text-slate-700">
+                            <span>Total Gloves Amount</span>
+                            <span className="tabular-nums font-black text-slate-900">
+                              {formatCurrency(computedBillTotals.glovesAmount, settings.currency)}
+                            </span>
+                          </div>
+                          {billAdjustments.length > 0 && (
+                            <>
+                              <div className="flex items-center justify-between font-bold text-emerald-700">
+                                <span>+ Total Expenses</span>
+                                <span className="tabular-nums font-black">
+                                  + {formatCurrency(computedBillTotals.totalExpensePlus, settings.currency)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between font-bold text-emerald-700">
+                                <span>+ Total Freight</span>
+                                <span className="tabular-nums font-black">
+                                  + {formatCurrency(computedBillTotals.totalFreightPlus, settings.currency)}
+                                </span>
+                              </div>
+                              {computedBillTotals.totalOtherPlus > 0 && (
+                                <div className="flex items-center justify-between font-bold text-emerald-700">
+                                  <span>+ Total Tax / Other</span>
+                                  <span className="tabular-nums font-black">
+                                    + {formatCurrency(computedBillTotals.totalOtherPlus, settings.currency)}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="flex items-center justify-between font-bold text-rose-700">
+                                <span>- Total Minus</span>
+                                <span className="tabular-nums font-black">
+                                  - {formatCurrency(computedBillTotals.totalAdjustmentsMinus, settings.currency)}
+                                </span>
+                              </div>
+                            </>
+                          )}
+                          <div className="flex items-center justify-between pt-1.5 border-t border-slate-300 text-sm font-black">
+                            <span className="text-slate-900">= TOTAL BALANCE</span>
+                            <span className={`tabular-nums ${computedBillTotals.totalAmount < 0 ? 'text-rose-700' : 'text-blue-700'}`}>
+                              {computedBillTotals.totalAmount < 0
+                                ? `-${formatCurrency(Math.abs(computedBillTotals.totalAmount), settings.currency)}`
+                                : formatCurrency(computedBillTotals.totalAmount, settings.currency)}
+                            </span>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {billModalScope === 'local' && (() => {
@@ -11211,7 +11741,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   type="submit"
                   disabled={
                     isSavingExportBill ||
-                    (billSaveKind !== 'direct_debit' && Boolean(billOrderIdInput && orderBillAnalysis?.isUndeliveredOrder))
+                    (billSaveKind !== 'direct_debit' && billEntryMode !== 'manual' && Boolean(billOrderIdInput && orderBillAnalysis?.isUndeliveredOrder))
                   }
                   className={`px-5 py-2 rounded-xl text-xs font-black text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
                     billSaveKind === 'direct_debit' && !editingExportBillId
@@ -12179,11 +12709,128 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       )}
                     </span>
                     <span className="font-bold text-slate-700">
-                      Total Bill Amount:{' '}
+                      {computedRcvTotals.adjustmentsParsed.length > 0 ? 'Sub Total:' : 'Total Bill Amount:'}{' '}
                       <span className="text-blue-700 font-black tabular-nums text-sm">
-                        {formatCurrency(computedRcvTotals.totalAmount, settings.currency)}
+                        {formatCurrency(computedRcvTotals.subTotal, settings.currency)}
                       </span>
                     </span>
+                  </div>
+
+                  {/* V68: + PLUS / - MINUS Adjustments Under Total */}
+                  <div className="px-4 py-3 bg-white border-t border-slate-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wide text-slate-600">
+                        Bill Adjustments (+ Plus / - Minus)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRcvAdjustments(prev => [
+                              ...prev,
+                              { id: `rcv-adj-p-${Date.now()}-${prev.length}`, description: '', amount: '', sign: 'plus' }
+                            ])
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] cursor-pointer shadow-2xs"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>PLUS</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRcvAdjustments(prev => [
+                              ...prev,
+                              { id: `rcv-adj-m-${Date.now()}-${prev.length}`, description: '', amount: '', sign: 'minus' }
+                            ])
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] cursor-pointer shadow-2xs"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                          <span>MINUS</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {rcvAdjustments.length > 0 && (
+                      <div className="space-y-2">
+                        {rcvAdjustments.map((adj, idx) => (
+                          <div key={adj.id} className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                            <span
+                              className={`inline-flex items-center justify-center w-7 h-7 rounded-lg font-black text-sm shrink-0 ${
+                                adj.sign === 'plus'
+                                  ? 'bg-emerald-100 text-emerald-700 border border-emerald-300'
+                                  : 'bg-rose-100 text-rose-700 border border-rose-300'
+                              }`}
+                            >
+                              {adj.sign === 'plus' ? '+' : '-'}
+                            </span>
+                            <input
+                              type="text"
+                              value={adj.description}
+                              onChange={e => {
+                                const v = e.target.value;
+                                setRcvAdjustments(prev => prev.map((it, i) => (i === idx ? { ...it, description: v } : it)));
+                                if (rcvRateError) setRcvRateError('');
+                              }}
+                              placeholder={adj.sign === 'plus' ? 'Plus Detail (e.g. Freight, Extra Charges)' : 'Minus Detail (e.g. Less Weight, Discount)'}
+                              className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-xs"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={adj.amount}
+                              onChange={e => {
+                                const v = e.target.value;
+                                setRcvAdjustments(prev => prev.map((it, i) => (i === idx ? { ...it, amount: v } : it)));
+                                if (rcvRateError) setRcvRateError('');
+                              }}
+                              onFocus={e => e.target.select()}
+                              placeholder="Amount"
+                              className={`w-32 px-2.5 py-1.5 rounded-lg border bg-white font-mono font-bold text-right text-xs ${
+                                adj.sign === 'plus' ? 'border-emerald-300 text-emerald-800' : 'border-rose-300 text-rose-800'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setRcvAdjustments(prev => prev.filter((_, i) => i !== idx))}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                              title="Remove line"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ))}
+
+                        <div className="rounded-xl border-2 border-blue-200 bg-blue-50/60 px-3.5 py-2.5 space-y-1 font-mono text-xs">
+                          <div className="flex items-center justify-between text-slate-700">
+                            <span className="font-bold">Sub Total:</span>
+                            <span className="font-bold">{formatCurrency(computedRcvTotals.subTotal, settings.currency)}</span>
+                          </div>
+                          {computedRcvTotals.adjustmentsParsed
+                            .filter(a => a.amountNum > 0 || a.description.trim())
+                            .map(a => (
+                              <div
+                                key={`sum-${a.id}`}
+                                className={`flex items-center justify-between ${a.sign === 'plus' ? 'text-emerald-700' : 'text-rose-700'}`}
+                              >
+                                <span className="font-bold truncate pr-2">
+                                  {a.sign === 'plus' ? '+' : '-'} {a.description.trim() || 'Adjustment'}
+                                </span>
+                                <span className="font-bold whitespace-nowrap">
+                                  {a.sign === 'plus' ? '+ ' : '- '}
+                                  {formatCurrency(a.amountNum, settings.currency)}
+                                </span>
+                              </div>
+                            ))}
+                          <div className="pt-1.5 border-t border-blue-300 flex items-center justify-between text-sm font-black text-blue-800">
+                            <span>GRAND TOTAL:</span>
+                            <span className="tabular-nums">{formatCurrency(computedRcvTotals.totalAmount, settings.currency)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -12262,13 +12909,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               : rb.items && rb.items.length > 0
                 ? rb.items.reduce((s, it) => s + (Number(it.amount) || 0), 0)
                 : (Number(rb.amount) || 0);
+          const rcvSummarySubTotal =
+            rb.adjustments && rb.adjustments.length > 0
+              ? (Number(rb.amount) || 0)
+              : rcvSubTotal;
           const rcvSummary = isLocalRcv
             ? computeBillSummaryData({
                 mode: 'receive',
                 billId: rb.id,
                 billDate: rb.date || rb.receiveDate,
                 billCreatedAt: rb.createdAt,
-                subTotal: rcvSubTotal,
+                subTotal: rcvSummarySubTotal,
                 othersAmount: rb.othersAmount,
                 specialDiscount: rb.specialDiscount,
                 advanceAmount: rb.advanceAmount,
@@ -12312,7 +12963,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </span>
                     </div>
                     <div>
-                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                        {rb.adjustments && rb.adjustments.length > 0 ? 'Grand Total' : 'Bill Amount'}
+                      </span>
                       <span className="text-base font-black font-mono text-blue-700">
                         {formatCurrency(rb.amount, settings.currency)}
                       </span>
@@ -12347,6 +13000,32 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         ))}
                       </tbody>
                     </table>
+                  )}
+                  {rb.adjustments && rb.adjustments.length > 0 && (
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 space-y-1.5 font-mono text-xs">
+                      <div className="flex items-center justify-between text-slate-700 font-bold">
+                        <span>Sub Total:</span>
+                        <span>{formatCurrency(rcvSubTotal, settings.currency)}</span>
+                      </div>
+                      {rb.adjustments.map((adj, idx) => (
+                        <div
+                          key={adj.id || idx}
+                          className={`flex items-center justify-between font-bold ${
+                            adj.sign === 'minus' ? 'text-rose-700' : 'text-emerald-700'
+                          }`}
+                        >
+                          <span>{adj.sign === 'minus' ? '-' : '+'} {adj.description}</span>
+                          <span>
+                            {adj.sign === 'minus' ? '- ' : '+ '}
+                            {formatCurrency(Number(adj.amount) || 0, settings.currency)}
+                          </span>
+                        </div>
+                      ))}
+                      <div className="pt-1.5 border-t border-blue-200 flex items-center justify-between font-black text-sm text-blue-800">
+                        <span>GRAND TOTAL:</span>
+                        <span>{formatCurrency(rb.amount, settings.currency)}</span>
+                      </div>
+                    </div>
                   )}
                   {isLocalRcv && rcvSummary && (
                     <LocalBillSummaryBox
@@ -12429,15 +13108,18 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
             lb.isPaperBill || lb.items?.some(it => Boolean(it.unit) || (it.discount || 0) > 0)
           );
           const hasMinusItems = Boolean(lb.items?.some(it => it.rowType === 'minus'));
+          const lbSplit = splitBillItemsAndAdjustments(lb);
           const lbSubTotal =
             lb.subTotal !== undefined
               ? Number(lb.subTotal) || 0
-              : lb.items && lb.items.length > 0
-                ? lb.items.reduce(
-                    (s, it) => s + (it.rowType === 'minus' ? -(Number(it.amount) || 0) : (Number(it.amount) || 0)),
-                    0
-                  )
-                : (Number(lb.billAmount) || 0);
+              : lbSplit.hasAnyAdjustments
+                ? effAmt
+                : lb.items && lb.items.length > 0
+                  ? lb.items.reduce(
+                      (s, it) => s + (it.rowType === 'minus' ? -(Number(it.amount) || 0) : (Number(it.amount) || 0)),
+                      0
+                    )
+                  : (Number(lb.billAmount) || 0);
           const lbSummary = computeBillSummaryData({
             mode: lb.entryType === 'give' ? 'receive' : 'sale',
             billId: lb.id,
@@ -12459,8 +13141,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           const sellerName = getExportSellerName(settings.factoryName);
           const sellerAddress = [settings.address, settings.city].filter(Boolean).join(', ');
           const mobileLbItems =
-            lb.items && lb.items.length > 0
-              ? lb.items.map((it, idx) => ({
+            lbSplit.glovesItems.length > 0
+              ? lbSplit.glovesItems.map((it, idx) => ({
                   id: it.id || String(idx),
                   article: it.article,
                   subLabel: it.unit || (it.size && it.size.toLowerCase() !== 'standard' ? it.size : undefined),
@@ -12469,15 +13151,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   amount: Number(it.amount) || 0,
                   isMinus: it.rowType === 'minus'
                 }))
-              : [
-                  {
-                    id: 'fallback-local-1',
-                    article: lb.description || 'Local Bill',
-                    qty: Number(lb.totalPairs) || 0,
-                    rate: 0,
-                    amount: effAmt
-                  }
-                ];
+              : lbSplit.hasAnyAdjustments
+                ? []
+                : [
+                    {
+                      id: 'fallback-local-1',
+                      article: lb.description || 'Local Bill',
+                      qty: Number(lb.totalPairs) || 0,
+                      rate: 0,
+                      amount: effAmt
+                    }
+                  ];
           const isSyntheticLocalBill = syntheticTxByBillId.has(lb.id);
           const mobileLbMoreActions = [
             {
@@ -12573,7 +13257,13 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                     : undefined
                 }
                 items={mobileLbItems}
-                totalQty={Number(lb.totalPairs) || 0}
+                adjustments={lbSplit.adjustments}
+                glovesAmount={lbSplit.glovesAmount}
+                totalExpensePlus={lbSplit.totalExpensePlus}
+                totalFreightPlus={lbSplit.totalFreightPlus}
+                totalOtherPlus={lbSplit.totalOtherPlus}
+                totalAdjustmentsMinus={lbSplit.totalAdjustmentsMinus}
+                totalQty={lbSplit.glovesTotalPairs}
                 totalAmount={effAmt}
                 currency={settings.currency}
                 isCancelled={isCancelled}
@@ -12700,7 +13390,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <span className="text-sm sm:text-base font-black font-mono text-rose-600 whitespace-nowrap">{formatCurrency(due, settings.currency)}</span>
                     </div>
                   </div>
-                  {lb.items && lb.items.length > 0 && (
+                  {(lbSplit.glovesItems.length > 0 || !lbSplit.hasAnyAdjustments) && lb.items && lb.items.length > 0 && (
                     <DragScrollDiv className="w-full rounded-xl border border-slate-200 overflow-x-auto touch-pan-x">
                       <table className={`w-full ${hasPaperColumns ? 'min-w-[660px]' : 'min-w-[540px]'} sm:min-w-full text-left text-xs border-collapse`}>
                         <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
@@ -12717,7 +13407,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {lb.items.map((it, i) => {
+                          {lbSplit.glovesItems.map((it, i) => {
                             const isMinusIt = it.rowType === 'minus';
                             return (
                               <tr
@@ -12771,20 +13461,101 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </tbody>
                         <tfoot className={`border-t font-black ${isCancelled ? 'bg-rose-50/70 border-rose-200' : 'bg-blue-50/70 border-blue-200'}`}>
                           <tr>
-                            <td className="py-2.5 px-3 whitespace-nowrap" colSpan={hasMinusItems ? 4 : 3}>Total</td>
+                            <td className="py-2.5 px-3 whitespace-nowrap" colSpan={hasMinusItems ? 4 : 3}>
+                              {lbSplit.hasAnyAdjustments ? 'Total Gloves' : 'Total'}
+                            </td>
                             <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                              {isCancelled ? 0 : (Number(lb.totalPairs) || 0).toLocaleString()}
+                              {isCancelled ? 0 : lbSplit.glovesTotalPairs.toLocaleString()}
                             </td>
                             <td className="py-2.5 px-3 whitespace-nowrap" />
                             {hasPaperColumns && <td className="py-2.5 px-3 whitespace-nowrap" />}
                             {hasPaperColumns && <td className="py-2.5 px-3 whitespace-nowrap" />}
                             <td className={`py-2.5 px-3 text-right font-mono tabular-nums text-sm whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
-                              {effAmt < 0 ? `-${formatCurrency(Math.abs(effAmt), settings.currency)}` : formatCurrency(effAmt, settings.currency)}
+                              {(() => {
+                                const gVal = lbSplit.hasAnyAdjustments ? (isCancelled ? 0 : lbSplit.glovesAmount) : effAmt;
+                                return gVal < 0 ? `-${formatCurrency(Math.abs(gVal), settings.currency)}` : formatCurrency(gVal, settings.currency);
+                              })()}
                             </td>
                           </tr>
                         </tfoot>
                       </table>
                     </DragScrollDiv>
+                  )}
+                  {lbSplit.hasAnyAdjustments && (
+                    <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                      <div className="px-4 py-2 bg-slate-100 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-700">
+                        Additional Adjustments (Expense / Freight / Tax / Discount)
+                      </div>
+                      <DragScrollDiv className="overflow-x-auto touch-pan-x">
+                        <table className="w-full min-w-[540px] sm:min-w-full text-left text-xs border-collapse">
+                          <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600 text-[10px] uppercase">
+                            <tr>
+                              <th className="py-2 px-3 w-10 text-center">#</th>
+                              <th className="py-2 px-3">Type</th>
+                              <th className="py-2 px-3">Description</th>
+                              <th className="py-2 px-3">Qty / Size</th>
+                              <th className="py-2 px-3 text-center">+ / -</th>
+                              <th className="py-2 px-3 text-right">Amount</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {lbSplit.adjustments.map((adj, idx) => {
+                              const isMinus = adj.sign === 'minus';
+                              return (
+                                <tr key={adj.id || idx} className={isMinus ? 'bg-rose-50/70' : 'bg-emerald-50/30'}>
+                                  <td className="py-2 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
+                                  <td className="py-2 px-3">
+                                    <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-black text-[10px] uppercase">
+                                      {adj.category}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 font-bold text-slate-900">{adj.description}</td>
+                                  <td className="py-2 px-3 font-mono text-slate-600">
+                                    {[adj.qty ? Number(adj.qty).toLocaleString() : '', adj.size || ''].filter(Boolean).join(' • ') || '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-center">
+                                    <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${isMinus ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'}`}>
+                                      {isMinus ? '- MINUS' : '+ PLUS'}
+                                    </span>
+                                  </td>
+                                  <td className={`py-2 px-3 text-right font-mono tabular-nums font-black ${isMinus ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                    {isMinus ? '-' : '+'} {formatCurrency(Math.abs(Number(adj.amount) || 0), settings.currency)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </DragScrollDiv>
+                      <div className="p-3.5 bg-slate-50 border-t border-slate-200 font-mono text-xs space-y-1 max-w-sm ml-auto">
+                        <div className="flex justify-between font-bold text-slate-700">
+                          <span>Total Gloves Amount</span>
+                          <span className="tabular-nums text-slate-900">{formatCurrency(lbSplit.glovesAmount, settings.currency)}</span>
+                        </div>
+                        <div className="flex justify-between font-bold text-emerald-700">
+                          <span>+ Total Expenses</span>
+                          <span className="tabular-nums">+ {formatCurrency(lbSplit.totalExpensePlus, settings.currency)}</span>
+                        </div>
+                        <div className="flex justify-between font-bold text-emerald-700">
+                          <span>+ Total Freight</span>
+                          <span className="tabular-nums">+ {formatCurrency(lbSplit.totalFreightPlus, settings.currency)}</span>
+                        </div>
+                        {lbSplit.totalOtherPlus > 0 && (
+                          <div className="flex justify-between font-bold text-emerald-700">
+                            <span>+ Total Tax / Other</span>
+                            <span className="tabular-nums">+ {formatCurrency(lbSplit.totalOtherPlus, settings.currency)}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between font-bold text-rose-700">
+                          <span>- Total Minus</span>
+                          <span className="tabular-nums">- {formatCurrency(lbSplit.totalAdjustmentsMinus, settings.currency)}</span>
+                        </div>
+                        <div className="flex justify-between pt-1.5 border-t border-slate-300 text-sm font-black text-blue-700">
+                          <span>= TOTAL BALANCE</span>
+                          <span className="tabular-nums">{formatCurrency(effAmt, settings.currency)}</span>
+                        </div>
+                      </div>
+                    </div>
                   )}
                   {!isSyntheticLocalBill && (
                     <LocalBillSummaryBox
@@ -14074,12 +14845,16 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 : items.length > 0
                   ? items.reduce((s, it) => s + (it.rowType === 'minus' ? -(Number(it.amount) || 0) : (Number(it.amount) || 0)), 0)
                   : (isRcv ? Number((b as ReceiveBill).amount) || 0 : Number((b as ExportBill).billAmount) || 0);
+            const rcvAdjustmentsList = isRcv ? ((b as ReceiveBill).adjustments || []) : [];
+            const summarySubTotalVal = isRcv && rcvAdjustmentsList.length > 0
+              ? (Number((b as ReceiveBill).amount) || 0)
+              : subTotalVal;
             const summary = computeBillSummaryData({
               mode: isRcv || (b as ExportBill).entryType === 'give' ? 'receive' : 'sale',
               billId: b.id,
               billDate: b.date,
               billCreatedAt: b.createdAt,
-              subTotal: subTotalVal,
+              subTotal: summarySubTotalVal,
               othersAmount: b.othersAmount,
               specialDiscount: b.specialDiscount,
               advanceAmount: b.advanceAmount,
@@ -14167,6 +14942,31 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                     )}
                   </tbody>
                 </table>
+
+                {isRcv && rcvAdjustmentsList.length > 0 && (
+                  <div className="border border-slate-300 p-2.5 bg-slate-50 space-y-1 text-xs">
+                    <div className="flex justify-between font-bold">
+                      <span>Sub Total:</span>
+                      <span className="font-mono">{formatCurrency(subTotalVal, settings.currency)}</span>
+                    </div>
+                    {rcvAdjustmentsList.map((adj, idx) => (
+                      <div
+                        key={adj.id || idx}
+                        className={`flex justify-between font-semibold ${adj.sign === 'minus' ? 'text-rose-700' : 'text-emerald-700'}`}
+                      >
+                        <span>{adj.sign === 'minus' ? '-' : '+'} {adj.description}</span>
+                        <span className="font-mono">
+                          {adj.sign === 'minus' ? '- ' : '+ '}
+                          {formatCurrency(Number(adj.amount) || 0, settings.currency)}
+                        </span>
+                      </div>
+                    ))}
+                    <div className="pt-1 border-t border-slate-300 flex justify-between font-black text-sm">
+                      <span>GRAND TOTAL:</span>
+                      <span className="font-mono">{formatCurrency(Number((b as ReceiveBill).amount) || 0, settings.currency)}</span>
+                    </div>
+                  </div>
+                )}
 
                 {(!isRcv && (b as ExportBill).advanceRows && (b as ExportBill).advanceRows!.length > 0) && (
                   <div className="border-2 border-blue-400 p-2.5 bg-blue-50/40">
@@ -14274,6 +15074,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
             );
           })() : (() => {
             const billParty = parties.find(p => p.id === printDoc.bill.partyId);
+            const printSplit = splitBillItemsAndAdjustments(printDoc.bill);
             return (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-2 border border-slate-300 p-3">
@@ -14289,45 +15090,93 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                     {printDoc.bill.orderNo && <div><strong>Order No.:</strong> {printDoc.bill.orderNo}</div>}
                   </div>
                 </div>
-                <table className="w-full border-collapse border border-slate-300">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="border border-slate-300 p-2 text-center">#</th>
-                      <th className="border border-slate-300 p-2 text-left">Name</th>
-                      <th className="border border-slate-300 p-2 text-right">Qty</th>
-                      <th className="border border-slate-300 p-2 text-right">Price</th>
-                      <th className="border border-slate-300 p-2 text-right">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {printDoc.bill.items && printDoc.bill.items.length > 0 ? (
-                      printDoc.bill.items.map((it, idx) => (
-                        <tr key={it.id || idx}>
-                          <td className="border border-slate-300 p-2 text-center">{idx + 1}</td>
-                          <td className="border border-slate-300 p-2 font-bold">
-                            {formatGloveItemName(it.article)}{it.size && it.size.toLowerCase() !== 'standard' ? ` (${it.size})` : ''}
-                          </td>
-                          <td className="border border-slate-300 p-2 text-right">{Number(it.qty).toLocaleString()}</td>
-                          <td className="border border-slate-300 p-2 text-right">{formatCurrency(Number(it.rate) || 0, settings.currency)}</td>
-                          <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(Number(it.amount) || 0, settings.currency)}</td>
-                        </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td className="border border-slate-300 p-2 text-center">1</td>
-                        <td className="border border-slate-300 p-2 font-bold">{formatGloveItemName(printDoc.bill.description || 'Export Gloves Shipment')}</td>
-                        <td className="border border-slate-300 p-2 text-right">{(Number(printDoc.bill.totalPairs) || 0).toLocaleString()}</td>
-                        <td className="border border-slate-300 p-2 text-right">-</td>
-                        <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(printDoc.bill.billAmount, settings.currency)}</td>
+                {(printSplit.glovesItems.length > 0 || !printSplit.hasAnyAdjustments) && (
+                  <table className="w-full border-collapse border border-slate-300">
+                    <thead>
+                      <tr className="bg-slate-100">
+                        <th className="border border-slate-300 p-2 text-center">#</th>
+                        <th className="border border-slate-300 p-2 text-left">Name</th>
+                        <th className="border border-slate-300 p-2 text-right">Qty</th>
+                        <th className="border border-slate-300 p-2 text-right">Price</th>
+                        <th className="border border-slate-300 p-2 text-right">Amount</th>
                       </tr>
-                    )}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {printSplit.glovesItems.length > 0 ? (
+                        printSplit.glovesItems.map((it, idx) => (
+                          <tr key={it.id || idx}>
+                            <td className="border border-slate-300 p-2 text-center">{idx + 1}</td>
+                            <td className="border border-slate-300 p-2 font-bold">
+                              {formatGloveItemName(it.article)}{it.size && it.size.toLowerCase() !== 'standard' ? ` (${it.size})` : ''}
+                            </td>
+                            <td className="border border-slate-300 p-2 text-right">{Number(it.qty).toLocaleString()}</td>
+                            <td className="border border-slate-300 p-2 text-right">{formatCurrency(Number(it.rate) || 0, settings.currency)}</td>
+                            <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(Number(it.amount) || 0, settings.currency)}</td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td className="border border-slate-300 p-2 text-center">1</td>
+                          <td className="border border-slate-300 p-2 font-bold">{formatGloveItemName(printDoc.bill.description || 'Export Gloves Shipment')}</td>
+                          <td className="border border-slate-300 p-2 text-right">{(Number(printDoc.bill.totalPairs) || 0).toLocaleString()}</td>
+                          <td className="border border-slate-300 p-2 text-right">-</td>
+                          <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(printDoc.bill.billAmount, settings.currency)}</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                )}
+                {printSplit.hasAnyAdjustments && (
+                  <table className="w-full border-collapse border border-slate-300 text-xs">
+                    <thead>
+                      <tr className="bg-slate-100">
+                        <th className="border border-slate-300 p-1.5 text-center">#</th>
+                        <th className="border border-slate-300 p-1.5 text-left">Type</th>
+                        <th className="border border-slate-300 p-1.5 text-left">Description</th>
+                        <th className="border border-slate-300 p-1.5 text-left">Qty / Size</th>
+                        <th className="border border-slate-300 p-1.5 text-center">+ / -</th>
+                        <th className="border border-slate-300 p-1.5 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {printSplit.adjustments.map((adj, idx) => (
+                        <tr key={adj.id || idx}>
+                          <td className="border border-slate-300 p-1.5 text-center">{idx + 1}</td>
+                          <td className="border border-slate-300 p-1.5 font-bold">{adj.category}</td>
+                          <td className="border border-slate-300 p-1.5 font-bold">{adj.description}</td>
+                          <td className="border border-slate-300 p-1.5">
+                            {[adj.qty ? Number(adj.qty).toLocaleString() : '', adj.size || ''].filter(Boolean).join(' • ') || '-'}
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-center font-bold">
+                            {adj.sign === 'minus' ? '- MINUS' : '+ PLUS'}
+                          </td>
+                          <td className="border border-slate-300 p-1.5 text-right font-bold">
+                            {adj.sign === 'minus' ? '-' : '+'} {formatCurrency(Math.abs(Number(adj.amount) || 0), settings.currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
                 <div className="flex justify-between items-start border border-slate-300 p-3">
                   <div><strong>Details:</strong> {formatGloveItemName(printDoc.bill.description || '-')}</div>
-                  <div className="text-right space-y-1">
-                    <div><strong>Total:</strong> {formatCurrency(printDoc.bill.billAmount, settings.currency)}</div>
-                    <div className="text-sm font-black"><strong>Grand Total:</strong> {formatCurrency(printDoc.bill.billAmount, settings.currency)}</div>
+                  <div className="text-right space-y-1 font-mono text-xs">
+                    {printSplit.hasAnyAdjustments ? (
+                      <>
+                        <div><strong>Total Gloves Amount:</strong> {formatCurrency(printSplit.glovesAmount, settings.currency)}</div>
+                        <div><strong>+ Total Expenses:</strong> + {formatCurrency(printSplit.totalExpensePlus, settings.currency)}</div>
+                        <div><strong>+ Total Freight:</strong> + {formatCurrency(printSplit.totalFreightPlus, settings.currency)}</div>
+                        {printSplit.totalOtherPlus > 0 && (
+                          <div><strong>+ Total Tax / Other:</strong> + {formatCurrency(printSplit.totalOtherPlus, settings.currency)}</div>
+                        )}
+                        <div><strong>- Total Minus:</strong> - {formatCurrency(printSplit.totalAdjustmentsMinus, settings.currency)}</div>
+                      </>
+                    ) : (
+                      <div><strong>Total:</strong> {formatCurrency(printDoc.bill.billAmount, settings.currency)}</div>
+                    )}
+                    <div className="text-sm font-black border-t border-slate-300 pt-1">
+                      <strong>{printSplit.hasAnyAdjustments ? '= Total Balance:' : 'Grand Total:'}</strong> {formatCurrency(printDoc.bill.billAmount, settings.currency)}
+                    </div>
                   </div>
                 </div>
               </div>

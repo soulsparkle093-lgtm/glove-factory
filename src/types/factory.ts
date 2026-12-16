@@ -706,6 +706,24 @@ export interface ExtraCuttingSale {
   createdAt: string;
 }
 
+export type ExportBillAdjustmentCategory =
+  | 'Expense'
+  | 'Freight'
+  | 'Tax'
+  | 'Discount'
+  | 'Depreciation'
+  | 'Other';
+
+export interface ExportBillAdjustment {
+  id: string;
+  category: ExportBillAdjustmentCategory;
+  description: string;
+  qty?: number;
+  size?: string;
+  amount: number;
+  sign: 'plus' | 'minus';
+}
+
 export interface ExportBillItem {
   id: string;
   article: string;
@@ -730,9 +748,16 @@ export interface ExportBill {
   orderNo?: string;
   entryMode?: 'automatic' | 'manual';
   entryType?: 'give' | 'take'; // 'give' = You Will Give (Payable), 'take' = You Will Take / You Got (Receivable)
+  entryKind?: 'bill' | 'random_entry';
   ledgerScope?: 'export' | 'local';
   isPaperBill?: boolean;
   items?: ExportBillItem[];
+  adjustments?: ExportBillAdjustment[];
+  glovesAmount?: number;
+  totalExpensePlus?: number;
+  totalFreightPlus?: number;
+  totalOtherPlus?: number;
+  totalAdjustmentsMinus?: number;
   totalPairs: number;
   totalPlusAmount?: number;
   totalMinusAmount?: number;
@@ -799,7 +824,9 @@ export interface ReceiveBill {
   orderId?: string;
   orderNo?: string;
   entryMode?: 'automatic' | 'manual';
+  entryKind?: 'bill' | 'random_entry';
   items?: ExportBillItem[];
+  adjustments?: ExportBillAdjustment[];
   totalPairs?: number;
   qty?: number;
   rate?: number;
@@ -1391,6 +1418,7 @@ export interface AdvanceEntry {
   partyId: string;
   partyName: string;
   type: AdvanceEntryType;
+  entryKind?: 'bill' | 'random_entry';
   /** Signed amount: positive for advance_given / positive correction, negative for advance_recovered / negative correction */
   amount: number;
   date: string;

@@ -444,28 +444,28 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       if (balanceFilter === 'give' && r.balance >= -0.005) return false;
       if (balanceFilter === 'settled' && Math.abs(r.balance) > 0.005) return false;
       if (!q) return true;
-      if (r.party.name.toLowerCase().includes(q)) return true;
-      if ((r.party.phone || '').toLowerCase().includes(q)) return true;
-      if (r.categoryLabel.toLowerCase().includes(q)) return true;
+      if (String(r.party?.name || '').toLowerCase().includes(q)) return true;
+      if (String(r.party?.phone || '').toLowerCase().includes(q)) return true;
+      if (String(r.categoryLabel || '').toLowerCase().includes(q)) return true;
       return advanceEntries.some(
         e =>
           e.partyId === r.party.id &&
-          ((e.refNo || '').toLowerCase().includes(q) ||
-            (e.billNo || '').toLowerCase().includes(q) ||
-            (e.linkedBillNo || '').toLowerCase().includes(q) ||
-            (e.detail || '').toLowerCase().includes(q))
+          (String(e.refNo || '').toLowerCase().includes(q) ||
+            String(e.billNo || '').toLowerCase().includes(q) ||
+            String(e.linkedBillNo || '').toLowerCase().includes(q) ||
+            String(e.detail || '').toLowerCase().includes(q))
       );
     });
 
     if (isCombineActive) {
       return matched.sort((a, b) =>
-        a.party.name.localeCompare(b.party.name, undefined, { sensitivity: 'base' })
+        String(a.party?.name || '').localeCompare(String(b.party?.name || ''), undefined, { sensitivity: 'base' })
       );
     }
 
     return matched.sort((a, b) => {
       if (b.balance !== a.balance) return b.balance - a.balance;
-      return (b.lastActivityTs || '').localeCompare(a.lastActivityTs || '');
+      return String(b.lastActivityTs || '').localeCompare(String(a.lastActivityTs || ''));
     });
   }, [partyRows, activeCategory, isCombineActive, combinedKeySet, balanceFilter, searchQuery, advanceEntries]);
 
@@ -516,12 +516,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         if (advBillFilterStatus === 'unpaid' && isPaid) return false;
         if (!q) return true;
         return (
-          (entry.refNo || '').toLowerCase().includes(q) ||
-          (entry.billNo || '').toLowerCase().includes(q) ||
-          (entry.linkedBillNo || '').toLowerCase().includes(q) ||
-          (entry.partyName || '').toLowerCase().includes(q) ||
-          (entry.detail || '').toLowerCase().includes(q) ||
-          (entry.date || '').toLowerCase().includes(q)
+          String(entry.refNo || '').toLowerCase().includes(q) ||
+          String(entry.billNo || '').toLowerCase().includes(q) ||
+          String(entry.linkedBillNo || '').toLowerCase().includes(q) ||
+          String(entry.partyName || '').toLowerCase().includes(q) ||
+          String(entry.detail || '').toLowerCase().includes(q) ||
+          String(entry.date || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
@@ -920,10 +920,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const handleExportPartyKhataExcel = async () => {
     if (!selectedParty || !selectedPartyStats) return;
     const catLabel = getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories);
+    const partyDisplay = String(selectedParty.name || 'Party');
     await exportStyledExcelTable({
-      fileName: `advance-ledger-${selectedParty.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.xlsx`,
-      sheetName: selectedParty.name.slice(0, 31),
-      title: `ADVANCE LEDGER — ${selectedParty.name.toUpperCase()}`,
+      fileName: `advance-ledger-${partyDisplay.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.xlsx`,
+      sheetName: partyDisplay.slice(0, 31) || 'Advance',
+      title: `ADVANCE LEDGER — ${partyDisplay.toUpperCase()}`,
       subtitle: `Category: ${catLabel} | Phone: ${selectedParty.phone || '-'} | Generated: ${new Date().toLocaleString()}`,
       columns: [
         { header: 'Date', width: 14, align: 'center' },

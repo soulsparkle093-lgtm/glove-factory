@@ -719,8 +719,8 @@ export const StockManagement: React.FC = () => {
 
     (exportBills || []).forEach(b => {
       if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
-      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
       const bBillNoLow = norm(b.billNo || '');
+      const linkedSet = new Set(b.linkedDeliveryIds || []);
       (b.items || []).forEach((itm, idx) => {
         const art = (itm.article || '').trim();
         if (!art || isNonStockLedgerEntryName(art)) return;
@@ -730,7 +730,8 @@ export const StockManagement: React.FC = () => {
             !deletedDeliverySet.has(d.id) &&
             d.entryType !== 'return_inward' &&
             norm(d.article || '') === key &&
-            ((bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
+            (linkedSet.has(d.id) ||
+              (bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
               (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
         );
         if (alreadyInDel) return;
@@ -2599,8 +2600,8 @@ export const StockManagement: React.FC = () => {
 
     (exportBills || []).forEach(b => {
       if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
-      if (b.linkedDeliveryIds && b.linkedDeliveryIds.length > 0) return;
       const bBillNoLow = norm(b.billNo || '');
+      const linkedSet = new Set(b.linkedDeliveryIds || []);
       (b.items || []).forEach((itm, idx) => {
         const art = (itm.article || '').trim();
         if (!art || isNonStockLedgerEntryName(art)) return;
@@ -2610,7 +2611,8 @@ export const StockManagement: React.FC = () => {
             !deletedDeliverySet.has(d.id) &&
             d.entryType !== 'return_inward' &&
             norm(d.article || '') === key &&
-            ((bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
+            (linkedSet.has(d.id) ||
+              (bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
               (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
         );
         if (alreadyInDel) return;

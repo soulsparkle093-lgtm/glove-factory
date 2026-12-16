@@ -2,16 +2,22 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   CustomerOrder,
+  Cutting,
+  CuttingEntry,
+  CuttingStockTransfer,
+  CuttingTransaction,
   DailyPage,
   DailyPageType,
   DeliveryHistoryEntry,
   ExportBill,
+  ExtraCuttingSale,
+  ExtraCuttingTransfer,
   OrderDispatchHistory,
   StitchingHistoryEntry,
   StitchingOrder
 } from '../types/factory';
 import { formatDate, getTodayKarachiDate, isOrderInactiveStatus } from './factoryFormatters';
-import { getOrderDeliveryBreakdown, normalizeTextKey } from './deliveryCalculations';
+import { getOrderDeliveryBreakdown, getOrderDerivedMetrics, normalizeTextKey } from './deliveryCalculations';
 
 export type OrderPdfSectionKey =
   | 'full_order'
@@ -1857,6 +1863,15 @@ export const generateArticleCuttingPdfDocument = (
       fontStyle: 'bold',
       fontSize: 7.8,
       halign: 'center'
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && data.column.index === 3) {
+        if (summary.remainingBalance < 0) {
+          data.cell.styles.textColor = [220, 38, 38];
+        } else if (summary.remainingBalance > 0) {
+          data.cell.styles.textColor = [4, 120, 87];
+        }
+      }
     }
   });
   curY = getFinalY();
@@ -2433,18 +2448,17 @@ export interface CompanyActiveOrderPreviewRow {
   key: string;
   orderId: string;
   orderNo: string;
-  orderDate: string;
-  deliveryDate: string;
+  issueDate: string;
+  closeDate: string;
   article: string;
-  articleName: string;
-  color: string;
-  totalOrdered: number;
-  rate: number;
-  orderAmount: number;
-  delivered: number;
-  recAmount: number;
-  balance: number;
-  balanceAmount: number;
+  size: string;
+  orderQty: number;
+  cuttingReceiveQty: number;
+  cuttingBalance: number;
+  deliveryQty: number;
+  deliveryBalance: number;
+  isFirstInOrder: boolean;
+  isFirstInArticle: boolean;
   status: string;
 }
 
@@ -2453,157 +2467,157 @@ const formatPoStatusNum = (val: number): string => {
   return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 };
 
+const COMPACT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export const formatCompactReportDate = (raw?: string): string => {
+  const clean = (raw || '').trim();
+  if (!clean) return '-';
+  const ymdMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (ymdMatch) {
+    const day = ymdMatch[3];
+    const monthIdx = Number(ymdMatch[2]) - 1;
+    const monthName = COMPACT_MONTHS[monthIdx] || ymdMatch[2];
+    return `${day} ${monthName}`;
+  }
+  return formatDate(clean) || clean;
+};
+
 export const buildCompanyActiveOrdersPreviewRows = (params: {
   orders: CustomerOrder[];
   deliveryHistory: DeliveryHistoryEntry[];
   orderDispatchHistory?: OrderDispatchHistory[];
   deletedDeliveryIds?: Set<string> | string[];
-  mode?: 'active' | 'pending';
+  cuttingEntries?: CuttingEntry[];
+  cuttingTransactions?: CuttingTransaction[];
+  cuttings?: Cutting[];
+  deletedCuttingIds?: Set<string> | string[];
+  extraCuttingTransfers?: ExtraCuttingTransfer[];
+  cuttingStockTransfers?: CuttingStockTransfer[];
+  extraCuttingSales?: ExtraCuttingSale[];
+  exportBills?: import('../types/factory').ExportBill[];
+  mode?: 'active' | 'complete';
 }): CompanyActiveOrderPreviewRow[] => {
   const {
     orders,
     deliveryHistory,
     orderDispatchHistory = [],
     deletedDeliveryIds,
-    mode = 'pending'
+    cuttingEntries = [],
+    cuttingTransactions = [],
+    cuttings = [],
+    deletedCuttingIds,
+    extraCuttingTransfers = [],
+    cuttingStockTransfers = [],
+    extraCuttingSales = [],
+    exportBills = [],
+    mode = 'active'
   } = params;
-  const activeOrders = (orders || []).filter(o => !isOrderInactiveStatus(o.status));
+
+  const targetOrders = (orders || []).filter(o =>
+    mode === 'complete' ? isOrderInactiveStatus(o.status) : !isOrderInactiveStatus(o.status)
+  );
   const rows: CompanyActiveOrderPreviewRow[] = [];
 
-  activeOrders.forEach(order => {
-    const delBreakdown = getOrderDeliveryBreakdown({
+  targetOrders.forEach(order => {
+    const metrics = getOrderDerivedMetrics({
       order,
       deliveryHistory,
       orderDispatchHistory,
-      deletedDeliveryIds
+      deletedDeliveryIds,
+      cuttingEntries,
+      cuttingTransactions,
+      cuttings,
+      deletedCuttingIds,
+      extraCuttingTransfers,
+      cuttingStockTransfers,
+      extraCuttingSales,
+      exportBills
     });
 
-    const isPendingOrder =
-      normalizeTextKey(order.status) === 'pending' && delBreakdown.netDeliveredPairs <= 0;
-    if (mode === 'pending' && !isPendingOrder) return;
-    if (mode === 'active' && isPendingOrder) return;
+    const orderNoDisplay = order.orderNo || order.poNo || order.id;
+    const issueDate = order.orderDate || (order.createdAt ? order.createdAt.slice(0, 10) : '');
+    const closeDate = order.deliveryDate || '';
 
-    const poNo = order.orderNo || order.poNo || order.id;
-    const items = order.items || [];
-    if (items.length === 0) {
-      const ordered = Number(order.originalTotalPairs) || Number(order.totalPairs) || Number(order.totalQty) || 0;
-      const delivered = delBreakdown.netDeliveredPairs;
-      const balance = Math.max(0, ordered - delivered);
-      const article = (order.article || 'Glove Article').trim();
-      const articleName = (order.articleName || article).trim() || article;
-      const rate = Number(order.rate ?? order.articleRate ?? 0) || 0;
-      const shouldInclude = mode === 'active' ? (ordered > 0 || delivered > 0) : balance > 0;
-      if (shouldInclude) {
-        rows.push({
-          key: `${order.id}__default`,
-          orderId: order.id,
-          orderNo: poNo,
-          orderDate: order.orderDate || '',
-          deliveryDate: order.deliveryDate || '',
-          article,
-          articleName,
-          color: '-',
-          totalOrdered: ordered,
-          rate,
-          orderAmount: Number((ordered * rate).toFixed(2)),
-          delivered,
-          recAmount: Number((delivered * rate).toFixed(2)),
-          balance,
-          balanceAmount: Number((balance * rate).toFixed(2)),
-          status: order.status || 'Pending'
-        });
-      }
+    const rawSizeRows = metrics.sizeRows.filter(
+      sr => sr.ordered > 0 || sr.cuttingReceived > 0 || sr.delivered !== 0
+    );
+
+    if (rawSizeRows.length === 0) {
+      const orderQty = metrics.orderedQty;
+      const cuttingReceiveQty = metrics.cuttingReceived;
+      const deliveryQty = metrics.delivered;
+      const fallbackArticle = (
+        order.items?.[0]?.title ||
+        order.items?.[0]?.article ||
+        order.article ||
+        'Glove Article'
+      ).trim();
+      rows.push({
+        key: `${order.id}__default`,
+        orderId: order.id,
+        orderNo: orderNoDisplay,
+        issueDate,
+        closeDate,
+        article: fallbackArticle,
+        size: '-',
+        orderQty,
+        cuttingReceiveQty,
+        cuttingBalance: orderQty - cuttingReceiveQty,
+        deliveryQty,
+        deliveryBalance: cuttingReceiveQty - deliveryQty,
+        isFirstInOrder: true,
+        isFirstInArticle: true,
+        status: order.status || (mode === 'complete' ? 'Completed' : 'Active')
+      });
       return;
     }
 
-    // Group items strictly by PO # (orderId) + Article — never repeat the same Article in the same PO
-    const groupMap = new Map<
-      string,
-      {
-        orderId: string;
-        orderNo: string;
-        orderDate: string;
-        deliveryDate: string;
-        article: string;
-        articleName: string;
-        artNorm: string;
-        color: string;
-        totalOrdered: number;
-        rate: number;
-        status: string;
-      }
-    >();
+    // Group size rows by article while preserving order-level first flag and article-level first flag
+    const articleGroups: Array<{ article: string; sizeRows: typeof rawSizeRows }> = [];
+    const articleGroupIndexMap = new Map<string, number>();
 
-    items.forEach(item => {
-      const article = (item.article || item.title || item.gloveType || order.article || 'Glove Article').trim();
-      const articleName = (item.articleName || order.articleName || item.title || item.gloveType || article).trim() || article;
-      const color = (item.color || '-').trim() || '-';
-      const artNorm = normalizeTextKey(article);
-      const key = `${order.id}___${artNorm}`;
-
-      let itemOrdered = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
-      if (itemOrdered <= 0 && item.customSizes && item.customSizes.length > 0) {
-        itemOrdered = item.customSizes.reduce((s, cs) => s + (Number(cs.quantity) || 0), 0);
-      }
-      if (itemOrdered <= 0 && item.sizes) {
-        itemOrdered =
-          (Number(item.sizes.small) || 0) +
-          (Number(item.sizes.medium) || 0) +
-          (Number(item.sizes.large) || 0) +
-          (Number(item.sizes.xl) || 0) +
-          (Number(item.sizes.xxl) || 0);
-      }
-
-      const itemRate = Number(item.rate ?? item.manualUnitRate ?? order.rate ?? order.articleRate ?? 0) || 0;
-      const existing = groupMap.get(key);
-      if (existing) {
-        existing.totalOrdered += itemOrdered;
-        if (existing.rate === 0 && itemRate > 0) {
-          existing.rate = itemRate;
-        }
-        if (existing.articleName === existing.article && articleName !== existing.article) {
-          existing.articleName = articleName;
-        }
+    rawSizeRows.forEach(sr => {
+      const artKey = normalizeTextKey(sr.article);
+      const existingIdx = articleGroupIndexMap.get(artKey);
+      if (existingIdx !== undefined) {
+        articleGroups[existingIdx].sizeRows.push(sr);
       } else {
-        groupMap.set(key, {
-          orderId: order.id,
-          orderNo: poNo,
-          orderDate: order.orderDate || '',
-          deliveryDate: order.deliveryDate || '',
-          article,
-          articleName,
-          artNorm,
-          color,
-          totalOrdered: itemOrdered,
-          rate: itemRate,
-          status: order.status || 'Pending'
+        articleGroupIndexMap.set(artKey, articleGroups.length);
+        articleGroups.push({
+          article: sr.article,
+          sizeRows: [sr]
         });
       }
     });
 
-    groupMap.forEach(g => {
-      const delivered = delBreakdown.deliveredByArticle.get(g.artNorm) || 0;
-      const balance = Math.max(0, g.totalOrdered - delivered);
-      if (mode === 'pending' && balance <= 0) return;
-      if (mode === 'active' && g.totalOrdered <= 0 && delivered <= 0) return;
-      const rate = Number(g.rate) || 0;
-      rows.push({
-        key: `${g.orderId}___${g.artNorm}`,
-        orderId: g.orderId,
-        orderNo: g.orderNo,
-        orderDate: g.orderDate,
-        deliveryDate: g.deliveryDate,
-        article: g.article,
-        articleName: g.articleName || g.article,
-        color: g.color,
-        totalOrdered: g.totalOrdered,
-        rate,
-        orderAmount: Number((g.totalOrdered * rate).toFixed(2)),
-        delivered,
-        recAmount: Number((delivered * rate).toFixed(2)),
-        balance,
-        balanceAmount: Number((balance * rate).toFixed(2)),
-        status: g.status
+    let emittedOrderRow = false;
+    articleGroups.forEach(group => {
+      group.sizeRows.forEach((sr, szIdx) => {
+        const isFirstInOrder = !emittedOrderRow;
+        const isFirstInArticle = szIdx === 0;
+        emittedOrderRow = true;
+
+        const orderQty = sr.ordered;
+        const cuttingReceiveQty = sr.cuttingReceived;
+        const deliveryQty = sr.delivered;
+
+        rows.push({
+          key: `${order.id}___${sr.key}`,
+          orderId: order.id,
+          orderNo: orderNoDisplay,
+          issueDate,
+          closeDate,
+          article: group.article,
+          size: sr.size || '-',
+          orderQty,
+          cuttingReceiveQty,
+          cuttingBalance: orderQty - cuttingReceiveQty,
+          deliveryQty,
+          deliveryBalance: cuttingReceiveQty - deliveryQty,
+          isFirstInOrder,
+          isFirstInArticle,
+          status: order.status || (mode === 'complete' ? 'Completed' : 'Active')
+        });
       });
     });
   });
@@ -2615,7 +2629,7 @@ export const generateCompanyActiveOrdersPdf = (params: {
   companyName: string;
   companyAddress?: string;
   factoryName?: string;
-  reportMode?: 'active' | 'pending';
+  reportMode?: 'active' | 'complete';
   rows: CompanyActiveOrderPreviewRow[];
 }): GeneratedOrderPdfResult => {
   const { companyName, reportMode = 'active', rows } = params;
@@ -2623,67 +2637,63 @@ export const generateCompanyActiveOrdersPdf = (params: {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 8;
-  const contentTopY = 31;
+  const contentTopY = 34;
   const marginBottom = 14;
   const todayStr = formatDate(getTodayKarachiDate()) || getTodayKarachiDate();
 
-  const totalOrderQty = rows.reduce((s, r) => s + r.totalOrdered, 0);
-  const totalOrderAmount = rows.reduce((s, r) => s + r.orderAmount, 0);
-  const totalRecQty = rows.reduce((s, r) => s + r.delivered, 0);
-  const totalRecAmount = rows.reduce((s, r) => s + r.recAmount, 0);
-  const totalBalanceQty = rows.reduce((s, r) => s + r.balance, 0);
-  const totalBalanceAmount = rows.reduce((s, r) => s + r.balanceAmount, 0);
+  const totalOrdersCount = new Set(rows.map(r => r.orderId)).size;
+  const totalOrderQty = rows.reduce((s, r) => s + r.orderQty, 0);
+  const totalCuttingReceive = rows.reduce((s, r) => s + r.cuttingReceiveQty, 0);
+  const totalCuttingBalance = rows.reduce((s, r) => s + r.cuttingBalance, 0);
+  const totalDeliveryQty = rows.reduce((s, r) => s + r.deliveryQty, 0);
+  const totalDeliveryBalance = rows.reduce((s, r) => s + r.deliveryBalance, 0);
 
   const body: Array<Array<string | number>> = rows.map(r => [
-    r.orderNo,
-    formatDate(r.orderDate) || '-',
-    formatDate(r.deliveryDate) || '-',
-    r.article,
-    r.articleName || r.article,
-    formatPoStatusNum(r.totalOrdered),
-    formatPoStatusNum(r.rate),
-    formatPoStatusNum(r.orderAmount),
-    formatPoStatusNum(r.delivered),
-    formatPoStatusNum(r.recAmount),
-    formatPoStatusNum(r.balance),
-    formatPoStatusNum(r.balanceAmount)
+    r.isFirstInOrder ? r.orderNo : '',
+    r.isFirstInOrder ? formatCompactReportDate(r.issueDate) : '',
+    r.isFirstInOrder ? formatCompactReportDate(r.closeDate) : '',
+    r.isFirstInArticle ? r.article : '',
+    r.size || '-',
+    formatPoStatusNum(r.orderQty),
+    formatPoStatusNum(r.cuttingReceiveQty),
+    formatPoStatusNum(r.cuttingBalance),
+    formatPoStatusNum(r.deliveryQty),
+    formatPoStatusNum(r.deliveryBalance)
   ]);
 
-  const totalsCells = [
-    formatPoStatusNum(totalOrderQty),
+  body.push([
+    'TOTAL',
+    `ORDERS: ${totalOrdersCount}`,
     '',
-    formatPoStatusNum(totalOrderAmount),
-    formatPoStatusNum(totalRecQty),
-    formatPoStatusNum(totalRecAmount),
-    formatPoStatusNum(totalBalanceQty),
-    formatPoStatusNum(totalBalanceAmount)
-  ];
-
-  body.push(['Vendor Total', '', '', '', '', ...totalsCells]);
-  body.push(['Grand Total', '', '', '', '', ...totalsCells]);
+    '',
+    '',
+    formatPoStatusNum(totalOrderQty),
+    formatPoStatusNum(totalCuttingReceive),
+    formatPoStatusNum(totalCuttingBalance),
+    formatPoStatusNum(totalDeliveryQty),
+    formatPoStatusNum(totalDeliveryBalance)
+  ]);
 
   autoTable(doc, {
     startY: contentTopY,
     margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
     theme: 'grid',
     head: [[
-      'PO #',
-      'PO Date',
-      'Delivery Date',
-      'Item Code',
-      'Item Name',
+      'Order No',
+      'Issue Date',
+      'Close Date',
+      'Article',
+      'Size',
       'Order Qty',
-      'Rate',
-      'Order Amount',
-      'Rcv. Qty',
-      'Amount',
-      'Balance Qty',
-      'Balance Amount'
+      'Cutting Receive Qty',
+      'Cutting Balance',
+      'Delivery Qty',
+      'Delivery Balance'
     ]],
     body,
     styles: {
-      fontSize: 7.5,
-      cellPadding: 1.8,
+      fontSize: 8,
+      cellPadding: 2,
       textColor: [15, 23, 42],
       lineColor: [203, 213, 225],
       lineWidth: 0.2,
@@ -2691,78 +2701,96 @@ export const generateCompanyActiveOrdersPdf = (params: {
       valign: 'middle'
     },
     headStyles: {
-      fillColor: [248, 250, 252],
-      textColor: [15, 23, 42],
+      fillColor: [23, 37, 84],
+      textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 7.4,
-      lineColor: [100, 116, 139],
+      fontSize: 7.8,
+      lineColor: [30, 58, 138],
       lineWidth: 0.3
     },
     columnStyles: {
-      0: { cellWidth: 19, fontStyle: 'bold' },
-      1: { cellWidth: 20 },
+      0: { cellWidth: 24, fontStyle: 'bold' },
+      1: { cellWidth: 21 },
       2: { cellWidth: 21 },
-      3: { cellWidth: 27, fontStyle: 'bold' },
-      4: { cellWidth: 40 },
-      5: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
-      6: { cellWidth: 16, halign: 'right' },
-      7: { cellWidth: 25, halign: 'right' },
-      8: { cellWidth: 19, halign: 'right' },
-      9: { cellWidth: 22, halign: 'right' },
-      10: { cellWidth: 23, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
-      11: { cellWidth: 29, halign: 'right', fontStyle: 'bold' }
+      3: { cellWidth: 52, fontStyle: 'bold' },
+      4: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+      5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      6: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
+      7: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
+      8: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
+      9: { cellWidth: 29, halign: 'right', fontStyle: 'bold' }
     },
     didParseCell: data => {
-      const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
-      if (firstVal === 'Vendor Total') {
-        data.cell.styles.fillColor = [248, 250, 252];
-        data.cell.styles.fontStyle = 'bold';
-        data.cell.styles.textColor = [15, 23, 42];
-      } else if (firstVal === 'Grand Total') {
-        data.cell.styles.fillColor = [239, 246, 255];
-        data.cell.styles.fontStyle = 'bold';
-        data.cell.styles.textColor = [29, 78, 216];
+      if (data.section === 'head') {
+        if (data.column.index === 7 || data.column.index === 9) {
+          data.cell.styles.fillColor = [6, 95, 70];
+        }
+        return;
+      }
+
+      if (data.section === 'body') {
+        const isTotalRow = data.row.index === rows.length;
+        if (isTotalRow) {
+          data.cell.styles.fillColor = [23, 37, 84];
+          data.cell.styles.textColor = [255, 255, 255];
+          data.cell.styles.fontStyle = 'bold';
+          return;
+        }
+
+        const sourceRow = rows[data.row.index];
+        if (sourceRow) {
+          // Light blue on first line of each order/article, white on subsequent sizes
+          if (sourceRow.isFirstInArticle) {
+            data.cell.styles.fillColor = [239, 246, 255];
+          }
+          // Balance columns light green highlight
+          if (data.column.index === 7 || data.column.index === 9) {
+            data.cell.styles.fillColor = [220, 252, 231];
+            const val = data.column.index === 7 ? sourceRow.cuttingBalance : sourceRow.deliveryBalance;
+            data.cell.styles.textColor = val < 0 ? [185, 28, 28] : [6, 95, 70];
+          }
+        }
       }
     }
   });
 
   const totalPages = doc.getNumberOfPages();
-  const modeLabel = reportMode === 'pending' ? 'PENDING ORDERS' : 'ACTIVE ORDERS';
+  const modeLabel =
+    reportMode === 'complete'
+      ? `COMPLETE ORDERS (${totalOrdersCount})`
+      : `ACTIVE ORDERS (${totalOrdersCount})`;
 
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     doc.setPage(pageNum);
 
-    // Left: Bold Company Name ONLY (No SAWANS badge, No VENDOR NAME prefix, No Address)
+    // Top Blue Header Banner
+    doc.setFillColor(29, 78, 216);
+    doc.rect(marginX, 5, pageWidth - marginX * 2, 14, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(15);
-    doc.setTextColor(15, 23, 42);
-    doc.text(companyName.toUpperCase(), marginX, 16);
+    doc.setFontSize(16);
+    doc.setTextColor(255, 255, 255);
+    doc.text(companyName.toUpperCase(), marginX + 4, 14);
 
-    // Right Top: Solid Black Rectangle with White Bold PURCHASE ORDER STATUS
-    const boxW = 80;
-    const boxH = 10.5;
-    const boxX = pageWidth - marginX - boxW;
-    const boxY = 5.5;
+    // Black PURCHASE ORDER STATUS Box + Date on top right / sub-bar
+    const boxW = 72;
+    const boxH = 8.5;
+    const boxX = pageWidth - marginX - boxW - 3;
+    const boxY = 7.7;
     doc.setFillColor(15, 23, 42);
     doc.rect(boxX, boxY, boxW, boxH, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
+    doc.setFontSize(9.5);
     doc.setTextColor(255, 255, 255);
-    doc.text('PURCHASE ORDER STATUS', boxX + boxW / 2, boxY + 6.9, { align: 'center' });
+    doc.text('PURCHASE ORDER STATUS', boxX + boxW / 2, boxY + 5.7, { align: 'center' });
 
-    // Right Below Box: Date & Report Mode
+    // Sub-bar: Mode Badge + Date
+    doc.setFillColor(241, 245, 249);
+    doc.rect(marginX, 20.5, pageWidth - marginX * 2, 9.5, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(9);
     doc.setTextColor(15, 23, 42);
-    doc.text(`Date : ${todayStr}`, pageWidth - marginX, 20.5, { align: 'right' });
-    doc.setFontSize(7.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text(modeLabel, pageWidth - marginX, 24.5, { align: 'right' });
-
-    // Subtle divider above table
-    doc.setDrawColor(148, 163, 184);
-    doc.setLineWidth(0.3);
-    doc.line(marginX, 27.5, pageWidth - marginX, 27.5);
+    doc.text(modeLabel, marginX + 4, 26.7);
+    doc.text(`Date : ${todayStr}`, pageWidth - marginX - 4, 26.7, { align: 'right' });
 
     drawPageNumberBottom(doc, pageNum, totalPages, marginX, pageWidth, pageHeight);
   }

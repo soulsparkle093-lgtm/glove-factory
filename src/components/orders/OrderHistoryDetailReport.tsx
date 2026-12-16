@@ -168,7 +168,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
       const artTotalOrder = sortedSizes.reduce((sum, r) => sum + r.totalOrder, 0);
       const artCutting = sortedSizes.reduce((sum, r) => sum + r.cutting, 0);
       const artDelivered = sortedSizes.reduce((sum, r) => sum + r.delivered, 0);
-      const artCuttingStock = sortedSizes.reduce((sum, r) => sum + Math.max(0, r.cutting - r.delivered), 0);
+      const artCuttingStock = sortedSizes.reduce((sum, r) => sum + (r.cutting - r.delivered), 0);
       const artExtra = sortedSizes.reduce((sum, r) => sum + computeDisplayExtraCutting(r), 0);
       const artBalance = artTotalOrder - artDelivered;
       return {
@@ -381,11 +381,11 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                             <div className="mt-1 pt-1 border-t border-slate-100">
                               <span className="text-[10px] text-slate-500 block">Cutting Stock</span>
                               {(() => {
-                                const cuttingStock = Math.max(0, row.cutting - row.delivered);
+                                const cuttingStock = row.cutting - row.delivered;
                                 return (
                                   <>
-                                    <span className={`font-mono font-black block ${cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
-                                      {cuttingStock > 0 ? `${cuttingStock.toLocaleString()} Pairs` : '0'}
+                                    <span className={`font-mono font-black block ${cuttingStock < 0 ? 'text-rose-600' : cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                      {cuttingStock !== 0 ? `${cuttingStock.toLocaleString()} Pairs` : '0'}
                                     </span>
                                     {cuttingStock > 0 && !isOrderClosed && onTransferCuttingStockRow && (
                                       <button
@@ -510,7 +510,7 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                         <strong className="text-blue-950 block">
                           {groupBilled.toLocaleString()} / {groupRemainingBill.toLocaleString()}
                         </strong>
-                        <span className="text-[10px] font-bold text-emerald-700 block">
+                        <span className={`text-[10px] font-bold block ${group.cuttingStock < 0 ? 'text-rose-600' : group.cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
                           Stock: {group.cuttingStock.toLocaleString()}
                         </span>
                       </div>
@@ -526,8 +526,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                 <div className="text-[14px] font-bold uppercase tracking-wider text-black">
                   GRAND TOTAL
                 </div>
-                <div className="text-xs font-mono font-black text-emerald-700">
-                  Cutting Stock: {totals.cuttingStock > 0 ? `${totals.cuttingStock.toLocaleString()} Pairs` : '0'}
+                <div className={`text-xs font-mono font-black ${totals.cuttingStock < 0 ? 'text-rose-600' : totals.cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                  Cutting Stock: {totals.cuttingStock !== 0 ? `${totals.cuttingStock.toLocaleString()} Pairs` : '0'}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2.5 text-xs">
@@ -761,11 +761,11 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </td>
                       <td className="border border-slate-200 px-3 py-2.5 text-right font-mono tabular-nums text-xs bg-white">
                         {(() => {
-                          const cuttingStock = Math.max(0, row.cutting - row.delivered);
+                          const cuttingStock = row.cutting - row.delivered;
                           return (
                             <>
-                              <span className={`block font-black ${cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
-                                {cuttingStock > 0 ? `${cuttingStock.toLocaleString()} Pairs` : '0'}
+                              <span className={`block font-black ${cuttingStock < 0 ? 'text-rose-600' : cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                {cuttingStock !== 0 ? `${cuttingStock.toLocaleString()} Pairs` : '0'}
                               </span>
                               {cuttingStock > 0 && !isOrderClosed && onTransferCuttingStockRow && (
                                 <button
@@ -898,8 +898,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                       </span>
                     )}
                   </td>
-                  <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black text-emerald-800">
-                    {group.cuttingStock > 0 ? `${group.cuttingStock.toLocaleString()} Pairs` : '0'}
+                  <td className={`border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-xs font-black ${group.cuttingStock < 0 ? 'text-rose-600' : group.cuttingStock > 0 ? 'text-emerald-800' : 'text-slate-400'}`}>
+                    {group.cuttingStock !== 0 ? `${group.cuttingStock.toLocaleString()} Pairs` : '0'}
                   </td>
                   <td className="border border-blue-200 px-3 py-2 text-right font-mono tabular-nums text-[11px] font-bold text-blue-950">
                     <div>
@@ -971,8 +971,8 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     </span>
                   )}
                 </td>
-                <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-black text-emerald-700">
-                  {totals.cuttingStock > 0 ? `${totals.cuttingStock.toLocaleString()} Pairs` : '0'}
+                <td className={`border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[13px] font-black ${totals.cuttingStock < 0 ? 'text-rose-600' : totals.cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                  {totals.cuttingStock !== 0 ? `${totals.cuttingStock.toLocaleString()} Pairs` : '0'}
                 </td>
                 <td className="border-t border-b border-[#D0D0D0] bg-white px-3.5 py-3 text-right font-mono tabular-nums text-[12px] font-bold text-black">
                   <div className="text-right space-y-0.5">

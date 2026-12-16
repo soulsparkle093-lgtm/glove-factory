@@ -1149,9 +1149,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       order,
       deliveryHistory: deliveryHistory || [],
       orderDispatchHistory: orderDispatchHistory || [],
-      deletedDeliveryIds: deletedDeliveryIdsList
+      deletedDeliveryIds: deletedDeliveryIdsList,
+      exportBills: exportBills || []
     });
-  }, [order, deliveryHistory, orderDispatchHistory, deletedDeliveryIdsList]);
+  }, [order, deliveryHistory, orderDispatchHistory, deletedDeliveryIdsList, exportBills]);
 
   const getSizeDelivered = (article: string, size: string) =>
     orderDerivedMetrics?.getSizeMetrics(article, size)?.delivered ??
@@ -5259,7 +5260,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 </div>
                                 {(() => {
                                   const cutRec = getSizeCuttingReceived(itemArticle, sr.size);
-                                  const cutStock = Math.max(0, cutRec - deliveredForSize);
+                                  const cutStock = cutRec - deliveredForSize;
                                   return (
                                     <div className="mt-1.5 pt-1 border-t border-slate-200 space-y-1">
                                       <div>
@@ -5270,8 +5271,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       </div>
                                       <div>
                                         <span className="text-[10px] font-sans font-bold uppercase text-slate-500 block">Cutting Stock</span>
-                                        <div className={`font-black ${cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
-                                          {cutStock > 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
+                                        <div className={`font-black ${cutStock < 0 ? 'text-rose-600' : cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                          {cutStock !== 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
                                         </div>
                                       </div>
                                     </div>
@@ -5554,11 +5555,11 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                 <td className="py-2.5 px-4 text-right font-mono">
                                   {(() => {
                                     const cutRec = getSizeCuttingReceived(itemArticle, sr.size);
-                                    const cutStock = Math.max(0, cutRec - deliveredForSize);
+                                    const cutStock = cutRec - deliveredForSize;
                                     return (
                                       <div className="space-y-1">
-                                        <div className={`font-black ${cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
-                                          {cutStock > 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
+                                        <div className={`font-black ${cutStock < 0 ? 'text-rose-600' : cutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                          {cutStock !== 0 ? `${cutStock.toLocaleString()} Pairs` : '0'}
                                         </div>
                                         <div className="text-[10px] font-semibold text-amber-700">
                                           Cutting Rec: {cutRec.toLocaleString()}
@@ -5798,13 +5799,17 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         : `Extra Delivered: ${Math.abs(articleTotalRemaining).toLocaleString()} Pairs`}
                                   </div>
                                 </td>
-                                <td className="py-2.5 px-4 text-right font-mono font-black text-emerald-700 border-t border-b border-[#D0D0D0]">
+                                <td className="py-2.5 px-4 text-right font-mono font-black border-t border-b border-[#D0D0D0]">
                                   {(() => {
                                     const artCutStock = sizeRows.reduce(
-                                      (s, sr) => s + Math.max(0, getSizeCuttingReceived(itemArticle, sr.size) - getSizeDelivered(itemArticle, sr.size)),
+                                      (s, sr) => s + (getSizeCuttingReceived(itemArticle, sr.size) - getSizeDelivered(itemArticle, sr.size)),
                                       0
                                     );
-                                    return artCutStock > 0 ? `${artCutStock.toLocaleString()} Pairs` : '0';
+                                    return (
+                                      <span className={artCutStock < 0 ? 'text-rose-600' : artCutStock > 0 ? 'text-emerald-700' : 'text-slate-400'}>
+                                        {artCutStock !== 0 ? `${artCutStock.toLocaleString()} Pairs` : '0'}
+                                      </span>
+                                    );
                                   })()}
                                 </td>
                                 <td className="py-2.5 px-4 text-right font-mono font-bold border-t border-b border-[#D0D0D0]">
@@ -5881,55 +5886,99 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
             );
           })}
 
-          {validOrderItems.length === 0 && (order.cuttingArticleSizes?.length || 0) > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50/40 overflow-hidden">
-              <div className="px-4 py-2.5 bg-amber-100/70 border-b border-amber-200 flex items-center justify-between text-xs font-black text-amber-950">
-                <span>Cutting-Linked Articles &amp; Sizes (Ordered Qty: 0 — Zero Order)</span>
-                <span className="font-mono">Total Cutting: {cuttingReceivedPairs.toLocaleString()} Pairs</span>
-              </div>
-              <DragScrollDiv className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[10px] border-b border-slate-200">
-                    <tr>
-                      <th className="py-2 px-4">Article</th>
-                      <th className="py-2 px-4">Size</th>
-                      <th className="py-2 px-4 text-right">Ordered Qty</th>
-                      <th className="py-2 px-4 text-right">Delivered</th>
-                      <th className="py-2 px-4 text-right">Balance</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {(order.cuttingArticleSizes || []).map((cas, idx) => {
-                      const deliveredZero = orderDeliveryRecords
-                        .filter(
-                          d =>
-                            normalizeTextKey(d.article) === normalizeTextKey(cas.article) &&
-                            canonicalSizeKey(d.size) === canonicalSizeKey(cas.size)
-                        )
-                        .reduce((s, d) => s + d.signedQty, 0);
-                      return (
-                        <tr key={`${cas.article}-${cas.size}-${idx}`}>
-                          <td className="py-2.5 px-4 font-bold text-slate-900">{cas.article}</td>
-                          <td className="py-2.5 px-4 font-mono font-bold text-slate-700">Size {cas.size}</td>
+          {(() => {
+            const orderedRowKeys = new Set<string>();
+            validOrderItems.forEach(item => {
+              const art = normalizeTextKey(item.title || item.gloveType || item.article || '');
+              if (!art) return;
+              if (item.customSizes && item.customSizes.length > 0) {
+                item.customSizes.forEach(cs => orderedRowKeys.add(`${art}___${canonicalSizeKey(cs.size || 'Standard')}`));
+              } else {
+                const szKeys = Object.entries(item.sizes || {}).filter(([, q]) => Number(q) > 0).map(([k]) => k);
+                if (szKeys.length > 0) {
+                  szKeys.forEach(sz => orderedRowKeys.add(`${art}___${canonicalSizeKey(sz)}`));
+                } else {
+                  const origQty = Number(item.originalQty) || Number(item.totalPairs) || Number(item.qty) || 0;
+                  const rawSz = (item.size || '').trim();
+                  const cleanSz = rawSz === '10000' || rawSz === '10,000' || rawSz === String(origQty) ? 'Standard' : rawSz || 'Standard';
+                  orderedRowKeys.add(`${art}___${canonicalSizeKey(cleanSz)}`);
+                }
+              }
+            });
+            const extraDerivedRows = (orderDerivedMetrics?.sizeRows || []).filter(sr => {
+              if (orderedRowKeys.has(sr.key)) return false;
+              return sr.ordered === 0 && (sr.cuttingReceived !== 0 || sr.delivered !== 0 || sr.billed !== 0);
+            });
+            if (extraDerivedRows.length === 0 && !(validOrderItems.length === 0 && (order.cuttingArticleSizes?.length || 0) > 0)) {
+              return null;
+            }
+            const displayRows = extraDerivedRows.length > 0
+              ? extraDerivedRows.map(sr => ({
+                  article: sr.article,
+                  size: sr.size,
+                  cutting: sr.cuttingReceived,
+                  delivered: sr.delivered,
+                  cuttingStock: sr.cuttingStock,
+                  billed: sr.billed
+                }))
+              : (order.cuttingArticleSizes || []).map(cas => {
+                  const delZ = getSizeDelivered(cas.article, cas.size);
+                  const cutZ = getSizeCuttingReceived(cas.article, cas.size);
+                  return {
+                    article: cas.article,
+                    size: cas.size,
+                    cutting: cutZ,
+                    delivered: delZ,
+                    cuttingStock: cutZ - delZ,
+                    billed: 0
+                  };
+                });
+
+            return (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/40 overflow-hidden">
+                <div className="px-4 py-2.5 bg-amber-100/70 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs font-black text-amber-950">
+                  <span>Direct Bill / Zero-Order Articles (Ordered Qty: 0)</span>
+                  <span className="font-mono">Total Cutting: {cuttingReceivedPairs.toLocaleString()} Pairs</span>
+                </div>
+                <DragScrollDiv className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[10px] border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-4">Article</th>
+                        <th className="py-2 px-4">Size</th>
+                        <th className="py-2 px-4 text-right">Ordered Qty</th>
+                        <th className="py-2 px-4 text-right">Cutting Received</th>
+                        <th className="py-2 px-4 text-right">Delivered</th>
+                        <th className="py-2 px-4 text-right">Cutting Stock</th>
+                        <th className="py-2 px-4 text-right">Billed</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {displayRows.map((dr, idx) => (
+                        <tr key={`${dr.article}-${dr.size}-${idx}`}>
+                          <td className="py-2.5 px-4 font-bold text-slate-900">{dr.article}</td>
+                          <td className="py-2.5 px-4 font-mono font-bold text-slate-700">Size {dr.size}</td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-500">0 Pairs</td>
-                          <td className={`py-2.5 px-4 text-right font-mono font-bold ${deliveredZero < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                            {deliveredZero.toLocaleString()} Pairs
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-amber-700">
+                            {dr.cutting.toLocaleString()} Pairs
                           </td>
-                          <td className={`py-2.5 px-4 text-right font-mono font-black ${deliveredZero > 0 ? 'text-amber-700' : deliveredZero < 0 ? 'text-rose-700' : 'text-slate-600'}`}>
-                            {deliveredZero > 0
-                              ? `Extra Delivered: ${deliveredZero.toLocaleString()} Pairs`
-                              : deliveredZero < 0
-                                ? `Net Return: ${Math.abs(deliveredZero).toLocaleString()} Pairs`
-                                : '0 Pairs'}
+                          <td className={`py-2.5 px-4 text-right font-mono font-bold ${dr.delivered < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                            {dr.delivered.toLocaleString()} Pairs
+                          </td>
+                          <td className={`py-2.5 px-4 text-right font-mono font-black ${dr.cuttingStock < 0 ? 'text-rose-600' : dr.cuttingStock > 0 ? 'text-emerald-700' : 'text-slate-400'}`}>
+                            {dr.cuttingStock !== 0 ? `${dr.cuttingStock.toLocaleString()} Pairs` : '0'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-blue-700">
+                            {dr.billed.toLocaleString()} Pairs
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </DragScrollDiv>
-            </div>
-          )}
+                      ))}
+                    </tbody>
+                  </table>
+                </DragScrollDiv>
+              </div>
+            );
+          })()}
 
         </div>
       </section>
@@ -6391,6 +6440,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           deliveryHistory,
                           orderDispatchHistory,
                           deletedDeliveryIds: deletedDeliveryIdsList,
+                          exportBills,
                           factoryName: settings?.factoryName
                         });
                       };
@@ -7160,41 +7210,45 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                               <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
                             </button>
-                            <button
-                              type="button"
-                              onMouseDown={e => e.stopPropagation()}
-                              onClick={e => {
-                                e.stopPropagation();
-                                isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items);
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border border-slate-200 bg-white text-slate-700 cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3 text-blue-600" />
-                              <span>Edit</span>
-                            </button>
-                            {canDeleteRecords && (
-                              <button
-                                type="button"
-                                onMouseDown={e => e.stopPropagation()}
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  setPendingDeletePass({
-                                    isBulk: grp.isBulk || grp.items.length > 1,
-                                    entryType: grp.entryType,
-                                    deliveryIds: grp.items.map(i => i.id),
-                                    gatePassNo: grp.gatePassNo,
-                                    billNo: grp.billNo,
-                                    customerName: grp.deliveredTo || order.customerName,
-                                    date: grp.date,
-                                    totalQty: grp.totalQty,
-                                    summaryLabel: uniqueArticles.join(', ')
-                                  });
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-rose-600 text-white cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>Delete</span>
-                              </button>
+                            {!grp.items.some(i => i.id.startsWith('expbill-')) && (
+                              <>
+                                <button
+                                  type="button"
+                                  onMouseDown={e => e.stopPropagation()}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border border-slate-200 bg-white text-slate-700 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3 text-blue-600" />
+                                  <span>Edit</span>
+                                </button>
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onMouseDown={e => e.stopPropagation()}
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      setPendingDeletePass({
+                                        isBulk: grp.isBulk || grp.items.length > 1,
+                                        entryType: grp.entryType,
+                                        deliveryIds: grp.items.map(i => i.id),
+                                        gatePassNo: grp.gatePassNo,
+                                        billNo: grp.billNo,
+                                        customerName: grp.deliveredTo || order.customerName,
+                                        date: grp.date,
+                                        totalQty: grp.totalQty,
+                                        summaryLabel: uniqueArticles.join(', ')
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-rose-600 text-white cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Delete</span>
+                                  </button>
+                                )}
+                              </>
                             )}
                             <button
                               type="button"
@@ -7457,43 +7511,47 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                                       <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onMouseDown={e => e.stopPropagation()}
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items);
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:text-blue-700 hover:bg-blue-50 text-[11px] font-bold cursor-pointer"
-                                      title="Edit Gate Pass"
-                                    >
-                                      <Pencil className="w-3 h-3 text-blue-600" />
-                                      <span>Edit</span>
-                                    </button>
-                                    {canDeleteRecords && (
-                                      <button
-                                        type="button"
-                                        onMouseDown={e => e.stopPropagation()}
-                                        onClick={e => {
-                                          e.stopPropagation();
-                                          setPendingDeletePass({
-                                            isBulk: grp.isBulk || grp.items.length > 1,
-                                            entryType: grp.entryType,
-                                            deliveryIds: grp.items.map(i => i.id),
-                                            gatePassNo: grp.gatePassNo,
-                                            billNo: grp.billNo,
-                                            customerName: grp.deliveredTo || order.customerName,
-                                            date: grp.date,
-                                            totalQty: grp.totalQty,
-                                            summaryLabel: uniqueArticles.join(', ')
-                                          });
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-600 text-white hover:bg-rose-700 text-[11px] font-bold cursor-pointer"
-                                        title="Delete Gate Pass"
-                                      >
-                                        <Trash2 className="w-3 h-3" />
-                                        <span>Delete</span>
-                                      </button>
+                                    {!grp.items.some(i => i.id.startsWith('expbill-')) && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onMouseDown={e => e.stopPropagation()}
+                                          onClick={e => {
+                                            e.stopPropagation();
+                                            isReturn ? handleOpenReturnModal(grp.items) : handleOpenEditGatePassGroup(grp.items);
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:text-blue-700 hover:bg-blue-50 text-[11px] font-bold cursor-pointer"
+                                          title="Edit Gate Pass"
+                                        >
+                                          <Pencil className="w-3 h-3 text-blue-600" />
+                                          <span>Edit</span>
+                                        </button>
+                                        {canDeleteRecords && (
+                                          <button
+                                            type="button"
+                                            onMouseDown={e => e.stopPropagation()}
+                                            onClick={e => {
+                                              e.stopPropagation();
+                                              setPendingDeletePass({
+                                                isBulk: grp.isBulk || grp.items.length > 1,
+                                                entryType: grp.entryType,
+                                                deliveryIds: grp.items.map(i => i.id),
+                                                gatePassNo: grp.gatePassNo,
+                                                billNo: grp.billNo,
+                                                customerName: grp.deliveredTo || order.customerName,
+                                                date: grp.date,
+                                                totalQty: grp.totalQty,
+                                                summaryLabel: uniqueArticles.join(', ')
+                                              });
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-600 text-white hover:bg-rose-700 text-[11px] font-bold cursor-pointer"
+                                            title="Delete Gate Pass"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            <span>Delete</span>
+                                          </button>
+                                        )}
+                                      </>
                                     )}
                                     <button
                                       type="button"

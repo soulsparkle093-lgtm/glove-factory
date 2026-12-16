@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { ExportBill, Party, PartyTransaction } from '../types/factory';
 import { FactorySettings } from '../data/initialFactoryData';
 import { formatGloveItemName } from './formHelpers';
+import { splitBillItemsAndAdjustments } from './billAdjustments';
 
 import { toPlainDateYMD } from './factoryFormatters';
 import { openPdfInViewer } from './pdfViewerBus';
@@ -418,73 +419,171 @@ export const downloadExportBillPdf = (params: {
   doc.setFontSize(9.5);
   doc.text(formatDDMMYYYY(bill.date), pageWidth - 14, 56, { align: 'right' });
 
+  const split = splitBillItemsAndAdjustments(bill);
   const items =
-    bill.items && bill.items.length > 0
-      ? bill.items.map((it, idx) => {
+    split.glovesItems.length > 0
+      ? split.glovesItems.map((it, idx) => {
           const articleName = formatGloveItemName(it.article);
           return [
             idx + 1,
             it.size && it.size.toLowerCase() !== 'standard' ? `${articleName} (${it.size})` : articleName,
             (Number(it.qty) || 0).toLocaleString(),
             formatRs(Number(it.rate) || 0, currency),
-            formatRs(Number(it.amount) || 0, currency)
+            it.rowType === 'minus' ? `- ${formatRs(Number(it.amount) || 0, currency)}` : formatRs(Number(it.amount) || 0, currency)
           ];
         })
-      : [
-          [
-            1,
-            formatGloveItemName(bill.description || 'Export Gloves'),
-            (Number(bill.totalPairs) || 0).toLocaleString(),
-            '-',
-            formatRs(bill.billAmount, currency)
-          ]
-        ];
+      : split.adjustments.length > 0
+        ? []
+        : [
+            [
+              1,
+              formatGloveItemName(bill.description || 'Export Gloves'),
+              (Number(bill.totalPairs) || 0).toLocaleString(),
+              '-',
+              formatRs(bill.billAmount, currency)
+            ]
+          ];
 
-  autoTable(doc, {
-    startY: 70,
-    margin: { left: 14, right: 14, bottom: 25 },
-    theme: 'grid',
-    head: [['#', 'Name', 'Qty', 'Price', 'Amount']],
-    body: items,
-    styles: {
-      fontSize: 9,
-      cellPadding: 3,
-      fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
-      fontStyle: 'bold'
-    },
-    headStyles: {
-      fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
-      fontStyle: 'bold'
-    },
-    columnStyles: {
-      0: { halign: 'center', cellWidth: 12 },
-      2: { halign: 'right' },
-      3: { halign: 'right' },
-      4: { halign: 'right', fontStyle: 'bold' }
+  let y = 70;
+  if (items.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 14, right: 14, bottom: 25 },
+      theme: 'grid',
+      head: [['#', 'Gloves Item / Article', 'Qty (Pairs)', 'Price', 'Amount']],
+      body: items,
+      styles: {
+        fontSize: 9,
+        cellPadding: 3,
+        fillColor: [255, 255, 255],
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        fontStyle: 'bold'
+      },
+      headStyles: {
+        fillColor: [255, 255, 255],
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        fontStyle: 'bold'
+      },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 12 },
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right', fontStyle: 'bold' }
+      }
+    });
+    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    y = (typeof last?.finalY === 'number' ? last.finalY : 120) + 6;
+  }
+
+  if (split.adjustments.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(0, 0, 0);
+    doc.text('Additional Adjustments (Expense / Freight / Tax / Discount)', 14, y + 2);
+    autoTable(doc, {
+      startY: y + 5,
+      margin: { left: 14, right: 14, bottom: 25 },
+      theme: 'grid',
+      head: [['#', 'Type', 'Description', 'Qty / Size', '+ / -', 'Amount']],
+      body: split.adjustments.map((adj, idx) => [
+        idx + 1,
+        adj.category,
+        adj.description,
+        [adj.qty ? String(adj.qty) : '', adj.size || ''].filter(Boolean).join(' / ') || '-',
+        adj.sign === 'minus' ? 'MINUS (-)' : 'PLUS (+)',
+        `${adj.sign === 'minus' ? '-' : '+'} ${formatRs(Math.abs(Number(adj.amount) || 0), currency)}`
+      ]),
+      styles: {
+        fontSize: 8.5,
+        cellPadding: 2.5,
+        fillColor: [255, 255, 255],
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        fontStyle: 'bold'
+      },
+      headStyles: {
+        fillColor: [245, 247, 250],
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        fontStyle: 'bold'
+      },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 10 },
+        1: { cellWidth: 24 },
+        4: { halign: 'center', cellWidth: 22 },
+        5: { halign: 'right', cellWidth: 30 }
+      }
+    });
+    const lastAdj = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    y = (typeof lastAdj?.finalY === 'number' ? lastAdj.finalY : y + 30) + 8;
+  } else {
+    y += 4;
+  }
+
+  const paidAmt = Number(bill.paidAmount) || 0;
+  const remBal = Math.max(0, (Number(bill.billAmount) || 0) - paidAmt);
+
+  if (split.hasAnyAdjustments) {
+    const summaryX = pageWidth - 82;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(0, 0, 0);
+    doc.text('Total Gloves Pairs:', summaryX, y);
+    doc.text(`${split.glovesTotalPairs.toLocaleString()} Pairs`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+    doc.text('Total Gloves Amount:', summaryX, y);
+    doc.text(formatRs(split.glovesAmount, currency), pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+    doc.setTextColor(5, 120, 80);
+    doc.text('+ Total Expenses:', summaryX, y);
+    doc.text(`+ ${formatRs(split.totalExpensePlus, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+    doc.text('+ Total Freight:', summaryX, y);
+    doc.text(`+ ${formatRs(split.totalFreightPlus, currency)}`, pageWidth - 14, y, { align: 'right' });
+    if (split.totalOtherPlus > 0) {
+      y += 5.5;
+      doc.text('+ Total Tax / Other:', summaryX, y);
+      doc.text(`+ ${formatRs(split.totalOtherPlus, currency)}`, pageWidth - 14, y, { align: 'right' });
     }
-  });
+    y += 5.5;
+    doc.setTextColor(190, 18, 60);
+    doc.text('- Total Minus:', summaryX, y);
+    doc.text(`- ${formatRs(split.totalAdjustmentsMinus, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 6;
+    doc.setDrawColor(0, 0, 0);
+    doc.line(summaryX, y - 3, pageWidth - 14, y - 3);
+    doc.setFontSize(11);
+    doc.setTextColor(0, 0, 0);
+    doc.text('TOTAL BALANCE:', summaryX, y + 2);
+    doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y + 2, { align: 'right' });
+    if (paidAmt > 0) {
+      y += 7;
+      doc.setFontSize(9);
+      doc.text('Advance / Paid:', summaryX, y + 2);
+      doc.text(`- ${formatRs(paidAmt, currency)}`, pageWidth - 14, y + 2, { align: 'right' });
+      y += 5.5;
+      doc.setFontSize(10);
+      doc.text('Remaining Balance:', summaryX, y + 2);
+      doc.text(formatRs(remBal, currency), pageWidth - 14, y + 2, { align: 'right' });
+    }
+  } else {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(0, 0, 0);
+    doc.text('Total', pageWidth - 65, y);
+    doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y, { align: 'right' });
 
-  const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
-  let y = (typeof last?.finalY === 'number' ? last.finalY : 120) + 10;
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(0, 0, 0);
-  doc.text('Total', pageWidth - 65, y);
-  doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y, { align: 'right' });
-
-  y += 7;
-  doc.setDrawColor(0, 0, 0);
-  doc.line(pageWidth - 70, y - 4, pageWidth - 14, y - 4);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(0, 0, 0);
-  doc.text('Grand Total', pageWidth - 65, y + 2);
-  doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y + 2, { align: 'right' });
+    y += 7;
+    doc.setDrawColor(0, 0, 0);
+    doc.line(pageWidth - 70, y - 4, pageWidth - 14, y - 4);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(0, 0, 0);
+    doc.text('Grand Total', pageWidth - 65, y + 2);
+    doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y + 2, { align: 'right' });
+  }
 
   if (bill.description || bill.orderNo) {
     y += 14;

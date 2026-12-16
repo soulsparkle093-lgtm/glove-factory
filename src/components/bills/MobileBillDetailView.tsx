@@ -15,6 +15,7 @@ import {
   X
 } from 'lucide-react';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
+import { ExportBillAdjustment } from '../../types/factory';
 import { formatCurrency } from '../../utils/factoryFormatters';
 import { formatGloveItemName } from '../../utils/formHelpers';
 
@@ -50,6 +51,12 @@ interface MobileBillDetailViewProps {
   customerAddress?: string;
   onSaveAddress?: (nextAddress: string) => void;
   items: MobileBillTableItem[];
+  adjustments?: ExportBillAdjustment[];
+  glovesAmount?: number;
+  totalExpensePlus?: number;
+  totalFreightPlus?: number;
+  totalOtherPlus?: number;
+  totalAdjustmentsMinus?: number;
   totalQty: number;
   totalAmount: number;
   currency: string;
@@ -98,6 +105,12 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
   customerAddress,
   onSaveAddress,
   items,
+  adjustments,
+  glovesAmount,
+  totalExpensePlus = 0,
+  totalFreightPlus = 0,
+  totalOtherPlus = 0,
+  totalAdjustmentsMinus = 0,
   totalQty,
   totalAmount,
   currency,
@@ -486,7 +499,9 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                 </tbody>
                 <tfoot className={`border-t-2 font-black ${isCancelled ? 'bg-rose-50 border-rose-200' : 'bg-blue-50 border-blue-200'}`}>
                   <tr>
-                    <td className="py-2.5 px-3 text-slate-900 whitespace-nowrap">Total</td>
+                    <td className="py-2.5 px-3 text-slate-900 whitespace-nowrap">
+                      {adjustments && adjustments.length > 0 ? 'Total Gloves' : 'Total'}
+                    </td>
                     <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
                       {isCancelled ? '0' : Number(totalQty || 0).toLocaleString()}
                     </td>
@@ -494,15 +509,99 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                     <td className={`py-2.5 px-3 text-right font-mono tabular-nums text-[13.5px] whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
                       {isCancelled
                         ? formatCurrency(0, currency)
-                        : totalAmount < 0
-                          ? `-${formatCurrency(Math.abs(totalAmount), currency)}`
-                          : formatCurrency(totalAmount, currency)}
+                        : (() => {
+                            const gAmt = adjustments && adjustments.length > 0 ? (glovesAmount ?? totalAmount) : totalAmount;
+                            return gAmt < 0
+                              ? `-${formatCurrency(Math.abs(gAmt), currency)}`
+                              : formatCurrency(gAmt, currency);
+                          })()}
                     </td>
                   </tr>
                 </tfoot>
               </table>
             </div>
           </DragScrollDiv>
+
+          {adjustments && adjustments.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+              <div className="bg-slate-100 px-3 py-2 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-700">
+                Additional Adjustments (Expense / Freight / Deductions)
+              </div>
+              <div className="divide-y divide-slate-100">
+                {adjustments.map((adj, idx) => {
+                  const isMinus = adj.sign === 'minus';
+                  const qtySizeText = [
+                    adj.qty ? `Qty: ${Number(adj.qty).toLocaleString()}` : '',
+                    adj.size ? adj.size : ''
+                  ]
+                    .filter(Boolean)
+                    .join(' • ');
+                  return (
+                    <div
+                      key={adj.id || idx}
+                      className={`px-3 py-2.5 flex items-center justify-between gap-2 text-xs ${
+                        isMinus ? 'bg-rose-50/70' : 'bg-emerald-50/35'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[9.5px] font-black uppercase">
+                            {adj.category}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9.5px] font-black uppercase ${
+                              isMinus ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
+                            }`}
+                          >
+                            {isMinus ? '- MINUS' : '+ PLUS'}
+                          </span>
+                        </div>
+                        <div className="font-bold text-slate-900 mt-1 break-words">{adj.description}</div>
+                        {qtySizeText && <div className="text-[10.5px] font-mono text-slate-500 mt-0.5">{qtySizeText}</div>}
+                      </div>
+                      <div className={`font-mono tabular-nums font-black whitespace-nowrap ${isMinus ? 'text-rose-700' : 'text-emerald-700'}`}>
+                        {isMinus ? '-' : '+'} {formatCurrency(Math.abs(Number(adj.amount) || 0), currency)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="bg-slate-50 border-t border-slate-200 p-3 space-y-1 text-xs font-mono">
+                <div className="flex items-center justify-between text-slate-700 font-bold">
+                  <span>Total Gloves Amount</span>
+                  <span className="tabular-nums font-black text-slate-900">{formatCurrency(glovesAmount ?? 0, currency)}</span>
+                </div>
+                <div className="flex items-center justify-between text-emerald-700 font-bold">
+                  <span>+ Total Expenses</span>
+                  <span className="tabular-nums font-black">+ {formatCurrency(totalExpensePlus, currency)}</span>
+                </div>
+                <div className="flex items-center justify-between text-emerald-700 font-bold">
+                  <span>+ Total Freight</span>
+                  <span className="tabular-nums font-black">+ {formatCurrency(totalFreightPlus, currency)}</span>
+                </div>
+                {totalOtherPlus > 0 && (
+                  <div className="flex items-center justify-between text-emerald-700 font-bold">
+                    <span>+ Total Tax / Other</span>
+                    <span className="tabular-nums font-black">+ {formatCurrency(totalOtherPlus, currency)}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between text-rose-700 font-bold">
+                  <span>- Total Minus</span>
+                  <span className="tabular-nums font-black">- {formatCurrency(totalAdjustmentsMinus, currency)}</span>
+                </div>
+                <div className="flex items-center justify-between pt-1.5 border-t border-slate-300 text-sm font-black text-blue-700">
+                  <span>= TOTAL BALANCE</span>
+                  <span className="tabular-nums">
+                    {isCancelled
+                      ? formatCurrency(0, currency)
+                      : totalAmount < 0
+                        ? `-${formatCurrency(Math.abs(totalAmount), currency)}`
+                        : formatCurrency(totalAmount, currency)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Details / Paid / Remaining Box */}
           {(detailsNote || (!isCancelled && (paidAmount || 0) > 0)) && (

@@ -12,6 +12,7 @@ import {
 } from '../types/factory';
 import { getTodayKarachiDate, toPlainDateYMD } from './factoryFormatters';
 import { computeOrderBillSummary, doesBillBelongToOrder } from './orderBillCalculations';
+import { isNonStockLedgerEntryName } from './stockFilters';
 
 export const normalizeTextKey = (value?: string | null): string =>
   (value || '').trim().toLowerCase();
@@ -68,7 +69,7 @@ export interface DeduplicatedOrderDeliveryEntry {
   rate: number;
   amount: number;
   notes?: string;
-  source: 'delivery_history' | 'dispatch_fallback';
+  source: 'delivery_history' | 'dispatch_fallback' | 'export_bill_fallback';
 }
 
 export const isReturnInwardEntry = (d: any): boolean => {
@@ -125,8 +126,9 @@ export function getOrderDeliveryBreakdown(params: {
   deliveryHistory: DeliveryHistoryEntry[];
   orderDispatchHistory?: OrderDispatchHistory[];
   deletedDeliveryIds?: Set<string> | string[];
+  exportBills?: ExportBill[];
 }): OrderDeliveryBreakdownResult {
-  const { order, deliveryHistory, orderDispatchHistory = [], deletedDeliveryIds } = params;
+  const { order, deliveryHistory, orderDispatchHistory = [], deletedDeliveryIds, exportBills = [] } = params;
   const deletedSet =
     deletedDeliveryIds instanceof Set
       ? deletedDeliveryIds
@@ -323,6 +325,67 @@ export function getOrderDeliveryBreakdown(params: {
       });
   }
 
+  // Merge unlinked active Export Bill items belonging to this order so direct/manual bills
+  // immediately reflect in Delivered & Cutting Stock (-50 before cutting) without double-counting deliveryHistory
+  (exportBills || []).forEach(b => {
+    if (!b || b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+    if (!doesBillBelongToOrder(b, order)) return;
+    const bBillNoLow = normalizeTextKey(b.billNo);
+    const linkedIds = new Set(b.linkedDeliveryIds || []);
+    (b.items || []).forEach((itm, idx) => {
+      const art = (itm.article || '').trim();
+      if (!art || isNonStockLedgerEntryName(art)) return;
+      const qty = Math.abs(Number(itm.qty) || 0);
+      if (qty <= 0) return;
+      const expId = `expbill-${b.id}-${idx}`;
+      if (seenIds.has(expId) || deletedSet.has(expId)) return;
+
+      const artK = normalizeTextKey(art);
+      const szK = canonicalSizeKey(itm.size);
+      const alreadyInDel = matchingStock.some(d => {
+        if (deletedSet.has(d.id) || isReturnInwardEntry(d)) return false;
+        if (normalizeTextKey(d.article) !== artK) return false;
+        if (linkedIds.has(d.id)) {
+          return !szK || szK === 'standard' || canonicalSizeKey(d.size) === szK;
+        }
+        return Boolean(
+          (bBillNoLow && normalizeTextKey(d.billNo) === bBillNoLow) ||
+          (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId))
+        ) && (!szK || szK === 'standard' || canonicalSizeKey(d.size) === szK || (d.orderId === b.orderId || d.customerOrderId === b.orderId));
+      });
+      if (alreadyInDel) return;
+
+      seenIds.add(expId);
+      const cleanSize = (itm.size || 'Standard').trim() || 'Standard';
+      const normSz = normalizeSizeKey(cleanSize);
+      const hasExplicitSize = normSz.length > 0 && normSz !== 'all';
+      const dateStr = toPlainDateYMD(b.date || b.createdAt) || getTodayKarachiDate();
+      const rate = Number(itm.rate) || 0;
+      const amount = Number(itm.amount) || qty * rate;
+
+      entries.push({
+        id: expId,
+        orderId,
+        date: dateStr,
+        gatePassNo: 'Direct Bill',
+        billNo: (b.billNo || '').trim() || '-',
+        article: art,
+        size: cleanSize,
+        hasExplicitSize,
+        qty,
+        entryType: 'delivery',
+        customerName: b.companyName || order.customerName || '',
+        vehicleNo: '',
+        driverName: '',
+        biltyNo: '',
+        rate,
+        amount,
+        notes: b.description || `Direct Export Bill #${b.billNo || ''}`,
+        source: 'export_bill_fallback'
+      });
+    });
+  });
+
   const outwardEntries = entries.filter(e => e.entryType === 'delivery');
   const returnInwardEntries = entries.filter(e => e.entryType === 'return_inward');
 
@@ -372,6 +435,7 @@ export function getDeliveredQty(params: {
   deliveryHistory: DeliveryHistoryEntry[];
   orderDispatchHistory?: OrderDispatchHistory[];
   deletedDeliveryIds?: Set<string> | string[];
+  exportBills?: ExportBill[];
 }): number {
   return getOrderDeliveryBreakdown(params).netDeliveredPairs;
 }
@@ -719,7 +783,8 @@ export function getOrderDerivedMetrics(params: {
     order,
     deliveryHistory,
     orderDispatchHistory,
-    deletedDeliveryIds
+    deletedDeliveryIds,
+    exportBills
   });
   delBreakdown.entries.forEach(entry => {
     const sign = entry.entryType === 'return_inward' ? -1 : 1;
@@ -780,7 +845,7 @@ export function getOrderDerivedMetrics(params: {
       const billed = billMatch?.billedQty || 0;
       const rawCutting = Math.max(0, r.normalCutting + r.transferredIn);
       const cuttingReceived = Math.max(0, r.normalCutting + r.transferredIn - r.transferredOut);
-      const cuttingStock = Math.max(0, cuttingReceived - r.delivered);
+      const cuttingStock = cuttingReceived - r.delivered;
       const cuttingBalance = Math.max(0, r.ordered - cuttingReceived);
       const remainingToDeliver = r.ordered - r.delivered;
       const extraDeliveredRow = Math.max(0, r.delivered - r.ordered);

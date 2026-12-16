@@ -53,19 +53,19 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return rows
+    return (rows || [])
       .filter(r => {
         if (filterKind !== 'all' && r.entityKind !== filterKind) return false;
-        if (!includeZeroBalance && Math.abs(r.balance) < 0.005) return false;
+        if (!includeZeroBalance && Math.abs(Number(r.balance) || 0) < 0.005) return false;
         if (!q) return true;
         return (
-          r.name.toLowerCase().includes(q) ||
-          (r.phone || '').toLowerCase().includes(q) ||
-          (r.category || '').toLowerCase().includes(q) ||
+          String(r.name || '').toLowerCase().includes(q) ||
+          String(r.phone || '').toLowerCase().includes(q) ||
+          String(r.category || '').toLowerCase().includes(q) ||
           (r.entityKind === 'banda' ? 'individual' : 'party').includes(q)
         );
       })
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
   }, [rows, filterKind, searchQuery, includeZeroBalance]);
 
   const totals = useMemo(() => {

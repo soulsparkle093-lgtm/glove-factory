@@ -17,7 +17,8 @@ import {
   User, 
   AlertCircle,
   ExternalLink,
-  ChevronDown
+  ChevronDown,
+  ClipboardList
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { CustomerOrder, CompanyOrderStats } from '../types/factory';
@@ -42,9 +43,25 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   onOpenCuttingForOrder,
   onOpenInvoiceForOrder
 }) => {
-  const { getCompanyStats, deliveryHistory, orderDispatchHistory = [], deletedDeliveryIdsList = [], settings, showToast } = useFactory();
+  const {
+    getCompanyStats,
+    deliveryHistory,
+    orderDispatchHistory = [],
+    deletedDeliveryIdsList = [],
+    cuttingEntries = [],
+    cuttingTransactions = [],
+    cuttings = [],
+    deletedCuttingIdsList = [],
+    extraCuttingTransfers = [],
+    cuttingStockTransfers = [],
+    extraCuttingSales = [],
+    exportBills = [],
+    settings,
+    showToast
+  } = useFactory();
   const [isActivePreviewOpen, setIsActivePreviewOpen] = useState(false);
   const deletedDeliveryIdSet = useMemo(() => new Set(deletedDeliveryIdsList), [deletedDeliveryIdsList]);
+  const deletedCuttingIdSet = useMemo(() => new Set(deletedCuttingIdsList), [deletedCuttingIdsList]);
 
   // Find this company's aggregated stats
   const companyStats = useMemo(() => {
@@ -86,7 +103,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
       order,
       deliveryHistory,
       orderDispatchHistory,
-      deletedDeliveryIds: deletedDeliveryIdSet
+      deletedDeliveryIds: deletedDeliveryIdSet,
+      exportBills
     });
     const totalDelivered = breakdown.netDeliveredPairs;
     const totalOrdered = Number(order.originalTotalPairs) || Number(order.totalPairs) || Number(order.totalQty) || 0;
@@ -428,10 +446,10 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
             <button
               type="button"
               onClick={() => setIsActivePreviewOpen(true)}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition active:scale-95 cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-xs transition active:scale-95 cursor-pointer"
             >
-              <Eye className="w-4 h-4" />
-              <span>Preview Active Orders</span>
+              <ClipboardList className="w-4 h-4" />
+              <span>REPORT</span>
             </button>
             <button
               onClick={() => onOpenCreateOrder(companyStats.name)}
@@ -620,12 +638,22 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
         isOpen={isActivePreviewOpen}
         onClose={() => setIsActivePreviewOpen(false)}
         companyName={companyStats.name}
+        companyAddress={companyStats.company.address}
         factoryName={settings.factoryName}
         orders={companyStats.allOrders}
         deliveryHistory={deliveryHistory}
         orderDispatchHistory={orderDispatchHistory}
         deletedDeliveryIds={deletedDeliveryIdSet}
-        onDownloaded={() => showToast('Active Orders PDF downloaded!')}
+        cuttingEntries={cuttingEntries}
+        cuttingTransactions={cuttingTransactions}
+        cuttings={cuttings}
+        deletedCuttingIds={deletedCuttingIdSet}
+        extraCuttingTransfers={extraCuttingTransfers}
+        cuttingStockTransfers={cuttingStockTransfers}
+        extraCuttingSales={extraCuttingSales}
+        exportBills={exportBills}
+        onShowToast={showToast}
+        onDownloaded={() => showToast('Active Orders Report PDF downloaded!')}
       />
     </div>
   );

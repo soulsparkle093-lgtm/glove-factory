@@ -39,6 +39,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
 }) => {
   const {
     getCompanyStats,
+    computeOrderDerivedMetrics,
     updateCompanyAndSyncOrders,
     toggleCompanyComplete,
     upsertOrderCompany,
@@ -550,44 +551,61 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                     </div>
                   </div>
 
-                  {/* 4 Boxes — ACTIVE ORDERS ONLY */}
-                  <div className="mt-4 pt-3.5 border-t border-slate-100 grid grid-cols-2 gap-2 text-left">
-                    <div className="bg-slate-50/90 p-2.5 rounded-xl border border-slate-200">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                        Active Orders
-                      </span>
-                      <span className="text-sm font-black text-slate-900">
-                        {stat.activeOrdersCount} {stat.activeOrdersCount === 1 ? 'Active Order' : 'Active Orders'}
-                      </span>
-                    </div>
+                  {/* 4 Active-Only Stat Boxes: ACTIVE ORDERS | TOTAL PAIRS | STOCK COMPLETE | PENDING PAIRS */}
+                  {(() => {
+                    const activeOrderNosText =
+                      stat.activeOrders.map(o => o.orderNo || o.poNo || '').filter(Boolean).join(', ') || 'None';
+                    const activeStockComplete = stat.activeOrders.reduce(
+                      (sum, o) => sum + (computeOrderDerivedMetrics(o)?.cuttingReceived ?? 0),
+                      0
+                    );
+                    const activePendingPairs = Math.max(0, stat.activeOrderedPairs - activeStockComplete);
+                    return (
+                      <div className="mt-4 pt-3.5 border-t border-slate-100 grid grid-cols-2 gap-2 text-left">
+                        <div className="bg-slate-50/90 p-2.5 rounded-xl border border-slate-200 min-w-0">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                            ACTIVE ORDERS
+                          </span>
+                          <span className="text-sm sm:text-base font-mono font-black text-slate-900 block leading-tight mt-0.5">
+                            {stat.activeOrdersCount}
+                          </span>
+                          <span
+                            className="text-[10px] font-mono font-bold text-slate-500 block truncate mt-0.5"
+                            title={activeOrderNosText}
+                          >
+                            {activeOrderNosText}
+                          </span>
+                        </div>
 
-                    <div className="bg-blue-50/80 p-2.5 rounded-xl border border-blue-200">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
-                        Total Active Ordered
-                      </span>
-                      <span className="text-sm font-mono font-black text-blue-800">
-                        {stat.activeOrderedPairs.toLocaleString()} Pairs
-                      </span>
-                    </div>
+                        <div className="bg-blue-50/80 p-2.5 rounded-xl border border-blue-200 min-w-0">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
+                            TOTAL PAIRS
+                          </span>
+                          <span className="text-sm sm:text-base font-mono font-black text-blue-800 block mt-0.5 truncate">
+                            {stat.activeOrderedPairs.toLocaleString()}
+                          </span>
+                        </div>
 
-                    <div className="bg-emerald-50/80 p-2.5 rounded-xl border border-emerald-200">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
-                        Fulfilled / Delivered
-                      </span>
-                      <span className="text-sm font-mono font-black text-emerald-800">
-                        {stat.activeDeliveredPairs.toLocaleString()} Pairs
-                      </span>
-                    </div>
+                        <div className="bg-emerald-50/80 p-2.5 rounded-xl border border-emerald-200 min-w-0">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                            STOCK COMPLETE
+                          </span>
+                          <span className="text-sm sm:text-base font-mono font-black text-emerald-800 block mt-0.5 truncate">
+                            {activeStockComplete.toLocaleString()}
+                          </span>
+                        </div>
 
-                    <div className="bg-amber-50 p-2.5 rounded-xl border border-amber-300">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
-                        Pending
-                      </span>
-                      <span className="text-sm font-mono font-black text-red-700">
-                        Pending: {stat.activePendingPairs.toLocaleString()} Pairs
-                      </span>
-                    </div>
-                  </div>
+                        <div className="bg-amber-50 p-2.5 rounded-xl border border-amber-300 min-w-0">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                            PENDING PAIRS
+                          </span>
+                          <span className="text-sm sm:text-base font-mono font-black text-amber-800 block mt-0.5 truncate">
+                            {activePendingPairs.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Card Action Buttons (as requested) */}

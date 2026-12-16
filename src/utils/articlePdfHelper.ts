@@ -5,6 +5,7 @@ import {
   CuttingStockTransfer,
   CuttingTransaction,
   DeliveryHistoryEntry,
+  ExportBill,
   ExtraCuttingTransfer,
   OrderDispatchHistory
 } from '../types/factory';
@@ -40,6 +41,7 @@ export interface OpenArticlePdfParams {
   deliveryHistory?: DeliveryHistoryEntry[];
   orderDispatchHistory?: OrderDispatchHistory[];
   deletedDeliveryIds?: Set<string> | string[];
+  exportBills?: ExportBill[];
   factoryName?: string;
   fallbackCustomerName?: string;
   fallbackOrderNo?: string;
@@ -62,6 +64,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
     deliveryHistory = [],
     orderDispatchHistory = [],
     deletedDeliveryIds,
+    exportBills = [],
     factoryName,
     fallbackCustomerName,
     fallbackOrderNo,
@@ -488,7 +491,8 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
       order,
       deliveryHistory,
       orderDispatchHistory,
-      deletedDeliveryIds: deletedDelSet
+      deletedDeliveryIds: deletedDelSet,
+      exportBills
     });
     deliveryRows = breakdown.entries
       .filter(
@@ -542,7 +546,7 @@ export function openArticleCuttingPdfPreview(params: OpenArticlePdfParams) {
   const remainingBalance =
     totalOriginal > 0
       ? totalOriginal - totalDelivered
-      : Math.max(0, totalCuttingReceived - totalDelivered);
+      : totalCuttingReceived - totalDelivered;
 
   const customerName = order?.customerName || fallbackCustomerName || 'Stock';
   const orderNo = order?.orderNo || fallbackOrderNo || 'DirectStock';
