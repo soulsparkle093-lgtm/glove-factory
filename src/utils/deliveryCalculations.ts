@@ -202,7 +202,7 @@ export function computeUnlinkedExportBillOutEntries(params: {
   const returnEntries: UnlinkedExportBillOutEntry[] = [];
 
   (exportBills || []).forEach(b => {
-    if (!b || b.isCancelled) return;
+    if (!b || b.isCancelled || b.entryKind === 'random_entry') return;
     if (b.orderId && deletedOrdSet.has(b.orderId)) return;
     const dateStr = toPlainDateYMD(b.date || b.createdAt) || getTodayKarachiDate();
     const scope: 'export' | 'local' = b.ledgerScope === 'local' ? 'local' : 'export';

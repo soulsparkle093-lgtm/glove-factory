@@ -5,6 +5,8 @@ import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../../utils
 import { computePartyPreBalanceBeforeBill, computePartyPriorAdvanceBeforeBill } from './LocalBillSummaryBox';
 import { AdvanceAdjustmentSection } from './AdvanceAdjustmentSection';
 import { BillAttachmentsField } from './BillAttachmentsField';
+import { AiBillFillBar } from './AiBillFillBar';
+import { ExtractedBillData, matchPartyByExtractedName } from '../../utils/aiBillExtract';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { DateInputDMY } from '../common/DateInputDMY';
 
@@ -499,6 +501,81 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
         </div>
 
         <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
+          <AiBillFillBar
+            existingAttachments={attachments}
+            contextHint={{
+              ledgerScope: 'local',
+              entryKind: 'bill',
+              knownParties: localParties.map(p => p.name),
+              currency
+            }}
+            matchedPartyLabel={activeParty?.name}
+            onAttachmentOnly={att => {
+              setAttachments(prev => (prev.some(a => a.id === att.id) ? prev : [...prev, att]));
+            }}
+            onApplyExtracted={(data: ExtractedBillData, attachment) => {
+              if (attachment) {
+                setAttachments(prev => (prev.some(a => a.id === attachment.id) ? prev : [...prev, attachment]));
+              }
+              if (data.billNo) setBillNo(data.billNo);
+              if (data.billDate) setBillDate(data.billDate);
+              if (data.notes) setNotes(data.notes);
+              if (data.direction === 'give' || data.direction === 'take') {
+                setEntryType(data.direction);
+              }
+              if (data.partyName && (!party || editingBill)) {
+                const matched = matchPartyByExtractedName(data.partyName, localParties);
+                if (matched) {
+                  setSelectedPartyId(matched.id);
+                  setPreBalTouched(false);
+                  setAdvanceBeforeTouched(false);
+                  if (!data.direction) {
+                    setEntryType(matched.type === 'supplier' || matched.type === 'cutter_maker' ? 'give' : 'take');
+                  }
+                }
+              }
+              if (data.items.length > 0) {
+                const now = Date.now();
+                setRows(
+                  data.items.map((it, idx) => {
+                    const hasQty = it.qty > 0;
+                    const hasRate = it.rate > 0;
+                    const hasAmt = it.amount > 0;
+                    const resolvedQty = hasQty ? String(it.qty) : !hasRate && hasAmt ? '1' : '';
+                    const resolvedRate = hasRate
+                      ? String(it.rate)
+                      : !hasQty && hasAmt
+                        ? String(it.amount)
+                        : hasQty && hasAmt
+                          ? String(Number((it.amount / it.qty).toFixed(2)))
+                          : '';
+                    return {
+                      id: `pbi-ai-${now}-${idx}`,
+                      rowType: it.rowType === 'minus' ? 'minus' : 'plus',
+                      description: it.article || '',
+                      qty: resolvedQty,
+                      unit: it.size || (billCategory === 'material_receipt' ? 'PCS' : 'Pairs'),
+                      rate: resolvedRate,
+                      discount: ''
+                    };
+                  })
+                );
+              } else if (data.totalAmount > 0) {
+                setRows([
+                  {
+                    id: `pbi-ai-${Date.now()}`,
+                    rowType: 'plus',
+                    description: data.notes || 'Bill Item',
+                    qty: '1',
+                    unit: billCategory === 'material_receipt' ? 'PCS' : 'Pairs',
+                    rate: String(data.totalAmount),
+                    discount: ''
+                  }
+                ]);
+              }
+            }}
+          />
+
           {/* Ledger Entry Side & Bill Type Selector */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">

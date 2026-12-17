@@ -204,6 +204,10 @@ export interface CompanyOrderStats {
   activeOrders: CustomerOrder[];
   completedOrders: CustomerOrder[];
   allOrders: CustomerOrder[];
+  exportBills?: ExportBill[];
+  exportDeliveriesCount?: number;
+  exportDeliveredPairs?: number;
+  exportDeliveredAmount?: number;
 }
 
 export type CutterCategory = 'cutting_man' | 'cutting_maker' | 'product';

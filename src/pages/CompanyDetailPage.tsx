@@ -22,8 +22,9 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { CustomerOrder, CompanyOrderStats } from '../types/factory';
-import { formatDate, getOrderStatusBadge } from '../utils/factoryFormatters';
+import { formatCurrency, formatDate, getOrderStatusBadge } from '../utils/factoryFormatters';
 import { getOrderDeliveryBreakdown, normalizeSizeKey, normalizeTextKey } from '../utils/deliveryCalculations';
+import { isNonStockLedgerEntryName } from '../utils/stockFilters';
 import { CompanyActiveOrdersPreviewModal } from '../components/orders/CompanyActiveOrdersPreviewModal';
 
 interface CompanyDetailPageProps {
@@ -634,6 +635,81 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
           </div>
         </div>
       </section>
+
+      {(companyStats.exportBills?.length ?? 0) > 0 && (
+        <section className="space-y-4 pt-4">
+          <div className="rounded-2xl border border-indigo-200 bg-white overflow-hidden shadow-xs">
+            <div className="px-4 py-3 bg-indigo-50/80 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Receipt className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2 className="text-base sm:text-lg font-black text-indigo-950">
+                    Export Ledger Deliveries ({companyStats.exportBills!.length})
+                  </h2>
+                  <p className="text-xs text-indigo-700">
+                    {(companyStats.exportDeliveredPairs ?? 0).toLocaleString()} Pairs Exported &bull;{' '}
+                    <span className="font-mono font-bold">
+                      {formatCurrency(companyStats.exportDeliveredAmount ?? 0, settings.currency)}
+                    </span>
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5">Date</th>
+                    <th className="px-4 py-2.5">Bill No.</th>
+                    <th className="px-4 py-2.5">Article / Items</th>
+                    <th className="px-4 py-2.5 text-right">Qty (Pairs)</th>
+                    <th className="px-4 py-2.5 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {companyStats.exportBills!.map(b => {
+                    const gloveItems = (b.items || []).filter(
+                      it => !isNonStockLedgerEntryName(it.article) && (Number(it.qty) || 0) > 0
+                    );
+                    return (
+                      <tr key={b.id} className="hover:bg-indigo-50/30">
+                        <td className="px-4 py-2.5 font-mono text-slate-600 whitespace-nowrap">
+                          {formatDate(b.date)}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono font-black text-blue-700 whitespace-nowrap">
+                          Bill No. {b.billNo}
+                          {b.orderNo ? ` (#${b.orderNo})` : ''}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-800">
+                          {gloveItems.length > 0 ? (
+                            gloveItems.map((it, idx) => (
+                              <div key={it.id || idx} className="font-semibold">
+                                {it.article}
+                                {it.size && it.size !== 'Standard' ? ` (${it.size})` : ''} &times;{' '}
+                                {(Number(it.qty) || 0).toLocaleString()}
+                              </div>
+                            ))
+                          ) : (
+                            <span>{b.description || 'Export Gloves'}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
+                          {(Number(b.totalPairs) || 0).toLocaleString()} Pairs
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-black text-slate-900 whitespace-nowrap">
+                          {formatCurrency(b.billAmount, settings.currency)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
       <CompanyActiveOrdersPreviewModal
         isOpen={isActivePreviewOpen}
         onClose={() => setIsActivePreviewOpen(false)}

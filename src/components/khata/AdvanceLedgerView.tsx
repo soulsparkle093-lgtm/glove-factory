@@ -89,7 +89,6 @@ import { BILL_ADJUSTMENT_CATEGORIES } from '../../utils/billAdjustments';
 import { formatGloveItemName } from '../../utils/formHelpers';
 import { CombineDataModal } from './CombineDataModal';
 import { CombinedLedgerEntriesModal, CombinedLedgerEntryItem } from './CombinedLedgerEntriesModal';
-import { DeleteCategoryConfirmModal } from './DeleteCategoryConfirmModal';
 import { OrangeViewReportModal } from './OrangeViewReportModal';
 import { AllPartiesPdfOptionsModal } from './AllPartiesPdfOptionsModal';
 import { PartyFullScreenLedgerModal } from './PartyFullScreenLedgerModal';
@@ -100,6 +99,8 @@ import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { MobileBillDetailView } from '../bills/MobileBillDetailView';
 import { BillAttachmentsField } from '../bills/BillAttachmentsField';
 import { BillAttachmentsViewer } from '../bills/BillAttachmentsViewer';
+import { AiBillFillBar } from '../bills/AiBillFillBar';
+import { ExtractedBillData, matchPartyByExtractedName } from '../../utils/aiBillExtract';
 import { DateInputDMY } from '../common/DateInputDMY';
 
 const DECLINED_LINKS_KEY = 'adv_declined_auto_links_v1';
@@ -212,7 +213,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     name: string;
     count: number;
   } | null>(null);
-  const [isDeletingCategory, setIsDeletingCategory] = useState(false);
+  const [pendingEditCategory, setPendingEditCategory] = useState<{
+    key: string;
+    name: string;
+    color: CustomCategoryColor;
+  } | null>(null);
   const longPressTimerRef = React.useRef<number | null>(null);
   const longPressTriggeredRef = React.useRef(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -311,6 +316,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [entryAmount, setEntryAmount] = useState('');
   const [entryDetail, setEntryDetail] = useState('');
   const [entryNote, setEntryNote] = useState('');
+  const [entryAttachments, setEntryAttachments] = useState<BillAttachment[]>([]);
   const [isSavingEntry, setIsSavingEntry] = useState(false);
 
   // Full Itemised Create / Edit Advance Bill Modal (Ledger + Advance Bills + Stock)
@@ -363,6 +369,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       refNo?: string;
       detail: string;
       note?: string;
+      attachments?: BillAttachment[];
     };
   } | null>(null);
 
@@ -666,6 +673,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           String(entry.refNo || '').toLowerCase().includes(q) ||
           String(entry.billNo || '').toLowerCase().includes(q) ||
           String(entry.linkedBillNo || '').toLowerCase().includes(q) ||
+          `bill no. ${String(entry.refNo || entry.billNo || entry.linkedBillNo || '')}`.toLowerCase().includes(q) ||
           String(entry.partyName || '').toLowerCase().includes(q) ||
           String(entry.detail || '').toLowerCase().includes(q) ||
           String(entry.date || '').toLowerCase().includes(q)
@@ -885,6 +893,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     setEntryAmount('');
     setEntryDetail(mode === 'advance_given' ? 'Advance Given - Cash' : 'Advance Recovered / Cut');
     setEntryNote('');
+    setEntryAttachments([]);
     setIsEntryModalOpen(true);
   };
 
@@ -1190,6 +1199,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       refNo?: string;
       detail: string;
       note?: string;
+      attachments?: BillAttachment[];
     },
     isPossibleDuplicate = false
   ) => {
@@ -1238,7 +1248,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       detail:
         entryDetail.trim() ||
         (entryMode === 'advance_given' ? 'Advance Given - Cash' : 'Advance Recovered'),
-      note: entryNote.trim() || undefined
+      note: entryNote.trim() || undefined,
+      attachments: entryAttachments
     };
 
     const dup = findPossibleDuplicateAdvance(entryPartyId, amt, normalizedDate, advanceEntries, entryMode);
@@ -1307,10 +1318,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     const customMatch = advanceCustomCategories.find(c => c.id === catKey);
     const metaColor = settings.ledgerCategoryMeta?.[`advance_${catKey}`]?.color as CustomCategoryColor | undefined;
     const resolvedColor: CustomCategoryColor = customMatch?.color || metaColor || 'orange';
-    setEditingCatTarget({ key: tab.key, name: tab.name, color: resolvedColor });
-    setNewCatName(tab.name);
-    setNewCatColor(resolvedColor);
-    setIsAddCatOpen(true);
+    setPendingEditCategory({ key: tab.key, name: tab.name, color: resolvedColor });
   };
 
   const handleOpenDeleteCategory = (catKey: string) => {
@@ -1813,6 +1821,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono font-black text-sm text-blue-700 inline-flex items-center gap-1">
                           <span>Bill No. {stripHashes(refLabel)}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[9px] font-black uppercase">
+                            Advance
+                          </span>
                           {(entry.attachments?.length || 0) > 0 && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                         </span>
                         <span
@@ -1888,6 +1899,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         <td className="px-3.5 py-2.5 font-mono font-black text-blue-700 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1">
                             <span>Bill No. {stripHashes(refLabel)}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[9px] font-black uppercase">
+                              Advance
+                            </span>
                             {(entry.attachments?.length || 0) > 0 && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                           </span>
                         </td>
@@ -3876,6 +3890,39 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             </div>
 
             <div className="p-6 space-y-4 text-xs overflow-y-auto flex-1">
+              <AiBillFillBar
+                compact
+                existingAttachments={entryAttachments}
+                contextHint={{
+                  ledgerScope: 'advance',
+                  entryKind: entryKind === 'bill' ? 'bill' : 'random_entry',
+                  knownParties: advanceParties.map(p => p.name),
+                  currency: settings.currency
+                }}
+                matchedPartyLabel={advanceParties.find(p => p.id === entryPartyId)?.name}
+                onAttachmentOnly={att => {
+                  setEntryAttachments(prev => (prev.some(a => a.id === att.id) ? prev : [...prev, att]));
+                }}
+                onApplyExtracted={(data: ExtractedBillData, attachment) => {
+                  if (attachment) {
+                    setEntryAttachments(prev => (prev.some(a => a.id === attachment.id) ? prev : [...prev, attachment]));
+                  }
+                  if (data.partyName) {
+                    const matched = matchPartyByExtractedName(data.partyName, advanceParties);
+                    if (matched) setEntryPartyId(matched.id);
+                  }
+                  if (data.direction === 'give') setEntryMode('advance_given');
+                  if (data.direction === 'take') setEntryMode('advance_recovered');
+                  if (data.billDate) setEntryDate(data.billDate);
+                  if (data.billNo) setEntryRefNo(data.billNo);
+                  if (data.totalAmount > 0) setEntryAmount(String(data.totalAmount));
+                  const itemNames = data.items.map(it => it.article).filter(Boolean).join(', ');
+                  if (itemNames) setEntryDetail(itemNames);
+                  else if (data.notes) setEntryDetail(data.notes);
+                  if (data.notes && itemNames) setEntryNote(data.notes);
+                }}
+              />
+
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Advance Party *</label>
                 <select
@@ -4030,6 +4077,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300"
                 />
               </div>
+
+              <BillAttachmentsField
+                attachments={entryAttachments}
+                onChange={setEntryAttachments}
+                disabled={isSavingEntry}
+              />
             </div>
 
             <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
@@ -4434,6 +4487,76 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             </div>
 
             <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+              <AiBillFillBar
+                existingAttachments={advBillAttachments}
+                contextHint={{
+                  ledgerScope: 'advance',
+                  entryKind: 'bill',
+                  knownParties: advanceParties.map(p => p.name),
+                  currency: settings.currency
+                }}
+                matchedPartyLabel={advanceParties.find(p => p.id === advBillPartyId)?.name}
+                onAttachmentOnly={att => {
+                  setAdvBillAttachments(prev => (prev.some(a => a.id === att.id) ? prev : [...prev, att]));
+                }}
+                onApplyExtracted={(data: ExtractedBillData, attachment) => {
+                  if (attachment) {
+                    setAdvBillAttachments(prev => (prev.some(a => a.id === attachment.id) ? prev : [...prev, attachment]));
+                  }
+                  if (data.billNo) setAdvBillNo(data.billNo);
+                  if (data.billDate) setAdvBillDate(data.billDate);
+                  if (data.notes) setAdvBillDetails(data.notes);
+                  if (data.direction === 'give') setAdvBillMode('advance_given');
+                  if (data.direction === 'take') setAdvBillMode('advance_recovered');
+                  if (data.partyName) {
+                    const matched = matchPartyByExtractedName(data.partyName, advanceParties);
+                    if (matched) {
+                      setAdvBillPartyId(matched.id);
+                      const priorBal = computePriorBalanceForAdvParty(matched.id, editingAdvBill?.id);
+                      setAdvBillAdvBeforeInput(String(Math.max(0, priorBal)));
+                      setAdvBillPreBalanceInput(String(priorBal));
+                    }
+                  }
+                  if (data.items.length > 0) {
+                    const now = Date.now();
+                    setAdvBillItems(
+                      data.items.map((it, idx) => {
+                        const hasQty = it.qty > 0;
+                        const hasRate = it.rate > 0;
+                        const hasAmt = it.amount > 0;
+                        const resolvedQty = hasQty ? String(it.qty) : !hasRate && hasAmt ? '1' : '';
+                        const resolvedRate = hasRate
+                          ? String(it.rate)
+                          : !hasQty && hasAmt
+                            ? String(it.amount)
+                            : hasQty && hasAmt
+                              ? String(Number((it.amount / it.qty).toFixed(2)))
+                              : '';
+                        return {
+                          id: `adv-ai-${now}-${idx}`,
+                          rowType: it.rowType === 'minus' ? 'minus' : 'plus',
+                          article: it.article || '',
+                          size: it.size || 'Standard',
+                          qty: resolvedQty,
+                          rate: resolvedRate
+                        };
+                      })
+                    );
+                  } else if (data.totalAmount > 0) {
+                    setAdvBillItems([
+                      {
+                        id: `adv-ai-${Date.now()}`,
+                        rowType: 'plus',
+                        article: data.notes || 'Bill Item',
+                        size: 'Standard',
+                        qty: '1',
+                        rate: String(data.totalAmount)
+                      }
+                    ]);
+                  }
+                }}
+              />
+
               {/* [ You Gave ] / [ You Got ] Direction Toggle */}
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-black uppercase tracking-wide text-slate-700">
@@ -5356,34 +5479,67 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         }}
       />
 
-      {/* Delete Advance Category Confirmation Modal */}
-      <DeleteCategoryConfirmModal
+      {/* Edit Advance Category Password Verification */}
+      <AdminDeleteCodeModal
+        isOpen={Boolean(pendingEditCategory)}
+        mode="edit"
+        skipConfirmStep
+        title="Password Required to Edit Category"
+        itemLabel={pendingEditCategory ? `${pendingEditCategory.name} (Advance)` : ''}
+        inputLabel="Admin Code / Password *"
+        description="Enter Password / Admin Code to edit this Advance category."
+        confirmButtonLabel="Verify & Edit"
+        wrongKeyMessage="Incorrect password / Admin Code (Password ghalat hai). Edit cancelled."
+        onClose={() => setPendingEditCategory(null)}
+        onConfirm={() => {
+          if (!pendingEditCategory) return;
+          const target = pendingEditCategory;
+          setPendingEditCategory(null);
+          setEditingCatTarget({ key: target.key, name: target.name, color: target.color });
+          setNewCatName(target.name);
+          setNewCatColor(target.color);
+          setIsAddCatOpen(true);
+        }}
+      />
+
+      {/* Delete Advance Category Password Verification */}
+      <AdminDeleteCodeModal
         isOpen={Boolean(categoryToDelete)}
-        categoryKey={categoryToDelete?.key || ''}
-        categoryName={categoryToDelete?.name || ''}
-        partyCount={categoryToDelete?.count || 0}
-        isDeleting={isDeletingCategory}
-        onClose={() => !isDeletingCategory && setCategoryToDelete(null)}
-        onConfirmDelete={async moveToKey => {
+        mode="delete"
+        skipConfirmStep
+        title="Password Required to Delete Category"
+        itemLabel={
+          categoryToDelete
+            ? `${categoryToDelete.name} (${categoryToDelete.count} ${categoryToDelete.count === 1 ? 'Party' : 'Parties'})`
+            : ''
+        }
+        inputLabel="Admin Code / Password *"
+        description={
+          categoryToDelete
+            ? categoryToDelete.count > 0
+              ? `This category has ${categoryToDelete.count} ${categoryToDelete.count === 1 ? 'party' : 'parties'}. No party will be deleted — all parties will stay safe under All. Enter Password / Admin Code to delete this category.`
+              : 'Only this category will be deleted from Advance Ledger. Enter Password / Admin Code to confirm delete.'
+            : ''
+        }
+        confirmButtonLabel="Verify & Delete"
+        wrongKeyMessage="Incorrect password / Admin Code (Password ghalat hai). Delete cancelled."
+        onClose={() => setCategoryToDelete(null)}
+        onConfirm={async () => {
           if (!categoryToDelete) return;
-          setIsDeletingCategory(true);
-          try {
-            await deleteLedgerCategory({
-              scope: 'advance',
-              categoryKey: categoryToDelete.key,
-              moveToKey
-            });
-            if (activeCategory === categoryToDelete.key) {
-              setActiveCategory('all');
-            }
-            if (combinedCategoryKeys) {
-              const next = combinedCategoryKeys.filter(k => k !== categoryToDelete.key);
-              setCombinedCategoryKeys(next.length >= 2 ? next : null);
-            }
-            setCategoryToDelete(null);
-          } finally {
-            setIsDeletingCategory(false);
+          const target = categoryToDelete;
+          await deleteLedgerCategory({
+            scope: 'advance',
+            categoryKey: target.key,
+            moveToKey: 'all'
+          });
+          if (activeCategory === target.key) {
+            setActiveCategory('all');
           }
+          if (combinedCategoryKeys) {
+            const next = combinedCategoryKeys.filter(k => k !== target.key);
+            setCombinedCategoryKeys(next.length >= 2 ? next : null);
+          }
+          setCategoryToDelete(null);
         }}
       />
 

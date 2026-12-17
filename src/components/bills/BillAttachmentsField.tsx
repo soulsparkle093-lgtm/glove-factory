@@ -1,52 +1,113 @@
 import React, { useRef, useState } from 'react';
-import { FileText, Loader2, Paperclip, Upload, X } from 'lucide-react';
+import { Camera, CheckCircle2, FileText, Image as ImageIcon, Loader2, Paperclip, Sparkles, Upload, X } from 'lucide-react';
 import { BillAttachment } from '../../types/factory';
 import {
   formatAttachmentBytes,
   isPdfAttachment,
   readBillAttachmentFiles
 } from '../../utils/billAttachments';
+import {
+  AiExtractContextHint,
+  ExtractedBillData,
+  extractBillFromImageFile
+} from '../../utils/aiBillExtract';
 
 interface BillAttachmentsFieldProps {
   attachments: BillAttachment[];
   onChange: (next: BillAttachment[]) => void;
   disabled?: boolean;
   label?: string;
+  aiContextHint?: AiExtractContextHint;
+  onAiExtracted?: (data: ExtractedBillData, addedAttachments: BillAttachment[]) => void;
 }
 
 export const BillAttachmentsField: React.FC<BillAttachmentsFieldProps> = ({
   attachments,
   onChange,
   disabled = false,
-  label = 'Bill Attachments (PDF / Picture)'
+  label = 'Bill Attachments (PDF / Picture)',
+  aiContextHint,
+  onAiExtracted
 }) => {
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [isReading, setIsReading] = useState(false);
-  const [errorText, setErrorText] = useState('');
+  const [isScanningAi, setIsScanningAi] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{ tone: 'info' | 'ok' | 'error'; text: string } | null>(null);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
+  const handleFilesSelected = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setErrorText('');
+    setStatusNotice(null);
     setIsReading(true);
+    let addedList: BillAttachment[] = [];
+    const imageFilesToScan: File[] = [];
+    Array.from(files).forEach(f => {
+      if (f.type.startsWith('image/')) {
+        imageFilesToScan.push(f);
+      }
+    });
+
     try {
       const { added, rejectedReason } = await readBillAttachmentFiles(files, attachments);
+      addedList = added;
       if (added.length > 0) {
         onChange([...attachments, ...added]);
       }
       if (rejectedReason) {
-        setErrorText(`Skipped: ${rejectedReason}`);
+        setStatusNotice({ tone: 'error', text: `Skipped: ${rejectedReason}` });
       }
     } finally {
       setIsReading(false);
-      e.target.value = '';
     }
+
+    if (onAiExtracted && imageFilesToScan.length > 0) {
+      const firstImage = imageFilesToScan[0];
+      setIsScanningAi(true);
+      setStatusNotice({
+        tone: 'info',
+        text: 'AI bill ki picture parh raha hai — details khud fill ho rahi hain...'
+      });
+      try {
+        const extracted = await extractBillFromImageFile(firstImage, aiContextHint);
+        const hasUsefulData =
+          Boolean(extracted.billNo) ||
+          Boolean(extracted.partyName) ||
+          Boolean(extracted.billDate) ||
+          extracted.totalAmount > 0 ||
+          extracted.items.length > 0;
+        if (hasUsefulData) {
+          onAiExtracted(extracted, addedList);
+          setStatusNotice({
+            tone: 'ok',
+            text: 'Picture scan ho gayi! Details check karen, zaroorat ho to theek kar ke Save dabaaen.'
+          });
+        } else {
+          setStatusNotice({
+            tone: 'info',
+            text: 'Picture attach ho gayi. Likhai saaf nahi mili — khali khane khud bhar sakte hain ya sirf pic ke sath Save kar len.'
+          });
+        }
+      } catch (err: any) {
+        const msg = err?.message || 'Picture scan nahi ho saki — pic attach ho gayi hai, aap manual detail likh kar Save kar sakte hain.';
+        setStatusNotice({ tone: 'error', text: msg });
+      } finally {
+        setIsScanningAi(false);
+      }
+    }
+  };
+
+  const handleInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    await handleFilesSelected(files);
+    e.target.value = '';
   };
 
   const handleRemove = (id: string) => {
     onChange(attachments.filter(att => att.id !== id));
-    setErrorText('');
+    setStatusNotice(null);
   };
+
+  const busy = disabled || isReading || isScanningAi;
 
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
@@ -62,34 +123,81 @@ export const BillAttachmentsField: React.FC<BillAttachmentsFieldProps> = ({
         </div>
 
         <input
-          ref={inputRef}
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          disabled={busy}
+          onChange={handleInputChange}
+          className="hidden"
+        />
+        <input
+          ref={galleryInputRef}
           type="file"
           accept="image/*,application/pdf,.pdf"
           multiple
-          disabled={disabled || isReading}
-          onChange={handleFileChange}
+          disabled={busy}
+          onChange={handleInputChange}
           className="hidden"
         />
 
-        <button
-          type="button"
-          disabled={disabled || isReading}
-          onClick={() => inputRef.current?.click()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-300 text-blue-700 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
-        >
-          {isReading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Upload className="w-3.5 h-3.5" />
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onAiExtracted && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => cameraInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
+            >
+              {isScanningAi ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Camera className="w-3.5 h-3.5" />
+              )}
+              <span>Camera Photo</span>
+            </button>
           )}
-          <span>Attach PDF / Picture</span>
-        </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => galleryInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-300 text-blue-700 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
+          >
+            {isReading || isScanningAi ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : onAiExtracted ? (
+              <ImageIcon className="w-3.5 h-3.5" />
+            ) : (
+              <Upload className="w-3.5 h-3.5" />
+            )}
+            <span>{onAiExtracted ? 'Gallery / PDF' : 'Attach PDF / Picture'}</span>
+          </button>
+        </div>
       </div>
 
-      {errorText && (
-        <p className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
-          {errorText}
-        </p>
+      {isScanningAi && (
+        <div className="flex items-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-[11px] font-bold text-blue-900">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span>AI bill ki picture scan kar raha hai — baraye meharbani intezar karen...</span>
+          </div>
+        </div>
+      )}
+
+      {!isScanningAi && statusNotice && (
+        <div
+          className={`flex items-start gap-1.5 text-[11px] font-bold rounded-lg px-2.5 py-1.5 border ${
+            statusNotice.tone === 'error'
+              ? 'text-rose-700 bg-rose-50 border-rose-200'
+              : statusNotice.tone === 'ok'
+                ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                : 'text-blue-800 bg-blue-50 border-blue-200'
+          }`}
+        >
+          {statusNotice.tone === 'ok' && <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
+          <span>{statusNotice.text}</span>
+        </div>
       )}
 
       {attachments.length > 0 ? (
@@ -137,7 +245,9 @@ export const BillAttachmentsField: React.FC<BillAttachmentsFieldProps> = ({
         </div>
       ) : (
         <p className="text-[11px] text-slate-500">
-          Optional: Attach supplier bill PDF or photo(s) from Gallery / Downloads.
+          {onAiExtracted
+            ? 'Camera ya Gallery se bill ki picture lagayen — AI bill parh kar khane khud bhar dega aur pic sath attach ho jayegi.'
+            : 'Optional: Attach supplier bill PDF or photo(s) from Gallery / Downloads.'}
         </p>
       )}
     </div>

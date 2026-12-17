@@ -278,6 +278,16 @@ function sanitizeMimeType(rawMime: string): string {
   return base;
 }
 
+function parseJsonSafe(raw: string): Record<string, unknown> {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return {};
+  return JSON.parse(cleaned) as Record<string, unknown>;
+}
+
 function normalizeExtractedBillPayload(raw: Record<string, unknown>) {
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
   const num = (v: unknown) => {
@@ -504,7 +514,7 @@ async function startServer() {
           );
           interactionText = structured.output_text;
           if (interactionText) {
-            const parsed = JSON.parse(interactionText) as Record<string, unknown>;
+            const parsed = parseJsonSafe(interactionText);
             if (!parsed.transcript) parsed.transcript = transcript;
             res.json({ ok: true, data: normalizeExtractedBillPayload(parsed) });
             return;
@@ -547,7 +557,7 @@ async function startServer() {
       }
 
       const rawJsonStr = interactionText?.trim() || '{}';
-      const parsed = JSON.parse(rawJsonStr) as Record<string, unknown>;
+      const parsed = parseJsonSafe(rawJsonStr);
       res.json({ ok: true, data: normalizeExtractedBillPayload(parsed) });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'AI could not read this bill right now.';

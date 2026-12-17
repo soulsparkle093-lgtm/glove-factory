@@ -13,6 +13,7 @@ interface AdminDeleteCodeModalProps {
   confirmButtonLabel?: string;
   step1ConfirmLabel?: string;
   wrongKeyMessage?: string;
+  inputLabel?: string;
   extraConfirmContent?: React.ReactNode;
   canProceedStep1?: boolean;
   step1BlockedMessage?: string;
@@ -31,6 +32,7 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
   confirmButtonLabel,
   step1ConfirmLabel = 'Yes, Continue',
   wrongKeyMessage,
+  inputLabel,
   extraConfirmContent,
   canProceedStep1 = true,
   step1BlockedMessage,
@@ -87,7 +89,7 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
     return (
       <div
         onClick={onClose}
-        className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+        className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
       >
         <div
           onClick={e => e.stopPropagation()}
@@ -116,7 +118,7 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
     return (
       <div
         onClick={onClose}
-        className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+        className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
       >
         <div
           onClick={e => e.stopPropagation()}
@@ -207,7 +209,7 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
       onClick={e => {
         if (e.target === e.currentTarget && !isProcessing) onClose();
       }}
-      className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/65 p-4 backdrop-blur-xs"
     >
       <div
         onClick={e => e.stopPropagation()}
@@ -234,10 +236,12 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
               <h3 className={`text-sm font-black leading-tight truncate ${isEditMode ? 'text-blue-950' : 'text-rose-950'}`}>
                 {step === 'confirm'
                   ? resolvedTitle
-                  : isEditMode
-                    ? resolvedTitle
-                    : !adminDeleteCodeConfigured
-                      ? 'Set Admin Delete Code'
+                  : !adminDeleteCodeConfigured
+                    ? isEditMode
+                      ? resolvedTitle
+                      : 'Set Admin Delete Code'
+                    : isEditMode || (skipConfirmStep && Boolean(title))
+                      ? resolvedTitle
                       : 'Enter Admin Delete Code'}
               </h3>
               {itemLabel && (
@@ -336,8 +340,14 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
           </div>
         ) : (
           <form onSubmit={handleSubmitCode} className="p-5 space-y-4">
-            {isEditMode && description && (
-              <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs font-semibold text-blue-950 leading-relaxed">
+            {(isEditMode || skipConfirmStep) && description && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold leading-relaxed ${
+                  isEditMode
+                    ? 'border-blue-200 bg-blue-50/70 text-blue-950'
+                    : 'border-rose-200 bg-rose-50/70 text-rose-950'
+                }`}
+              >
                 {description}
               </div>
             )}
@@ -399,7 +409,7 @@ export const AdminDeleteCodeModal: React.FC<AdminDeleteCodeModalProps> = ({
             ) : (
               <div>
                 <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1.5">
-                  {isEditMode ? 'Admin Code *' : 'Admin Delete Code *'}
+                  {inputLabel ?? (isEditMode ? 'Admin Code *' : 'Admin Delete Code *')}
                 </label>
                 <div className="relative">
                   <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />

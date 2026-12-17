@@ -13,7 +13,7 @@ import {
   X
 } from 'lucide-react';
 import { BillAttachment } from '../../types/factory';
-import { formatDDMMYYYY } from '../../utils/factoryFormatters';
+import { formatDDMMYYYY } from '../../utils/exportLedgerPdf';
 import {
   ExtractedBillData,
   ExtractBillContextHint,
