@@ -1998,6 +1998,15 @@ export interface DailyActivityClosingPdfInput {
     size: string;
     pairs: number;
   }>;
+  materialRows?: Array<{
+    date: string;
+    billNo: string;
+    partyName: string;
+    article: string;
+    unit: string;
+    qty: number;
+  }>;
+  materialQtyToday?: number;
 }
 
 export const generateDailyActivityClosingPdfDocument = (
@@ -2014,7 +2023,9 @@ export const generateDailyActivityClosingPdfDocument = (
     cuttingRows,
     exportRows,
     exportCustomerTotals,
-    deliveredRows
+    deliveredRows,
+    materialRows = [],
+    materialQtyToday = 0
   } = input;
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -2184,6 +2195,46 @@ export const generateDailyActivityClosingPdfDocument = (
       styles: { fontSize: 7.4, cellPadding: 1.6, textColor: [30, 41, 59] },
       headStyles: { fillColor: [22, 101, 52], textColor: 255, fontStyle: 'bold', fontSize: 7.4 },
       columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } }
+    });
+    curY = getFinalY() + 4;
+  }
+
+  if (showDelivered && materialRows.length > 0) {
+    curY = drawSubHeading('Section 4 — Material Receipt Detail (Excluded from Export & Pairs)', curY);
+    const matBody = materialRows.map(r => [
+      formatDate(r.date),
+      r.billNo || '-',
+      r.partyName || '-',
+      r.article || '-',
+      r.unit || 'PCS',
+      r.qty.toLocaleString()
+    ]);
+    matBody.push([
+      'TOTAL MATERIAL',
+      '',
+      `${materialRows.length} Entry(s)`,
+      '',
+      '',
+      `${materialQtyToday.toLocaleString()} Qty`
+    ]);
+
+    autoTable(doc, {
+      startY: curY,
+      margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
+      theme: 'grid',
+      head: [['Date', 'Bill No', 'Party Name', 'Material / Article', 'Unit / Size', 'Qty Received']],
+      body: matBody,
+      styles: { fontSize: 7.4, cellPadding: 1.6, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      headStyles: { fillColor: [109, 40, 217], textColor: 255, fontStyle: 'bold', fontSize: 7.4 },
+      columnStyles: { 5: { halign: 'right', fontStyle: 'bold' } },
+      didParseCell: data => {
+        const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
+        if (firstVal === 'TOTAL MATERIAL') {
+          data.cell.styles.fillColor = [245, 243, 255];
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.textColor = [91, 33, 182];
+        }
+      }
     });
     curY = getFinalY() + 4;
   }

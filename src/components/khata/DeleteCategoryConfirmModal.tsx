@@ -39,15 +39,8 @@ export const DeleteCategoryConfirmModal: React.FC<DeleteCategoryConfirmModalProp
 
   if (!isOpen) return null;
 
-  const isDeletingOtherItself =
-    categoryKey === 'other' || categoryName.trim().toLowerCase() === 'other';
-  const targetMoveKey = isDeletingOtherItself ? 'all' : 'other';
-  const actionBtnLabel =
-    partyCount > 0
-      ? isDeletingOtherItself
-        ? 'Move Parties to All + Delete Category'
-        : 'Move Parties to Other + Delete Category'
-      : 'Delete Category';
+  const targetMoveKey = 'all';
+  const actionBtnLabel = 'Delete Category';
 
   const handleConfirm = async () => {
     if (isDeleting) return;
@@ -96,28 +89,19 @@ export const DeleteCategoryConfirmModal: React.FC<DeleteCategoryConfirmModalProp
 
         <div className="p-5 space-y-3.5 text-xs">
           <div className="text-sm font-black text-slate-900">
-            Delete Category &lsquo;{categoryName}&rsquo;? What happens to its parties?
+            Are you sure you want to delete category &lsquo;{categoryName}&rsquo;?
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-slate-700 leading-relaxed">
             {partyCount > 0 ? (
-              isDeletingOtherItself ? (
-                <span>
-                  This category has <strong>{partyCount}</strong>{' '}
-                  {partyCount === 1 ? 'party' : 'parties'}. When you delete this category,{' '}
-                  <strong>no party will be deleted</strong> — all parties will remain safe under{' '}
-                  <strong>All (General)</strong>.
-                </span>
-              ) : (
-                <span>
-                  This category has <strong>{partyCount}</strong>{' '}
-                  {partyCount === 1 ? 'party' : 'parties'}. When you delete this category,{' '}
-                  <strong>no party will be deleted</strong> — all parties will move to the{' '}
-                  <strong>Other</strong> category.
-                </span>
-              )
+              <span>
+                This category has <strong>{partyCount}</strong>{' '}
+                {partyCount === 1 ? 'party' : 'parties'}. When you delete this category,{' '}
+                <strong>no party will be deleted</strong> — all parties will stay safe under{' '}
+                <strong>All</strong>. Only this category will be deleted.
+              </span>
             ) : (
               <span>
-                There are currently no parties in this category. Only this category filter chip will be removed from this ledger.
+                There are currently no parties in this category. Only this category will be deleted from this ledger.
               </span>
             )}
           </div>

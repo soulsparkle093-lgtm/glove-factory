@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -42,12 +43,14 @@ import {
   Trash2,
   Unlink,
   WifiOff,
-  X
+  X,
+  Paperclip
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import {
   AdvanceEntry,
   AdvanceParty,
+  BillAttachment,
   CustomCategoryColor,
   ExportBillAdjustment,
   ExportBillAdjustmentCategory,
@@ -71,6 +74,8 @@ import {
 import {
   formatLedgerEntryDisplay,
   getBalanceColor,
+  getHighAimsDirectionSpec,
+  getLedgerRowBalanceClass,
   sanitizeLedgerText,
   stripHashes,
   YOU_GAVE_BTN_CLASS,
@@ -91,6 +96,8 @@ import { ActionConfirmModal } from '../common/ActionConfirmModal';
 import { exportStyledExcelTable } from '../../utils/styledExcelExport';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { MobileBillDetailView } from '../bills/MobileBillDetailView';
+import { BillAttachmentsField } from '../bills/BillAttachmentsField';
+import { BillAttachmentsViewer } from '../bills/BillAttachmentsViewer';
 
 const DECLINED_LINKS_KEY = 'adv_declined_auto_links_v1';
 const ADV_REMINDERS_KEY = 'adv_party_reminders_v1';
@@ -201,7 +208,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [combinedCategoryKeys, setCombinedCategoryKeys] = useState<string[] | null>(null);
   const [isCombineModalOpen, setIsCombineModalOpen] = useState(false);
   const [isCombinedEntriesOpen, setIsCombinedEntriesOpen] = useState(false);
-  const [openCategoryMenuKey, setOpenCategoryMenuKey] = useState<string | null>(null);
+  const [categoryActionMenu, setCategoryActionMenu] = useState<{
+    key: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const categoryActionMenuRef = useRef<HTMLDivElement | null>(null);
   const [categoryToDelete, setCategoryToDelete] = useState<{
     key: string;
     name: string;
@@ -342,6 +354,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [advBillAdvanceRows, setAdvBillAdvanceRows] = useState<AdvBillDraftAdvanceRow[]>([]);
   const [advBillAdvBeforeInput, setAdvBillAdvBeforeInput] = useState('0');
   const [advBillPreBalanceInput, setAdvBillPreBalanceInput] = useState('0');
+  const [advBillAttachments, setAdvBillAttachments] = useState<BillAttachment[]>([]);
   const [isSavingAdvBill, setIsSavingAdvBill] = useState(false);
 
   // Double Entry Prompt Modal
@@ -374,7 +387,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [linkingParty, setLinkingParty] = useState<AdvanceParty | null>(null);
   const [linkSearch, setLinkSearch] = useState('');
   const [isSavingLink, setIsSavingLink] = useState(false);
-  const [openPartyActionMenuId, setOpenPartyActionMenuId] = useState<string | null>(null);
+  const [partyActionMenu, setPartyActionMenu] = useState<{
+    party: AdvanceParty;
+    top: number;
+    left: number;
+  } | null>(null);
+  const partyActionMenuRef = useRef<HTMLDivElement | null>(null);
+  const [pendingEditParty, setPendingEditParty] = useState<AdvanceParty | null>(null);
   const [declinedAutoLinks, setDeclinedAutoLinks] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(DECLINED_LINKS_KEY);
@@ -388,12 +407,35 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [partyToDelete, setPartyToDelete] = useState<AdvanceParty | null>(null);
   const [entryToDelete, setEntryToDelete] = useState<AdvanceEntry | null>(null);
 
+  useLayoutEffect(() => {
+    if (!categoryActionMenu || !categoryActionMenuRef.current) return;
+    categoryActionMenuRef.current.style.top = `${categoryActionMenu.top}px`;
+    categoryActionMenuRef.current.style.left = `${categoryActionMenu.left}px`;
+  }, [categoryActionMenu]);
+
   useEffect(() => {
-    if (!openPartyActionMenuId) return;
-    const closeMenu = () => setOpenPartyActionMenuId(null);
-    window.addEventListener('click', closeMenu);
-    return () => window.removeEventListener('click', closeMenu);
-  }, [openPartyActionMenuId]);
+    if (!categoryActionMenu) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCategoryActionMenu(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [categoryActionMenu]);
+
+  useLayoutEffect(() => {
+    if (!partyActionMenu || !partyActionMenuRef.current) return;
+    partyActionMenuRef.current.style.top = `${partyActionMenu.top}px`;
+    partyActionMenuRef.current.style.left = `${partyActionMenu.left}px`;
+  }, [partyActionMenu]);
+
+  useEffect(() => {
+    if (!partyActionMenu) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPartyActionMenu(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [partyActionMenu]);
 
   useEffect(() => {
     if (!isFilterMenuOpen) return;
@@ -602,6 +644,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           youGave: r.givenDebit,
           youGot: r.recoveredCredit,
           partyBalanceAfter: r.balance,
+          hasAttachments: Boolean(r.entry.attachments && r.entry.attachments.length > 0),
           onClick: () => setSelectedAdvBillDetail(r.entry)
         });
       });
@@ -941,6 +984,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           ? String(billToEdit.preBalanceSnapshot)
           : String(priorBal)
       );
+      setAdvBillAttachments(billToEdit.attachments ? [...billToEdit.attachments] : []);
     } else {
       const targetPartyId = presetPartyId || selectedParty?.id || advanceParties[0]?.id || '';
       const priorBal = computePriorBalanceForAdvParty(targetPartyId);
@@ -964,6 +1008,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       setAdvBillAdvanceRows([]);
       setAdvBillAdvBeforeInput(String(Math.max(0, priorBal)));
       setAdvBillPreBalanceInput(String(priorBal));
+      setAdvBillAttachments([]);
     }
     setIsAdvBillModalOpen(true);
   };
@@ -1102,7 +1147,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         advanceBalanceBefore: advBillCalculations.advBefore,
         advanceBalanceAfter: advBillCalculations.advRemaining,
         preBalanceSnapshot: advBillCalculations.preBalance,
-        finalTotalAmount: advBillCalculations.autoLedgerBalance
+        finalTotalAmount: advBillCalculations.autoLedgerBalance,
+        attachments: advBillAttachments
       };
 
       if (editingAdvBill) {
@@ -1232,7 +1278,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   };
 
   const handleOpenAddCategory = () => {
-    setOpenCategoryMenuKey(null);
+    setCategoryActionMenu(null);
     setEditingCatTarget(null);
     setNewCatName('');
     setNewCatColor('orange');
@@ -1240,7 +1286,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   };
 
   const handleOpenEditCategory = (catKey: string) => {
-    setOpenCategoryMenuKey(null);
+    setCategoryActionMenu(null);
     const tab = categoryTabs.find(c => c.key === catKey);
     if (!tab) return;
     const customMatch = advanceCustomCategories.find(c => c.id === catKey);
@@ -1253,7 +1299,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   };
 
   const handleOpenDeleteCategory = (catKey: string) => {
-    setOpenCategoryMenuKey(null);
+    setCategoryActionMenu(null);
     const tab = categoryTabs.find(c => c.key === catKey);
     if (!tab) return;
     setCategoryToDelete({
@@ -1330,8 +1376,18 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         ],
         cellStyles: {
           3: r.givenDebit > 0 ? { bold: true, color: 'FFDC2626' } : undefined,
-          4: r.recoveredCredit > 0 ? { bold: true, color: 'FF047857' } : undefined,
-          5: { bold: true, color: r.balance > 0 ? 'FFDC2626' : 'FF047857' }
+          4: r.recoveredCredit > 0 ? { bold: true, color: 'FF16A34A' } : undefined,
+          5: {
+            bold: true,
+            color:
+              r.givenDebit > 0
+                ? 'FFDC2626'
+                : r.recoveredCredit > 0
+                  ? 'FF16A34A'
+                  : r.balance > 0
+                    ? 'FFDC2626'
+                    : 'FF16A34A'
+          }
         }
       })),
       totalRow: {
@@ -1350,21 +1406,30 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     showToast(`Exported ${selectedParty.name} Advance Ledger Excel`);
   };
 
-  useEffect(() => {
-    if (!openCategoryMenuKey) return;
-    const closeMenu = () => setOpenCategoryMenuKey(null);
-    window.addEventListener('click', closeMenu);
-    return () => window.removeEventListener('click', closeMenu);
-  }, [openCategoryMenuKey]);
+  const computeMenuCoords = (triggerEl: HTMLElement, menuW = 160, menuH = 92) => {
+    const rect = triggerEl.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+    const openAbove =
+      rect.bottom + 4 + menuH > window.innerHeight - 12 &&
+      rect.top - menuH - 4 >= 12;
+    const top = Math.max(8, openAbove ? rect.top - menuH - 4 : rect.bottom + 4);
+    return { top, left };
+  };
 
-  const startCatLongPress = (key: string) => {
+  const openCategoryActionMenu = (key: string, triggerEl: HTMLElement) => {
+    const { top, left } = computeMenuCoords(triggerEl, 160, 92);
+    setCategoryActionMenu(prev => (prev?.key === key ? null : { key, top, left }));
+  };
+
+  const startCatLongPress = (key: string, targetEl: HTMLElement) => {
     if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current);
     }
     longPressTriggeredRef.current = false;
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
-      setOpenCategoryMenuKey(key);
+      const { top, left } = computeMenuCoords(targetEl, 160, 92);
+      setCategoryActionMenu({ key, top, left });
     }, 450);
   };
 
@@ -1731,8 +1796,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono font-black text-sm text-blue-700">
-                          Bill No. {stripHashes(refLabel)}
+                        <span className="font-mono font-black text-sm text-blue-700 inline-flex items-center gap-1">
+                          <span>Bill No. {stripHashes(refLabel)}</span>
+                          {(entry.attachments?.length || 0) > 0 && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                         </span>
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase ${
@@ -1805,7 +1871,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         className="bg-white hover:bg-blue-50/50 cursor-pointer transition"
                       >
                         <td className="px-3.5 py-2.5 font-mono font-black text-blue-700 whitespace-nowrap">
-                          Bill No. {stripHashes(refLabel)}
+                          <span className="inline-flex items-center gap-1">
+                            <span>Bill No. {stripHashes(refLabel)}</span>
+                            {(entry.attachments?.length || 0) > 0 && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                          </span>
                         </td>
                         <td className="px-3.5 py-2.5 font-semibold text-slate-600 whitespace-nowrap">
                           {dateLabel}
@@ -1925,14 +1994,18 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
 
           {/* 2. Clean White Category Tabs Strip (Matches Export Ledger) */}
-          <div className="bg-white border-b border-slate-200 px-2.5 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+          <div
+            onScroll={() => {
+              if (categoryActionMenu) setCategoryActionMenu(null);
+            }}
+            className="bg-white border-b border-slate-200 px-2.5 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0"
+          >
             {categoryTabs.map(cat => {
               const isActive = !isCombineActive && activeCategory === cat.key;
-              const isMenuOpen = openCategoryMenuKey === cat.key;
               return (
                 <div
                   key={cat.key}
-                  onPointerDown={() => startCatLongPress(cat.key)}
+                  onPointerDown={e => startCatLongPress(cat.key, e.currentTarget)}
                   onPointerUp={clearCatLongPress}
                   onPointerLeave={clearCatLongPress}
                   onPointerCancel={clearCatLongPress}
@@ -1961,9 +2034,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    onPointerDown={e => e.stopPropagation()}
                     onClick={e => {
                       e.stopPropagation();
-                      setOpenCategoryMenuKey(prev => (prev === cat.key ? null : cat.key));
+                      openCategoryActionMenu(cat.key, e.currentTarget);
                     }}
                     title={`Options for ${cat.name}`}
                     aria-label={`Options for ${cat.name}`}
@@ -1973,29 +2047,6 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   >
                     <MoreVertical className="w-3.5 h-3.5" />
                   </button>
-                  {isMenuOpen && (
-                    <div
-                      onClick={e => e.stopPropagation()}
-                      className="fixed sm:absolute right-4 sm:right-0 top-24 sm:top-full mt-1 w-44 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-50"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditCategory(cat.key)}
-                        className="w-full px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Edit Name</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDeleteCategory(cat.key)}
-                        className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete Category</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
               );
             })}
@@ -2186,7 +2237,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
 
           {/* 5. Scrollable Party List ONLY (No DragScrollDiv, locked horizontal axis) */}
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white">
+          <div
+            onScroll={() => {
+              if (partyActionMenu) setPartyActionMenu(null);
+            }}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white"
+          >
             {filteredPartyRows.length === 0 ? (
               <div className="py-14 px-4 text-center text-slate-400 text-[14px]">
                 <Coins className="w-10 h-10 text-slate-300 mx-auto mb-2" />
@@ -2265,12 +2321,22 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="relative shrink-0" onClick={e => e.stopPropagation()}>
+                        <div className="shrink-0" onClick={e => e.stopPropagation()}>
                           <button
                             type="button"
                             onClick={e => {
                               e.stopPropagation();
-                              setOpenPartyActionMenuId(prev => (prev === row.party.id ? null : row.party.id));
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const menuW = 152;
+                              const menuH = 92;
+                              const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+                              const openAbove =
+                                rect.bottom + 4 + menuH > window.innerHeight - 12 &&
+                                rect.top - menuH - 4 >= 12;
+                              const top = openAbove ? rect.top - menuH - 4 : rect.bottom + 4;
+                              setPartyActionMenu(prev =>
+                                prev?.party.id === row.party.id ? null : { party: row.party, top, left }
+                              );
                             }}
                             title={`Options for ${row.party.name}`}
                             aria-label={`Options for ${row.party.name}`}
@@ -2278,41 +2344,6 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           >
                             <MoreVertical className="w-4 h-4" />
                           </button>
-                          {openPartyActionMenuId === row.party.id && (
-                            <div
-                              onClick={e => e.stopPropagation()}
-                              className="absolute right-0 top-full mt-1 w-36 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
-                            >
-                              <button
-                                type="button"
-                                disabled={!isOnline}
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  setOpenPartyActionMenuId(null);
-                                  openAddPartyModal(row.party);
-                                }}
-                                className="w-full px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                                <span>Edit</span>
-                              </button>
-                              {canDeleteRecords && (
-                                <button
-                                  type="button"
-                                  disabled={!isOnline}
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    setOpenPartyActionMenuId(null);
-                                    setPartyToDelete(row.party);
-                                  }}
-                                  className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Delete</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
                         </div>
                       </div>
                     </div>
@@ -2658,6 +2689,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             const rowTitle = disp.billNoLabel
                               ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' · ')
                               : disp.detailText;
+                            const rowHasAttachment = Boolean(row.entry.attachments && row.entry.attachments.length > 0);
+                            const rowBalClass = getLedgerRowBalanceClass({
+                              gave: row.givenDebit,
+                              got: row.recoveredCredit,
+                              balance: row.balance
+                            });
                             return (
                               <div
                                 key={row.entry.id}
@@ -2678,6 +2715,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                         <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
                                           BILL
                                         </span>
+                                        {rowHasAttachment && (
+                                          <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                        )}
                                       </div>
                                       {disp.detailText && (
                                         <div className="text-[11px] font-bold text-slate-600 truncate">
@@ -2686,11 +2726,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                       )}
                                     </div>
                                   ) : (
-                                    <div className="text-[13.5px] font-bold text-slate-900 leading-snug mt-0.5 truncate">
-                                      {disp.detailText}
+                                    <div className="text-[13.5px] font-bold text-slate-900 leading-snug mt-0.5 truncate flex items-center gap-1">
+                                      <span className="truncate">{disp.detailText}</span>
+                                      {rowHasAttachment && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                                     </div>
                                   )}
-                                  <div className="text-[10.5px] font-bold text-slate-500 font-mono tabular-nums mt-0.5">
+                                  <div className={`text-[10.5px] font-bold font-mono tabular-nums mt-0.5 ${rowBalClass}`}>
                                     Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
                                   </div>
                                 </div>
@@ -3040,7 +3081,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                     className="bg-white hover:bg-blue-50/50 cursor-pointer transition"
                                   >
                                     <td className="px-2 sm:px-3.5 py-2.5 font-mono font-black text-blue-700 break-words">
-                                      Bill No. {stripHashes(refLabel)}
+                                      <span className="inline-flex items-center gap-1">
+                                        <span>Bill No. {stripHashes(refLabel)}</span>
+                                        {(entry.attachments?.length || 0) > 0 && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                                      </span>
                                     </td>
                                     <td className="px-2 sm:px-3.5 py-2.5 text-slate-600">
                                       {dateLabel}
@@ -3085,7 +3129,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                               </tr>
                             ) : (
                               selectedPartyKhataRows.map(row => {
-                                const rowColor = getBalanceColor(row.balance);
+                                const rowBalClass = getLedgerRowBalanceClass({
+                                  gave: row.givenDebit,
+                                  got: row.recoveredCredit,
+                                  balance: row.balance
+                                });
+                                const rowHasAttachment = Boolean(row.entry.attachments && row.entry.attachments.length > 0);
                                 const disp = formatLedgerEntryDisplay({
                                   isRealBill: Boolean(row.isRealBill),
                                   billNo: row.refNo,
@@ -3112,12 +3161,18 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                           <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
                                             BILL
                                           </span>
+                                          {rowHasAttachment && (
+                                            <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                          )}
                                           {disp.detailText && (
                                             <span className="text-slate-700">· {disp.detailText}</span>
                                           )}
                                         </div>
                                       ) : (
-                                        disp.detailText
+                                        <span className="inline-flex items-center gap-1">
+                                          <span>{disp.detailText}</span>
+                                          {rowHasAttachment && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                                        </span>
                                       )}
                                     </td>
                                     <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.givenDebit > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
@@ -3126,7 +3181,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                     <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.recoveredCredit > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                       {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
                                     </td>
-                                    <td className={`px-2 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${rowColor.textClass}`}>
+                                    <td className={`px-2 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${rowBalClass}`}>
                                       {formatCurrency(Math.abs(row.balance), settings.currency)}
                                     </td>
                                     <td
@@ -3424,7 +3479,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                   className="bg-white hover:bg-blue-50/50 cursor-pointer transition"
                                 >
                                   <td className="px-3 py-2 font-mono font-black text-blue-700 whitespace-nowrap">
-                                    Bill No. {stripHashes(refLabel)}
+                                    <span className="inline-flex items-center gap-1">
+                                      <span>Bill No. {stripHashes(refLabel)}</span>
+                                      {(entry.attachments?.length || 0) > 0 && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                                    </span>
                                   </td>
                                   <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
                                     {dateLabel}
@@ -3471,7 +3529,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             </tr>
                           ) : (
                             selectedPartyKhataRows.map(row => {
-                              const rowColor = getBalanceColor(row.balance);
+                              const rowBalClass = getLedgerRowBalanceClass({
+                                gave: row.givenDebit,
+                                got: row.recoveredCredit,
+                                balance: row.balance
+                              });
+                              const rowHasAttachment = Boolean(row.entry.attachments && row.entry.attachments.length > 0);
                               const disp = formatLedgerEntryDisplay({
                                 isRealBill: Boolean(row.isRealBill),
                                 billNo: row.refNo,
@@ -3498,12 +3561,18 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                         <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
                                           BILL
                                         </span>
+                                        {rowHasAttachment && (
+                                          <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                        )}
                                         {disp.detailText && (
                                           <span className="text-slate-700 truncate">· {disp.detailText}</span>
                                         )}
                                       </span>
                                     ) : (
-                                      disp.detailText
+                                      <span className="inline-flex items-center gap-1">
+                                        <span className="truncate">{disp.detailText}</span>
+                                        {rowHasAttachment && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                                      </span>
                                     )}
                                   </td>
                                   <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.givenDebit > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
@@ -3512,7 +3581,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                   <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.recoveredCredit > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                     {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
                                   </td>
-                                  <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowColor.textClass}`}>
+                                  <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowBalClass}`}>
                                     {formatCurrency(Math.abs(row.balance), settings.currency)}
                                   </td>
                                   <td
@@ -4865,6 +4934,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              <BillAttachmentsField
+                attachments={advBillAttachments}
+                onChange={setAdvBillAttachments}
+                disabled={isSavingAdvBill}
+              />
             </div>
 
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
@@ -5047,6 +5122,115 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
         );
       })()}
+
+      {categoryActionMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              onClick={() => setCategoryActionMenu(null)}
+              className="fixed inset-0 z-[9990] bg-transparent"
+            />
+            <div
+              ref={categoryActionMenuRef}
+              onClick={e => e.stopPropagation()}
+              className="fixed z-[9995] w-[160px] rounded-xl border border-slate-200 bg-white shadow-2xl py-1.5"
+            >
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  const targetKey = categoryActionMenu.key;
+                  setCategoryActionMenu(null);
+                  handleOpenEditCategory(targetKey);
+                }}
+                className="w-full px-3.5 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  const targetKey = categoryActionMenu.key;
+                  setCategoryActionMenu(null);
+                  handleOpenDeleteCategory(targetKey);
+                }}
+                className="w-full px-3.5 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
+            </div>
+          </>,
+          document.body
+        )}
+
+      {partyActionMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              onClick={() => setPartyActionMenu(null)}
+              className="fixed inset-0 z-[9990] bg-transparent"
+            />
+            <div
+              ref={partyActionMenuRef}
+              onClick={e => e.stopPropagation()}
+              className="fixed z-[9995] w-[152px] rounded-xl border border-slate-200 bg-white shadow-2xl py-1.5"
+            >
+              <button
+                type="button"
+                disabled={!isOnline}
+                onClick={e => {
+                  e.stopPropagation();
+                  const target = partyActionMenu.party;
+                  setPartyActionMenu(null);
+                  setPendingEditParty(target);
+                }}
+                className="w-full px-3.5 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
+                disabled={!isOnline}
+                onClick={e => {
+                  e.stopPropagation();
+                  const target = partyActionMenu.party;
+                  setPartyActionMenu(null);
+                  setPartyToDelete(target);
+                }}
+                className="w-full px-3.5 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
+            </div>
+          </>,
+          document.body
+        )}
+
+      {/* Edit Advance Party Admin Code Verification */}
+      <AdminDeleteCodeModal
+        isOpen={Boolean(pendingEditParty)}
+        mode="edit"
+        skipConfirmStep
+        title="Admin Code Required to Edit Party"
+        itemLabel={pendingEditParty ? `${pendingEditParty.name} (Advance)` : ''}
+        description="Enter Admin Code to open and edit this Advance party."
+        confirmButtonLabel="Verify & Edit"
+        wrongKeyMessage="Wrong Admin Code. Edit cancelled."
+        onClose={() => setPendingEditParty(null)}
+        onConfirm={() => {
+          if (!pendingEditParty) return;
+          const target = pendingEditParty;
+          setPendingEditParty(null);
+          openAddPartyModal(target);
+        }}
+      />
 
       {/* Delete Advance Party Confirmation (with Admin Delete Code + safe unlink note) */}
       <AdminDeleteCodeModal
@@ -5367,7 +5551,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 detailText: disp.detailText,
                 debit: r.givenDebit,
                 credit: r.recoveredCredit,
-                balance: r.balance
+                balance: r.balance,
+                hasAttachments: Boolean(r.entry.attachments && r.entry.attachments.length > 0)
               };
             })}
           currency={settings.currency}
@@ -5450,6 +5635,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           }
         };
 
+        const advBillDir = getHighAimsDirectionSpec(amt >= 0);
+
         return (
           <>
             {/* MOBILE BILL DETAIL VIEW (<= 768px) */}
@@ -5501,6 +5688,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 }
                 totalAmount={absAmt}
                 currency={settings.currency}
+                directionLabel={advBillDir.label}
+                directionTone={advBillDir.direction}
+                attachments={billEntry.attachments}
                 detailsNote={
                   [
                     billEntry.note ? `Note: ${billEntry.note}` : '',
@@ -5595,6 +5785,22 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
 
                 <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+                  <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 space-y-1">
+                    <div className="text-[11px] font-black uppercase tracking-tight text-slate-900">{sellerName}</div>
+                    {sellerAddress && <div className="text-[10.5px] text-slate-500">{sellerAddress}</div>}
+                    <div className="grid grid-cols-3 items-center gap-2 pt-1.5 border-t border-slate-100">
+                      <div className="font-bold text-slate-800 truncate">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">BILL TO:</span>
+                        {partyName}
+                      </div>
+                      <div className="text-center">
+                        <span className={`text-xs sm:text-sm font-black ${advBillDir.textClass}`}>{advBillDir.label}</span>
+                      </div>
+                      <div className="text-right font-mono font-black text-slate-800">
+                        BILL NO. {stripHashes(refLabel)}
+                      </div>
+                    </div>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
                     <div>
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">Party Name</span>
@@ -5710,6 +5916,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       )}
                     </div>
                   )}
+                  <BillAttachmentsViewer attachments={billEntry.attachments} />
                 </div>
 
                 <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">

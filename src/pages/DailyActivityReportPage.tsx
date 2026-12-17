@@ -35,7 +35,8 @@ type BuiltInDiaryModuleKey =
   | 'stitching_in'
   | 'stitching_out'
   | 'delivery'
-  | 'export';
+  | 'export'
+  | 'material_receipt';
 type DiaryModuleFilter =
   | 'all'
   | 'cutting_in'
@@ -43,6 +44,7 @@ type DiaryModuleFilter =
   | 'stitching_in'
   | 'stitching_out'
   | 'delivery'
+  | 'material_receipt'
   | `custom:${string}`;
 
 interface CustomDiaryModule {
@@ -132,6 +134,11 @@ const DIARY_MODULE_META: Record<
     label: 'Export',
     badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
     order: 6
+  },
+  material_receipt: {
+    label: 'Material Receipt',
+    badgeClass: 'bg-violet-100 text-violet-900 border-violet-300',
+    order: 7
   }
 };
 
@@ -173,6 +180,17 @@ interface DeliveredDetailRow {
   article: string;
   size: string;
   pairs: number;
+}
+
+interface MaterialReceiptClosingRow {
+  key: string;
+  date: string;
+  billNo: string;
+  partyName: string;
+  article: string;
+  unit: string;
+  qty: number;
+  amount: number;
 }
 
 const formatSizeMap = (map: Map<string, number>): string => {
@@ -542,11 +560,61 @@ export const DailyActivityReportPage: React.FC = () => {
       });
     });
 
-    // 5. Export / Sale Invoices / Extra Cutting Sales (shown under All)
+    // 5. Export / Sale Invoices / Extra Cutting Sales & Material Receipts
     (exportBills || []).forEach(bill => {
-      if (!bill || bill.isCancelled || (bill as any).isDeleted || bill.entryType === 'give') return;
+      if (!bill || bill.isCancelled || (bill as any).isDeleted) return;
       const dStr = toPlainDateYMD(bill.date || bill.createdAt);
       if (!dStr) return;
+
+      if (bill.billCategory === 'material_receipt') {
+        const partyName = (bill.companyName || 'Party').trim();
+        const billRef = bill.billNo ? `Bill #${bill.billNo}` : '';
+        if (bill.items && bill.items.length > 0) {
+          bill.items.forEach((itm, idx) => {
+            if (itm.rowType === 'minus') return;
+            const qty = Math.abs(Number(itm.qty) || 0);
+            if (qty <= 0) return;
+            const artName = (itm.article || '').trim() || (bill.description || '').trim() || 'Material';
+            const unitStr = (itm.unit || itm.size || 'PCS').trim() || 'PCS';
+            items.push({
+              id: `mat-${bill.id}-${idx}`,
+              date: dStr,
+              module: 'material_receipt',
+              moduleLabel: DIARY_MODULE_META.material_receipt.label,
+              badgeClass: DIARY_MODULE_META.material_receipt.badgeClass,
+              actorName: partyName,
+              article: artName,
+              orderNo: billRef || '-',
+              customerName: partyName,
+              size: unitStr,
+              pairs: qty,
+              note: `Material Receipt - ${partyName} - ${artName} - Qty ${qty.toLocaleString()}${billRef ? ` (${billRef})` : ''}`
+            });
+          });
+        } else {
+          const qty = Math.abs(Number(bill.totalPairs) || 0);
+          if (qty > 0) {
+            const artName = (bill.description || '').trim() || 'Material';
+            items.push({
+              id: `mat-${bill.id}`,
+              date: dStr,
+              module: 'material_receipt',
+              moduleLabel: DIARY_MODULE_META.material_receipt.label,
+              badgeClass: DIARY_MODULE_META.material_receipt.badgeClass,
+              actorName: partyName,
+              article: artName,
+              orderNo: billRef || '-',
+              customerName: partyName,
+              size: 'PCS',
+              pairs: qty,
+              note: `Material Receipt - ${partyName} - ${artName} - Qty ${qty.toLocaleString()}${billRef ? ` (${billRef})` : ''}`
+            });
+          }
+        }
+        return;
+      }
+
+      if (bill.entryType === 'give') return;
       const linkedOrd = findLinkedOrder(bill.orderId, bill.orderNo, bill.companyName);
       const cust = (bill.companyName || linkedOrd?.customerName || 'Customer').trim();
       const ordNo = bill.orderNo || linkedOrd?.orderNo || '-';
@@ -800,6 +868,7 @@ export const DailyActivityReportPage: React.FC = () => {
         items: AutoDiaryItem[];
         moduleSummaries: Array<{ module: string; label: string; badgeClass: string; pairs: number }>;
         totalPairs: number;
+        totalMaterialQty: number;
       }
     >();
 
@@ -810,12 +879,17 @@ export const DailyActivityReportPage: React.FC = () => {
           date: itm.date,
           items: [],
           moduleSummaries: [],
-          totalPairs: 0
+          totalPairs: 0,
+          totalMaterialQty: 0
         };
         map.set(itm.date, grp);
       }
       grp.items.push(itm);
-      grp.totalPairs += itm.pairs;
+      if (itm.module === 'material_receipt') {
+        grp.totalMaterialQty += itm.pairs;
+      } else {
+        grp.totalPairs += itm.pairs;
+      }
       const existingMod = grp.moduleSummaries.find(m => m.module === itm.module);
       if (existingMod) {
         existingMod.pairs += itm.pairs;
@@ -1268,7 +1342,7 @@ export const DailyActivityReportPage: React.FC = () => {
     };
 
     (exportBills || []).forEach(bill => {
-      if (!bill || bill.isCancelled || bill.entryType === 'give') return;
+      if (!bill || bill.isCancelled || (bill as any).isDeleted || bill.entryType === 'give' || bill.billCategory === 'material_receipt') return;
       const dStr = toPlainDateYMD(bill.date || bill.createdAt);
       if (dStr !== selectedDate) return;
 
@@ -1397,6 +1471,51 @@ export const DailyActivityReportPage: React.FC = () => {
     return { exportRows: rows, exportCustomerTotals: customerTotals, exportOutToday: totalOut };
   }, [exportBills, invoices, extraCuttingSales, dailyPages, selectedDate, orders]);
 
+  const { materialReceiptClosingRows, materialQtyToday } = useMemo(() => {
+    const list: MaterialReceiptClosingRow[] = [];
+    (exportBills || []).forEach(bill => {
+      if (!bill || bill.isCancelled || (bill as any).isDeleted || bill.billCategory !== 'material_receipt') return;
+      const dStr = toPlainDateYMD(bill.date || bill.createdAt);
+      if (dStr !== selectedDate) return;
+      const partyName = (bill.companyName || 'Party').trim();
+      const billNo = bill.billNo ? `Bill #${bill.billNo}` : '-';
+      if (bill.items && bill.items.length > 0) {
+        bill.items.forEach((item, idx) => {
+          if (item.rowType === 'minus') return;
+          const qty = Math.abs(Number(item.qty) || 0);
+          if (qty <= 0) return;
+          list.push({
+            key: `mat-close-${bill.id}-${idx}`,
+            date: dStr,
+            billNo,
+            partyName,
+            article: (item.article || '').trim() || (bill.description || '').trim() || 'Material',
+            unit: (item.unit || item.size || 'PCS').trim() || 'PCS',
+            qty,
+            amount: Number(item.amount) || 0
+          });
+        });
+      } else {
+        const qty = Math.abs(Number(bill.totalPairs) || 0);
+        if (qty > 0) {
+          list.push({
+            key: `mat-close-${bill.id}`,
+            date: dStr,
+            billNo,
+            partyName,
+            article: (bill.description || '').trim() || 'Material',
+            unit: 'PCS',
+            qty,
+            amount: Number(bill.billAmount) || 0
+          });
+        }
+      }
+    });
+    list.sort((a, b) => a.partyName.localeCompare(b.partyName) || a.article.localeCompare(b.article));
+    const totalQty = list.reduce((s, r) => s + r.qty, 0);
+    return { materialReceiptClosingRows: list, materialQtyToday: totalQty };
+  }, [exportBills, selectedDate]);
+
   const otherReceivingToday = useMemo(() => {
     const cuttingAndStitchIds = new Set<string>();
     cuttingEntries.forEach(e => cuttingAndStitchIds.add(e.id));
@@ -1440,6 +1559,7 @@ export const DailyActivityReportPage: React.FC = () => {
     cuttingDetailRows.length > 0 ||
     exportRows.length > 0 ||
     deliveredRows.length > 0 ||
+    materialReceiptClosingRows.length > 0 ||
     otherReceivingToday > 0;
 
   const exportQuestionHeading =
@@ -1533,7 +1653,16 @@ export const DailyActivityReportPage: React.FC = () => {
         article: r.article,
         size: r.size,
         pairs: r.pairs
-      }))
+      })),
+      materialRows: materialReceiptClosingRows.map(r => ({
+        date: r.date,
+        billNo: r.billNo,
+        partyName: r.partyName,
+        article: r.article,
+        unit: r.unit,
+        qty: r.qty
+      })),
+      materialQtyToday
     });
 
     try {
@@ -1744,7 +1873,8 @@ export const DailyActivityReportPage: React.FC = () => {
                       { key: 'cutting_out', label: 'Cutting Out' },
                       { key: 'stitching_in', label: 'Stitching In' },
                       { key: 'stitching_out', label: 'Stitching Out' },
-                      { key: 'delivery', label: 'Delivery' }
+                      { key: 'delivery', label: 'Delivery' },
+                      { key: 'material_receipt', label: 'Material Receipt' }
                     ] as const
                   ).map(opt => (
                     <button
@@ -1907,7 +2037,9 @@ export const DailyActivityReportPage: React.FC = () => {
                                       title={`Click to ${isBoxOpen ? 'close' : 'open'} ${ms.label} details`}
                                     >
                                       <span>{ms.label}</span>
-                                      <span className="font-mono opacity-80">({ms.pairs.toLocaleString()})</span>
+                                      <span className="font-mono opacity-80">
+                                        ({ms.pairs.toLocaleString()}{ms.module === 'material_receipt' ? ' Qty' : ''})
+                                      </span>
                                     </button>
                                   );
                                 })}
@@ -1918,6 +2050,11 @@ export const DailyActivityReportPage: React.FC = () => {
                             </div>
 
                             <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-1 sm:pt-0 border-t border-slate-100 sm:border-t-0">
+                              {dayRow.totalMaterialQty > 0 && (
+                                <span className="font-mono text-xs font-black text-violet-700 whitespace-nowrap">
+                                  Material Qty: {dayRow.totalMaterialQty.toLocaleString()}
+                                </span>
+                              )}
                               <span className="font-mono text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap">
                                 Total Pairs: {dayRow.totalPairs.toLocaleString()}
                               </span>
@@ -1937,18 +2074,21 @@ export const DailyActivityReportPage: React.FC = () => {
                                 if (modItems.length === 0) return null;
                                 const modTotalPairs = modItems.reduce((sum, i) => sum + i.pairs, 0);
                                 const modLabel = modMeta?.label || modItems[0]?.moduleLabel || modKey;
+                                const isMaterialBox = modKey === 'material_receipt';
                                 return (
                                   <div
                                     key={`${dayRow.date}-${modKey}`}
                                     className="rounded-xl border border-blue-200 bg-white shadow-xs overflow-hidden"
                                   >
-                                    <div className="flex items-center justify-between gap-2 bg-blue-600 px-3.5 py-2 text-white">
+                                    <div className={`flex items-center justify-between gap-2 px-3.5 py-2 text-white ${isMaterialBox ? 'bg-violet-700' : 'bg-blue-600'}`}>
                                       <div className="flex flex-wrap items-center gap-2 text-xs font-black">
                                         <span>{modLabel}</span>
-                                        <span className="text-blue-200">-</span>
+                                        <span className="opacity-70">-</span>
                                         <span className="font-mono">{formatDate(dayRow.date)}</span>
-                                        <span className="text-blue-200">|</span>
-                                        <span>Total Pairs: <span className="font-mono">{modTotalPairs.toLocaleString()}</span></span>
+                                        <span className="opacity-70">|</span>
+                                        <span>
+                                          Total {isMaterialBox ? 'Qty' : 'Pairs'}: <span className="font-mono">{modTotalPairs.toLocaleString()}</span>
+                                        </span>
                                       </div>
                                       <button
                                         type="button"
@@ -1968,9 +2108,9 @@ export const DailyActivityReportPage: React.FC = () => {
                                             <th className="py-2 px-3">Module</th>
                                             <th className="py-2 px-3">Cutter / Worker / Party</th>
                                             <th className="py-2 px-3">Article</th>
-                                            <th className="py-2 px-3">Order</th>
-                                            <th className="py-2 px-3">Size</th>
-                                            <th className="py-2 px-3 text-right">Pairs</th>
+                                            <th className="py-2 px-3">Order / Bill</th>
+                                            <th className="py-2 px-3">{isMaterialBox ? 'Unit / Size' : 'Size'}</th>
+                                            <th className="py-2 px-3 text-right">{isMaterialBox ? 'Qty' : 'Pairs'}</th>
                                             <th className="py-2 px-3">Note</th>
                                             {modItems.some(i => i.isCustom && i.customEntryId) && (
                                               <th className="py-2 px-3 text-center w-12">Del</th>
@@ -2031,7 +2171,9 @@ export const DailyActivityReportPage: React.FC = () => {
                                       </table>
                                     </DragScrollDiv>
                                     <div className="bg-slate-50 border-t border-slate-200 px-3.5 py-2 text-[11px] font-black text-slate-700 flex items-center justify-between">
-                                      <span>Total Rows: {modItems.length} - Total Pairs: {modTotalPairs.toLocaleString()}</span>
+                                      <span>
+                                        Total Rows: {modItems.length} - Total {isMaterialBox ? 'Qty' : 'Pairs'}: {modTotalPairs.toLocaleString()}
+                                      </span>
                                     </div>
                                   </div>
                                 );
@@ -2067,6 +2209,12 @@ export const DailyActivityReportPage: React.FC = () => {
                     </span>
                     <span className="text-slate-300">|</span>
                     <span>Total Pairs: <span className="font-mono text-blue-800">{activeDiaryDay.totalPairs.toLocaleString()}</span></span>
+                    {activeDiaryDay.totalMaterialQty > 0 && (
+                      <>
+                        <span className="text-slate-300">|</span>
+                        <span>Material Qty: <span className="font-mono text-violet-700">{activeDiaryDay.totalMaterialQty.toLocaleString()}</span></span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -2105,15 +2253,15 @@ export const DailyActivityReportPage: React.FC = () => {
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="text-base font-mono font-black text-blue-700">
-                            {row.pairs.toLocaleString()} Pairs
+                          <div className={`text-base font-mono font-black ${row.module === 'material_receipt' ? 'text-violet-700' : 'text-blue-700'}`}>
+                            {row.pairs.toLocaleString()} {row.module === 'material_receipt' ? 'Qty' : 'Pairs'}
                           </div>
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                         <div>
-                          <span className="text-slate-500 font-bold mr-1">Order:</span>
+                          <span className="text-slate-500 font-bold mr-1">{row.module === 'material_receipt' ? 'Ref:' : 'Order:'}</span>
                           {row.orderId ? (
                             <button
                               type="button"
@@ -2150,7 +2298,12 @@ export const DailyActivityReportPage: React.FC = () => {
                   ))}
                   <div className="px-4 py-3 bg-blue-50 border-t border-blue-200 flex items-center justify-between text-xs font-black text-blue-950">
                     <span>TOTAL ({activeDiaryDay.items.length} Row(s))</span>
-                    <span className="font-mono">{activeDiaryDay.totalPairs.toLocaleString()} Pairs</span>
+                    <div className="text-right font-mono">
+                      <span>{activeDiaryDay.totalPairs.toLocaleString()} Pairs</span>
+                      {activeDiaryDay.totalMaterialQty > 0 && (
+                        <span className="ml-2 text-violet-700">· {activeDiaryDay.totalMaterialQty.toLocaleString()} Mat. Qty</span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -2163,9 +2316,15 @@ export const DailyActivityReportPage: React.FC = () => {
                         <th className="py-3 px-4">Module</th>
                         <th className="py-3 px-4">Cutter / Worker / Party</th>
                         <th className="py-3 px-4">Article</th>
-                        <th className="py-3 px-4">Order</th>
-                        <th className="py-3 px-4">Size</th>
-                        <th className="py-3 px-4 text-right">Pairs</th>
+                        <th className="py-3 px-4">Order / Bill</th>
+                        <th className="py-3 px-4">Size / Unit</th>
+                        <th className="py-3 px-4 text-right">
+                          {diaryModuleFilter === 'material_receipt'
+                            ? 'Qty'
+                            : activeDiaryDay.totalMaterialQty > 0
+                              ? 'Pairs / Qty'
+                              : 'Pairs'}
+                        </th>
                         <th className="py-3 px-4">Note</th>
                         <th className="py-3 px-3 text-center w-14">Action</th>
                       </tr>
@@ -2226,6 +2385,11 @@ export const DailyActivityReportPage: React.FC = () => {
                         </td>
                         <td className="py-3 px-4 text-right font-mono">
                           {activeDiaryDay.totalPairs.toLocaleString()} Pairs
+                          {activeDiaryDay.totalMaterialQty > 0 && (
+                            <span className="block text-[10px] text-violet-700">
+                              + {activeDiaryDay.totalMaterialQty.toLocaleString()} Mat. Qty (Excluded)
+                            </span>
+                          )}
                         </td>
                         <td colSpan={2} />
                       </tr>
@@ -2784,6 +2948,78 @@ export const DailyActivityReportPage: React.FC = () => {
                           </tr>
                         ))}
                       </tbody>
+                    </table>
+                  </DragScrollDiv>
+                </section>
+              )}
+
+              {showDeliveredSection && materialReceiptClosingRows.length > 0 && (
+                <section className="rounded-2xl border border-violet-200 bg-white shadow-xs overflow-hidden">
+                  <div className="px-5 py-3.5 bg-violet-50 border-b border-violet-200 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm sm:text-base font-black text-violet-950">
+                        Section 4 — Material Receipt Detail
+                      </h3>
+                      <p className="text-xs text-violet-800">
+                        {formatDate(selectedDate)} &bull; Total Material Qty: <strong className="font-mono">{materialQtyToday.toLocaleString()} Qty</strong> &bull; Excluded from Export &amp; Total Pairs
+                      </p>
+                    </div>
+                  </div>
+                  <div className="erp-mobile-only divide-y divide-slate-200">
+                    {materialReceiptClosingRows.map(row => (
+                      <div key={`m-${row.key}`} className="p-3.5 space-y-1.5 bg-white">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-sm font-black text-slate-900 erp-wrap-text">{row.partyName}</div>
+                            <div className="text-xs font-bold text-slate-700 erp-wrap-text">
+                              {row.article} &bull; {row.unit}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                              {formatDate(row.date)} &bull; {row.billNo}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-sm font-mono font-black text-violet-700">
+                              {row.qty.toLocaleString()} Qty
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <DragScrollDiv className="erp-desktop-only overflow-x-auto">
+                    <table className="w-full min-w-[780px] text-left text-xs border-collapse">
+                      <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px] tracking-wider border-b border-slate-200">
+                        <tr>
+                          <th className="py-3 px-4">Date</th>
+                          <th className="py-3 px-4">Bill No</th>
+                          <th className="py-3 px-4">Party Name</th>
+                          <th className="py-3 px-4">Material / Article</th>
+                          <th className="py-3 px-4">Unit / Size</th>
+                          <th className="py-3 px-4 text-right">Qty Received</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {materialReceiptClosingRows.map(row => (
+                          <tr key={row.key} className="bg-white hover:bg-violet-50/40 transition">
+                            <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">{formatDate(row.date)}</td>
+                            <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">{row.billNo}</td>
+                            <td className="py-3 px-4 font-bold text-slate-900">{row.partyName}</td>
+                            <td className="py-3 px-4 font-black text-slate-900">{row.article}</td>
+                            <td className="py-3 px-4 text-slate-700">{row.unit}</td>
+                            <td className="py-3 px-4 text-right font-mono font-black text-violet-700">
+                              {row.qty.toLocaleString()} Qty
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot className="bg-violet-50 font-black text-xs border-t border-violet-200 text-violet-950">
+                        <tr>
+                          <td className="py-3 px-4" colSpan={5}>TOTAL MATERIAL RECEIPT ({formatDate(selectedDate)})</td>
+                          <td className="py-3 px-4 text-right font-mono">{materialQtyToday.toLocaleString()} Qty</td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </DragScrollDiv>
                 </section>

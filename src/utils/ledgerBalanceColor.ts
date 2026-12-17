@@ -17,8 +17,8 @@ export interface BalanceColorSpec {
 
 /**
  * Single Source of Truth for Ledger Balance Colors across ALL Ledger screens:
- * - balance > 0 (You Will Get)  => RED (#DC2626), text + light red background
- * - balance < 0 (You Will Give) => GREEN (#16A34A), text + light green background
+ * - balance > 0 (You Will Get)  => GREEN (#16A34A), text + light green background
+ * - balance < 0 (You Will Give) => RED (#DC2626), text + light red background
  * - balance == 0 (Settled / Cleared) => GREY
  */
 export const getBalanceColor = (balance: number): BalanceColorSpec => {
@@ -28,14 +28,14 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
   if (clean > 0) {
     return {
       direction: 'get',
-      hex: '#DC2626',
-      textClass: 'text-[#DC2626]',
-      mutedTextClass: 'text-red-600',
-      bgClass: 'bg-red-50',
-      borderClass: 'border-red-200',
-      badgeClass: 'bg-red-50 text-[#DC2626] border border-red-200',
-      boxClass: 'bg-red-50/80 text-[#DC2626] border border-red-200',
-      pillClass: 'bg-red-100 text-[#DC2626] border border-red-200',
+      hex: '#16A34A',
+      textClass: 'text-[#16A34A]',
+      mutedTextClass: 'text-green-600',
+      bgClass: 'bg-green-50',
+      borderClass: 'border-green-200',
+      badgeClass: 'bg-green-50 text-[#16A34A] border border-green-200',
+      boxClass: 'bg-green-50/80 text-[#16A34A] border border-green-200',
+      pillClass: 'bg-green-100 text-[#16A34A] border border-green-200',
       shortHint: 'You Will Get',
       englishShort: 'You Will Get',
       englishFull: 'You Will Get'
@@ -45,14 +45,14 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
   if (clean < 0) {
     return {
       direction: 'give',
-      hex: '#16A34A',
-      textClass: 'text-[#16A34A]',
-      mutedTextClass: 'text-green-600',
-      bgClass: 'bg-green-50',
-      borderClass: 'border-green-200',
-      badgeClass: 'bg-green-50 text-[#16A34A] border border-green-200',
-      boxClass: 'bg-green-50/80 text-[#16A34A] border border-green-200',
-      pillClass: 'bg-green-100 text-[#16A34A] border border-green-200',
+      hex: '#DC2626',
+      textClass: 'text-[#DC2626]',
+      mutedTextClass: 'text-red-600',
+      bgClass: 'bg-red-50',
+      borderClass: 'border-red-200',
+      badgeClass: 'bg-red-50 text-[#DC2626] border border-red-200',
+      boxClass: 'bg-red-50/80 text-[#DC2626] border border-red-200',
+      pillClass: 'bg-red-100 text-[#DC2626] border border-red-200',
       shortHint: 'You Will Give',
       englishShort: 'You Will Give',
       englishFull: 'You Will Give'
@@ -79,6 +79,83 @@ export const YOU_GAVE_TEXT_CLASS = 'text-[#DC2626]';
 export const YOU_GOT_TEXT_CLASS = 'text-[#16A34A]';
 export const YOU_GAVE_BTN_CLASS = 'bg-[#DC2626] hover:bg-red-700 text-white';
 export const YOU_GOT_BTN_CLASS = 'bg-[#16A34A] hover:bg-green-700 text-white';
+
+export const YOU_GAVE_RGB: [number, number, number] = [220, 38, 38];
+export const YOU_GOT_RGB: [number, number, number] = [22, 163, 74];
+export const SETTLED_RGB: [number, number, number] = [100, 116, 139];
+
+export type HighAimsBillDirection = 'got' | 'gave';
+
+export interface HighAimsDirectionSpec {
+  direction: HighAimsBillDirection;
+  label: 'High Aims Got' | 'High Aims Gave';
+  textClass: string;
+  rgb: [number, number, number];
+}
+
+/**
+ * Single Source of Truth for Bill Header Status:
+ * - You Got (Green #16A34A) => "High Aims Got"
+ * - You Gave (Red #DC2626)  => "High Aims Gave"
+ */
+export const getHighAimsDirectionSpec = (isGave: boolean): HighAimsDirectionSpec =>
+  isGave
+    ? {
+        direction: 'gave',
+        label: 'High Aims Gave',
+        textClass: 'text-[#DC2626]',
+        rgb: YOU_GAVE_RGB
+      }
+    : {
+        direction: 'got',
+        label: 'High Aims Got',
+        textClass: 'text-[#16A34A]',
+        rgb: YOU_GOT_RGB
+      };
+
+export const getExportBillHighAimsSpec = (bill: {
+  entryType?: 'give' | 'take';
+  ledgerScope?: 'export' | 'local';
+  billAmount?: number;
+}): HighAimsDirectionSpec => {
+  const isGiveEntry = bill.entryType === 'give';
+  const baseGave = bill.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
+  const isGaveSide = (Number(bill.billAmount) || 0) < 0 ? !baseGave : baseGave;
+  return getHighAimsDirectionSpec(isGaveSide);
+};
+
+/**
+ * Row-level Balance column color:
+ * - Gave row (`gave > 0` and not `got > 0`): RED (`text-[#DC2626]`)
+ * - Got row (`got > 0` and not `gave > 0`): GREEN (`text-[#16A34A]`)
+ * - Otherwise (opening / settled): falls back to balance color (`> 0` green, `< 0` red).
+ */
+export const getLedgerRowBalanceClass = (params: {
+  gave?: number;
+  got?: number;
+  balance?: number;
+}): string => {
+  const gave = Number(params.gave) || 0;
+  const got = Number(params.got) || 0;
+  if (gave > 0.005 && got <= 0.005) return YOU_GAVE_TEXT_CLASS;
+  if (got > 0.005 && gave <= 0.005) return YOU_GOT_TEXT_CLASS;
+  return getBalanceColor(Number(params.balance) || 0).textClass;
+};
+
+export const getLedgerRowBalanceRgb = (params: {
+  gave?: number;
+  got?: number;
+  balance?: number;
+}): [number, number, number] => {
+  const gave = Number(params.gave) || 0;
+  const got = Number(params.got) || 0;
+  if (gave > 0.005 && got <= 0.005) return YOU_GAVE_RGB;
+  if (got > 0.005 && gave <= 0.005) return YOU_GOT_RGB;
+  const bal = Number(params.balance) || 0;
+  if (bal > 0.005) return YOU_GOT_RGB;
+  if (bal < -0.005) return YOU_GAVE_RGB;
+  return SETTLED_RGB;
+};
 
 /**
  * Display-only cleaner for ledger descriptions/details:

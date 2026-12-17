@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Layers, MoreVertical, Pencil, Trash2, X } from 'lucide-react';
 
 export interface CombineCategoryOption {
@@ -32,14 +33,19 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
   onDeleteCategory
 }) => {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [openRowMenuKey, setOpenRowMenuKey] = useState<string | null>(null);
+  const [rowActionMenu, setRowActionMenu] = useState<{
+    key: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const rowActionMenuRef = useRef<HTMLDivElement | null>(null);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       const validSet = new Set(categories.map(c => c.key));
       setSelectedKeys(initialSelectedKeys.filter(k => validSet.has(k)));
-      setOpenRowMenuKey(null);
+      setRowActionMenu(null);
     } else if (isOpen) {
       const validSet = new Set(categories.map(c => c.key));
       setSelectedKeys(prev => {
@@ -47,17 +53,23 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
         return filtered.length === prev.length ? prev : filtered;
       });
     } else {
-      setOpenRowMenuKey(null);
+      setRowActionMenu(null);
     }
     wasOpenRef.current = isOpen;
   }, [isOpen, categories, initialSelectedKeys]);
+
+  useLayoutEffect(() => {
+    if (!rowActionMenu || !rowActionMenuRef.current) return;
+    rowActionMenuRef.current.style.top = `${rowActionMenu.top}px`;
+    rowActionMenuRef.current.style.left = `${rowActionMenu.left}px`;
+  }, [rowActionMenu]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (openRowMenuKey) {
-          setOpenRowMenuKey(null);
+        if (rowActionMenu) {
+          setRowActionMenu(null);
         } else {
           onClose();
         }
@@ -65,12 +77,12 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, onClose, openRowMenuKey]);
+  }, [isOpen, onClose, rowActionMenu]);
 
   if (!isOpen) return null;
 
   const toggleKey = (key: string) => {
-    setOpenRowMenuKey(null);
+    setRowActionMenu(null);
     setSelectedKeys(prev => (prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]));
   };
 
@@ -91,7 +103,7 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
       <div
         onClick={e => {
           e.stopPropagation();
-          setOpenRowMenuKey(null);
+          setRowActionMenu(null);
         }}
         className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200"
       >
@@ -126,7 +138,12 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
             <span>Select at least 2 categories ({selectedKeys.length} selected)</span>
           </div>
 
-          <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+          <div
+            onScroll={() => {
+              if (rowActionMenu) setRowActionMenu(null);
+            }}
+            className="max-h-72 overflow-y-auto space-y-2 pr-1"
+          >
             {categories.length === 0 ? (
               <div className="py-6 text-center text-slate-400 font-semibold">
                 No categories available to combine.
@@ -134,7 +151,6 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
             ) : (
               categories.map(cat => {
                 const isChecked = selectedKeys.includes(cat.key);
-                const isMenuOpen = openRowMenuKey === cat.key;
                 return (
                   <div
                     key={cat.key}
@@ -182,7 +198,17 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
                             type="button"
                             onClick={e => {
                               e.stopPropagation();
-                              setOpenRowMenuKey(prev => (prev === cat.key ? null : cat.key));
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const menuW = 160;
+                              const menuH = 88;
+                              const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+                              const openAbove =
+                                rect.bottom + 4 + menuH > window.innerHeight - 12 &&
+                                rect.top - menuH - 4 >= 12;
+                              const top = openAbove ? rect.top - menuH - 4 : rect.bottom + 4;
+                              setRowActionMenu(prev =>
+                                prev?.key === cat.key ? null : { key: cat.key, top, left }
+                              );
                             }}
                             title={`Options for ${cat.name}`}
                             aria-label={`Options for ${cat.name}`}
@@ -190,39 +216,6 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
                           >
                             <MoreVertical className="w-4 h-4" />
                           </button>
-                          {isMenuOpen && (
-                            <div
-                              onClick={e => e.stopPropagation()}
-                              className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-50"
-                            >
-                              {onEditCategory && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenRowMenuKey(null);
-                                    onEditCategory(cat.key);
-                                  }}
-                                  className="w-full px-3 py-1.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                  <span>Edit Name</span>
-                                </button>
-                              )}
-                              {onDeleteCategory && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenRowMenuKey(null);
-                                    onDeleteCategory(cat.key);
-                                  }}
-                                  className="w-full px-3 py-1.5 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Delete Category</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>
@@ -258,6 +251,54 @@ export const CombineDataModal: React.FC<CombineDataModalProps> = ({
           </button>
         </div>
       </div>
+      {rowActionMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              onClick={e => {
+                e.stopPropagation();
+                setRowActionMenu(null);
+              }}
+              className="fixed inset-0 z-[9992] bg-transparent"
+            />
+            <div
+              ref={rowActionMenuRef}
+              onClick={e => e.stopPropagation()}
+              className="fixed z-[9996] w-40 rounded-xl border border-slate-200 bg-white shadow-2xl py-1"
+            >
+              {onEditCategory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetKey = rowActionMenu.key;
+                    setRowActionMenu(null);
+                    onEditCategory(targetKey);
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit</span>
+                </button>
+              )}
+              {onDeleteCategory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetKey = rowActionMenu.key;
+                    setRowActionMenu(null);
+                    onDeleteCategory(targetKey);
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+              )}
+            </div>
+          </>,
+          document.body
+        )}
     </div>
   );
 };

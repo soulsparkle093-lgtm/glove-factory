@@ -739,6 +739,17 @@ export interface ExportBillItem {
   amount: number;
 }
 
+export type BillCategory = 'gloves_pairs' | 'material_receipt';
+
+export interface BillAttachment {
+  id: string;
+  name: string;
+  type: string;
+  url: string;
+  size?: number;
+  addedAt?: string;
+}
+
 export interface ExportBill {
   id: string;
   companyId?: string;
@@ -751,6 +762,7 @@ export interface ExportBill {
   entryMode?: 'automatic' | 'manual';
   entryType?: 'give' | 'take'; // 'give' = You Will Give (Payable), 'take' = You Will Take / You Got (Receivable)
   entryKind?: 'bill' | 'random_entry';
+  billCategory?: BillCategory;
   ledgerScope?: 'export' | 'local';
   isPaperBill?: boolean;
   items?: ExportBillItem[];
@@ -790,6 +802,7 @@ export interface ExportBill {
   linkedDeliveryIds?: string[];
   stockReturnedOnUnassign?: Array<{ article: string; size: string; qty: number; date: string }>;
   description?: string;
+  attachments?: BillAttachment[];
   isCancelled?: boolean;
   cancelledAt?: string;
   cancelReason?: string;
@@ -851,6 +864,7 @@ export interface ReceiveBill {
   status?: 'paid' | 'unpaid';
   itemCategory?: string;
   description?: string;
+  attachments?: BillAttachment[];
   paymentMethod: string;
   bankName?: string;
   receiptNo?: string;
@@ -1428,6 +1442,7 @@ export interface AdvanceEntry {
   billNo?: string;
   detail: string;
   note?: string;
+  attachments?: BillAttachment[];
   items?: ExportBillItem[];
   adjustments?: ExportBillAdjustment[];
   glovesAmount?: number;

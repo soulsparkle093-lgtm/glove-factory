@@ -77,6 +77,8 @@ import {
   AdvanceEntryType,
   AdvanceLedgerAdjustmentInput,
   AuditLogEntry,
+  BillAttachment,
+  BillCategory,
   DailyPage,
   DailyPageRow,
   DailyPageType
@@ -940,8 +942,10 @@ interface FactoryContextType {
     entryMode?: 'automatic' | 'manual';
     entryType: 'give' | 'take';
     entryKind?: 'bill' | 'random_entry';
+    billCategory?: BillCategory;
     ledgerScope?: 'export' | 'local';
     isPaperBill?: boolean;
+    attachments?: BillAttachment[];
     items?: Array<{
       id: string;
       article: string;
@@ -995,8 +999,10 @@ interface FactoryContextType {
       orderNo?: string;
       entryMode?: 'automatic' | 'manual';
       entryType?: 'give' | 'take';
+      billCategory?: BillCategory;
       ledgerScope?: 'export' | 'local';
       isPaperBill?: boolean;
+      attachments?: BillAttachment[];
       items?: Array<{
         id: string;
         article: string;
@@ -1078,6 +1084,7 @@ interface FactoryContextType {
     bankName?: string;
     receiptNo?: string;
     linkedCuttingIds?: string[];
+    attachments?: BillAttachment[];
     advanceLedgerAdjustment?: AdvanceLedgerAdjustmentInput;
   }) => Promise<ReceiveBill>;
   addAdvanceParty: (data: {
@@ -1130,6 +1137,7 @@ interface FactoryContextType {
     correctionOfEntryId?: string;
     correctionReason?: string;
     entryKind?: 'bill' | 'random_entry';
+    attachments?: BillAttachment[];
   }) => Promise<AdvanceEntry>;
   updateAdvanceEntry: (
     entryId: string,
@@ -1156,6 +1164,7 @@ interface FactoryContextType {
       finalTotalAmount?: number;
       billStatus?: 'paid' | 'unpaid';
       entryKind?: 'bill' | 'random_entry';
+      attachments?: BillAttachment[];
     }
   ) => Promise<AdvanceEntry>;
   deleteAdvanceEntry: (entryId: string, options?: { reason?: string }) => Promise<void>;
@@ -1188,6 +1197,7 @@ interface FactoryContextType {
       bankName?: string;
       receiptNo?: string;
       linkedCuttingIds?: string[];
+      attachments?: BillAttachment[];
     }
   ) => Promise<ReceiveBill>;
   updateReceiveBillSummaryAdjustments: (
@@ -6386,8 +6396,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     entryMode?: 'automatic' | 'manual';
     entryType: 'give' | 'take';
     entryKind?: 'bill' | 'random_entry';
+    billCategory?: BillCategory;
     ledgerScope?: 'export' | 'local';
     isPaperBill?: boolean;
+    attachments?: BillAttachment[];
     items?: Array<{
       id: string;
       article: string;
@@ -6430,7 +6442,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     linkedDeliveryIds?: string[];
     advanceLedgerAdjustment?: AdvanceLedgerAdjustmentInput;
   }): Promise<ExportBill> => {
-    if (params.orderId) {
+    if (params.orderId && params.billCategory !== 'material_receipt') {
       const linkedOrd = orders.find(o => o.id === params.orderId);
       if (linkedOrd && (linkedOrd.status === 'Closed' || linkedOrd.status === 'Closed - Force Closed')) {
         throw new Error(`Order ${linkedOrd.orderNo} is closed. Re-Open the order first to create a Bill.`);
@@ -6440,6 +6452,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const billId = uniqueId('exb');
     const effEntryType: 'give' | 'take' = params.entryType === 'give' ? 'give' : 'take';
     const effScope: 'export' | 'local' = params.ledgerScope === 'local' ? 'local' : 'export';
+    const effBillCategory: BillCategory = params.billCategory === 'material_receipt' ? 'material_receipt' : 'gloves_pairs';
+    const cleanAttachments: BillAttachment[] | undefined =
+      Array.isArray(params.attachments) && params.attachments.length > 0
+        ? params.attachments.filter(a => a && a.url)
+        : undefined;
     const cleanPartyId = (params.partyId || '').trim();
     const hasParty = Boolean(cleanPartyId);
     const cleanCompanyName = (params.companyName || '').trim() || (hasParty ? 'Party' : 'Unassigned');
@@ -6559,9 +6576,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         : 0;
 
     let autoLinkedDeliveryIds: string[] = [];
-    if (params.linkedDeliveryIds && params.linkedDeliveryIds.length > 0) {
+    if (params.linkedDeliveryIds && params.linkedDeliveryIds.length > 0 && effBillCategory !== 'material_receipt') {
       autoLinkedDeliveryIds = Array.from(new Set(params.linkedDeliveryIds.filter(Boolean)));
-    } else if (params.orderId && pairs > 0 && params.entryMode !== 'manual') {
+    } else if (effBillCategory !== 'material_receipt' && params.orderId && pairs > 0 && params.entryMode !== 'manual') {
       const alreadyLinkedIds = new Set<string>();
       exportBills
         .filter(b => b.orderId === params.orderId && !b.isCancelled)
@@ -6633,7 +6650,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entryMode: params.entryMode || 'manual',
       entryType: effEntryType,
       entryKind: params.entryKind || 'bill',
+      billCategory: effBillCategory,
       ledgerScope: effScope,
+      ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
       ...(isLocalPaper ? {
         isPaperBill: Boolean(params.isPaperBill),
         subTotal: itemsSum,
@@ -6829,10 +6848,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const nextBillsList = upsertById(exportBills, bill, true);
     let updatedOrder: CustomerOrder | null = null;
-    if (params.orderId) {
+    if (params.orderId && effBillCategory !== 'material_receipt') {
       const linkedOrd = orders.find(o => o.id === params.orderId);
       if (linkedOrd) {
-        const remainingOrdBills = nextBillsList.filter(b => b.orderId === linkedOrd.id && !b.isCancelled);
+        const remainingOrdBills = nextBillsList.filter(
+          b => b.orderId === linkedOrd.id && !b.isCancelled && b.billCategory !== 'material_receipt'
+        );
         const nextItems = (linkedOrd.items || []).map(itm => {
           const itmName = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
           const nextBilled = remainingOrdBills.reduce((s, b) => {
@@ -7020,7 +7041,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (createdAuditLog) {
       setAuditLogs(prev => [createdAuditLog!, ...prev]);
     }
-    if (cleanItems && cleanItems.length > 0) {
+    if (effBillCategory !== 'material_receipt' && cleanItems && cleanItems.length > 0) {
       const affectedArticles = Array.from(
         new Set(cleanItems.map(it => it.article.trim()).filter(a => a && !isNonStockLedgerEntryName(a)))
       );
@@ -7048,8 +7069,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderNo?: string;
       entryMode?: 'automatic' | 'manual';
       entryType?: 'give' | 'take';
+      billCategory?: BillCategory;
       ledgerScope?: 'export' | 'local';
       isPaperBill?: boolean;
+      attachments?: BillAttachment[];
       items?: Array<{
         id: string;
         article: string;
@@ -7221,6 +7244,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const normArt = (s: string) => (s || '').trim().toLowerCase();
     const normSz = (s: string) => (s || '').trim().toLowerCase().replace(/^size\s*/i, '');
 
+    const nextBillCategory: BillCategory = updates.billCategory ?? existing.billCategory ?? 'gloves_pairs';
+    const nextAttachments: BillAttachment[] | undefined =
+      updates.attachments !== undefined
+        ? updates.attachments.filter(a => a && a.url)
+        : existing.attachments;
+
     // Stock return when unassigning/moving a linked Order bill to No Order / Unassigned
     const deletedDeliveryIdsLocal = new Set<string>();
     const updatedDeliveryMap = new Map<string, Partial<DeliveryHistoryEntry>>();
@@ -7230,7 +7259,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     let nextStockReturnedOnUnassign = existing.stockReturnedOnUnassign;
 
-    if (oldOrderId && !nextOrderId && cleanItems && cleanItems.length > 0) {
+    if (existing.billCategory !== 'material_receipt' && nextBillCategory !== 'material_receipt' && oldOrderId && !nextOrderId && cleanItems && cleanItems.length > 0) {
       // Moving Bill to No Order / Unassigned: deduct delivered qty from order deliveries & return Pairs to Stock
       const remainingToReturn = cleanItems.map(it => ({
         article: it.article,
@@ -7278,7 +7307,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (returnedToStockEntries.length > 0) {
         nextStockReturnedOnUnassign = returnedToStockEntries;
       }
-    } else if (!oldOrderId && nextOrderId && existing.stockReturnedOnUnassign && existing.stockReturnedOnUnassign.length > 0) {
+    } else if (nextBillCategory !== 'material_receipt' && !oldOrderId && nextOrderId && existing.stockReturnedOnUnassign && existing.stockReturnedOnUnassign.length > 0) {
       // Re-assigning a previously unassigned bill back to a Party & Order: re-deduct stock & re-create order deliveries
       existing.stockReturnedOnUnassign.forEach(ret => {
         if (!ret || ret.qty <= 0) return;
@@ -7335,7 +7364,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderNo: nextOrderNo,
       entryMode: updates.entryMode || existing.entryMode || 'manual',
       entryType: nextType,
+      billCategory: nextBillCategory,
       ledgerScope: nextScope,
+      ...(nextAttachments !== undefined ? { attachments: nextAttachments } : {}),
       ...(isLocalPaperUpdate ? {
         isPaperBill: Boolean(updates.isPaperBill ?? existing.isPaperBill),
         subTotal: itemsSum,
@@ -7550,7 +7581,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const recomputeOrderFromBills = (ordId: string, billsList: ExportBill[], delList: DeliveryHistoryEntry[]) => {
       const ord = orders.find(o => o.id === ordId);
       if (!ord) return;
-      const ordBills = billsList.filter(b => b.orderId === ordId && !b.isCancelled);
+      const ordBills = billsList.filter(b => b.orderId === ordId && !b.isCancelled && b.billCategory !== 'material_receipt');
       const ordTotalDel = getOrderDeliveryBreakdown({
         order: ord,
         deliveryHistory: delList,
@@ -7705,7 +7736,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ].filter(a => a && !isNonStockLedgerEntryName(a))
       )
     );
-    if (affectedStockArticles.length > 0) {
+    if ((existing.billCategory !== 'material_receipt' || nextBillCategory !== 'material_receipt') && affectedStockArticles.length > 0) {
       await resyncStockFromHistory(affectedStockArticles, {
         silent: true,
         skipUnmarkDeleted: true,
@@ -8678,6 +8709,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     bankName?: string;
     receiptNo?: string;
     linkedCuttingIds?: string[];
+    attachments?: BillAttachment[];
     advanceLedgerAdjustment?: AdvanceLedgerAdjustmentInput;
   }): Promise<ReceiveBill> => {
     const cleanItems = Array.isArray(params.items) && params.items.length > 0
@@ -8821,6 +8853,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       bankName: params.bankName?.trim() || undefined,
       receiptNo: params.receiptNo?.trim() || undefined,
       linkedCuttingIds: params.linkedCuttingIds,
+      ...(Array.isArray(params.attachments) && params.attachments.length > 0
+        ? { attachments: params.attachments.filter(a => a && a.url) }
+        : {}),
       createdCuttingByReceiveBill: false,
       createdAt: now,
       updatedAt: now
@@ -9431,6 +9466,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     correctionOfEntryId?: string;
     correctionReason?: string;
     entryKind?: 'bill' | 'random_entry';
+    attachments?: BillAttachment[];
   }): Promise<AdvanceEntry> => {
     assertOnlineForAdvance();
     const party = advanceParties.find(p => p.id === data.partyId);
@@ -9524,7 +9560,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entryHash,
       computer: computerName,
       createdBy: actorName,
-      createdAt: now
+      createdAt: now,
+      ...(Array.isArray(data.attachments) && data.attachments.length > 0
+        ? { attachments: data.attachments.filter(a => a && a.url) }
+        : {})
     };
 
     const auditDoc: AuditLogEntry = {
@@ -9613,6 +9652,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       finalTotalAmount?: number;
       billStatus?: 'paid' | 'unpaid';
       entryKind?: 'bill' | 'random_entry';
+      attachments?: BillAttachment[];
     }
   ): Promise<AdvanceEntry> => {
     assertOnlineForAdvance();
@@ -9695,7 +9735,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       finalTotalAmount: data.finalTotalAmount,
       billStatus: data.billStatus,
       entryHash,
-      updatedAt: now
+      updatedAt: now,
+      ...(data.attachments !== undefined
+        ? { attachments: data.attachments.filter(a => a && a.url) }
+        : {})
     };
 
     const auditDoc: AuditLogEntry = {
@@ -9961,6 +10004,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       bankName?: string;
       receiptNo?: string;
       linkedCuttingIds?: string[];
+      attachments?: BillAttachment[];
     }
   ): Promise<ReceiveBill> => {
     const existing = receiveBills.find(r => r.id === receiveBillId);
@@ -10061,6 +10105,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       bankName: params.bankName?.trim() || undefined,
       receiptNo: params.receiptNo?.trim() || undefined,
       linkedCuttingIds: params.linkedCuttingIds ?? undefined,
+      ...(params.attachments !== undefined
+        ? { attachments: params.attachments.filter(a => a && a.url) }
+        : {}),
       createdCuttingByReceiveBill: false,
       updatedAt: now
     };

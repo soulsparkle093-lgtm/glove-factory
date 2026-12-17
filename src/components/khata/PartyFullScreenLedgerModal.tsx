@@ -1,11 +1,18 @@
 import React, { useEffect, useMemo } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ArrowLeft, Download, Printer, X } from 'lucide-react';
+import { ArrowLeft, Download, Paperclip, Printer, X } from 'lucide-react';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { getExportSellerName } from '../../utils/exportLedgerPdf';
 import { formatJobHolderDateNoTime } from '../../utils/advanceLedger';
-import { getBalanceColor } from '../../utils/ledgerBalanceColor';
+import {
+  getBalanceColor,
+  getLedgerRowBalanceClass,
+  getLedgerRowBalanceRgb,
+  SETTLED_RGB,
+  YOU_GAVE_RGB,
+  YOU_GOT_RGB
+} from '../../utils/ledgerBalanceColor';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
 export interface FullScreenLedgerRow {
@@ -16,6 +23,7 @@ export interface FullScreenLedgerRow {
   billNoLabel?: string | null;
   detailText?: string;
   itemsLabel?: string | null;
+  hasAttachments?: boolean;
   debit: number;
   credit: number;
   balance: number;
@@ -155,16 +163,19 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
             data.cell.styles.textColor = [6, 95, 70];
           }
           if (data.column.index === 4 && rowItem) {
-            const b = Math.abs(Number(rowItem.balance) || 0) < 0.005 ? 0 : Number(rowItem.balance) || 0;
-            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+            data.cell.styles.textColor = getLedgerRowBalanceRgb({
+              gave: rowItem.debit,
+              got: rowItem.credit,
+              balance: rowItem.balance
+            });
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
-          if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
+          if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
           if (data.column.index === 4) {
             const cb = Math.abs(currentBalance) < 0.005 ? 0 : currentBalance;
-            data.cell.styles.textColor = cb > 0 ? [220, 38, 38] : cb < 0 ? [22, 163, 74] : [100, 116, 139];
+            data.cell.styles.textColor = cb > 0 ? YOU_GOT_RGB : cb < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
           }
         }
       }
@@ -269,6 +280,11 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                 ) : (
                   displayRows.map(row => {
                     const rowColor = getBalanceColor(row.balance);
+                    const rowBalClass = getLedgerRowBalanceClass({
+                      gave: row.debit,
+                      got: row.credit,
+                      balance: row.balance
+                    });
                     return (
                       <tr key={row.id} className={`hover:bg-blue-50/40 ${row.isCancelled ? 'opacity-60 line-through' : ''}`}>
                         <td className="px-4 py-3 font-mono text-xs sm:text-sm font-bold text-slate-700 whitespace-nowrap">
@@ -281,6 +297,11 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                               <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[10px] uppercase tracking-wide">
                                 BILL
                               </span>
+                              {row.hasAttachments && (
+                                <span title="Has attachment">
+                                  <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                </span>
+                              )}
                               {row.itemsLabel && (
                                 <span className="text-xs font-semibold text-slate-500">· {row.itemsLabel}</span>
                               )}
@@ -289,7 +310,14 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                               )}
                             </div>
                           ) : (
-                            row.detail || '-'
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>{row.detail || '-'}</span>
+                              {row.hasAttachments && (
+                                <span title="Has attachment">
+                                  <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                </span>
+                              )}
+                            </span>
                           )}
                         </td>
                         <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.debit > 0 ? 'text-red-600' : 'text-slate-400'}`}>
@@ -298,7 +326,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                         <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.credit > 0 ? 'text-green-600' : 'text-slate-400'}`}>
                           {fmtZeroOrAmt(row.credit, currency)}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black whitespace-nowrap ${rowColor.textClass}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black whitespace-nowrap ${rowBalClass}`}>
                           {fmtAmt(row.balance, currency)}{' '}
                           <span className="text-xs font-bold">({rowColor.shortHint})</span>
                         </td>

@@ -4,7 +4,16 @@ import { AdvanceEntry, AdvanceParty, CustomPartyCategory } from '../types/factor
 import { FactorySettings } from '../data/initialFactoryData';
 import { formatDDMMYYYY, formatKhataDateTime, getExportSellerName } from './exportLedgerPdf';
 import { openPdfInViewer } from './pdfViewerBus';
-import { formatLedgerEntryDisplay, sanitizeLedgerText, stripHashes } from './ledgerBalanceColor';
+import {
+  formatLedgerEntryDisplay,
+  getHighAimsDirectionSpec,
+  getLedgerRowBalanceRgb,
+  sanitizeLedgerText,
+  SETTLED_RGB,
+  stripHashes,
+  YOU_GAVE_RGB,
+  YOU_GOT_RGB
+} from './ledgerBalanceColor';
 import { toComparableString, toPlainDateYMD } from './factoryFormatters';
 
 export const DEFAULT_ADVANCE_CATEGORIES: Array<{ key: string; name: string; colorDotClass: string }> = [
@@ -703,15 +712,15 @@ export const downloadAdvancePartyListPdf = (params: {
         const r = filteredRows[data.row.index];
         if (r) {
           const b = Math.abs(Number(r.balance) || 0) < 0.005 ? 0 : Number(r.balance) || 0;
-          data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+          data.cell.styles.textColor = b > 0 ? YOU_GOT_RGB : b < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
         }
       }
       if (data.section === 'foot') {
-        if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
-        if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
+        if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
         if (data.column.index === 4) {
           data.cell.styles.textColor =
-            Math.abs(cleanNet) < 0.005 ? [100, 116, 139] : cleanNet > 0 ? [220, 38, 38] : [22, 163, 74];
+            Math.abs(cleanNet) < 0.005 ? SETTLED_RGB : cleanNet > 0 ? YOU_GOT_RGB : YOU_GAVE_RGB;
         }
       }
     }
@@ -838,16 +847,19 @@ export const downloadAdvancePartyKhataPdf = (params: {
           data.cell.styles.textColor = [6, 95, 70];
         }
         if (data.column.index === 4 && rowItem) {
-          const b = Math.abs(Number(rowItem.balance) || 0) < 0.005 ? 0 : Number(rowItem.balance) || 0;
-          data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+          data.cell.styles.textColor = getLedgerRowBalanceRgb({
+            gave: rowItem.givenDebit,
+            got: rowItem.recoveredCredit,
+            balance: rowItem.balance
+          });
         }
       }
       if (data.section === 'foot') {
-        if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
-        if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
+        if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
         if (data.column.index === 4) {
           data.cell.styles.textColor =
-            cleanBal === 0 ? [100, 116, 139] : cleanBal > 0 ? [220, 38, 38] : [22, 163, 74];
+            cleanBal === 0 ? SETTLED_RGB : cleanBal > 0 ? YOU_GOT_RGB : YOU_GAVE_RGB;
         }
       }
     }
@@ -1025,15 +1037,33 @@ export const downloadAdvanceSingleBillPdf = (params: {
   const isPaid = amt < 0 || Math.abs(partyBalance) < 0.005;
   const statusText = amt < 0 ? 'PAID / RECOVERED' : isPaid ? 'PAID' : 'UNPAID';
   const partyName = entry.partyName || party?.name || 'Advance Party';
+  const advDirection = getHighAimsDirectionSpec(amt >= 0);
 
-  doc.setFontSize(10);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Bill No. ${refLabel}   |   Date: ${formatJobHolderDateNoTime(entry.date, entry.createdAt)}   |   Status: ${statusText}`, 10, 39);
-  doc.text(`Party: ${partyName}${party?.phone ? `   |   Phone: ${party.phone}` : ''}`, 10, 45);
-  if (party?.address) {
-    doc.setFontSize(9);
+  doc.text('BILL TO', 10, 39);
+  doc.setFontSize(9.5);
+  doc.setTextColor(...advDirection.rgb);
+  doc.text(advDirection.label, pageWidth / 2, 39, { align: 'center' });
+  doc.setFontSize(9.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text(`BILL NO. ${refLabel}`, pageWidth - 10, 39, { align: 'right' });
+
+  doc.setFontSize(10.5);
+  doc.setTextColor(0, 0, 0);
+  doc.text(partyName, 10, 44.5);
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Date: ${formatJobHolderDateNoTime(entry.date, entry.createdAt)}   |   Status: ${statusText}`, pageWidth - 10, 44.5, { align: 'right' });
+
+  const extraPartyLine = [party?.phone ? `Phone: ${party.phone}` : '', party?.address ? `Address: ${party.address}` : '']
+    .filter(Boolean)
+    .join('   |   ');
+  if (extraPartyLine) {
+    doc.setFontSize(8.5);
     doc.setTextColor(51, 65, 85);
-    doc.text(`Address: ${party.address}`, 10, 50.5);
+    doc.text(extraPartyLine, 10, 50);
   }
 
   const hasItems = Array.isArray(entry.items) && entry.items.length > 0;
@@ -1057,7 +1087,7 @@ export const downloadAdvanceSingleBillPdf = (params: {
     : 1;
 
   autoTable(doc, {
-    startY: party?.address ? 55 : 50,
+    startY: extraPartyLine ? 55 : 50,
     margin: { left: 10, right: 10, bottom: 16 },
     theme: 'grid',
     head: [['#', 'ITEM / DETAIL', 'QTY', 'RATE', 'AMOUNT']],

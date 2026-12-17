@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Loader2, Minus, Plus, Receipt, Trash2, X } from 'lucide-react';
-import { AdvanceLedgerAdjustmentInput, ExportBill, Party, PartyTransaction } from '../../types/factory';
+import { AdvanceLedgerAdjustmentInput, BillAttachment, BillCategory, ExportBill, Party, PartyTransaction } from '../../types/factory';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { computePartyPreBalanceBeforeBill, computePartyPriorAdvanceBeforeBill } from './LocalBillSummaryBox';
 import { AdvanceAdjustmentSection } from './AdvanceAdjustmentSection';
+import { BillAttachmentsField } from './BillAttachmentsField';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
 interface PaperBillDraftRow {
@@ -38,6 +39,8 @@ interface CreateLocalPaperBillModalProps {
     billNo: string;
     date: string;
     entryType: 'give' | 'take';
+    billCategory?: BillCategory;
+    attachments?: BillAttachment[];
     items: Array<{
       id: string;
       article: string;
@@ -92,6 +95,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
 }) => {
   const [selectedPartyId, setSelectedPartyId] = useState('');
   const [entryType, setEntryType] = useState<'give' | 'take'>('take');
+  const [billCategory, setBillCategory] = useState<BillCategory>('gloves_pairs');
+  const [attachments, setAttachments] = useState<BillAttachment[]>([]);
   const [billNo, setBillNo] = useState('');
   const [billDate, setBillDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -149,6 +154,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
     if (editingBill) {
       setSelectedPartyId(editingBill.partyId || party?.id || '');
       setEntryType(editingBill.entryType === 'give' ? 'give' : 'take');
+      setBillCategory(editingBill.billCategory === 'material_receipt' ? 'material_receipt' : 'gloves_pairs');
+      setAttachments(editingBill.attachments ? [...editingBill.attachments] : []);
       setBillNo(editingBill.billNo || defaultBillNo);
       setBillDate(toPlainDateYMD(editingBill.date) || getTodayKarachiDate());
       setNotes(editingBill.description || '');
@@ -211,6 +218,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
       const initParty = party || localParties[0];
       setSelectedPartyId(initParty?.id || '');
       setEntryType(initParty?.type === 'supplier' || initParty?.type === 'cutter_maker' ? 'give' : 'take');
+      setBillCategory('gloves_pairs');
+      setAttachments([]);
       setBillNo(defaultBillNo);
       setBillDate(getTodayKarachiDate());
       setNotes('');
@@ -388,11 +397,13 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
         billNo: billNo.trim(),
         date: toPlainDateYMD(billDate) || getTodayKarachiDate(),
         entryType,
+        billCategory,
+        attachments,
         items: validRows.map(r => ({
           id: r.id,
           article: r.description.trim(),
-          size: (r.unit || 'Pairs').trim() || 'Pairs',
-          unit: (r.unit || 'Pairs').trim() || 'Pairs',
+          size: (r.unit || (billCategory === 'material_receipt' ? 'PCS' : 'Pairs')).trim() || 'Pairs',
+          unit: (r.unit || (billCategory === 'material_receipt' ? 'PCS' : 'Pairs')).trim() || 'Pairs',
           rowType: r.rowType,
           qty: r.qtyNum,
           rate: r.rateNum,
@@ -421,7 +432,9 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
         billAmount: calc.netTotal,
         description:
           notes.trim() ||
-          `Bill No. ${billNo.trim()} - Bill - ${validRows.length} Item${validRows.length === 1 ? '' : 's'}`
+          (billCategory === 'material_receipt'
+            ? validRows.map(r => r.description.trim()).filter(Boolean).join(', ')
+            : `Bill No. ${billNo.trim()} - Bill - ${validRows.length} Item${validRows.length === 1 ? '' : 's'}`)
       });
       onClose();
     } catch (err: any) {
@@ -466,34 +479,66 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
         </div>
 
         <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
-          {/* Ledger Entry Side Toggle: [ You Gave ] (Red) vs [ You Got ] (Green) */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-black uppercase text-slate-700">
-              Ledger Entry Side:
-            </span>
-            <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:min-w-[260px]">
-              <button
-                type="button"
-                onClick={() => setEntryType('give')}
-                className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
-                  entryType === 'give'
-                    ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
-                    : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
-                }`}
-              >
-                You Gave
-              </button>
-              <button
-                type="button"
-                onClick={() => setEntryType('take')}
-                className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
-                  entryType === 'take'
-                    ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
-                    : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
-                }`}
-              >
-                You Got
-              </button>
+          {/* Ledger Entry Side & Bill Type Selector */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase text-slate-700">
+                Ledger Side:
+              </span>
+              <div className="grid grid-cols-2 gap-2 flex-1 min-w-[200px]">
+                <button
+                  type="button"
+                  onClick={() => setEntryType('give')}
+                  className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                    entryType === 'give'
+                      ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                      : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
+                  }`}
+                >
+                  You Gave
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryType('take')}
+                  className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                    entryType === 'take'
+                      ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                      : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  You Got
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase text-slate-700">
+                Bill Type:
+              </span>
+              <div className="grid grid-cols-2 gap-2 flex-1 min-w-[220px]">
+                <button
+                  type="button"
+                  onClick={() => setBillCategory('material_receipt')}
+                  className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                    billCategory === 'material_receipt'
+                      ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                      : 'bg-white text-amber-800 border-amber-200 hover:bg-amber-50'
+                  }`}
+                >
+                  Material Receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillCategory('gloves_pairs')}
+                  className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                    billCategory === 'gloves_pairs'
+                      ? 'bg-blue-700 text-white border-blue-800 shadow-xs'
+                      : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
+                  }`}
+                >
+                  Gloves / Pairs
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1043,6 +1088,12 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
               </div>
             </div>
           </div>
+
+          <BillAttachmentsField
+            attachments={attachments}
+            onChange={setAttachments}
+            disabled={isSaving}
+          />
 
           {!editingBill && (
             <AdvanceAdjustmentSection

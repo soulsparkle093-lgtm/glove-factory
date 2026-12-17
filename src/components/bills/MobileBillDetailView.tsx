@@ -14,9 +14,10 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { ExportBillAdjustment } from '../../types/factory';
+import { BillAttachment, ExportBillAdjustment } from '../../types/factory';
 import { formatCurrency } from '../../utils/factoryFormatters';
 import { formatGloveItemName } from '../../utils/formHelpers';
+import { BillAttachmentsViewer } from './BillAttachmentsViewer';
 
 export interface MobileBillTableItem {
   id?: string;
@@ -68,6 +69,11 @@ interface MobileBillDetailViewProps {
   detailsNote?: string;
   paidAmount?: number;
   remainingAmount?: number;
+  attachments?: BillAttachment[];
+  billCategoryLabel?: string;
+  directionLabel?: 'High Aims Got' | 'High Aims Gave';
+  directionTone?: 'got' | 'gave';
+  preserveRawArticle?: boolean;
   extraSummaryNode?: React.ReactNode;
   onBack: () => void;
   onPdf: () => void;
@@ -122,6 +128,11 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
   detailsNote,
   paidAmount,
   remainingAmount,
+  attachments,
+  billCategoryLabel,
+  directionLabel,
+  directionTone,
+  preserveRawArticle = false,
   extraSummaryNode,
   onBack,
   onPdf,
@@ -343,14 +354,30 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                 </span>
               )}
             </div>
-            <div className="text-right shrink-0 max-w-[46%] space-y-1">
+            {directionLabel && (
+              <div className="shrink-0 self-center px-1 text-center">
+                <span
+                  className={`text-[11px] font-black tracking-tight whitespace-nowrap ${
+                    directionTone === 'gave' ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                  }`}
+                >
+                  {directionLabel}
+                </span>
+              </div>
+            )}
+            <div className="text-right shrink-0 max-w-[44%] space-y-1">
               <div className={`font-mono font-black text-[12.5px] break-words ${isCancelled ? 'line-through text-rose-700' : 'text-blue-700'}`}>
                 Bill # {billNo}
               </div>
               <div className="font-mono text-[10.5px] text-slate-500 break-words">
                 {dateTimeLabel}
               </div>
-              <div>
+              <div className="flex flex-wrap items-center justify-end gap-1">
+                {billCategoryLabel && (
+                  <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-100 text-amber-900 px-2 py-0.5 text-[9.5px] font-black uppercase">
+                    {billCategoryLabel}
+                  </span>
+                )}
                 <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[9.5px] font-black uppercase ${statusBadgeCls}`}>
                   {statusLabel}
                 </span>
@@ -477,7 +504,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                       }
                     >
                       <td className="py-2 px-2 font-bold text-slate-900 break-words leading-snug align-top">
-                        {formatGloveItemName(it.article)}
+                        {preserveRawArticle ? it.article : formatGloveItemName(it.article)}
                         {it.subLabel && (
                           <span className="block text-[9.5px] font-mono font-normal text-slate-500 mt-0.5 break-words">
                             {it.subLabel}
@@ -610,7 +637,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
               {detailsNote && (
                 <div className="text-slate-600">
                   <span className="font-bold text-slate-800">Details: </span>
-                  {formatGloveItemName(detailsNote)}
+                  {preserveRawArticle ? detailsNote : formatGloveItemName(detailsNote)}
                 </div>
               )}
               {!isCancelled && (paidAmount || 0) > 0 && (
@@ -627,6 +654,13 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
           )}
 
           {extraSummaryNode}
+
+          {attachments && attachments.length > 0 && (
+            <BillAttachmentsViewer
+              attachments={attachments}
+              billLabel={billNo ? `Bill ${billNo}` : 'Bill Attachments (PDF / Pictures)'}
+            />
+          )}
 
           {/* 5. Full-Width Stacked [ Edit Entry ] & [ Delete Entry ] Below Table */}
           {(onEdit && !isCancelled) || onDelete ? (

@@ -144,7 +144,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
           const r = filteredRows[data.row.index];
           if (r) {
             const b = Math.abs(Number(r.balance) || 0) < 0.005 ? 0 : Number(r.balance) || 0;
-            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+            data.cell.styles.textColor = b > 0 ? [22, 163, 74] : b < 0 ? [220, 38, 38] : [100, 116, 139];
           }
         }
         if (data.section === 'foot') {
@@ -152,7 +152,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
           if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
           if (data.column.index === 4) {
             const nb = Math.abs(totals.netBalance) < 0.005 ? 0 : totals.netBalance;
-            data.cell.styles.textColor = nb > 0 ? [220, 38, 38] : nb < 0 ? [22, 163, 74] : [100, 116, 139];
+            data.cell.styles.textColor = nb > 0 ? [22, 163, 74] : nb < 0 ? [220, 38, 38] : [100, 116, 139];
           }
         }
       }
@@ -342,7 +342,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                 const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
                 const isGet = cleanBal > 0;
                 const isGive = cleanBal < 0;
-                const balTextColor = isGet ? 'text-[#DC2626]' : isGive ? 'text-[#16A34A]' : 'text-slate-500';
+                const balTextColor = isGet ? 'text-[#16A34A]' : isGive ? 'text-[#DC2626]' : 'text-slate-500';
                 const balHint = isGet ? 'You Will Get' : isGive ? 'You Will Give' : 'Settled';
                 const lastAct = row.lastActivity
                   ? formatJobHolderDateNoTime(row.lastActivity, row.lastActivity)
@@ -449,9 +449,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                           ) : cleanBal === 0 ? (
                             <span className="text-slate-500 font-bold">0 (Settled)</span>
                           ) : cleanBal > 0 ? (
-                            <span className="text-[#DC2626]">{fmtAmt(cleanBal, currency)}</span>
-                          ) : (
                             <span className="text-[#16A34A]">{fmtAmt(cleanBal, currency)}</span>
+                          ) : (
+                            <span className="text-[#DC2626]">{fmtAmt(cleanBal, currency)}</span>
                           )}
                         </td>
                         <td className="px-3 py-3 text-center">

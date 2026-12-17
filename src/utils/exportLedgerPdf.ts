@@ -7,7 +7,16 @@ import { splitBillItemsAndAdjustments } from './billAdjustments';
 
 import { toPlainDateYMD } from './factoryFormatters';
 import { openPdfInViewer } from './pdfViewerBus';
-import { formatLedgerEntryDisplay, sanitizeLedgerText, stripHashes } from './ledgerBalanceColor';
+import {
+  formatLedgerEntryDisplay,
+  getExportBillHighAimsSpec,
+  getLedgerRowBalanceRgb,
+  sanitizeLedgerText,
+  SETTLED_RGB,
+  stripHashes,
+  YOU_GAVE_RGB,
+  YOU_GOT_RGB
+} from './ledgerBalanceColor';
 
 const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -233,15 +242,15 @@ export const downloadExportPartyListPdf = (params: {
         const r = filteredRows[data.row.index];
         if (r) {
           const b = Math.abs(Number(r.balanceDue) || 0) < 0.005 ? 0 : Number(r.balanceDue) || 0;
-          data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+          data.cell.styles.textColor = b > 0 ? YOU_GOT_RGB : b < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
         }
       }
       if (data.section === 'foot') {
-        if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
-        if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
+        if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
         if (data.column.index === 4) {
           data.cell.styles.textColor =
-            Math.abs(cleanNetTotal) < 0.005 ? [100, 116, 139] : cleanNetTotal > 0 ? [220, 38, 38] : [22, 163, 74];
+            Math.abs(cleanNetTotal) < 0.005 ? SETTLED_RGB : cleanNetTotal > 0 ? YOU_GOT_RGB : YOU_GAVE_RGB;
         }
       }
     }
@@ -390,16 +399,21 @@ export const downloadExportPartyKhataPdf = (params: {
           data.cell.styles.textColor = [6, 95, 70];
         }
         if (data.column.index === 4 && rowItem) {
-          const b = Math.abs(Number(rowItem.balance) || 0) < 0.005 ? 0 : Number(rowItem.balance) || 0;
-          data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+          const gaveAmt = Number(rowItem.youGave ?? rowItem.billAmount ?? 0);
+          const gotAmt = Number(rowItem.youGot ?? rowItem.paymentReceived ?? 0);
+          data.cell.styles.textColor = getLedgerRowBalanceRgb({
+            gave: gaveAmt,
+            got: gotAmt,
+            balance: rowItem.balance
+          });
         }
       }
       if (data.section === 'foot') {
-        if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
-        if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
+        if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
         if (data.column.index === 4) {
           data.cell.styles.textColor =
-            cleanFinalBal === 0 ? [100, 116, 139] : cleanFinalBal > 0 ? [220, 38, 38] : [22, 163, 74];
+            cleanFinalBal === 0 ? SETTLED_RGB : cleanFinalBal > 0 ? YOU_GOT_RGB : YOU_GAVE_RGB;
         }
       }
     }
@@ -435,19 +449,35 @@ export const downloadExportBillPdf = (params: {
   if (settings.phone) doc.text(`Phone: ${settings.phone}`, 14, 26);
   if (sellerAddress) doc.text(sellerAddress, 14, 31);
 
+  const isMaterialReceipt = bill.billCategory === 'material_receipt';
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(bill.isCancelled ? 190 : 0, 0, 0);
-  doc.text(bill.isCancelled ? 'BILL (DELIVERY CANCELLED)' : 'BILL', pageWidth - 14, 22, { align: 'right' });
+  doc.text(
+    bill.isCancelled
+      ? 'BILL (DELIVERY CANCELLED)'
+      : isMaterialReceipt
+        ? 'MATERIAL RECEIPT BILL'
+        : 'BILL',
+    pageWidth - 14,
+    22,
+    { align: 'right' }
+  );
 
   doc.setDrawColor(0, 0, 0);
   doc.line(14, 36, pageWidth - 14, 36);
 
-  // Bill To & Bill No / Date
+  // Bill To | High Aims Got / Gave | Bill No / Date
+  const billDirection = getExportBillHighAimsSpec(bill);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(0, 0, 0);
-  doc.text('BILL TO', 14, 44);
+  doc.text(isMaterialReceipt ? 'RECEIVED FROM' : 'BILL TO', 14, 44);
+  doc.setFontSize(9.5);
+  doc.setTextColor(...billDirection.rgb);
+  doc.text(billDirection.label, pageWidth / 2, 44, { align: 'center' });
+  doc.setFontSize(8.5);
+  doc.setTextColor(0, 0, 0);
   doc.text('BILL NO.', pageWidth - 60, 44);
   doc.text('DATE', pageWidth - 60, 56);
 
@@ -472,7 +502,7 @@ export const downloadExportBillPdf = (params: {
   const items =
     split.glovesItems.length > 0
       ? split.glovesItems.map((it, idx) => {
-          const articleName = formatGloveItemName(it.article);
+          const articleName = isMaterialReceipt ? it.article : formatGloveItemName(it.article);
           return [
             idx + 1,
             it.size && it.size.toLowerCase() !== 'standard' ? `${articleName} (${it.size})` : articleName,
@@ -486,7 +516,9 @@ export const downloadExportBillPdf = (params: {
         : [
             [
               1,
-              formatGloveItemName(bill.description || 'Export Gloves'),
+              isMaterialReceipt
+                ? (bill.description || 'Material Receipt')
+                : formatGloveItemName(bill.description || 'Export Gloves'),
               (Number(bill.totalPairs) || 0).toLocaleString(),
               '-',
               formatRs(bill.billAmount, currency)
@@ -499,7 +531,9 @@ export const downloadExportBillPdf = (params: {
       startY: y,
       margin: { left: 14, right: 14, bottom: 25 },
       theme: 'grid',
-      head: [['#', 'Gloves Item / Article', 'Qty (Pairs)', 'Price', 'Amount']],
+      head: isMaterialReceipt
+        ? [['#', 'Material / Item', 'Qty', 'Price', 'Amount']]
+        : [['#', 'Gloves Item / Article', 'Qty (Pairs)', 'Price', 'Amount']],
       body: items,
       styles: {
         fontSize: 9,

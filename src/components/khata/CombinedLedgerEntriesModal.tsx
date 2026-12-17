@@ -6,6 +6,7 @@ import {
   Eye,
   FileText,
   Layers,
+  Paperclip,
   Plus,
   Printer,
   Search,
@@ -16,7 +17,12 @@ import { formatCurrency } from '../../utils/factoryFormatters';
 import {
   formatLedgerEntryDisplay,
   getBalanceColor,
+  getLedgerRowBalanceClass,
+  getLedgerRowBalanceRgb,
+  SETTLED_RGB,
+  YOU_GAVE_RGB,
   YOU_GAVE_TEXT_CLASS,
+  YOU_GOT_RGB,
   YOU_GOT_TEXT_CLASS
 } from '../../utils/ledgerBalanceColor';
 import {
@@ -38,6 +44,7 @@ export interface CombinedLedgerEntryItem {
   billNo?: string;
   detail: string;
   itemsCount?: number;
+  hasAttachments?: boolean;
   youGave: number;
   youGot: number;
   partyBalanceAfter: number;
@@ -260,16 +267,19 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
             data.cell.styles.textColor = [6, 95, 70];
           }
           if (data.column.index === 5 && rowItem) {
-            const b = Math.abs(Number(rowItem.partyBalanceAfter) || 0) < 0.005 ? 0 : Number(rowItem.partyBalanceAfter) || 0;
-            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+            data.cell.styles.textColor = getLedgerRowBalanceRgb({
+              gave: rowItem.youGave,
+              got: rowItem.youGot,
+              balance: rowItem.partyBalanceAfter
+            });
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 3) data.cell.styles.textColor = [220, 38, 38];
-          if (data.column.index === 4) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 3) data.cell.styles.textColor = YOU_GAVE_RGB;
+          if (data.column.index === 4) data.cell.styles.textColor = YOU_GOT_RGB;
           if (data.column.index === 5) {
             const nb = Math.abs(netBalance) < 0.005 ? 0 : netBalance;
-            data.cell.styles.textColor = nb > 0 ? [220, 38, 38] : nb < 0 ? [22, 163, 74] : [100, 116, 139];
+            data.cell.styles.textColor = nb > 0 ? YOU_GOT_RGB : nb < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
           }
         }
       }
@@ -497,7 +507,11 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                   itemsCount: item.itemsCount,
                   fallback: 'Entry'
                 });
-                const pBalColor = getBalanceColor(item.partyBalanceAfter);
+                const rowBalClass = getLedgerRowBalanceClass({
+                  gave: item.youGave,
+                  got: item.youGot,
+                  balance: item.partyBalanceAfter
+                });
                 return (
                   <div
                     key={item.id}
@@ -532,6 +546,11 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                             <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
                               BILL
                             </span>
+                            {item.hasAttachments && (
+                              <span title="Has attachment">
+                                <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              </span>
+                            )}
                           </div>
                           {(disp.itemsLabel || disp.detailText) && (
                             <div className="text-[11px] font-bold text-slate-600 truncate">
@@ -540,12 +559,17 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                           )}
                         </div>
                       ) : (
-                        <div className="text-[13.5px] font-bold text-slate-900 leading-snug mt-0.5 truncate">
-                          {disp.detailText}
+                        <div className="text-[13.5px] font-bold text-slate-900 leading-snug mt-0.5 truncate inline-flex items-center gap-1">
+                          <span className="truncate">{disp.detailText}</span>
+                          {item.hasAttachments && (
+                            <span title="Has attachment">
+                              <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                            </span>
+                          )}
                         </div>
                       )}
 
-                      <div className={`text-[10.5px] font-bold font-mono tabular-nums mt-0.5 ${pBalColor.textClass}`}>
+                      <div className={`text-[10.5px] font-bold font-mono tabular-nums mt-0.5 ${rowBalClass}`}>
                         Bal. {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
                       </div>
                     </div>
@@ -602,7 +626,11 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                     itemsCount: item.itemsCount,
                     fallback: 'Entry'
                   });
-                  const pBalColor = getBalanceColor(item.partyBalanceAfter);
+                  const rowBalClass = getLedgerRowBalanceClass({
+                    gave: item.youGave,
+                    got: item.youGot,
+                    balance: item.partyBalanceAfter
+                  });
                   return (
                     <tr
                       key={item.id}
@@ -638,6 +666,11 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                             <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
                               BILL
                             </span>
+                            {item.hasAttachments && (
+                              <span title="Has attachment">
+                                <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              </span>
+                            )}
                             {disp.itemsLabel && (
                               <span className="text-[11px] font-semibold text-slate-500">
                                 · {disp.itemsLabel}
@@ -648,7 +681,14 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                             )}
                           </div>
                         ) : (
-                          disp.detailText
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{disp.detailText}</span>
+                            {item.hasAttachments && (
+                              <span title="Has attachment">
+                                <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              </span>
+                            )}
+                          </span>
                         )}
                       </td>
                       <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${item.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
@@ -657,7 +697,7 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                       <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${item.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                         {item.youGot > 0 ? formatCurrency(item.youGot, currency) : '-'}
                       </td>
-                      <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${pBalColor.textClass}`}>
+                      <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowBalClass}`}>
                         {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
                       </td>
                     </tr>
