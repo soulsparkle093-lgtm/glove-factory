@@ -49,7 +49,8 @@ import {
   Users,
   Home,
   SlidersHorizontal,
-  Paperclip
+  Paperclip,
+  Share2
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
@@ -113,6 +114,7 @@ import { MobileBillDetailView } from '../components/bills/MobileBillDetailView';
 import { BillAttachmentsField } from '../components/bills/BillAttachmentsField';
 import { BillAttachmentsViewer } from '../components/bills/BillAttachmentsViewer';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { DateInputDMY } from '../components/common/DateInputDMY';
 import { getAdvanceStatsForParty, normalizeAdvanceCategoryKey } from '../utils/advanceLedger';
 import {
   downloadAllExportBillsPdf,
@@ -121,9 +123,12 @@ import {
   downloadExportPartyListPdf,
   downloadExportPaymentsPdf,
   downloadExportStockPdf,
+  downloadReceiveBillPdf,
   formatDDMMYYYY,
   formatKhataDateTime,
-  getExportSellerName
+  getExportSellerName,
+  shareExportBillPdf,
+  shareReceiveBillPdf
 } from '../utils/exportLedgerPdf';
 import {
   buildSameEntryMessage,
@@ -188,17 +193,7 @@ const getMonogram = (name: string): string => {
 
 const formatMobileKhataEntryDate = (dateStr?: string): string => {
   if (!dateStr || dateStr === '-') return 'Opening';
-  const ymd = toPlainDateYMD(dateStr) || String(dateStr).slice(0, 10);
-  const parts = ymd.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) {
-    return formatDDMMYYYY(dateStr);
-  }
-  const [y, m, d] = parts;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  if (Number.isNaN(dt.getTime())) return formatDDMMYYYY(dateStr);
-  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return `${days[dt.getUTCDay()]}, ${String(dt.getUTCDate()).padStart(2, '0')} ${months[dt.getUTCMonth()]} ${dt.getUTCFullYear()}`;
+  return formatDDMMYYYY(dateStr);
 };
 
 const formatMobileKhataEntryTime = (timestampStr?: string): string => {
@@ -640,6 +635,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
   const [directDebitAmount, setDirectDebitAmount] = useState('');
   const [billDescInput, setBillDescInput] = useState('');
   const [billMarkPaid, setBillMarkPaid] = useState(false);
+  const [showLocalBillAdvSection, setShowLocalBillAdvSection] = useState(false);
+  const [showLocalBillPreBalEditor, setShowLocalBillPreBalEditor] = useState(false);
   const [billRateError, setBillRateError] = useState('');
   const [isConfirmSaveExportBillOpen, setIsConfirmSaveExportBillOpen] = useState(false);
   const [isBillPartyPickerOpen, setIsBillPartyPickerOpen] = useState(false);
@@ -1779,15 +1776,16 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       let itemsCount: number | undefined;
 
       if (isRealBill && linkedBill && !isSyntheticBill) {
-        const count = linkedBill.items?.length || 1;
-        itemsCount = count;
         const customNote =
-          linkedBill.description && !linkedBill.description.startsWith('Export Bill ') && !linkedBill.description.startsWith('Local Bill')
+          linkedBill.description &&
+          !linkedBill.description.startsWith('Export Bill ') &&
+          !linkedBill.description.startsWith('Local Bill') &&
+          !/^Bill\s+.+\s+-\s+Plus\s+Rs\./i.test(linkedBill.description)
             ? sanitizeLedgerText(isMaterialBill ? linkedBill.description : formatGloveItemName(linkedBill.description))
             : '';
         const matArt = isMaterialBill ? (linkedBill.items?.[0]?.article || '').trim() : '';
-        entryLabel = customNote || (matArt ? `Material: ${matArt}` : isMaterialBill ? 'Material Receipt' : 'Bill');
-        displayTitle = customNote || (matArt ? `Material: ${matArt} · ${count} Item${count === 1 ? '' : 's'}` : `${isMaterialBill ? 'Material Receipt' : 'Bill'} · ${count} Item${count === 1 ? '' : 's'}`);
+        entryLabel = customNote || (matArt ? `Material: ${matArt}` : isMaterialBill ? 'Material Receipt' : '');
+        displayTitle = entryLabel;
       } else if (isReceiveBill) {
         displayTitle = sanitizeLedgerText(
           t.itemCategory || t.description || '',
@@ -1891,7 +1889,6 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           billNo: cb.billNo,
           description: `Bill Cancelled${cb.cancelReason ? ` (${cb.cancelReason})` : ''}`,
           entryLabel: `Bill Cancelled${cb.cancelReason ? ` (${cb.cancelReason})` : ''}`,
-          itemsCount: cb.items?.length || 1,
           youGave: 0,
           youGot: 0,
           balance: running,
@@ -1926,20 +1923,20 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       let itemsCount: number | undefined;
 
       if (isRealBill && isMainBillTx && linkedBill && !isSyntheticBill && !linkedBill.isCancelled) {
-        const count = linkedBill.items?.length || 1;
-        itemsCount = count;
         const customNote =
-          linkedBill.description && !linkedBill.description.startsWith('Local Bill') && !linkedBill.description.startsWith('Export Bill')
+          linkedBill.description &&
+          !linkedBill.description.startsWith('Local Bill') &&
+          !linkedBill.description.startsWith('Export Bill') &&
+          !/^Bill\s+.+\s+-\s+Plus\s+Rs\./i.test(linkedBill.description)
             ? sanitizeLedgerText(isMaterialBill ? linkedBill.description : formatGloveItemName(linkedBill.description))
             : '';
         const matArt = isMaterialBill ? (linkedBill.items?.[0]?.article || '').trim() : '';
-        entryLabel = customNote || (matArt ? `Material: ${matArt}` : isMaterialBill ? 'Material Receipt' : 'Bill');
-        displayDesc = customNote || (matArt ? `Material: ${matArt} · ${count} Item${count === 1 ? '' : 's'}` : `${isMaterialBill ? 'Material Receipt' : 'Bill'} · ${count} Item${count === 1 ? '' : 's'}`);
+        entryLabel = customNote || (matArt ? `Material: ${matArt}` : isMaterialBill ? 'Material Receipt' : '');
         if ((linkedBill.advanceLedgerCutAmount || 0) > 0) {
           const cutTag = `Adv Cut ${Number(linkedBill.advanceLedgerCutAmount).toLocaleString()}`;
-          entryLabel = `${entryLabel} · ${cutTag}`;
-          displayDesc = `${displayDesc} · ${cutTag}`;
+          entryLabel = entryLabel ? `${entryLabel} · ${cutTag}` : cutTag;
         }
+        displayDesc = entryLabel;
       }
 
       rows.push({
@@ -3338,6 +3335,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     setBillAdvanceLedgerAdj(null);
     setBillDescInput('');
     setBillMarkPaid(false);
+    setShowLocalBillAdvSection(false);
+    setShowLocalBillPreBalEditor(false);
     setBillRateError('');
     setIsConfirmSaveExportBillOpen(false);
     setIsAddExportBillOpen(true);
@@ -3396,16 +3395,22 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     } else {
       const pairs = Number(bill.totalPairs) || 0;
       const derivedRate = pairs > 0 ? Number((bill.billAmount / pairs).toFixed(2)) : bill.billAmount;
-      setBillItems([
-        {
-          id: `edit-0-${Date.now()}`,
-          rowType: 'plus',
-          article: bill.description || 'Export Gloves',
-          size: '',
-          qty: pairs > 0 ? String(pairs) : '1',
-          rate: derivedRate > 0 ? String(derivedRate) : ''
-        }
-      ]);
+      if (Math.abs(Number(bill.billAmount) || 0) < 0.005) {
+        setBillItems([
+          { id: `edit-0-${Date.now()}`, rowType: 'plus', article: '', size: '', qty: '', rate: '' }
+        ]);
+      } else {
+        setBillItems([
+          {
+            id: `edit-0-${Date.now()}`,
+            rowType: 'plus',
+            article: bill.description || 'Export Gloves',
+            size: '',
+            qty: pairs > 0 ? String(pairs) : '1',
+            rate: derivedRate > 0 ? String(derivedRate) : ''
+          }
+        ]);
+      }
     }
     setBillAdjustments(
       billSplit.adjustments.map((adj, idx) => ({
@@ -3467,7 +3472,15 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         setBillAdvanceBeforeInput(String(autoPriorAdv));
         setBillAdvanceBeforeTouched(false);
       }
+      setShowLocalBillAdvSection(
+        Boolean((bill.advanceRows && bill.advanceRows.length > 0) || (bill.advanceAmount || 0) > 0 || (bill.advanceBalanceBefore || 0) > 0)
+      );
+      setShowLocalBillPreBalEditor(
+        bill.preBalanceSnapshot !== undefined && Math.abs(Number(bill.preBalanceSnapshot) || 0) >= 0.005
+      );
     } else {
+      setShowLocalBillAdvSection(false);
+      setShowLocalBillPreBalEditor(false);
       setBillPreBalanceInput('0');
       setBillPreBalanceTouched(false);
       setBillAdvanceRows([]);
@@ -3720,31 +3733,52 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       return;
     }
 
+    const partialAdjAmt = computedBillTotals.adjustmentsParsed.some(
+      a => (a.description.trim() || a.qty.trim()) && a.amountNum <= 0
+    );
+    if (partialAdjAmt) {
+      setBillRateError('Amount is required for every adjustment line.');
+      showToast('Amount is required for every adjustment line.', 'error');
+      return;
+    }
+
+    const touchedRows = computedBillTotals.rows.filter(
+      r => r.article.trim() || r.qty.trim() || r.rate.trim()
+    );
+    if (touchedRows.some(r => !r.article.trim())) {
+      setBillRateError('Article name is required.');
+      showToast('Article name is required for started item rows.', 'error');
+      return;
+    }
+    if (touchedRows.some(r => r.qtyNum <= 0)) {
+      setBillRateError('Quantity must be greater than 0.');
+      showToast('Quantity must be greater than 0 for started item rows.', 'error');
+      return;
+    }
+    if (touchedRows.some(r => !r.rate.trim() || r.rateNum <= 0)) {
+      setBillRateError('Rate is required.');
+      showToast('Rate is required for started item rows.', 'error');
+      return;
+    }
+
     const validAdjustments = computedBillTotals.adjustmentsParsed.filter(
       a => a.description.trim() && a.amountNum > 0
     );
     const billableRows = computedBillTotals.rows.filter(r => r.qtyNum > 0);
+    const hasValidAttachments = billAttachments.some(a => a && a.url);
     const hasAnyPlusMinusPairs =
       computedBillTotals.plusPairs > 0 || computedBillTotals.minusPairs > 0;
     if (
       validAdjustments.length === 0 &&
+      !hasValidAttachments &&
       (billableRows.length === 0 || (!hasAnyPlusMinusPairs && computedBillTotals.totalPairs <= 0))
     ) {
       showToast(
         billEntryMode !== 'manual' && billCategory !== 'material_receipt' && orderBillAnalysis?.isFullyBilled
           ? 'This Order is already fully billed — Remaining: 0 Pairs'
-          : 'Add at least one item row with quantity greater than 0, or an adjustment amount.',
+          : 'Add at least one item row, an adjustment amount, or attach a PDF / Picture.',
         'error'
       );
-      return;
-    }
-    if (billableRows.some(r => !r.article.trim())) {
-      setBillRateError('Article name is required.');
-      return;
-    }
-    const missingRate = billableRows.some(r => !r.rate.trim() || r.rateNum <= 0);
-    if (missingRate) {
-      setBillRateError('Rate is required.');
       return;
     }
     setBillRateError('');
@@ -3801,16 +3835,18 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         sign: a.sign
       }));
 
+    const hasValidAttachments = billAttachments.some(a => a && a.url);
     const hasItemAmountActivity =
       computedBillTotals.totalPlusAmount > 0 || computedBillTotals.totalMinusAmount > 0;
     const hasAdjActivity =
       cleanAdjustments.length > 0 &&
       (computedBillTotals.totalAdjustmentsPlus > 0 || computedBillTotals.totalAdjustmentsMinus > 0);
     if (
-      (validItems.length === 0 && cleanAdjustments.length === 0) ||
-      (!hasItemAmountActivity && !hasAdjActivity && computedBillTotals.totalAmount <= 0)
+      !hasValidAttachments &&
+      ((validItems.length === 0 && cleanAdjustments.length === 0) ||
+        (!hasItemAmountActivity && !hasAdjActivity && computedBillTotals.totalAmount <= 0))
     ) {
-      setBillRateError('Rate is required.');
+      setBillRateError('Add an item, adjustment, or attach a PDF / Picture.');
       setIsConfirmSaveExportBillOpen(false);
       return;
     }
@@ -3829,9 +3865,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       billModalScope === 'local'
         ? Number((computedBillTotals.balanceRemainingAfterAdvance + (preBalNum || 0)).toFixed(2))
         : undefined;
-    const autoLocalDesc =
-      billModalScope === 'local'
-        ? `Bill ${billNoInput.trim()} - Plus Rs. ${computedBillTotals.totalPlusAmount.toLocaleString()} - Minus Rs. ${computedBillTotals.totalMinusAmount.toLocaleString()}${computedBillTotals.totalAdvanceDeducted > 0 ? ` - Adv Rs. ${computedBillTotals.totalAdvanceDeducted.toLocaleString()}` : ''} - Final Rs. ${(finalTotalNum ?? computedBillTotals.totalAmount).toLocaleString()}`
+    const cleanUserDesc =
+      billDescInput.trim() && !/^Bill\s+.+\s+-\s+Plus\s+Rs\./i.test(billDescInput.trim())
+        ? billDescInput.trim()
         : undefined;
 
     await runWithExportBillLock(async () => {
@@ -3870,11 +3906,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 }
               : {}),
             billAmount: computedBillTotals.totalAmount,
-            description:
-              billModalScope === 'local' &&
-              (!billDescInput.trim() || /^Bill\s+.+\s+-\s+Plus\s+Rs\./i.test(billDescInput.trim()))
-                ? autoLocalDesc
-                : billDescInput.trim() || autoLocalDesc,
+            description: cleanUserDesc,
             markPaid: billMarkPaid
           });
           if (selectedBillDetail && selectedBillDetail.id === editingExportBillId) {
@@ -3921,7 +3953,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 }
               : {}),
             billAmount: computedBillTotals.totalAmount,
-            description: billDescInput.trim() || autoLocalDesc,
+            description: cleanUserDesc,
             markPaid: billMarkPaid,
             advanceLedgerAdjustment:
               billModalScope === 'local' && billAdvanceLedgerAdj && billAdvanceLedgerAdj.cutAmount > 0
@@ -4296,15 +4328,21 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       const pairs = Number(rb.totalPairs ?? rb.qty) || 0;
       const baseSub = rb.subTotal !== undefined ? Number(rb.subTotal) : rb.amount;
       const derivedRate = pairs > 0 ? Number((baseSub / pairs).toFixed(2)) : rb.rate || baseSub;
-      setRcvItems([
-        {
-          id: `rcv-edit-0-${Date.now()}`,
-          article: rb.description || rb.itemCategory || 'Gloves',
-          size: '',
-          qty: pairs > 0 ? String(pairs) : '1',
-          rate: derivedRate > 0 ? String(derivedRate) : ''
-        }
-      ]);
+      if (Math.abs(Number(baseSub) || 0) < 0.005) {
+        setRcvItems([
+          { id: `rcv-edit-0-${Date.now()}`, article: '', size: '', qty: '', rate: '' }
+        ]);
+      } else {
+        setRcvItems([
+          {
+            id: `rcv-edit-0-${Date.now()}`,
+            article: rb.description || rb.itemCategory || 'Gloves',
+            size: '',
+            qty: pairs > 0 ? String(pairs) : '1',
+            rate: derivedRate > 0 ? String(derivedRate) : ''
+          }
+        ]);
+      }
     }
     setRcvAdjustments(
       (rb.adjustments || []).map((adj, idx) => ({
@@ -4351,11 +4389,15 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         sign: a.sign
       }));
 
-    if (validItems.length === 0 || computedRcvTotals.totalAmount <= 0) {
+    const hasRcvAttachments = rcvAttachments.some(a => a && a.url);
+    if (
+      !hasRcvAttachments &&
+      ((validItems.length === 0 && cleanAdjustments.length === 0) || computedRcvTotals.totalAmount <= 0)
+    ) {
       setRcvRateError(
-        validItems.length > 0 && computedRcvTotals.totalAmount <= 0
+        (validItems.length > 0 || cleanAdjustments.length > 0) && computedRcvTotals.totalAmount <= 0
           ? 'Grand Total must be greater than 0.'
-          : 'Rate is required.'
+          : 'Add an item, adjustment, or attach a PDF / Picture.'
       );
       return;
     }
@@ -4476,21 +4518,19 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       return;
     }
 
-    const activeRows = computedRcvTotals.rows.filter(r => r.qtyNum > 0);
-    if (activeRows.length === 0 || computedRcvTotals.totalPairs <= 0) {
-      showToast(
-        orderRcvBillAnalysis?.isFullyBilled
-          ? 'This Order is already fully billed — Remaining: 0 Pairs'
-          : 'Add at least one item row with quantity greater than 0.',
-        'error'
-      );
-      return;
-    }
-    if (activeRows.some(r => !r.article.trim())) {
+    const hasRcvAttachments = rcvAttachments.some(a => a && a.url);
+    const touchedRcvRows = computedRcvTotals.rows.filter(
+      r => r.article.trim() || r.qty.trim() || r.rate.trim()
+    );
+    if (touchedRcvRows.some(r => !r.article.trim())) {
       setRcvRateError('Article name is required.');
       return;
     }
-    if (activeRows.some(r => !r.rate.trim() || r.rateNum <= 0)) {
+    if (touchedRcvRows.some(r => r.qtyNum <= 0)) {
+      setRcvRateError('Quantity must be greater than 0.');
+      return;
+    }
+    if (touchedRcvRows.some(r => !r.rate.trim() || r.rateNum <= 0)) {
       setRcvRateError('Rate is required.');
       return;
     }
@@ -4498,7 +4538,22 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       setRcvRateError('Enter description / detail for every + / - line.');
       return;
     }
-    if (computedRcvTotals.totalAmount <= 0) {
+    if (computedRcvTotals.adjustmentsParsed.some(a => a.description.trim() && a.amountNum <= 0)) {
+      setRcvRateError('Enter amount greater than 0 for every adjustment line.');
+      return;
+    }
+    const activeRows = computedRcvTotals.rows.filter(r => r.qtyNum > 0);
+    const validRcvAdjs = computedRcvTotals.adjustmentsParsed.filter(a => a.description.trim() && a.amountNum > 0);
+    if (activeRows.length === 0 && validRcvAdjs.length === 0 && !hasRcvAttachments) {
+      showToast(
+        orderRcvBillAnalysis?.isFullyBilled
+          ? 'This Order is already fully billed — Remaining: 0 Pairs'
+          : 'Add at least one item row, an adjustment, or attach a PDF / Picture.',
+        'error'
+      );
+      return;
+    }
+    if ((activeRows.length > 0 || validRcvAdjs.length > 0) && computedRcvTotals.totalAmount <= 0) {
       setRcvRateError('Grand Total must be greater than 0.');
       return;
     }
@@ -5854,7 +5909,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           </span>
                                         </div>
                                         <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                                          {dateLabel} &bull; QTY {(Number(bill.totalPairs) || 0).toLocaleString()} &bull; {bill.items?.length || 1} Items
+                                          {dateLabel} &bull; QTY {(Number(bill.totalPairs) || 0).toLocaleString()}
                                         </div>
                                       </div>
                                       <div className="text-right shrink-0 whitespace-nowrap">
@@ -5898,7 +5953,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       fallback: 'Entry'
                                     });
                                     const rowTitle = disp.billNoLabel
-                                      ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                                      ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                                       : disp.detailText;
                                     const rowHasAttachment = Boolean(
                                       (row.linkedBill?.attachments && row.linkedBill.attachments.length > 0) ||
@@ -5939,16 +5994,13 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                                 <span className="text-[13.5px] font-black text-slate-900 leading-snug">
                                                   {disp.billNoLabel}
                                                 </span>
-                                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                                                  BILL
-                                                </span>
                                                 {rowHasAttachment && (
                                                   <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                                                 )}
                                               </div>
-                                              {(disp.itemsLabel || disp.detailText) && (
+                                              {disp.detailText && (
                                                 <div className="text-[11px] font-bold text-slate-600 truncate">
-                                                  {[disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')}
+                                                  {disp.detailText}
                                                 </div>
                                               )}
                                             </div>
@@ -6321,7 +6373,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           fallback: 'Entry'
                                         });
                                         const rowTitle = disp.billNoLabel
-                                          ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                                          ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                                           : disp.detailText;
                                         return (
                                           <tr
@@ -6347,19 +6399,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                               {disp.billNoLabel ? (
                                                 <div className="inline-flex flex-wrap items-center gap-1">
                                                   <span className="font-black text-blue-700">{disp.billNoLabel}</span>
-                                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                                                    BILL
-                                                  </span>
                                                   {rowHasAttachment && (
                                                     <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                                                   )}
-                                                  {disp.itemsLabel && (
-                                                    <span className="text-[10.5px] font-semibold text-slate-500">
-                                                      · {disp.itemsLabel}
-                                                    </span>
-                                                  )}
                                                   {disp.detailText && (
-                                                    <span className="text-slate-700">· {disp.detailText}</span>
+                                                    <span className="text-slate-700">- {disp.detailText}</span>
                                                   )}
                                                 </div>
                                               ) : (
@@ -6652,7 +6696,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                       fallback: 'Entry'
                                     });
                                     const rowTitle = disp.billNoLabel
-                                      ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                                      ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                                       : disp.detailText;
                                     return (
                                       <tr
@@ -6678,19 +6722,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           {disp.billNoLabel ? (
                                             <span className="inline-flex items-center gap-1">
                                               <span className="font-black text-blue-700">{disp.billNoLabel}</span>
-                                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                                                BILL
-                                              </span>
                                               {rowHasAttachment && (
                                                 <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                                               )}
-                                              {disp.itemsLabel && (
-                                                <span className="text-[10.5px] font-semibold text-slate-500">
-                                                  · {disp.itemsLabel}
-                                                </span>
-                                              )}
                                               {disp.detailText && (
-                                                <span className="text-slate-700 truncate">· {disp.detailText}</span>
+                                                <span className="text-slate-700 truncate">- {disp.detailText}</span>
                                               )}
                                             </span>
                                           ) : (
@@ -6860,19 +6896,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">From Date</label>
-                      <input
-                        type="date"
+                      <DateInputDMY
                         value={localBillDateFrom}
-                        onChange={e => setLocalBillDateFrom(e.target.value)}
+                        onChange={setLocalBillDateFrom}
                         className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300"
                       />
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">To Date</label>
-                      <input
-                        type="date"
+                      <DateInputDMY
                         value={localBillDateTo}
-                        onChange={e => setLocalBillDateTo(e.target.value)}
+                        onChange={setLocalBillDateTo}
                         className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300"
                       />
                     </div>
@@ -8537,7 +8571,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                               </span>
                                             </div>
                                             <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                                              {dateLabel} &bull; QTY {(Number(bill.totalPairs) || 0).toLocaleString()} &bull; {bill.items?.length || 1} Items
+                                              {dateLabel} &bull; QTY {(Number(bill.totalPairs) || 0).toLocaleString()}
                                             </div>
                                           </div>
                                           <div className="text-right shrink-0 whitespace-nowrap">
@@ -8581,7 +8615,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           fallback: 'Entry'
                                         });
                                         const rowTitle = disp.billNoLabel
-                                          ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                                          ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                                           : disp.detailText;
                                         const rowHasAttachment = Boolean(
                                           (row.linkedBill?.attachments && row.linkedBill.attachments.length > 0) ||
@@ -8613,16 +8647,13 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                                     <span className="text-[13.5px] font-black text-slate-900 leading-snug">
                                                       {disp.billNoLabel}
                                                     </span>
-                                                    <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                                                      BILL
-                                                    </span>
                                                     {rowHasAttachment && (
                                                       <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                                                     )}
                                                   </div>
-                                                  {(disp.itemsLabel || disp.detailText) && (
+                                                  {disp.detailText && (
                                                     <div className="text-[11px] font-bold text-slate-600 truncate">
-                                                      {[disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')}
+                                                      {disp.detailText}
                                                     </div>
                                                   )}
                                                 </div>
@@ -9004,7 +9035,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                               fallback: 'Entry'
                                             });
                                             const rowTitle = disp.billNoLabel
-                                              ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                                              ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                                               : disp.detailText;
                                             return (
                                               <tr
@@ -9021,19 +9052,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                                   {disp.billNoLabel ? (
                                                     <div className="inline-flex flex-wrap items-center gap-1">
                                                       <span className="font-black text-blue-700">{disp.billNoLabel}</span>
-                                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                                                        BILL
-                                                      </span>
                                                       {rowHasAttachment && (
                                                         <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                                                       )}
-                                                      {disp.itemsLabel && (
-                                                        <span className="text-[10.5px] font-semibold text-slate-500">
-                                                          · {disp.itemsLabel}
-                                                        </span>
-                                                      )}
                                                       {disp.detailText && (
-                                                        <span className="text-slate-700">· {disp.detailText}</span>
+                                                        <span className="text-slate-700">- {disp.detailText}</span>
                                                       )}
                                                     </div>
                                                   ) : (
@@ -9334,7 +9357,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           fallback: 'Entry'
                                         });
                                         const rowTitle = disp.billNoLabel
-                                          ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                                          ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                                           : disp.detailText;
                                         return (
                                           <tr
@@ -9351,19 +9374,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                               {disp.billNoLabel ? (
                                                 <span className="inline-flex items-center gap-1">
                                                   <span className="font-black text-blue-700">{disp.billNoLabel}</span>
-                                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                                                    BILL
-                                                  </span>
                                                   {rowHasAttachment && (
                                                     <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                                                   )}
-                                                  {disp.itemsLabel && (
-                                                    <span className="text-[10.5px] font-semibold text-slate-500">
-                                                      · {disp.itemsLabel}
-                                                    </span>
-                                                  )}
                                                   {disp.detailText && (
-                                                    <span className="text-slate-700 truncate">· {disp.detailText}</span>
+                                                    <span className="text-slate-700 truncate">- {disp.detailText}</span>
                                                   )}
                                                 </span>
                                               ) : (
@@ -9534,19 +9549,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
                         <div>
                           <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">From Date</label>
-                          <input
-                            type="date"
+                          <DateInputDMY
                             value={billFilterDateFrom}
-                            onChange={e => setBillFilterDateFrom(e.target.value)}
+                            onChange={setBillFilterDateFrom}
                             className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300"
                           />
                         </div>
                         <div>
                           <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">To Date</label>
-                          <input
-                            type="date"
+                          <DateInputDMY
                             value={billFilterDateTo}
-                            onChange={e => setBillFilterDateTo(e.target.value)}
+                            onChange={setBillFilterDateTo}
                             className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300"
                           />
                         </div>
@@ -10214,12 +10227,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       amount: Number(it.amount) || 0,
                       isMinus: it.rowType === 'minus'
                     }))
-                  : billSplit.hasAnyAdjustments
+                  : billSplit.hasAnyAdjustments || ((billDetail.attachments?.length || 0) > 0 && Math.abs(Number(billDetail.billAmount) || 0) < 0.005)
                     ? []
                     : [
                         {
                           id: 'fallback-1',
-                          article: billDetail.description || 'Export Gloves',
+                          article: billDetail.description || ((billDetail.attachments?.length || 0) > 0 ? 'Attachment-only Bill' : 'Export Gloves'),
                           qty: Number(billDetail.totalPairs) || 0,
                           rate: 0,
                           amount: Number(billDetail.billAmount) || 0
@@ -10333,7 +10346,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       downloadExportBillPdf({ bill: billDetail, party: linkedParty, settings });
                       showToast(`Opened Bill ${billDetail.billNo} PDF`);
                     }}
-                    onShare={() => handleSendBillWhatsApp(billDetail)}
+                    onShare={() => {
+                      shareExportBillPdf({ bill: billDetail, party: linkedParty, settings });
+                      showToast(`Preparing Bill ${billDetail.billNo} PDF...`);
+                    }}
                     onPreview={() => {
                       setPreviewBill(billDetail);
                       setExportView('bill_preview');
@@ -10585,6 +10601,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 No glove items — see itemized adjustments below
                               </td>
                             </tr>
+                          ) : (billDetail.attachments?.length || 0) > 0 && Math.abs(Number(billDetail.billAmount) || 0) < 0.005 ? (
+                            <tr>
+                              <td colSpan={5} className="py-3.5 px-3 text-center text-xs font-bold text-slate-600">
+                                Attachment-only Bill (PDF / Picture attached)
+                              </td>
+                            </tr>
                           ) : (
                             <tr className={isCancelled ? 'opacity-60 line-through' : ''}>
                               <td className="py-2.5 px-3 text-center font-mono text-slate-500 whitespace-nowrap">1</td>
@@ -10678,28 +10700,36 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </table>
                         </DragScrollDiv>
                         <div className="p-3.5 bg-slate-50 border-t border-slate-200 font-mono text-xs space-y-1 max-w-sm ml-auto">
-                          <div className="flex justify-between font-bold text-slate-700">
-                            <span>Total Gloves Amount</span>
-                            <span className="tabular-nums text-slate-900">{formatCurrency(billSplit.glovesAmount, settings.currency)}</span>
-                          </div>
-                          <div className="flex justify-between font-bold text-emerald-700">
-                            <span>+ Total Expenses</span>
-                            <span className="tabular-nums">+ {formatCurrency(billSplit.totalExpensePlus, settings.currency)}</span>
-                          </div>
-                          <div className="flex justify-between font-bold text-emerald-700">
-                            <span>+ Total Freight</span>
-                            <span className="tabular-nums">+ {formatCurrency(billSplit.totalFreightPlus, settings.currency)}</span>
-                          </div>
+                          {Math.abs(billSplit.glovesAmount) >= 0.005 && (
+                            <div className="flex justify-between font-bold text-slate-700">
+                              <span>Total Gloves Amount</span>
+                              <span className="tabular-nums text-slate-900">{formatCurrency(billSplit.glovesAmount, settings.currency)}</span>
+                            </div>
+                          )}
+                          {Math.abs(billSplit.totalExpensePlus) >= 0.005 && (
+                            <div className="flex justify-between font-bold text-emerald-700">
+                              <span>+ Total Expenses</span>
+                              <span className="tabular-nums">+ {formatCurrency(billSplit.totalExpensePlus, settings.currency)}</span>
+                            </div>
+                          )}
+                          {Math.abs(billSplit.totalFreightPlus) >= 0.005 && (
+                            <div className="flex justify-between font-bold text-emerald-700">
+                              <span>+ Total Freight</span>
+                              <span className="tabular-nums">+ {formatCurrency(billSplit.totalFreightPlus, settings.currency)}</span>
+                            </div>
+                          )}
                           {billSplit.totalOtherPlus > 0 && (
                             <div className="flex justify-between font-bold text-emerald-700">
                               <span>+ Total Tax / Other</span>
                               <span className="tabular-nums">+ {formatCurrency(billSplit.totalOtherPlus, settings.currency)}</span>
                             </div>
                           )}
-                          <div className="flex justify-between font-bold text-rose-700">
-                            <span>- Total Minus</span>
-                            <span className="tabular-nums">- {formatCurrency(billSplit.totalAdjustmentsMinus, settings.currency)}</span>
-                          </div>
+                          {Math.abs(billSplit.totalAdjustmentsMinus) >= 0.005 && (
+                            <div className="flex justify-between font-bold text-rose-700">
+                              <span>- Total Minus</span>
+                              <span className="tabular-nums">- {formatCurrency(billSplit.totalAdjustmentsMinus, settings.currency)}</span>
+                            </div>
+                          )}
                           <div className="flex justify-between pt-1.5 border-t border-slate-300 text-sm font-black text-blue-700">
                             <span>= TOTAL BALANCE</span>
                             <span className="tabular-nums">
@@ -10820,6 +10850,18 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       >
                         <FileText className="w-4 h-4" />
                         <span>View This Bill PDF</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          shareExportBillPdf({ bill: billDetail, party: linkedParty, settings });
+                          showToast(`Preparing Bill ${billDetail.billNo} PDF...`);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer transition"
+                      >
+                        <Share2 className="w-4 h-4" />
+                        <span>Share PDF</span>
                       </button>
 
                       <button
@@ -10962,6 +11004,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 No glove items — see itemized adjustments below
                               </td>
                             </tr>
+                          ) : (pvBill.attachments?.length || 0) > 0 && Math.abs(Number(pvBill.billAmount) || 0) < 0.005 ? (
+                            <tr>
+                              <td colSpan={5} className="border border-slate-300 px-3 py-3 text-center text-xs font-bold text-slate-600">
+                                Attachment-only Bill (PDF / Picture attached)
+                              </td>
+                            </tr>
                           ) : (
                             <tr>
                               <td className="border border-slate-300 px-1.5 sm:px-3 py-2 text-center font-mono whitespace-nowrap">1</td>
@@ -11052,24 +11100,30 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       <div className="w-full sm:w-72 space-y-1.5 text-xs font-mono">
                         {pvSplit.hasAnyAdjustments ? (
                           <>
-                            <div className="flex justify-between">
-                              <span className="text-slate-600 font-semibold">Total Gloves Amount</span>
-                              <span className="tabular-nums font-bold text-slate-900">
-                                {formatCurrency(pvSplit.glovesAmount, settings.currency)}
-                              </span>
-                            </div>
-                            <div className="flex justify-between text-emerald-700">
-                              <span className="font-semibold">+ Total Expenses</span>
-                              <span className="tabular-nums font-bold">
-                                + {formatCurrency(pvSplit.totalExpensePlus, settings.currency)}
-                              </span>
-                            </div>
-                            <div className="flex justify-between text-emerald-700">
-                              <span className="font-semibold">+ Total Freight</span>
-                              <span className="tabular-nums font-bold">
-                                + {formatCurrency(pvSplit.totalFreightPlus, settings.currency)}
-                              </span>
-                            </div>
+                            {Math.abs(pvSplit.glovesAmount) >= 0.005 && (
+                              <div className="flex justify-between">
+                                <span className="text-slate-600 font-semibold">Total Gloves Amount</span>
+                                <span className="tabular-nums font-bold text-slate-900">
+                                  {formatCurrency(pvSplit.glovesAmount, settings.currency)}
+                                </span>
+                              </div>
+                            )}
+                            {Math.abs(pvSplit.totalExpensePlus) >= 0.005 && (
+                              <div className="flex justify-between text-emerald-700">
+                                <span className="font-semibold">+ Total Expenses</span>
+                                <span className="tabular-nums font-bold">
+                                  + {formatCurrency(pvSplit.totalExpensePlus, settings.currency)}
+                                </span>
+                              </div>
+                            )}
+                            {Math.abs(pvSplit.totalFreightPlus) >= 0.005 && (
+                              <div className="flex justify-between text-emerald-700">
+                                <span className="font-semibold">+ Total Freight</span>
+                                <span className="tabular-nums font-bold">
+                                  + {formatCurrency(pvSplit.totalFreightPlus, settings.currency)}
+                                </span>
+                              </div>
+                            )}
                             {pvSplit.totalOtherPlus > 0 && (
                               <div className="flex justify-between text-emerald-700">
                                 <span className="font-semibold">+ Total Tax / Other</span>
@@ -11078,12 +11132,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 </span>
                               </div>
                             )}
-                            <div className="flex justify-between text-rose-700">
-                              <span className="font-semibold">- Total Minus</span>
-                              <span className="tabular-nums font-bold">
-                                - {formatCurrency(pvSplit.totalAdjustmentsMinus, settings.currency)}
-                              </span>
-                            </div>
+                            {Math.abs(pvSplit.totalAdjustmentsMinus) >= 0.005 && (
+                              <div className="flex justify-between text-rose-700">
+                                <span className="font-semibold">- Total Minus</span>
+                                <span className="tabular-nums font-bold">
+                                  - {formatCurrency(pvSplit.totalAdjustmentsMinus, settings.currency)}
+                                </span>
+                              </div>
+                            )}
                           </>
                         ) : (
                           <div className="flex justify-between">
@@ -11148,6 +11204,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       >
                         <FileText className="w-3.5 h-3.5" />
                         <span>View PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          shareExportBillPdf({ bill: pvBill, party: linkedParty, settings });
+                          showToast(`Preparing Bill ${pvBill.billNo} PDF...`);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-2xs cursor-pointer transition"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Share PDF</span>
                       </button>
                       <button
                         type="button"
@@ -11290,10 +11357,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Payment Due Date</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     value={editPartyDueDate}
-                    onChange={e => setEditPartyDueDate(e.target.value)}
+                    onChange={setEditPartyDueDate}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
@@ -11363,10 +11429,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               <div className="p-6 space-y-4 text-xs">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Reminder Date</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     value={reminderDateInput}
-                    onChange={e => setReminderDateInput(e.target.value)}
+                    onChange={setReminderDateInput}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
@@ -11538,11 +11603,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={txEditDate}
-                    onChange={e => setTxEditDate(e.target.value)}
+                    onChange={setTxEditDate}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
@@ -12052,11 +12116,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                     </div>
                     <div>
                       <label className="block font-bold text-slate-700 mb-1">Date *</label>
-                      <input
-                        type="date"
+                      <DateInputDMY
                         required
                         value={billDateInput}
-                        onChange={e => setBillDateInput(e.target.value)}
+                        onChange={setBillDateInput}
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                       />
                     </div>
@@ -12456,11 +12519,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                       <div>
                         <label className="block font-bold text-slate-700 mb-1">Bill Date *</label>
-                        <input
-                          type="date"
+                        <DateInputDMY
                           required
                           value={billDateInput}
-                          onChange={e => setBillDateInput(e.target.value)}
+                          onChange={setBillDateInput}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
@@ -12567,19 +12629,30 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                             <span>- Minus Item Row</span>
                           </button>
                           {billModalScope === 'local' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBillAdvanceRows(prev => [
-                                  ...prev,
-                                  { id: `adv-${Date.now()}-${prev.length}`, description: '', amount: '' }
-                                ])
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] cursor-pointer shadow-2xs"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>+ Advance Row</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowLocalBillAdvSection(true);
+                                  setBillAdvanceRows(prev => [
+                                    ...prev,
+                                    { id: `adv-${Date.now()}-${prev.length}`, description: '', amount: '' }
+                                  ]);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] cursor-pointer shadow-2xs"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>+ Advance Row</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowLocalBillPreBalEditor(v => !v)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer shadow-2xs"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>Previous Balance</span>
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -12649,7 +12722,6 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     <div className="flex items-center gap-1.5">
                                       <input
                                         type="text"
-                                        required={!isRowComplete}
                                         value={row.article}
                                         onChange={e => {
                                           const v = e.target.value;
@@ -12706,7 +12778,6 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     <input
                                       type="number"
                                       min={0}
-                                      required={!isRowComplete}
                                       value={row.qty}
                                       onChange={e => {
                                         const v = e.target.value;
@@ -13013,26 +13084,32 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
 
                       {(billAdjustments.length > 0 || billModalScope === 'export') && (
                         <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 font-mono text-xs space-y-1">
-                          <div className="flex items-center justify-between font-bold text-slate-700">
-                            <span>Total Gloves Amount</span>
-                            <span className="tabular-nums font-black text-slate-900">
-                              {formatCurrency(computedBillTotals.glovesAmount, settings.currency)}
-                            </span>
-                          </div>
+                          {Math.abs(computedBillTotals.glovesAmount) >= 0.005 && (
+                            <div className="flex items-center justify-between font-bold text-slate-700">
+                              <span>Total Gloves Amount</span>
+                              <span className="tabular-nums font-black text-slate-900">
+                                {formatCurrency(computedBillTotals.glovesAmount, settings.currency)}
+                              </span>
+                            </div>
+                          )}
                           {billAdjustments.length > 0 && (
                             <>
-                              <div className="flex items-center justify-between font-bold text-emerald-700">
-                                <span>+ Total Expenses</span>
-                                <span className="tabular-nums font-black">
-                                  + {formatCurrency(computedBillTotals.totalExpensePlus, settings.currency)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between font-bold text-emerald-700">
-                                <span>+ Total Freight</span>
-                                <span className="tabular-nums font-black">
-                                  + {formatCurrency(computedBillTotals.totalFreightPlus, settings.currency)}
-                                </span>
-                              </div>
+                              {Math.abs(computedBillTotals.totalExpensePlus) >= 0.005 && (
+                                <div className="flex items-center justify-between font-bold text-emerald-700">
+                                  <span>+ Total Expenses</span>
+                                  <span className="tabular-nums font-black">
+                                    + {formatCurrency(computedBillTotals.totalExpensePlus, settings.currency)}
+                                  </span>
+                                </div>
+                              )}
+                              {Math.abs(computedBillTotals.totalFreightPlus) >= 0.005 && (
+                                <div className="flex items-center justify-between font-bold text-emerald-700">
+                                  <span>+ Total Freight</span>
+                                  <span className="tabular-nums font-black">
+                                    + {formatCurrency(computedBillTotals.totalFreightPlus, settings.currency)}
+                                  </span>
+                                </div>
+                              )}
                               {computedBillTotals.totalOtherPlus > 0 && (
                                 <div className="flex items-center justify-between font-bold text-emerald-700">
                                   <span>+ Total Tax / Other</span>
@@ -13041,12 +13118,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   </span>
                                 </div>
                               )}
-                              <div className="flex items-center justify-between font-bold text-rose-700">
-                                <span>- Total Minus</span>
-                                <span className="tabular-nums font-black">
-                                  - {formatCurrency(computedBillTotals.totalAdjustmentsMinus, settings.currency)}
-                                </span>
-                              </div>
+                              {Math.abs(computedBillTotals.totalAdjustmentsMinus) >= 0.005 && (
+                                <div className="flex items-center justify-between font-bold text-rose-700">
+                                  <span>- Total Minus</span>
+                                  <span className="tabular-nums font-black">
+                                    - {formatCurrency(computedBillTotals.totalAdjustmentsMinus, settings.currency)}
+                                  </span>
+                                </div>
+                              )}
                             </>
                           )}
                           <div className="flex items-center justify-between pt-1.5 border-t border-slate-300 text-sm font-black">
@@ -13147,126 +13226,138 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                             </div>
                           )}
 
-                          {/* Advance Tracking Card */}
-                          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div>
-                              <div className="flex items-center justify-between gap-1 mb-1">
-                                <label className="text-[10px] font-black uppercase text-indigo-800">
-                                  Total Advance Previously
-                                </label>
+                          {/* Advance Tracking Card (shown only when non-zero or user opened Advance) */}
+                          {(showLocalBillAdvSection ||
+                            billAdvanceRows.length > 0 ||
+                            computedBillTotals.totalAdvanceDeducted !== 0 ||
+                            computedBillTotals.advanceBeforeNum !== 0 ||
+                            computedBillTotals.remainingAdvanceBalance !== 0) && (
+                            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div>
+                                <div className="flex items-center justify-between gap-1 mb-1">
+                                  <label className="text-[10px] font-black uppercase text-indigo-800">
+                                    Total Advance Previously
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBillAdvanceBeforeTouched(false);
+                                      setBillAdvanceBeforeInput(String(autoPriorAdv));
+                                    }}
+                                    className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                                  >
+                                    Auto
+                                  </button>
+                                </div>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="any"
+                                  value={billAdvanceBeforeInput}
+                                  onChange={e => {
+                                    setBillAdvanceBeforeTouched(true);
+                                    setBillAdvanceBeforeInput(e.target.value);
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white font-mono font-bold text-xs text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <span className="block text-[10px] font-black uppercase text-indigo-800 mb-1">
+                                  Advance Deducted In This Bill
+                                </span>
+                                <div className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white font-mono font-black text-xs text-indigo-700">
+                                  - {formatCurrency(computedBillTotals.totalAdvanceDeducted, settings.currency)}
+                                </div>
+                              </div>
+                              <div>
+                                <span className="block text-[10px] font-black uppercase text-indigo-800 mb-1">
+                                  Remaining Advance Balance
+                                </span>
+                                <div className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white font-mono font-black text-xs text-slate-900">
+                                  {computedBillTotals.remainingAdvanceBalance < 0
+                                    ? `-${formatCurrency(Math.abs(computedBillTotals.remainingAdvanceBalance), settings.currency)}`
+                                    : formatCurrency(computedBillTotals.remainingAdvanceBalance, settings.currency)}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Previous Balance (shown only when non-zero or toggled) */}
+                          {(showLocalBillPreBalEditor || Math.abs(preBalVal) >= 0.005) && (
+                            <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-black text-xs uppercase text-slate-800">
+                                  Previous Balance
+                                </span>
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setBillAdvanceBeforeTouched(false);
-                                    setBillAdvanceBeforeInput(String(autoPriorAdv));
+                                    setBillPreBalanceTouched(false);
+                                    setBillPreBalanceInput(String(autoPreBal));
                                   }}
-                                  className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                                  className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
                                 >
-                                  Auto
+                                  Auto Ledger Balance: {autoPreBal < 0 ? `-${formatCurrency(Math.abs(autoPreBal), settings.currency)}` : formatCurrency(autoPreBal, settings.currency)}
                                 </button>
                               </div>
-                              <input
-                                type="number"
-                                min={0}
-                                step="any"
-                                value={billAdvanceBeforeInput}
-                                onChange={e => {
-                                  setBillAdvanceBeforeTouched(true);
-                                  setBillAdvanceBeforeInput(e.target.value);
-                                }}
-                                className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white font-mono font-bold text-xs text-slate-900"
-                              />
-                            </div>
-                            <div>
-                              <span className="block text-[10px] font-black uppercase text-indigo-800 mb-1">
-                                Advance Deducted In This Bill
-                              </span>
-                              <div className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white font-mono font-black text-xs text-indigo-700">
-                                - {formatCurrency(computedBillTotals.totalAdvanceDeducted, settings.currency)}
-                              </div>
-                            </div>
-                            <div>
-                              <span className="block text-[10px] font-black uppercase text-indigo-800 mb-1">
-                                Remaining Advance Balance
-                              </span>
-                              <div className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white font-mono font-black text-xs text-slate-900">
-                                {computedBillTotals.remainingAdvanceBalance < 0
-                                  ? `-${formatCurrency(Math.abs(computedBillTotals.remainingAdvanceBalance), settings.currency)}`
-                                  : formatCurrency(computedBillTotals.remainingAdvanceBalance, settings.currency)}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Previous Balance */}
-                          <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-black text-xs uppercase text-slate-800">
-                                Previous Balance
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setBillPreBalanceTouched(false);
-                                  setBillPreBalanceInput(String(autoPreBal));
-                                }}
-                                className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                              >
-                                Auto Ledger Balance: {autoPreBal < 0 ? `-${formatCurrency(Math.abs(autoPreBal), settings.currency)}` : formatCurrency(autoPreBal, settings.currency)}
-                              </button>
-                            </div>
-                            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                              <div className="sm:w-64">
-                                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                                  Previous Balance ({settings.currency}) — Editable
-                                </label>
-                                <input
-                                  type="number"
-                                  step="any"
-                                  value={billPreBalanceInput}
-                                  onChange={e => {
-                                    setBillPreBalanceTouched(true);
-                                    setBillPreBalanceInput(e.target.value);
-                                  }}
-                                  className={`w-full px-3 py-2 rounded-xl border font-mono font-black text-sm bg-white ${
+                              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                                <div className="sm:w-64">
+                                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                                    Previous Balance ({settings.currency}) — Editable
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={billPreBalanceInput}
+                                    onChange={e => {
+                                      setBillPreBalanceTouched(true);
+                                      setBillPreBalanceInput(e.target.value);
+                                    }}
+                                    className={`w-full px-3 py-2 rounded-xl border font-mono font-black text-sm bg-white ${
+                                      preBalVal < 0
+                                        ? 'border-rose-300 text-rose-700'
+                                        : preBalVal > 0
+                                          ? 'border-emerald-300 text-emerald-700'
+                                          : 'border-slate-300 text-slate-700'
+                                    }`}
+                                  />
+                                </div>
+                                <div
+                                  className={`text-xs font-black sm:pt-5 ${
                                     preBalVal < 0
-                                      ? 'border-rose-300 text-rose-700'
+                                      ? 'text-rose-700'
                                       : preBalVal > 0
-                                        ? 'border-emerald-300 text-emerald-700'
-                                        : 'border-slate-300 text-slate-700'
+                                        ? 'text-emerald-700'
+                                        : 'text-slate-600'
                                   }`}
-                                />
-                              </div>
-                              <div
-                                className={`text-xs font-black sm:pt-5 ${
-                                  preBalVal < 0
-                                    ? 'text-rose-700'
-                                    : preBalVal > 0
-                                      ? 'text-emerald-700'
-                                      : 'text-slate-600'
-                                }`}
-                              >
-                                {preLabel}
+                                >
+                                  {preLabel}
+                                </div>
                               </div>
                             </div>
-                          </div>
+                          )}
 
-                          {/* Bordered Bottom Paper Bill Summary Box */}
-                          <div className="rounded-xl border-2 border-slate-800 bg-white p-4 space-y-2 font-mono">
-                            <div className="text-xs font-black uppercase tracking-wider text-slate-800 border-b border-slate-200 pb-1.5">
+                          {/* Bordered Bottom Paper Bill Summary Box (hide zero rows, always keep Total Amount & FINAL BALANCE) */}
+                          <div className="rounded-xl border-2 border-slate-800 bg-white p-3.5 space-y-1.5 font-mono">
+                            <div className="text-xs font-black uppercase tracking-wider text-slate-800 border-b border-slate-200 pb-1">
                               Bill Summary
                             </div>
-                            <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-                              <span>Total Plus Amount:</span>
-                              <span className="tabular-nums font-black text-slate-900">
-                                {formatCurrency(computedBillTotals.totalPlusAmount, settings.currency)}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-xs font-bold text-rose-700">
-                              <span>Total Minus Amount:</span>
-                              <span className="tabular-nums font-black text-rose-700">
-                                - {formatCurrency(computedBillTotals.totalMinusAmount, settings.currency)}
-                              </span>
-                            </div>
+                            {Math.abs(computedBillTotals.totalPlusAmount) >= 0.005 && (
+                              <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                                <span>Total Plus Amount:</span>
+                                <span className="tabular-nums font-black text-slate-900">
+                                  {formatCurrency(computedBillTotals.totalPlusAmount, settings.currency)}
+                                </span>
+                              </div>
+                            )}
+                            {Math.abs(computedBillTotals.totalMinusAmount) >= 0.005 && (
+                              <div className="flex items-center justify-between text-xs font-bold text-rose-700">
+                                <span>Total Minus Amount:</span>
+                                <span className="tabular-nums font-black text-rose-700">
+                                  - {formatCurrency(computedBillTotals.totalMinusAmount, settings.currency)}
+                                </span>
+                              </div>
+                            )}
                             <div className="flex items-center justify-between text-xs font-black text-slate-900 pt-1 border-t border-slate-200">
                               <span>Total Amount:</span>
                               <span className={`tabular-nums ${computedBillTotals.totalAmount < 0 ? 'text-rose-700' : 'text-blue-700'}`}>
@@ -13275,28 +13366,34 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   : formatCurrency(computedBillTotals.totalAmount, settings.currency)}
                               </span>
                             </div>
-                            <div className="flex items-center justify-between text-xs font-bold text-blue-700">
-                              <span>Advance (Deducted):</span>
-                              <span className="tabular-nums font-black text-blue-700">
-                                - {formatCurrency(computedBillTotals.totalAdvanceDeducted, settings.currency)}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-xs font-black text-slate-900 pt-1 border-t border-slate-200">
-                              <span>Balance / Remaining:</span>
-                              <span className={`tabular-nums ${computedBillTotals.balanceRemainingAfterAdvance < 0 ? 'text-rose-700' : 'text-slate-950'}`}>
-                                {computedBillTotals.balanceRemainingAfterAdvance < 0
-                                  ? `-${formatCurrency(Math.abs(computedBillTotals.balanceRemainingAfterAdvance), settings.currency)}`
-                                  : formatCurrency(computedBillTotals.balanceRemainingAfterAdvance, settings.currency)}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-xs font-bold text-slate-700 pt-1 border-t border-slate-200">
-                              <span>Previous Balance:</span>
-                              <span className={`tabular-nums font-black ${preBalVal < 0 ? 'text-rose-700' : preBalVal > 0 ? 'text-emerald-700' : 'text-slate-700'}`}>
-                                {preBalVal < 0
-                                  ? `-${formatCurrency(Math.abs(preBalVal), settings.currency)}`
-                                  : formatCurrency(preBalVal, settings.currency)}
-                              </span>
-                            </div>
+                            {Math.abs(computedBillTotals.totalAdvanceDeducted) >= 0.005 && (
+                              <div className="flex items-center justify-between text-xs font-bold text-blue-700">
+                                <span>Advance (Deducted):</span>
+                                <span className="tabular-nums font-black text-blue-700">
+                                  - {formatCurrency(computedBillTotals.totalAdvanceDeducted, settings.currency)}
+                                </span>
+                              </div>
+                            )}
+                            {Math.abs(computedBillTotals.totalAdvanceDeducted) >= 0.005 && Math.abs(preBalVal) >= 0.005 && (
+                              <div className="flex items-center justify-between text-xs font-black text-slate-900 pt-1 border-t border-slate-200">
+                                <span>Balance / Remaining:</span>
+                                <span className={`tabular-nums ${computedBillTotals.balanceRemainingAfterAdvance < 0 ? 'text-rose-700' : 'text-slate-950'}`}>
+                                  {computedBillTotals.balanceRemainingAfterAdvance < 0
+                                    ? `-${formatCurrency(Math.abs(computedBillTotals.balanceRemainingAfterAdvance), settings.currency)}`
+                                    : formatCurrency(computedBillTotals.balanceRemainingAfterAdvance, settings.currency)}
+                                </span>
+                              </div>
+                            )}
+                            {Math.abs(preBalVal) >= 0.005 && (
+                              <div className="flex items-center justify-between text-xs font-bold text-slate-700 pt-1 border-t border-slate-200">
+                                <span>Previous Balance:</span>
+                                <span className={`tabular-nums font-black ${preBalVal < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                  {preBalVal < 0
+                                    ? `-${formatCurrency(Math.abs(preBalVal), settings.currency)}`
+                                    : formatCurrency(preBalVal, settings.currency)}
+                                </span>
+                              </div>
+                            )}
                             <div
                               className={`flex items-center justify-between pt-2 border-t-2 border-slate-800 text-base sm:text-lg font-black ${
                                 finalTotalVal < 0
@@ -13788,11 +13885,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Payment Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={payDateInput}
-                    onChange={e => setPayDateInput(e.target.value)}
+                    onChange={setPayDateInput}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
@@ -13958,11 +14054,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                       <div>
                         <label className="block font-bold text-slate-700 mb-1">Date *</label>
-                        <input
-                          type="date"
+                        <DateInputDMY
                           required
                           value={rcvBillDate}
-                          onChange={e => setRcvBillDate(e.target.value)}
+                          onChange={setRcvBillDate}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                         />
                       </div>
@@ -14251,11 +14346,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Bill Date *</label>
-                    <input
-                      type="date"
+                    <DateInputDMY
                       required
                       value={rcvBillDate}
-                      onChange={e => setRcvBillDate(e.target.value)}
+                      onChange={setRcvBillDate}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                     />
                   </div>
@@ -14376,7 +14470,6 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                               <td className="py-2 px-3 align-top">
                                 <input
                                   type="text"
-                                  required={!isRowComplete}
                                   value={row.article}
                                   onChange={e => {
                                     const v = e.target.value;
@@ -14425,7 +14518,6 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 <input
                                   type="number"
                                   min={0}
-                                  required={!isRowComplete}
                                   value={row.qty}
                                   onChange={e => {
                                     const v = e.target.value;
@@ -14594,12 +14686,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         ))}
 
                         <div className="rounded-xl border-2 border-blue-200 bg-blue-50/60 px-3.5 py-2.5 space-y-1 font-mono text-xs">
-                          <div className="flex items-center justify-between text-slate-700">
-                            <span className="font-bold">Sub Total:</span>
-                            <span className="font-bold">{formatCurrency(computedRcvTotals.subTotal, settings.currency)}</span>
-                          </div>
+                          {Math.abs(computedRcvTotals.subTotal) >= 0.005 && (
+                            <div className="flex items-center justify-between text-slate-700">
+                              <span className="font-bold">Sub Total:</span>
+                              <span className="font-bold">{formatCurrency(computedRcvTotals.subTotal, settings.currency)}</span>
+                            </div>
+                          )}
                           {computedRcvTotals.adjustmentsParsed
-                            .filter(a => a.amountNum > 0 || a.description.trim())
+                            .filter(a => a.amountNum > 0)
                             .map(a => (
                               <div
                                 key={`sum-${a.id}`}
@@ -14758,12 +14852,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   rate: Number(it.rate) || 0,
                   amount: Number(it.amount) || 0
                 }))
-              : rb.adjustments && rb.adjustments.length > 0
+              : (rb.adjustments && rb.adjustments.length > 0) || ((rb.attachments?.length || 0) > 0 && Math.abs(Number(rb.amount) || 0) < 0.005)
                 ? []
                 : [
                     {
                       id: 'rcv-fallback-1',
-                      article: rb.description || 'Receive Bill',
+                      article: rb.description || ((rb.attachments?.length || 0) > 0 ? 'Attachment-only Bill' : 'Receive Bill'),
                       qty: totalPairs,
                       rate: 0,
                       amount: Number(rb.amount) || 0
@@ -14826,18 +14920,13 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   remainingAmount={Math.max(0, (Number(rb.amount) || 0) - (Number(rb.paidAmount) || 0))}
                   extraSummaryNode={mobileRcvExtraNode}
                   onBack={() => setSelectedReceiveBillDetail(null)}
-                  onPdf={() => triggerPrintReceiveBill(rb)}
+                  onPdf={() => {
+                    downloadReceiveBillPdf({ bill: rb, party: rcvParty, settings });
+                    showToast(`Opened Bill ${rb.billNo} PDF`);
+                  }}
                   onShare={() => {
-                    const summaryLines = mobileRcvItems
-                      .map((it, idx) => `${idx + 1}. ${formatGloveItemName(it.article)} — ${it.qty} x ${it.rate} = ${settings.currency} ${it.amount.toLocaleString()}`)
-                      .join('\n');
-                    const msg = `*${sellerName}*\nReceive Bill: *${rb.billNo}*\nDate: ${formatDDMMYYYY(rb.date || rb.receiveDate)}\nParty: *${rb.partyName || 'Unassigned'}*\n\n${summaryLines ? summaryLines + '\n\n' : ''}*Total: ${settings.currency} ${Number(rb.amount || 0).toLocaleString()}*`;
-                    if (rcvParty?.phone) {
-                      openWhatsApp(rcvParty.phone, msg);
-                    } else {
-                      navigator.clipboard?.writeText(msg);
-                      showToast('Party phone not saved — Bill summary copied');
-                    }
+                    shareReceiveBillPdf({ bill: rb, party: rcvParty, settings });
+                    showToast(`Preparing Bill ${rb.billNo} PDF...`);
                   }}
                   onEdit={() => {
                     setSelectedReceiveBillDetail(null);
@@ -14916,7 +15005,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </span>
                       </div>
                     </div>
-                    {rb.items && rb.items.length > 0 && (
+                    {rb.items && rb.items.length > 0 ? (
                       <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden">
                         <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
                           <tr>
@@ -14939,7 +15028,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           ))}
                         </tbody>
                       </table>
-                    )}
+                    ) : (rb.attachments?.length || 0) > 0 && Math.abs(Number(rb.amount) || 0) < 0.005 ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-center text-xs font-bold text-slate-600">
+                        Attachment-only Bill (PDF / Picture attached)
+                      </div>
+                    ) : null}
                     {rb.adjustments && rb.adjustments.length > 0 && (
                       <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 space-y-1.5 font-mono text-xs">
                         <div className="flex items-center justify-between text-slate-700 font-bold">
@@ -14987,7 +15080,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                     <BillAttachmentsViewer attachments={rb.attachments} />
                   </div>
                   <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => triggerPrintReceiveBill(rb)}
@@ -14996,6 +15089,28 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         className="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
                         <Printer className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadReceiveBillPdf({ bill: rb, party: rcvParty, settings });
+                          showToast(`Opened Bill ${rb.billNo} PDF`);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>View PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          shareReceiveBillPdf({ bill: rb, party: rcvParty, settings });
+                          showToast(`Preparing Bill ${rb.billNo} PDF...`);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Share PDF</span>
                       </button>
                       <button
                         type="button"
@@ -15090,12 +15205,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   amount: Number(it.amount) || 0,
                   isMinus: it.rowType === 'minus'
                 }))
-              : lbSplit.hasAnyAdjustments
+              : lbSplit.hasAnyAdjustments || ((lb.attachments?.length || 0) > 0 && Math.abs(effAmt) < 0.005)
                 ? []
                 : [
                     {
                       id: 'fallback-local-1',
-                      article: lb.description || 'Local Bill',
+                      article: lb.description || ((lb.attachments?.length || 0) > 0 ? 'Attachment-only Bill' : 'Local Bill'),
                       qty: Number(lb.totalPairs) || 0,
                       rate: 0,
                       amount: effAmt
@@ -15233,7 +15348,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   downloadExportBillPdf({ bill: lb, party: lbParty, settings });
                   showToast(`Opened Bill ${lb.billNo} PDF`);
                 }}
-                onShare={() => handleSendBillWhatsApp(lb)}
+                onShare={() => {
+                  shareExportBillPdf({ bill: lb, party: lbParty, settings });
+                  showToast(`Preparing Bill ${lb.billNo} PDF...`);
+                }}
                 onEdit={
                   !isCancelled
                     ? () => {
@@ -15330,7 +15448,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       </div>
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 sm:gap-3 bg-slate-50 p-3 sm:p-3.5 rounded-xl border border-slate-200">
+                  <div className={`grid ${paid > 0 ? 'grid-cols-3' : 'grid-cols-1'} gap-2 sm:gap-3 bg-slate-50 p-3 sm:p-3.5 rounded-xl border border-slate-200`}>
                     <div>
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
                       <span className={`text-sm sm:text-base font-black font-mono whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-slate-900'}`}>
@@ -15342,15 +15460,24 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </span>
                       )}
                     </div>
-                    <div>
-                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Paid</span>
-                      <span className="text-sm sm:text-base font-black font-mono text-emerald-700 whitespace-nowrap">{formatCurrency(paid, settings.currency)}</span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Balance</span>
-                      <span className="text-sm sm:text-base font-black font-mono text-rose-600 whitespace-nowrap">{formatCurrency(due, settings.currency)}</span>
-                    </div>
+                    {paid > 0 && (
+                      <>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-500 block">Paid</span>
+                          <span className="text-sm sm:text-base font-black font-mono text-emerald-700 whitespace-nowrap">{formatCurrency(paid, settings.currency)}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-slate-500 block">Balance</span>
+                          <span className="text-sm sm:text-base font-black font-mono text-rose-600 whitespace-nowrap">{formatCurrency(due, settings.currency)}</span>
+                        </div>
+                      </>
+                    )}
                   </div>
+                  {(lbSplit.glovesItems.length === 0 && !lbSplit.hasAnyAdjustments && (lb.attachments?.length || 0) > 0 && Math.abs(effAmt) < 0.005) && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-center text-xs font-bold text-slate-600">
+                      Attachment-only Bill (PDF / Picture attached)
+                    </div>
+                  )}
                   {(lbSplit.glovesItems.length > 0 || !lbSplit.hasAnyAdjustments) && lb.items && lb.items.length > 0 && (
                     <DragScrollDiv className="w-full rounded-xl border border-slate-200 overflow-x-auto touch-pan-x">
                       <table className={`w-full ${hasPaperColumns ? 'min-w-[660px]' : 'min-w-[540px]'} sm:min-w-full text-left text-xs border-collapse`}>
@@ -15491,28 +15618,36 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </table>
                       </DragScrollDiv>
                       <div className="p-3.5 bg-slate-50 border-t border-slate-200 font-mono text-xs space-y-1 max-w-sm ml-auto">
-                        <div className="flex justify-between font-bold text-slate-700">
-                          <span>Total Gloves Amount</span>
-                          <span className="tabular-nums text-slate-900">{formatCurrency(lbSplit.glovesAmount, settings.currency)}</span>
-                        </div>
-                        <div className="flex justify-between font-bold text-emerald-700">
-                          <span>+ Total Expenses</span>
-                          <span className="tabular-nums">+ {formatCurrency(lbSplit.totalExpensePlus, settings.currency)}</span>
-                        </div>
-                        <div className="flex justify-between font-bold text-emerald-700">
-                          <span>+ Total Freight</span>
-                          <span className="tabular-nums">+ {formatCurrency(lbSplit.totalFreightPlus, settings.currency)}</span>
-                        </div>
+                        {Math.abs(lbSplit.glovesAmount) >= 0.005 && (
+                          <div className="flex justify-between font-bold text-slate-700">
+                            <span>Total Gloves Amount</span>
+                            <span className="tabular-nums text-slate-900">{formatCurrency(lbSplit.glovesAmount, settings.currency)}</span>
+                          </div>
+                        )}
+                        {Math.abs(lbSplit.totalExpensePlus) >= 0.005 && (
+                          <div className="flex justify-between font-bold text-emerald-700">
+                            <span>+ Total Expenses</span>
+                            <span className="tabular-nums">+ {formatCurrency(lbSplit.totalExpensePlus, settings.currency)}</span>
+                          </div>
+                        )}
+                        {Math.abs(lbSplit.totalFreightPlus) >= 0.005 && (
+                          <div className="flex justify-between font-bold text-emerald-700">
+                            <span>+ Total Freight</span>
+                            <span className="tabular-nums">+ {formatCurrency(lbSplit.totalFreightPlus, settings.currency)}</span>
+                          </div>
+                        )}
                         {lbSplit.totalOtherPlus > 0 && (
                           <div className="flex justify-between font-bold text-emerald-700">
                             <span>+ Total Tax / Other</span>
                             <span className="tabular-nums">+ {formatCurrency(lbSplit.totalOtherPlus, settings.currency)}</span>
                           </div>
                         )}
-                        <div className="flex justify-between font-bold text-rose-700">
-                          <span>- Total Minus</span>
-                          <span className="tabular-nums">- {formatCurrency(lbSplit.totalAdjustmentsMinus, settings.currency)}</span>
-                        </div>
+                        {Math.abs(lbSplit.totalAdjustmentsMinus) >= 0.005 && (
+                          <div className="flex justify-between font-bold text-rose-700">
+                            <span>- Total Minus</span>
+                            <span className="tabular-nums">- {formatCurrency(lbSplit.totalAdjustmentsMinus, settings.currency)}</span>
+                          </div>
+                        )}
                         <div className="flex justify-between pt-1.5 border-t border-slate-300 text-sm font-black text-blue-700">
                           <span>= TOTAL BALANCE</span>
                           <span className="tabular-nums">{formatCurrency(effAmt, settings.currency)}</span>
@@ -15570,6 +15705,28 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       className="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadExportBillPdf({ bill: lb, party: lbParty, settings });
+                        showToast(`Opened Bill ${lb.billNo} PDF`);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>View PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        shareExportBillPdf({ bill: lb, party: lbParty, settings });
+                        showToast(`Preparing Bill ${lb.billNo} PDF...`);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Share PDF</span>
                     </button>
                     {!isCancelled && (
                       <>
@@ -16138,11 +16295,10 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={localEntryDate}
-                    onChange={e => setLocalEntryDate(e.target.value)}
+                    onChange={setLocalEntryDate}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                   />
                 </div>
@@ -17060,6 +17216,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </tr>
                         );
                       })
+                    ) : (b.attachments?.length || 0) > 0 && Math.abs(summary.subTotal) < 0.005 ? (
+                      <tr>
+                        <td colSpan={hasPaperCols ? 7 : 5} className="border border-slate-300 p-2 text-center font-bold text-slate-600">
+                          Attachment-only Bill (PDF / Picture attached)
+                        </td>
+                      </tr>
                     ) : (
                       <tr>
                         <td className="border border-slate-300 p-2 text-center">1</td>
@@ -17123,7 +17285,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   <div className="flex-1 border border-slate-300 p-3 min-h-[120px]">
                     <div className="font-bold mb-1">Details / Notes:</div>
                     <div>{!isRcv && (b as ExportBill).billCategory === 'material_receipt' ? (b.description || '-') : formatGloveItemName(b.description || '-')}</div>
-                    {(!isRcv && ((b as ExportBill).advanceBalanceBefore !== undefined || (b as ExportBill).advanceBalanceAfter !== undefined)) && (
+                    {(!isRcv &&
+                      (((b as ExportBill).advanceBalanceBefore || 0) !== 0 || ((b as ExportBill).advanceBalanceAfter || 0) !== 0)) && (
                       <div className="mt-1.5 text-[11px] font-semibold text-blue-900">
                         Total Advance Previously: {formatCurrency((b as ExportBill).advanceBalanceBefore || 0, settings.currency)} | Remaining Advance: {formatCurrency((b as ExportBill).advanceBalanceAfter || 0, settings.currency)}
                       </div>
@@ -17137,58 +17300,70 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       Bill Summary
                     </div>
                     <div className="divide-y divide-slate-300">
-                      {!isRcv && ((b as ExportBill).totalPlusAmount !== undefined || (b as ExportBill).totalMinusAmount !== undefined) && (
-                        <>
-                          <div className="px-3 py-1 flex justify-between">
-                            <span>Total Plus Amount:</span>
-                            <span className="font-mono font-bold">{formatCurrency((b as ExportBill).totalPlusAmount || 0, settings.currency)}</span>
-                          </div>
-                          <div className="px-3 py-1 flex justify-between text-rose-700">
-                            <span>Total Minus Amount:</span>
-                            <span className="font-mono font-bold">- {formatCurrency((b as ExportBill).totalMinusAmount || 0, settings.currency)}</span>
-                          </div>
-                        </>
+                      {!isRcv && (Math.abs((b as ExportBill).totalPlusAmount || 0) >= 0.005) && (
+                        <div className="px-3 py-1 flex justify-between">
+                          <span>Total Plus Amount:</span>
+                          <span className="font-mono font-bold">{formatCurrency((b as ExportBill).totalPlusAmount || 0, settings.currency)}</span>
+                        </div>
+                      )}
+                      {!isRcv && (Math.abs((b as ExportBill).totalMinusAmount || 0) >= 0.005) && (
+                        <div className="px-3 py-1 flex justify-between text-rose-700">
+                          <span>Total Minus Amount:</span>
+                          <span className="font-mono font-bold">- {formatCurrency(Math.abs((b as ExportBill).totalMinusAmount || 0), settings.currency)}</span>
+                        </div>
                       )}
                       <div className="px-3 py-1 flex justify-between font-bold">
                         <span>Total Amount:</span>
                         <span className="font-mono font-bold">{fmtSignedPrint(summary.subTotal)}</span>
                       </div>
-                      <div className="px-3 py-1 flex justify-between">
-                        <span>Others:</span>
-                        <span className="font-mono">{summary.others > 0 ? formatCurrency(summary.others, settings.currency) : '0'}</span>
-                      </div>
-                      <div className="px-3 py-1 flex justify-between">
-                        <span>Special Disc:</span>
-                        <span className="font-mono">{summary.specialDisc > 0 ? formatCurrency(summary.specialDisc, settings.currency) : '0'}</span>
-                      </div>
-                      <div className="px-3 py-1 flex justify-between text-blue-800 font-bold">
-                        <span>Advance (Deducted):</span>
-                        <span className="font-mono">{summary.advance > 0 ? `- ${formatCurrency(summary.advance, settings.currency)}` : '-'}</span>
-                      </div>
-                      <div className="px-3 py-1 flex justify-between bg-slate-100 font-bold">
-                        <span>Balance / Remaining:</span>
-                        <span className="font-mono">{fmtSignedPrint(summary.netTotal - summary.advance)}</span>
-                      </div>
-                      <div className="px-3 py-1 flex justify-between">
-                        <span>Previous Balance:</span>
-                        <span className="font-mono font-bold">{fmtSignedPrint(summary.preBalance)}</span>
-                      </div>
-                      {summary.expense > 0 && (
+                      {Math.abs(summary.others) >= 0.005 && (
+                        <div className="px-3 py-1 flex justify-between">
+                          <span>Others:</span>
+                          <span className="font-mono">{fmtSignedPrint(summary.others)}</span>
+                        </div>
+                      )}
+                      {Math.abs(summary.specialDisc) >= 0.005 && (
+                        <div className="px-3 py-1 flex justify-between">
+                          <span>Special Disc:</span>
+                          <span className="font-mono">{fmtSignedPrint(summary.specialDisc)}</span>
+                        </div>
+                      )}
+                      {Math.abs(summary.advance) >= 0.005 && (
+                        <div className="px-3 py-1 flex justify-between text-blue-800 font-bold">
+                          <span>Advance (Deducted):</span>
+                          <span className="font-mono">- {formatCurrency(Math.abs(summary.advance), settings.currency)}</span>
+                        </div>
+                      )}
+                      {Math.abs(summary.advance) >= 0.005 && Math.abs(summary.preBalance) >= 0.005 && (
+                        <div className="px-3 py-1 flex justify-between bg-slate-100 font-bold">
+                          <span>Balance / Remaining:</span>
+                          <span className="font-mono">{fmtSignedPrint(summary.netTotal - summary.advance)}</span>
+                        </div>
+                      )}
+                      {Math.abs(summary.preBalance) >= 0.005 && (
+                        <div className="px-3 py-1 flex justify-between">
+                          <span>Previous Balance:</span>
+                          <span className="font-mono font-bold">{fmtSignedPrint(summary.preBalance)}</span>
+                        </div>
+                      )}
+                      {Math.abs(summary.expense) >= 0.005 && (
                         <div className="px-3 py-1 flex justify-between">
                           <span>Expense:</span>
-                          <span className="font-mono">{formatCurrency(summary.expense, settings.currency)}</span>
+                          <span className="font-mono">{fmtSignedPrint(summary.expense)}</span>
                         </div>
                       )}
-                      {summary.cashExpense > 0 && (
+                      {Math.abs(summary.cashExpense) >= 0.005 && (
                         <div className="px-3 py-1 flex justify-between">
                           <span>Cash Expense:</span>
-                          <span className="font-mono">{formatCurrency(summary.cashExpense, settings.currency)}</span>
+                          <span className="font-mono">{fmtSignedPrint(summary.cashExpense)}</span>
                         </div>
                       )}
-                      <div className="px-3 py-1 flex justify-between">
-                        <span>Paid Amount:</span>
-                        <span className="font-mono">{summary.paidAmount > 0 ? formatCurrency(summary.paidAmount, settings.currency) : '-'}</span>
-                      </div>
+                      {Math.abs(summary.paidAmount) >= 0.005 && (
+                        <div className="px-3 py-1 flex justify-between">
+                          <span>Paid Amount:</span>
+                          <span className="font-mono">{fmtSignedPrint(summary.paidAmount)}</span>
+                        </div>
+                      )}
                       <div className="px-3 py-1.5 bg-slate-100 font-black">
                         <div className="flex justify-between text-sm">
                           <span>Final Balance:</span>
@@ -17251,6 +17426,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                             <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(Number(it.amount) || 0, settings.currency)}</td>
                           </tr>
                         ))
+                      ) : (printDoc.bill.attachments?.length || 0) > 0 && Math.abs(Number(printDoc.bill.billAmount) || 0) < 0.005 ? (
+                        <tr>
+                          <td colSpan={5} className="border border-slate-300 p-2 text-center font-bold text-slate-600">
+                            Attachment-only Bill (PDF / Picture attached)
+                          </td>
+                        </tr>
                       ) : (
                         <tr>
                           <td className="border border-slate-300 p-2 text-center">1</td>
@@ -17309,13 +17490,21 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   <div className="text-right space-y-1 font-mono text-xs">
                     {printSplit.hasAnyAdjustments ? (
                       <>
-                        <div><strong>Total Gloves Amount:</strong> {formatCurrency(printSplit.glovesAmount, settings.currency)}</div>
-                        <div><strong>+ Total Expenses:</strong> + {formatCurrency(printSplit.totalExpensePlus, settings.currency)}</div>
-                        <div><strong>+ Total Freight:</strong> + {formatCurrency(printSplit.totalFreightPlus, settings.currency)}</div>
+                        {Math.abs(printSplit.glovesAmount) >= 0.005 && (
+                          <div><strong>Total Gloves Amount:</strong> {formatCurrency(printSplit.glovesAmount, settings.currency)}</div>
+                        )}
+                        {Math.abs(printSplit.totalExpensePlus) >= 0.005 && (
+                          <div><strong>+ Total Expenses:</strong> + {formatCurrency(printSplit.totalExpensePlus, settings.currency)}</div>
+                        )}
+                        {Math.abs(printSplit.totalFreightPlus) >= 0.005 && (
+                          <div><strong>+ Total Freight:</strong> + {formatCurrency(printSplit.totalFreightPlus, settings.currency)}</div>
+                        )}
                         {printSplit.totalOtherPlus > 0 && (
                           <div><strong>+ Total Tax / Other:</strong> + {formatCurrency(printSplit.totalOtherPlus, settings.currency)}</div>
                         )}
-                        <div><strong>- Total Minus:</strong> - {formatCurrency(printSplit.totalAdjustmentsMinus, settings.currency)}</div>
+                        {Math.abs(printSplit.totalAdjustmentsMinus) >= 0.005 && (
+                          <div><strong>- Total Minus:</strong> - {formatCurrency(printSplit.totalAdjustmentsMinus, settings.currency)}</div>
+                        )}
                       </>
                     ) : (
                       <div><strong>Total:</strong> {formatCurrency(printDoc.bill.billAmount, settings.currency)}</div>
@@ -17880,12 +18069,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               id: r.id,
               date: r.date,
               detail: disp.billNoLabel
-                ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                 : disp.detailText,
               isRealBill: Boolean(r.isRealBill && disp.billNoLabel),
               billNoLabel: disp.billNoLabel,
               detailText: disp.detailText,
-              itemsLabel: disp.itemsLabel,
               debit: r.youGave,
               credit: r.youGot,
               balance: r.balance,
@@ -17924,12 +18112,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               id: r.id,
               date: r.date,
               detail: disp.billNoLabel
-                ? [disp.billNoLabel, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                 : disp.detailText,
               isRealBill: Boolean(r.isRealBill && disp.billNoLabel),
               billNoLabel: disp.billNoLabel,
               detailText: disp.detailText,
-              itemsLabel: disp.itemsLabel,
               debit: r.billAmount,
               credit: r.paymentReceived,
               balance: r.balance,

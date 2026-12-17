@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ArrowLeft, Download, Paperclip, Printer, X } from 'lucide-react';
-import { openPdfInViewer } from '../../utils/pdfViewerBus';
+import { ArrowLeft, Download, Paperclip, Printer, Share2, X } from 'lucide-react';
+import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
 import { getExportSellerName } from '../../utils/exportLedgerPdf';
 import { formatJobHolderDateNoTime } from '../../utils/advanceLedger';
 import {
@@ -92,7 +92,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
     ? `${partyName} — ${categoryLabel.toUpperCase()}`
     : partyName;
 
-  const handleDownloadPdf = () => {
+  const buildPdfDoc = () => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
 
@@ -127,7 +127,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
               const rowBalColor = getBalanceColor(r.balance);
               const detailStr =
                 r.isRealBill && r.billNoLabel
-                  ? [`${r.billNoLabel} [BILL]`, r.itemsLabel, r.detailText].filter(Boolean).join(' · ')
+                  ? [r.billNoLabel, r.detailText].filter(Boolean).join(' - ')
                   : r.detail || '-';
               return [
                 r.date && r.date !== '-' ? formatJobHolderDateNoTime(r.date) : '-',
@@ -181,9 +181,19 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
       }
     });
 
-    openPdfInViewer(doc, `${partyName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-statement.pdf`, {
-      title: `${fullPartyHeading} — Statement`
-    });
+    const fileName = `${partyName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-statement.pdf`;
+    const docTitle = `${fullPartyHeading} — Statement`;
+    return { doc, fileName, docTitle };
+  };
+
+  const handleDownloadPdf = () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    openPdfInViewer(doc, fileName, { title: docTitle });
+  };
+
+  const handleSharePdf = async () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    await sharePdfDocument(doc, fileName, docTitle);
   };
 
   return (
@@ -228,6 +238,15 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
             className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white text-blue-800 hover:bg-blue-50 shadow-xs cursor-pointer transition"
           >
             <Download className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleSharePdf}
+            title="Share PDF"
+            aria-label="Share PDF"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs cursor-pointer transition"
+          >
+            <Share2 className="w-4 h-4" />
           </button>
           <button
             type="button"
@@ -294,19 +313,13 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                           {row.isRealBill && row.billNoLabel ? (
                             <div className="inline-flex flex-wrap items-center gap-1.5">
                               <span className="font-black text-slate-900">{row.billNoLabel}</span>
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[10px] uppercase tracking-wide">
-                                BILL
-                              </span>
                               {row.hasAttachments && (
                                 <span title="Has attachment">
                                   <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                                 </span>
                               )}
-                              {row.itemsLabel && (
-                                <span className="text-xs font-semibold text-slate-500">· {row.itemsLabel}</span>
-                              )}
                               {row.detailText && (
-                                <span className="text-slate-700">· {row.detailText}</span>
+                                <span className="text-slate-700">- {row.detailText}</span>
                               )}
                             </div>
                           ) : (

@@ -46,6 +46,7 @@ import { buildSameEntryMessage, findRecentDuplicateEntry, useSubmitLock } from '
 import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExport';
 import { openArticleCuttingPdfPreview } from '../utils/articlePdfHelper';
 import { findAdvancePartiesForCutter, getCutterAdvanceSummary } from '../utils/advanceLedger';
+import { DateInputDMY } from '../components/common/DateInputDMY';
 
 const formatConfirmationDate = (value: string): string => {
   const clean = toPlainDateYMD(value);
@@ -3778,10 +3779,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   {ledgerDateFilter === 'Others' && (
                     <>
                       <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-                        From <input type="date" value={filterFromDate} onChange={event => setFilterFromDate(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                        From <DateInputDMY value={filterFromDate} onChange={val => setFilterFromDate(val)} className="rounded-lg border border-slate-300 px-2 py-2 text-sm w-[125px]" />
                       </label>
                       <label className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-                        To <input type="date" value={filterToDate} onChange={event => setFilterToDate(event.target.value)} className="rounded-lg border border-slate-300 px-2 py-2 text-sm" />
+                        To <DateInputDMY value={filterToDate} onChange={val => setFilterToDate(val)} className="rounded-lg border border-slate-300 px-2 py-2 text-sm w-[125px]" />
                       </label>
                     </>
                   )}
@@ -4799,11 +4800,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                   <Calendar className="w-3.5 h-3.5 text-slate-400" />
                   <span>1. Date *</span>
                 </label>
-                <input
-                  type="date"
+                <DateInputDMY
                   required
                   value={formDate}
-                  onChange={e => setFormDate(e.target.value)}
+                  onChange={val => setFormDate(val)}
                   className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-500/20 bg-white"
                 />
               </div>
@@ -5726,21 +5726,19 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="text-sm font-semibold text-slate-700">
                 From Date
-                <input
-                  type="date"
+                <DateInputDMY
                   required
                   value={pdfFromDate}
-                  onChange={event => setPdfFromDate(event.target.value)}
+                  onChange={val => setPdfFromDate(val)}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
                 />
               </label>
               <label className="text-sm font-semibold text-slate-700">
                 To Date
-                <input
-                  type="date"
+                <DateInputDMY
                   required
                   value={pdfToDate}
-                  onChange={event => setPdfToDate(event.target.value)}
+                  onChange={val => setPdfToDate(val)}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
                 />
               </label>
@@ -5899,7 +5897,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
             </label>
             <label className="block text-sm font-semibold text-slate-700">
               Return Date *
-              <input required type="date" value={returnForm.date} onChange={event => setReturnForm(form => ({ ...form, date: event.target.value }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" />
+              <DateInputDMY required value={returnForm.date} onChange={val => setReturnForm(form => ({ ...form, date: val }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" />
             </label>
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
               <button
@@ -6007,11 +6005,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
                   Select Cutting Date *
                 </label>
-                <input
+                <DateInputDMY
                   required
-                  type="date"
                   value={returnCuttingDate}
-                  onChange={e => setReturnCuttingDate(e.target.value)}
+                  onChange={val => setReturnCuttingDate(val)}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-rose-500 focus:ring-1 focus:ring-rose-500 outline-none"
                 />
               </div>
@@ -6159,7 +6156,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Payment Date
               </label>
-              <input required type="date" value={paymentForm.date} onChange={event => setPaymentForm(form => ({ ...form, date: event.target.value }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20" />
+              <DateInputDMY required value={paymentForm.date} onChange={val => setPaymentForm(form => ({ ...form, date: val }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20" />
             </div>
             {/* Lot Allocation Section */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
@@ -6415,11 +6412,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block text-xs font-bold text-slate-700">
                   Date *
-                  <input
+                  <DateInputDMY
                     required
-                    type="date"
                     value={editForm.date}
-                    onChange={e => setEditForm(current => ({ ...current, date: e.target.value }))}
+                    onChange={val => setEditForm(current => ({ ...current, date: val }))}
                     className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-normal bg-white"
                   />
                 </label>
@@ -6849,11 +6845,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
-              <input
-                type="date"
+              <DateInputDMY
                 required
                 value={advanceDeductForm.date}
-                onChange={e => setAdvanceDeductForm(f => ({ ...f, date: e.target.value }))}
+                onChange={val => setAdvanceDeductForm(f => ({ ...f, date: val }))}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:border-violet-500 outline-none"
               />
             </div>
@@ -6939,11 +6934,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
-              <input
-                type="date"
+              <DateInputDMY
                 required
                 value={addAdvanceForm.date}
-                onChange={e => setAddAdvanceForm(f => ({ ...f, date: e.target.value }))}
+                onChange={val => setAddAdvanceForm(f => ({ ...f, date: val }))}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:border-blue-500 outline-none"
               />
             </div>
@@ -7218,11 +7212,10 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Payment Date *
                 </label>
-                <input
-                  type="date"
+                <DateInputDMY
                   required
                   value={editPaymentForm.date}
-                  onChange={e => setEditPaymentForm(f => ({ ...f, date: e.target.value }))}
+                  onChange={val => setEditPaymentForm(f => ({ ...f, date: val }))}
                   className="w-full rounded-xl border border-slate-300 p-2.5 text-xs font-semibold text-slate-800 focus:border-blue-500 focus:outline-none"
                 />
               </div>

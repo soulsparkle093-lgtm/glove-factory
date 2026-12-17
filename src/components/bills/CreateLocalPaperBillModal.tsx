@@ -6,6 +6,7 @@ import { computePartyPreBalanceBeforeBill, computePartyPriorAdvanceBeforeBill } 
 import { AdvanceAdjustmentSection } from './AdvanceAdjustmentSection';
 import { BillAttachmentsField } from './BillAttachmentsField';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
+import { DateInputDMY } from '../common/DateInputDMY';
 
 interface PaperBillDraftRow {
   id: string;
@@ -116,6 +117,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
   const [cashExpenseNote, setCashExpenseNote] = useState('');
   const [paidInput, setPaidInput] = useState('');
   const [advLedgerAdj, setAdvLedgerAdj] = useState<AdvanceLedgerAdjustmentInput | null>(null);
+  const [openedOptional, setOpenedOptional] = useState<Record<string, boolean>>({});
   const [errorMsg, setErrorMsg] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
@@ -174,10 +176,10 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
               {
                 id: `pbi-${Date.now()}`,
                 rowType: 'plus',
-                description: editingBill.description || '',
-                qty: editingBill.totalPairs > 0 ? String(editingBill.totalPairs) : '1',
+                description: Math.abs(editingBill.billAmount || 0) >= 0.005 ? (editingBill.description || '') : '',
+                qty: Math.abs(editingBill.billAmount || 0) >= 0.005 ? (editingBill.totalPairs > 0 ? String(editingBill.totalPairs) : '1') : '',
                 unit: 'Pairs',
-                rate: editingBill.billAmount > 0 ? String(editingBill.billAmount) : '',
+                rate: Math.abs(editingBill.billAmount || 0) >= 0.005 ? String(editingBill.billAmount) : '',
                 discount: ''
               }
             ];
@@ -248,6 +250,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
       setPreBalTouched(false);
     }
     setAdvLedgerAdj(null);
+    setOpenedOptional({});
   }, [isOpen, editingBill, party, localParties, defaultBillNo]);
 
   useEffect(() => {
@@ -375,9 +378,26 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
       setErrorMsg('Bill No. is required.');
       return;
     }
+    const hasValidAttachments = attachments.some(a => a && a.url);
+    const hasPartialItemRow = calc.computedRows.some(r => {
+      const touched = Boolean(r.description.trim() || r.qtyNum > 0 || r.rateNum > 0 || r.disc > 0);
+      return touched && (!r.description.trim() || r.qtyNum <= 0 || r.rateNum <= 0);
+    });
+    if (hasPartialItemRow) {
+      setErrorMsg('Please complete or delete the partially filled item row (Description, Qty, and Rate required).');
+      return;
+    }
+    const hasPartialAdvRow = advanceRows.some(ar => {
+      const touched = Boolean(ar.description.trim() || (Number(ar.amount) || 0) > 0);
+      return touched && (!ar.description.trim() || (Number(ar.amount) || 0) <= 0);
+    });
+    if (hasPartialAdvRow) {
+      setErrorMsg('Please complete or remove the partially filled Advance row.');
+      return;
+    }
     const validRows = calc.computedRows.filter(r => r.description.trim() && r.qtyNum > 0 && r.rateNum > 0);
-    if (validRows.length === 0) {
-      setErrorMsg('Please enter at least one item row with Description, Qty, and Rate.');
+    if (validRows.length === 0 && !hasValidAttachments) {
+      setErrorMsg('Please enter at least one item row OR attach a bill PDF/picture.');
       return;
     }
     const cleanAdvRows = advanceRows
@@ -434,7 +454,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
           notes.trim() ||
           (billCategory === 'material_receipt'
             ? validRows.map(r => r.description.trim()).filter(Boolean).join(', ')
-            : `Bill No. ${billNo.trim()} - Bill - ${validRows.length} Item${validRows.length === 1 ? '' : 's'}`)
+            : '')
       });
       onClose();
     } catch (err: any) {
@@ -584,11 +604,10 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
             </div>
             <div>
               <label className="block font-bold text-slate-700 mb-1">Bill Date *</label>
-              <input
-                type="date"
+              <DateInputDMY
                 required
                 value={billDate}
-                onChange={e => setBillDate(e.target.value)}
+                onChange={setBillDate}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-900 text-xs"
               />
             </div>
@@ -680,7 +699,6 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                         <td className="py-2 px-2.5">
                           <input
                             type="text"
-                            required
                             value={row.description}
                             onChange={e => {
                               const v = e.target.value;
@@ -695,7 +713,6 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                             type="number"
                             min={0}
                             step="any"
-                            required
                             value={row.qty}
                             onChange={e => {
                               const v = e.target.value;
@@ -724,7 +741,6 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                             type="number"
                             min={0}
                             step="any"
-                            required
                             value={row.rate}
                             onChange={e => {
                               const v = e.target.value;
@@ -809,7 +825,6 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                     <div className="sm:col-span-6">
                       <input
                         type="text"
-                        required
                         value={ar.description}
                         onChange={e => {
                           const v = e.target.value;
@@ -824,7 +839,6 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                         type="number"
                         min={0}
                         step="any"
-                        required
                         value={ar.amount}
                         onChange={e => {
                           const v = e.target.value;
@@ -851,83 +865,157 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
             </div>
           )}
 
-          {/* Advance Balance Tracking Card */}
-          <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[10px] font-black uppercase text-blue-800 mb-1">
-                Total Advance Previously ({currency})
-              </label>
-              <input
-                type="number"
-                min={0}
-                step="any"
-                value={advanceBeforeInput}
-                onChange={e => {
-                  setAdvanceBeforeTouched(true);
-                  setAdvanceBeforeInput(e.target.value);
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white font-mono font-bold text-xs text-slate-900"
-              />
-            </div>
-            <div>
-              <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">
-                Advance Deducted In This Bill
-              </span>
-              <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-blue-700">
-                - {formatCurrency(calc.advance, currency)}
+          {/* Advance Balance Tracking Card — hidden when zero unless opened */}
+          {(calc.advanceBefore > 0 || calc.advance > 0 || advanceRows.length > 0 || openedOptional.advTrack) && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[10px] font-black uppercase text-blue-800 mb-1">
+                  Total Advance Previously ({currency})
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={advanceBeforeInput}
+                  onChange={e => {
+                    setAdvanceBeforeTouched(true);
+                    setAdvanceBeforeInput(e.target.value);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white font-mono font-bold text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">
+                  Advance Deducted In This Bill
+                </span>
+                <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-blue-700">
+                  - {formatCurrency(calc.advance, currency)}
+                </div>
+              </div>
+              <div>
+                <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">
+                  Remaining Advance Balance
+                </span>
+                <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-slate-900">
+                  {formatSigned(calc.advanceAfter, currency)}
+                </div>
               </div>
             </div>
-            <div>
-              <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">
-                Remaining Advance Balance
-              </span>
-              <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-slate-900">
-                {formatSigned(calc.advanceAfter, currency)}
-              </div>
-            </div>
-          </div>
+          )}
 
-          {/* Bottom-Right Paper Bill No. 754 Summary Box */}
+          {/* Compact Bill Summary Box — hides zero lines; Total Amount & FINAL BALANCE always visible */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
               <div className="font-black text-[11px] uppercase text-slate-700">
-                Advance / Expense Notes (Optional)
+                Add Optional Summary Fields
               </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Advance Note</label>
-                <input
-                  type="text"
-                  value={advanceNote}
-                  onChange={e => setAdvanceNote(e.target.value)}
-                  placeholder="e.g. Advance 10,000 received"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                />
+              <div className="flex flex-wrap gap-1.5">
+                {!(calc.others > 0 || openedOptional.others) && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedOptional(p => ({ ...p, others: true }))}
+                    className="rounded-md border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-400 px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    + Others (+)
+                  </button>
+                )}
+                {!(calc.specialDisc > 0 || openedOptional.specialDisc) && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedOptional(p => ({ ...p, specialDisc: true }))}
+                    className="rounded-md border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-400 px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    + Special Disc (-)
+                  </button>
+                )}
+                {!(calc.advance > 0 || advanceRows.length > 0 || openedOptional.advance) && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedOptional(p => ({ ...p, advance: true }))}
+                    className="rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 text-[11px] font-bold text-blue-700 cursor-pointer"
+                  >
+                    + Advance (-)
+                  </button>
+                )}
+                {!(calc.expense > 0 || openedOptional.expense) && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedOptional(p => ({ ...p, expense: true }))}
+                    className="rounded-md border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-400 px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    + Expense (-)
+                  </button>
+                )}
+                {!(calc.cashExpense > 0 || openedOptional.cashExpense) && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedOptional(p => ({ ...p, cashExpense: true }))}
+                    className="rounded-md border border-slate-300 bg-white hover:bg-blue-50 hover:border-blue-400 px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    + Cash Expense (-)
+                  </button>
+                )}
+                {!(calc.paid > 0 || openedOptional.paid) && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedOptional(p => ({ ...p, paid: true }))}
+                    className="rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800 cursor-pointer"
+                  >
+                    + Paid Amount
+                  </button>
+                )}
+                {!(Math.abs(calc.preBalance) >= 0.005 || openedOptional.preBalance) && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenedOptional(p => ({ ...p, preBalance: true }))}
+                    className="rounded-md border border-slate-300 bg-white hover:bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    + Previous Balance
+                  </button>
+                )}
               </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Expense Note</label>
-                <input
-                  type="text"
-                  value={expenseNote}
-                  onChange={e => setExpenseNote(e.target.value)}
-                  placeholder="e.g. Freight / Loading expense"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Cash Expense Note</label>
-                <input
-                  type="text"
-                  value={cashExpenseNote}
-                  onChange={e => setCashExpenseNote(e.target.value)}
-                  placeholder="e.g. Cash paid / received"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                />
-              </div>
+
+              {(calc.advance > 0 || advanceRows.length > 0 || openedOptional.advance || advanceNote) && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Advance Note</label>
+                  <input
+                    type="text"
+                    value={advanceNote}
+                    onChange={e => setAdvanceNote(e.target.value)}
+                    placeholder="e.g. Advance 10,000 received"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                </div>
+              )}
+              {(calc.expense > 0 || openedOptional.expense || expenseNote) && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Expense Note</label>
+                  <input
+                    type="text"
+                    value={expenseNote}
+                    onChange={e => setExpenseNote(e.target.value)}
+                    placeholder="e.g. Freight / Loading expense"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                </div>
+              )}
+              {(calc.cashExpense > 0 || openedOptional.cashExpense || cashExpenseNote) && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Cash Expense Note</label>
+                  <input
+                    type="text"
+                    value={cashExpenseNote}
+                    onChange={e => setCashExpenseNote(e.target.value)}
+                    placeholder="e.g. Cash paid / received"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="lg:col-span-7 rounded-xl border-2 border-slate-800 overflow-hidden bg-white">
               <div className="px-3.5 py-2 bg-slate-800 text-white font-black text-[11px] uppercase flex items-center justify-between">
-                <span>Paper Bill Summary Box</span>
+                <span>Bill Summary</span>
                 {calc.totalMinus > 0 && (
                   <span className="text-[10px] font-mono text-rose-300">
                     Plus {formatCurrency(calc.totalPlus, currency)} - Minus {formatCurrency(calc.totalMinus, currency)}
@@ -935,139 +1023,180 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                 )}
               </div>
               <div className="divide-y divide-slate-200 text-xs">
-                <div className="px-3.5 py-1.5 flex items-center justify-between bg-emerald-50/40">
-                  <span className="font-bold text-slate-700">Total Plus Amount</span>
-                  <span className="font-mono font-bold text-slate-900">
-                    {formatCurrency(calc.totalPlus, currency)}
-                  </span>
-                </div>
-                <div className="px-3.5 py-1.5 flex items-center justify-between bg-rose-50/40">
-                  <span className="font-bold text-rose-700">Total Minus Amount</span>
-                  <span className="font-mono font-bold text-rose-700">
-                    - {formatCurrency(calc.totalMinus, currency)}
-                  </span>
-                </div>
+                {calc.totalPlus > 0 && calc.totalMinus > 0 && (
+                  <div className="px-3.5 py-1.5 flex items-center justify-between bg-emerald-50/40">
+                    <span className="font-bold text-slate-700">Total Plus Amount</span>
+                    <span className="font-mono font-bold text-slate-900">
+                      {formatCurrency(calc.totalPlus, currency)}
+                    </span>
+                  </div>
+                )}
+                {calc.totalMinus > 0 && (
+                  <div className="px-3.5 py-1.5 flex items-center justify-between bg-rose-50/40">
+                    <span className="font-bold text-rose-700">Total Minus Amount</span>
+                    <span className="font-mono font-bold text-rose-700">
+                      - {formatCurrency(calc.totalMinus, currency)}
+                    </span>
+                  </div>
+                )}
                 <div className="px-3.5 py-2 flex items-center justify-between bg-slate-50">
                   <span className="font-black text-slate-900">Total Amount</span>
-                  <span className="font-mono font-black text-slate-950">
+                  <span className={`font-mono font-black ${calc.subTotal < 0 ? 'text-rose-700' : 'text-slate-950'}`}>
                     {formatSigned(calc.subTotal, currency)}
                   </span>
                 </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3">
-                  <span className="font-semibold text-slate-700">Others (+)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={othersInput}
-                    onChange={e => setOthersInput(e.target.value)}
-                    placeholder="0"
-                    className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
-                  />
-                </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3">
-                  <span className="font-semibold text-slate-700">Special Disc (-)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={specialDiscInput}
-                    onChange={e => setSpecialDiscInput(e.target.value)}
-                    placeholder="0"
-                    className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
-                  />
-                </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3 bg-blue-50/50">
-                  <span className="font-bold text-blue-800">Advance (Deducted)</span>
-                  {advanceRows.length > 0 ? (
-                    <span className="font-mono font-black text-blue-700">
-                      - {formatCurrency(calc.advance, currency)}
-                    </span>
-                  ) : (
+                {(calc.others > 0 || openedOptional.others) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-3">
+                    <span className="font-semibold text-slate-700">Others (+)</span>
                     <input
                       type="number"
                       min={0}
                       step="any"
-                      value={advanceInput}
-                      onChange={e => setAdvanceInput(e.target.value)}
-                      placeholder="0"
-                      className="w-32 px-2.5 py-1 rounded-lg border border-blue-300 font-mono font-bold text-right text-blue-800"
-                    />
-                  )}
-                </div>
-                <div className="px-3.5 py-2 flex items-center justify-between bg-slate-100">
-                  <span className="font-black text-slate-900">Balance / Remaining</span>
-                  <span className="font-mono font-black text-sm text-blue-800">
-                    {formatSigned(calc.billBalanceRemaining, currency)}
-                  </span>
-                </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3 bg-slate-50">
-                  <div>
-                    <span className="font-bold text-slate-700">Previous Balance</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPreBalTouched(false);
-                        setPreBalInput(String(autoPreBalance));
+                      value={othersInput}
+                      onChange={e => setOthersInput(e.target.value)}
+                      onBlur={() => {
+                        if (!(Number(othersInput) > 0)) setOpenedOptional(p => ({ ...p, others: false }));
                       }}
-                      className="ml-2 text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      (Auto: {formatSigned(autoPreBalance, currency)})
-                    </button>
+                      placeholder="0"
+                      className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
+                    />
                   </div>
-                  <input
-                    type="number"
-                    step="any"
-                    value={preBalInput}
-                    onChange={e => {
-                      setPreBalTouched(true);
-                      setPreBalInput(e.target.value);
-                    }}
-                    className={`w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-black text-right ${
-                      calc.preBalance < 0
-                        ? 'text-rose-700'
-                        : calc.preBalance > 0
-                          ? 'text-emerald-700'
-                          : 'text-slate-700'
-                    }`}
-                  />
-                </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3">
-                  <span className="font-bold text-slate-700">Expense (-)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={expenseInput}
-                    onChange={e => setExpenseInput(e.target.value)}
-                    placeholder="0"
-                    className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
-                  />
-                </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3">
-                  <span className="font-bold text-slate-700">Cash Expense (-)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={cashExpenseInput}
-                    onChange={e => setCashExpenseInput(e.target.value)}
-                    placeholder="0"
-                    className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
-                  />
-                </div>
-                <div className="px-3.5 py-2 flex items-center justify-between gap-3">
-                  <span className="font-bold text-slate-700">Paid Amount (-)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={paidInput}
-                    onChange={e => setPaidInput(e.target.value)}
-                    placeholder="0"
-                    className="w-32 px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50/40 font-mono font-bold text-right text-emerald-800"
-                  />
-                </div>
+                )}
+                {(calc.specialDisc > 0 || openedOptional.specialDisc) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-3">
+                    <span className="font-semibold text-slate-700">Special Disc (-)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={specialDiscInput}
+                      onChange={e => setSpecialDiscInput(e.target.value)}
+                      onBlur={() => {
+                        if (!(Number(specialDiscInput) > 0)) setOpenedOptional(p => ({ ...p, specialDisc: false }));
+                      }}
+                      placeholder="0"
+                      className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
+                    />
+                  </div>
+                )}
+                {(calc.advance > 0 || advanceRows.length > 0 || openedOptional.advance) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-3 bg-blue-50/50">
+                    <span className="font-bold text-blue-800">Advance (Deducted)</span>
+                    {advanceRows.length > 0 ? (
+                      <span className="font-mono font-black text-blue-700">
+                        - {formatCurrency(calc.advance, currency)}
+                      </span>
+                    ) : (
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={advanceInput}
+                        onChange={e => setAdvanceInput(e.target.value)}
+                        onBlur={() => {
+                          if (!(Number(advanceInput) > 0)) setOpenedOptional(p => ({ ...p, advance: false }));
+                        }}
+                        placeholder="0"
+                        className="w-32 px-2.5 py-1 rounded-lg border border-blue-300 font-mono font-bold text-right text-blue-800"
+                      />
+                    )}
+                  </div>
+                )}
+                {calc.advance > 0 && (
+                  <div className="px-3.5 py-2 flex items-center justify-between bg-slate-100">
+                    <span className="font-black text-slate-900">Balance / Remaining</span>
+                    <span className="font-mono font-black text-sm text-blue-800">
+                      {formatSigned(calc.billBalanceRemaining, currency)}
+                    </span>
+                  </div>
+                )}
+                {(Math.abs(calc.preBalance) >= 0.005 || openedOptional.preBalance) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-3 bg-slate-50">
+                    <div>
+                      <span className="font-bold text-slate-700">Previous Balance</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreBalTouched(false);
+                          setPreBalInput(String(autoPreBalance));
+                        }}
+                        className="ml-2 text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                      >
+                        (Auto: {formatSigned(autoPreBalance, currency)})
+                      </button>
+                    </div>
+                    <input
+                      type="number"
+                      step="any"
+                      value={preBalInput}
+                      onChange={e => {
+                        setPreBalTouched(true);
+                        setPreBalInput(e.target.value);
+                      }}
+                      onBlur={() => {
+                        if (Math.abs(Number(preBalInput) || 0) < 0.005) setOpenedOptional(p => ({ ...p, preBalance: false }));
+                      }}
+                      className={`w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-black text-right ${
+                        calc.preBalance < 0
+                          ? 'text-rose-700'
+                          : calc.preBalance > 0
+                            ? 'text-emerald-700'
+                            : 'text-slate-700'
+                      }`}
+                    />
+                  </div>
+                )}
+                {(calc.expense > 0 || openedOptional.expense) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-3">
+                    <span className="font-bold text-slate-700">Expense (-)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={expenseInput}
+                      onChange={e => setExpenseInput(e.target.value)}
+                      onBlur={() => {
+                        if (!(Number(expenseInput) > 0)) setOpenedOptional(p => ({ ...p, expense: false }));
+                      }}
+                      placeholder="0"
+                      className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
+                    />
+                  </div>
+                )}
+                {(calc.cashExpense > 0 || openedOptional.cashExpense) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-3">
+                    <span className="font-bold text-slate-700">Cash Expense (-)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={cashExpenseInput}
+                      onChange={e => setCashExpenseInput(e.target.value)}
+                      onBlur={() => {
+                        if (!(Number(cashExpenseInput) > 0)) setOpenedOptional(p => ({ ...p, cashExpense: false }));
+                      }}
+                      placeholder="0"
+                      className="w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-bold text-right"
+                    />
+                  </div>
+                )}
+                {(calc.paid > 0 || openedOptional.paid) && (
+                  <div className="px-3.5 py-2 flex items-center justify-between gap-3">
+                    <span className="font-bold text-slate-700">Paid Amount (-)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={paidInput}
+                      onChange={e => setPaidInput(e.target.value)}
+                      onBlur={() => {
+                        if (!(Number(paidInput) > 0)) setOpenedOptional(p => ({ ...p, paid: false }));
+                      }}
+                      placeholder="0"
+                      className="w-32 px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50/40 font-mono font-bold text-right text-emerald-800"
+                    />
+                  </div>
+                )}
                 <div
                   className={`px-3.5 py-2.5 border-t-2 ${
                     calc.balanceStatus === 'give'

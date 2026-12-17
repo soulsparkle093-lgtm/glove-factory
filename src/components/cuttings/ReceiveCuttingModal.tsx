@@ -16,6 +16,7 @@ import { formatDate, getTodayKarachiDate } from '../../utils/factoryFormatters';
 import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { getCutterAdvanceSummary } from '../../utils/advanceLedger';
+import { DateInputDMY } from '../common/DateInputDMY';
 
 interface ReceiveCuttingModalProps {
   isOpen: boolean;
@@ -672,11 +673,10 @@ export const ReceiveCuttingModal: React.FC<ReceiveCuttingModalProps> = ({
                     <Calendar className="w-3.5 h-3.5 text-slate-400" />
                     <span>1. Date *</span>
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={formDate}
-                    onChange={e => setFormDate(e.target.value)}
+                    onChange={setFormDate}
                     className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white"
                   />
                 </div>

@@ -231,37 +231,38 @@ export const formatLedgerEntryDisplay = (params: {
     erpFromBill = erpMatch[2].toUpperCase();
   }
 
-  const cleanedDetail = sanitizeLedgerText(
-    params.detail,
-    params.fallback || (params.isRealBill ? 'Bill' : 'Entry')
-  );
-
   if (params.isRealBill && cleanBillNo) {
-    const itemsLabel =
-      params.itemsCount && params.itemsCount > 0
-        ? `${params.itemsCount} Item${params.itemsCount === 1 ? '' : 's'}`
-        : null;
     const escapedBill = cleanBillNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const strippedDetail = cleanedDetail
+    // For real bills, only keep genuine user-entered notes/details; strip auto-generated bill filler text
+    const rawDetailClean = sanitizeLedgerText(params.detail, '');
+    const strippedDetail = rawDetailClean
       .replace(new RegExp(`^bill\\s*(?:no\\.?\\s*)?${escapedBill}\\s*[-•·:|]*\\s*`, 'i'), '')
       .replace(new RegExp(`^${escapedBill}\\s*[-•·:|]*\\s*`, 'i'), '')
       .trim();
-    const meaningfulNote =
-      strippedDetail &&
-      strippedDetail.toLowerCase() !== 'bill' &&
-      strippedDetail.toLowerCase() !== `bill no. ${cleanBillNo}`.toLowerCase()
-        ? strippedDetail
-        : erpFromBill;
+    const isLegacyAutoText =
+      !strippedDetail ||
+      strippedDetail.toLowerCase() === 'bill' ||
+      strippedDetail.toLowerCase() === 'entry' ||
+      strippedDetail.toLowerCase() === `bill no. ${cleanBillNo}`.toLowerCase() ||
+      strippedDetail.toLowerCase() === `advance bill ${cleanBillNo}`.toLowerCase() ||
+      /^(?:local|export|advance)\s+bill$/i.test(strippedDetail) ||
+      /^bill\s*-\s*\d+\s*items?$/i.test(strippedDetail) ||
+      /^\d+\s*items?$/i.test(strippedDetail) ||
+      /^plus\s+rs\./i.test(strippedDetail) ||
+      /^bill\s+.+\s+-\s+plus\s+rs\./i.test(strippedDetail);
+
+    const meaningfulNote = !isLegacyAutoText ? strippedDetail : erpFromBill;
 
     return {
       billNoLabel: `Bill No. ${cleanBillNo}`,
       cleanBillNo,
       detailText: meaningfulNote,
-      itemsLabel
+      itemsLabel: null
     };
   }
 
   // Non-bill / Payment / Random Entry: NO Bill No., NO Bill tag, NO #
+  const cleanedDetail = sanitizeLedgerText(params.detail, params.fallback || 'Entry');
   let finalDetail = cleanedDetail.trim();
   if (cleanBillNo && !/^\d+$/.test(cleanBillNo)) {
     const lowerBill = cleanBillNo.toLowerCase();

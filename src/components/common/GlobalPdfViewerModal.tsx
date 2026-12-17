@@ -10,6 +10,7 @@ import {
   Minimize2,
   Printer,
   RotateCcw,
+  Share2,
   X,
   ZoomIn,
   ZoomOut
@@ -17,6 +18,8 @@ import {
 import {
   closePdfViewer,
   PdfViewerRequest,
+  sharePdfBlob,
+  sharePdfDocument,
   subscribePdfViewer
 } from '../../utils/pdfViewerBus';
 
@@ -44,6 +47,8 @@ export const GlobalPdfViewerModal: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [viewportResizeTick, setViewportResizeTick] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isSharing, setIsSharing] = useState<boolean>(false);
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [renderedPages, setRenderedPages] = useState<RenderedPageData[]>([]);
 
@@ -371,6 +376,42 @@ export const GlobalPdfViewerModal: React.FC = () => {
     }
   };
 
+  // Direct PDF Share via Web Share API (WhatsApp, Email, etc.) without pre-downloading
+  const handleExplicitShare = async () => {
+    if (!request || isSharing) return;
+    setIsSharing(true);
+    setShareNotice(null);
+    try {
+      let result;
+      if (request.doc) {
+        result = await sharePdfDocument(request.doc, request.fileName, {
+          title: request.title || request.fileName
+        });
+      } else if (blobUrl) {
+        const resp = await fetch(blobUrl);
+        const blob = await resp.blob();
+        result = await sharePdfBlob(blob, request.fileName, {
+          title: request.title || request.fileName
+        });
+      } else if (request.url) {
+        const resp = await fetch(request.url);
+        const blob = await resp.blob();
+        result = await sharePdfBlob(blob, request.fileName, {
+          title: request.title || request.fileName
+        });
+      }
+      if (result?.status === 'fallback_downloaded' && result.message) {
+        setShareNotice(result.message);
+        window.setTimeout(() => setShareNotice(null), 4000);
+      }
+    } catch {
+      setShareNotice('Unable to share PDF directly. You can use Download instead.');
+      window.setTimeout(() => setShareNotice(null), 4000);
+    } finally {
+      setIsSharing(false);
+    }
+  };
+
   // Print inside hidden iframe (never window.open)
   const handlePrint = () => {
     const frame = printFrameRef.current;
@@ -547,11 +588,25 @@ export const GlobalPdfViewerModal: React.FC = () => {
           <button
             type="button"
             onClick={handleExplicitDownload}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition cursor-pointer shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition cursor-pointer shrink-0 text-xs font-bold"
             title={`Download ${request.fileName}`}
             aria-label={`Download ${request.fileName}`}
           >
             <Download className="w-4 h-4" />
+            <span className="hidden sm:inline">Download</span>
+          </button>
+
+          {/* Direct Share Button */}
+          <button
+            type="button"
+            disabled={isSharing}
+            onClick={handleExplicitShare}
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white shadow-sm transition cursor-pointer shrink-0 text-xs font-bold"
+            title={`Share ${request.fileName}`}
+            aria-label={`Share ${request.fileName}`}
+          >
+            {isSharing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
+            <span className="hidden sm:inline">Share</span>
           </button>
 
           {/* Close Viewer */}
@@ -566,6 +621,11 @@ export const GlobalPdfViewerModal: React.FC = () => {
           </button>
         </div>
       </div>
+      {shareNotice && (
+        <div className="shrink-0 bg-emerald-950/90 border-b border-emerald-500/40 px-4 py-1.5 text-center text-xs font-semibold text-emerald-100">
+          {shareNotice}
+        </div>
+      )}
 
       {/* Scrollable Document Viewport with Pinch-Zoom & Ctrl+Scroll */}
       <div

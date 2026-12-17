@@ -68,6 +68,7 @@ import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModa
 import { buildSameEntryMessage, useSubmitLock } from '../utils/formHelpers';
 import { computeOrderBillSummary, doesBillBelongToOrder } from '../utils/orderBillCalculations';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
+import { DateInputDMY } from '../components/common/DateInputDMY';
 import { LocalBillSummaryBox, computeBillSummaryData } from '../components/bills/LocalBillSummaryBox';
 import {
   getOrderDeliveryBreakdown,
@@ -7967,11 +7968,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                 <label className="font-bold text-slate-700">
                   Delivery Date *
-                  <input
+                  <DateInputDMY
                     required
-                    type="date"
                     value={deliveryForm.date}
-                    onChange={e => setDeliveryForm({ ...deliveryForm, date: e.target.value })}
+                    onChange={val => setDeliveryForm({ ...deliveryForm, date: val })}
                     className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
                 </label>
@@ -8300,11 +8300,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
                 <label className="font-bold text-slate-700">
                   Return Date *
-                  <input
+                  <DateInputDMY
                     required
-                    type="date"
                     value={returnForm.date}
-                    onChange={e => setReturnForm({ ...returnForm, date: e.target.value })}
+                    onChange={val => setReturnForm({ ...returnForm, date: val })}
                     className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:border-rose-600 focus:outline-none"
                   />
                 </label>
@@ -8631,11 +8630,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
               <label className="text-xs font-bold text-slate-700">
                 Delivery Date *
-                <input
+                <DateInputDMY
                   required
-                  type="date"
                   value={editDeliveryForm.date}
-                  onChange={e => setEditDeliveryForm({ ...editDeliveryForm, date: e.target.value })}
+                  onChange={val => setEditDeliveryForm({ ...editDeliveryForm, date: val })}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
                 />
               </label>
@@ -9770,11 +9768,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
                     Date *
                   </label>
-                  <input
+                  <DateInputDMY
                     required
-                    type="date"
                     value={bulkDate}
-                    onChange={e => setBulkDate(e.target.value)}
+                    onChange={val => setBulkDate(val)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
@@ -10251,10 +10248,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </div>
                       <div>
                         <label className="block font-black text-slate-800 mb-1">Sale Date</label>
-                        <input
-                          type="date"
+                        <DateInputDMY
                           value={sellExtraDate}
-                          onChange={e => setSellExtraDate(e.target.value)}
+                          onChange={val => setSellExtraDate(val)}
                           className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
                         />
                       </div>
@@ -10609,10 +10605,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </div>
                           <div className="sm:col-span-2">
                             <label className="block font-bold text-slate-700 mb-1">Order Date</label>
-                            <input
-                              type="date"
+                            <DateInputDMY
                               value={transferDate}
-                              onChange={e => setTransferDate(e.target.value)}
+                              onChange={val => setTransferDate(val)}
                               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
                             />
                           </div>
@@ -10643,10 +10638,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                           </div>
                           <div>
                             <label className="block font-bold text-slate-700 mb-1">Transfer Date</label>
-                            <input
-                              type="date"
+                            <DateInputDMY
                               value={transferDate}
-                              onChange={e => setTransferDate(e.target.value)}
+                              onChange={val => setTransferDate(val)}
                               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
                             />
                           </div>
@@ -10763,10 +10757,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </div>
                       <div>
                         <label className="block font-black text-slate-800 mb-1">Date *</label>
-                        <input
-                          type="date"
+                        <DateInputDMY
                           value={uniBalanceDate}
-                          onChange={e => setUniBalanceDate(e.target.value)}
+                          onChange={val => setUniBalanceDate(val)}
                           className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
                         />
                       </div>
@@ -11332,11 +11325,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={cuttingStockTransferModal.date}
-                    onChange={e => setCuttingStockTransferModal(prev => prev ? { ...prev, date: e.target.value } : null)}
+                    onChange={val => setCuttingStockTransferModal(prev => prev ? { ...prev, date: val } : null)}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
                   />
                 </div>
@@ -12106,11 +12098,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Date</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={balanceTransferModal.date}
-                    onChange={e => setBalanceTransferModal(prev => prev ? { ...prev, date: e.target.value } : null)}
+                    onChange={val => setBalanceTransferModal(prev => prev ? { ...prev, date: val } : null)}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono"
                   />
                 </div>

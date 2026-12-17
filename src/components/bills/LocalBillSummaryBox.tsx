@@ -166,10 +166,10 @@ export function computeBillSummaryData(params: {
     };
   }
 
-  const subTotal = Math.max(0, Number(params.subTotal) || 0);
+  const subTotal = Number(params.subTotal) || 0;
   const others = Math.max(0, Number(params.othersAmount) || 0);
   const specialDisc = Math.max(0, Number(params.specialDiscount) || 0);
-  const netTotal = Math.max(0, subTotal + others - specialDisc);
+  const netTotal = Number((subTotal + others - specialDisc).toFixed(2));
   const advance = Math.max(0, Number(params.advanceAmount) || 0);
   const expense = Math.max(0, Number(params.expenseAmount) || 0);
   const cashExpense = Math.max(0, Number(params.cashExpenseAmount) || 0);
@@ -367,210 +367,265 @@ export const LocalBillSummaryBox: React.FC<LocalBillSummaryBoxProps> = ({
         ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
         : 'bg-slate-100 border-slate-300 text-slate-700';
 
+  const hasPlus = totalPlusAmount !== undefined && Math.abs(totalPlusAmount) >= 0.005;
+  const hasMinus = totalMinusAmount !== undefined && Math.abs(totalMinusAmount) >= 0.005;
+  const showAdvance =
+    summary.advance > 0 || (advanceRows && advanceRows.length > 0) || editingKey === 'advance';
+  const showAdvTrack =
+    Math.abs(advanceBalanceBefore || 0) >= 0.005 || Math.abs(advanceBalanceAfter || 0) >= 0.005;
+  const showExpense = summary.expense > 0 || editingKey === 'expense';
+  const showCashExpense = summary.cashExpense > 0 || editingKey === 'cash_expense';
+  const showOthers = summary.others > 0 || editingKey === 'others';
+  const showSpecialDisc = summary.specialDisc > 0 || editingKey === 'special_disc';
+  const showPreBalance = Math.abs(summary.preBalance) >= 0.005;
+  const showNetRemaining = summary.advance > 0;
+  const showPaidAmount = summary.paidAmount > 0;
+
+  const hiddenEditableActions: Array<{ key: EditableFieldKey; label: string }> = [
+    ...(!showAdvance ? [{ key: 'advance' as const, label: '+ Advance' }] : []),
+    ...(!showExpense ? [{ key: 'expense' as const, label: '+ Expense' }] : []),
+    ...(!showCashExpense ? [{ key: 'cash_expense' as const, label: '+ Cash Exp' }] : []),
+    ...(!showOthers ? [{ key: 'others' as const, label: '+ Others' }] : []),
+    ...(!showSpecialDisc ? [{ key: 'special_disc' as const, label: '+ Disc' }] : [])
+  ];
+
   return (
     <div className="flex justify-end">
       <div className="w-full sm:w-[400px] rounded-xl border-2 border-slate-300 bg-slate-50/60 overflow-hidden shadow-xs">
         <div className="px-3.5 py-2 bg-slate-800 text-white flex items-center justify-between">
           <span className="text-[11px] font-black uppercase tracking-wider">Bill Summary</span>
-          <span className="text-[10px] font-semibold text-slate-300">Paper Bill Style</span>
         </div>
 
         <div className="divide-y divide-slate-200 text-xs">
-          {(totalPlusAmount !== undefined || totalMinusAmount !== undefined) && (
-            <>
-              <div className="px-3.5 py-1.5 flex items-center justify-between bg-emerald-50/40">
-                <span className="font-bold text-slate-700">Total Plus Amount</span>
-                <span className="font-mono font-bold text-slate-900">
-                  {formatCurrency(totalPlusAmount || 0, currency)}
-                </span>
-              </div>
-              <div className="px-3.5 py-1.5 flex items-center justify-between bg-rose-50/40">
-                <span className="font-bold text-rose-700">Total Minus Amount</span>
-                <span className="font-mono font-bold text-rose-700">
-                  - {formatCurrency(totalMinusAmount || 0, currency)}
-                </span>
-              </div>
-            </>
+          {hasPlus && (
+            <div className="px-3.5 py-1.5 flex items-center justify-between bg-emerald-50/40">
+              <span className="font-bold text-slate-700">Total Plus Amount</span>
+              <span className="font-mono font-bold text-slate-900">
+                {formatCurrency(totalPlusAmount || 0, currency)}
+              </span>
+            </div>
+          )}
+          {hasMinus && (
+            <div className="px-3.5 py-1.5 flex items-center justify-between bg-rose-50/40">
+              <span className="font-bold text-rose-700">Total Minus Amount</span>
+              <span className="font-mono font-bold text-rose-700">
+                - {formatCurrency(totalMinusAmount || 0, currency)}
+              </span>
+            </div>
           )}
 
-          {/* 1. Bill Total / Sub Total */}
+          {/* 1. Bill Total (Always shown, supports signed negative totals) */}
           <div className="px-3.5 py-2 flex items-center justify-between bg-white">
-            <span className="font-bold text-slate-700">Total Amount / Sub Total</span>
-            <span className="font-mono font-black text-slate-900">
-              {formatCurrency(summary.subTotal, currency)}
+            <span className="font-bold text-slate-700">Total Amount</span>
+            <span className={`font-mono font-black ${summary.subTotal < 0 ? 'text-rose-700' : 'text-slate-900'}`}>
+              {formatSignedCurrency(summary.subTotal, currency)}
             </span>
           </div>
 
           {/* 2. Advance Payment Taken / Deducted */}
-          <div className="px-3.5 py-2 bg-blue-50/35">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="font-bold text-blue-800">Advance (Deducted)</span>
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => openEditor('advance')}
-                    className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
-                  >
-                    <Pencil className="w-2.5 h-2.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
+          {showAdvance && (
+            <div className="px-3.5 py-2 bg-blue-50/35">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-blue-800">Advance (Deducted)</span>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditor('advance')}
+                      className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                </div>
+                <span className="font-mono font-bold text-blue-700">
+                  - {formatCurrency(summary.advance, currency)}
+                </span>
               </div>
-              <span className="font-mono font-bold text-blue-700">
-                {summary.advance > 0 ? `- ${formatCurrency(summary.advance, currency)}` : '-'}
-              </span>
+              {advanceRows && advanceRows.length > 0 && (
+                <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-blue-300">
+                  {advanceRows.map((ar, idx) => (
+                    <div key={ar.id || idx} className="flex items-center justify-between text-[10px] text-blue-800">
+                      <span>{ar.description}</span>
+                      <span className="font-mono font-bold">- {formatCurrency(ar.amount, currency)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {showAdvTrack && (
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-blue-900 bg-blue-100/70 rounded px-2 py-1">
+                  <span>Prev Adv: <strong>{formatCurrency(advanceBalanceBefore || 0, currency)}</strong></span>
+                  <span>Rem Adv: <strong>{formatSignedCurrency(advanceBalanceAfter || 0, currency)}</strong></span>
+                </div>
+              )}
+              {advanceNote && (
+                <div className="text-[10px] text-slate-500 mt-0.5">Note: {advanceNote}</div>
+              )}
+              {renderInlineEditor('advance', true, 'Edit Advance Payment Deducted')}
             </div>
-            {advanceRows && advanceRows.length > 0 && (
-              <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-blue-300">
-                {advanceRows.map((ar, idx) => (
-                  <div key={ar.id || idx} className="flex items-center justify-between text-[10px] text-blue-800">
-                    <span>{ar.description}</span>
-                    <span className="font-mono font-bold">- {formatCurrency(ar.amount, currency)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {(advanceBalanceBefore !== undefined || advanceBalanceAfter !== undefined) && (
-              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-blue-900 bg-blue-100/70 rounded px-2 py-1">
-                <span>Prev Adv: <strong>{formatCurrency(advanceBalanceBefore || 0, currency)}</strong></span>
-                <span>Rem Adv: <strong>{formatCurrency(advanceBalanceAfter || 0, currency)}</strong></span>
-              </div>
-            )}
-            {advanceNote && (
-              <div className="text-[10px] text-slate-500 mt-0.5">Note: {advanceNote}</div>
-            )}
-            {renderInlineEditor('advance', true, 'Edit Advance Payment Deducted')}
-          </div>
+          )}
 
           {/* 3. Expense */}
-          <div className="px-3.5 py-2 bg-white">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="font-bold text-slate-700">Expense</span>
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => openEditor('expense')}
-                    className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
-                  >
-                    <Pencil className="w-2.5 h-2.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
+          {showExpense && (
+            <div className="px-3.5 py-2 bg-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-slate-700">Expense</span>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditor('expense')}
+                      className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                </div>
+                <span className="font-mono font-bold text-slate-900">
+                  {formatCurrency(summary.expense, currency)}
+                </span>
               </div>
-              <span className="font-mono font-bold text-slate-900">
-                {summary.expense > 0 ? formatCurrency(summary.expense, currency) : '-'}
-              </span>
+              {expenseNote && (
+                <div className="text-[10px] text-slate-500 mt-0.5">Note: {expenseNote}</div>
+              )}
+              {renderInlineEditor('expense', true, 'Edit Expense')}
             </div>
-            {expenseNote && (
-              <div className="text-[10px] text-slate-500 mt-0.5">Note: {expenseNote}</div>
-            )}
-            {renderInlineEditor('expense', true, 'Edit Expense')}
-          </div>
+          )}
 
           {/* 4. Cash Expense */}
-          <div className="px-3.5 py-2 bg-white">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="font-bold text-slate-700">Cash Expense</span>
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => openEditor('cash_expense')}
-                    className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
-                  >
-                    <Pencil className="w-2.5 h-2.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
+          {showCashExpense && (
+            <div className="px-3.5 py-2 bg-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-slate-700">Cash Expense</span>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditor('cash_expense')}
+                      className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100 cursor-pointer"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                </div>
+                <span className="font-mono font-bold text-slate-900">
+                  {formatCurrency(summary.cashExpense, currency)}
+                </span>
               </div>
-              <span className="font-mono font-bold text-slate-900">
-                {summary.cashExpense > 0 ? formatCurrency(summary.cashExpense, currency) : '-'}
-              </span>
+              {cashExpenseNote && (
+                <div className="text-[10px] text-slate-500 mt-0.5">Note: {cashExpenseNote}</div>
+              )}
+              {renderInlineEditor('cash_expense', true, 'Edit Cash Expense')}
             </div>
-            {cashExpenseNote && (
-              <div className="text-[10px] text-slate-500 mt-0.5">Note: {cashExpenseNote}</div>
-            )}
-            {renderInlineEditor('cash_expense', true, 'Edit Cash Expense')}
-          </div>
+          )}
 
           {/* 5. Others & Special Discount */}
-          <div className="px-3.5 py-2 bg-white space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-slate-600">Others (+)</span>
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => openEditor('others')}
-                    className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                  >
-                    <Pencil className="w-2.5 h-2.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
+          {showOthers && (
+            <div className="px-3.5 py-2 bg-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-600">Others (+)</span>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditor('others')}
+                      className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                </div>
+                <span className="font-mono font-bold text-slate-800">
+                  {formatCurrency(summary.others, currency)}
+                </span>
               </div>
-              <span className="font-mono font-bold text-slate-800">
-                {summary.others > 0 ? formatCurrency(summary.others, currency) : '0'}
-              </span>
+              {renderInlineEditor('others', false, 'Edit Others Charges')}
             </div>
-            {renderInlineEditor('others', false, 'Edit Others Charges')}
+          )}
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-slate-600">Others / Special Disc (-)</span>
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => openEditor('special_disc')}
-                    className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                  >
-                    <Pencil className="w-2.5 h-2.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
+          {showSpecialDisc && (
+            <div className="px-3.5 py-2 bg-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-600">Others / Special Disc (-)</span>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditor('special_disc')}
+                      className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                      <span>Edit</span>
+                    </button>
+                  )}
+                </div>
+                <span className="font-mono font-bold text-slate-800">
+                  {formatCurrency(summary.specialDisc, currency)}
+                </span>
               </div>
-              <span className="font-mono font-bold text-slate-800">
-                {summary.specialDisc > 0 ? formatCurrency(summary.specialDisc, currency) : '0'}
-              </span>
+              {renderInlineEditor('special_disc', false, 'Edit Special Discount')}
             </div>
-            {renderInlineEditor('special_disc', false, 'Edit Special Discount')}
-          </div>
+          )}
 
           {/* 6. Previous Balance */}
-          <div className="px-3.5 py-2 flex items-center justify-between bg-slate-50">
-            <span className="font-bold text-slate-700">Previous Balance</span>
-            <span
-              className={`font-mono font-black ${
-                summary.preBalance < 0
-                  ? 'text-rose-700'
-                  : summary.preBalance > 0
-                    ? 'text-emerald-700'
-                    : 'text-slate-700'
-              }`}
-            >
-              {formatSignedCurrency(summary.preBalance, currency)}
-            </span>
-          </div>
+          {showPreBalance && (
+            <div className="px-3.5 py-2 flex items-center justify-between bg-slate-50">
+              <span className="font-bold text-slate-700">Previous Balance</span>
+              <span
+                className={`font-mono font-black ${
+                  summary.preBalance < 0
+                    ? 'text-rose-700'
+                    : summary.preBalance > 0
+                      ? 'text-emerald-700'
+                      : 'text-slate-700'
+                }`}
+              >
+                {formatSignedCurrency(summary.preBalance, currency)}
+              </span>
+            </div>
+          )}
 
           {/* 7. Balance / Remaining (After Advance) */}
-          <div className="px-3.5 py-2 flex items-center justify-between bg-slate-100">
-            <span className="font-black text-slate-900">Net Total / Balance Remaining</span>
-            <span className="font-mono font-black text-sm text-slate-950">
-              {formatCurrency(Math.max(0, summary.netTotal - summary.advance), currency)}
-            </span>
-          </div>
+          {showNetRemaining && (
+            <div className="px-3.5 py-2 flex items-center justify-between bg-slate-100">
+              <span className="font-black text-slate-900">Net Total / Balance Remaining</span>
+              <span className="font-mono font-black text-sm text-slate-950">
+                {formatSignedCurrency(summary.netTotal - summary.advance, currency)}
+              </span>
+            </div>
+          )}
 
           {/* 8. Paid Amount */}
-          <div className="px-3.5 py-2 flex items-center justify-between bg-white">
-            <span className="font-bold text-slate-700">Paid Amount</span>
-            <span className="font-mono font-bold text-emerald-700">
-              {summary.paidAmount > 0 ? formatCurrency(summary.paidAmount, currency) : '-'}
-            </span>
-          </div>
+          {showPaidAmount && (
+            <div className="px-3.5 py-2 flex items-center justify-between bg-white">
+              <span className="font-bold text-slate-700">Paid Amount</span>
+              <span className="font-mono font-bold text-emerald-700">
+                {formatCurrency(summary.paidAmount, currency)}
+              </span>
+            </div>
+          )}
 
-          {/* 9. Final Balance */}
+          {/* Compact quick-add actions when editable */}
+          {canEdit && hiddenEditableActions.length > 0 && (
+            <div className="px-3 py-1.5 bg-white flex flex-wrap items-center gap-1">
+              {hiddenEditableActions.map(act => (
+                <button
+                  key={act.key}
+                  type="button"
+                  onClick={() => openEditor(act.key)}
+                  className="rounded-md border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 px-2 py-0.5 text-[10px] font-bold text-slate-600 cursor-pointer transition"
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* 9. Final Balance (Always shown) */}
           <div className={`px-3.5 py-2.5 border-t-2 ${balanceBoxClass}`}>
             <div className="flex items-center justify-between gap-2">
               <span className="font-black text-xs uppercase">Final Balance</span>

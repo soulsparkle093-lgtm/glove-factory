@@ -2,8 +2,8 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { AdvanceEntry, AdvanceParty, CustomPartyCategory } from '../types/factory';
 import { FactorySettings } from '../data/initialFactoryData';
-import { formatDDMMYYYY, formatKhataDateTime, getExportSellerName } from './exportLedgerPdf';
-import { openPdfInViewer } from './pdfViewerBus';
+import { formatDDMMYYYY, getExportSellerName } from './exportLedgerPdf';
+import { openPdfInViewer, sharePdfDocument } from './pdfViewerBus';
 import {
   formatLedgerEntryDisplay,
   getHighAimsDirectionSpec,
@@ -547,22 +547,18 @@ const formatRs = (amount: number, currency = 'Rs.'): string => {
   return `${currency} ${Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 };
 
+const formatRsSigned = (amount: number, currency = 'Rs.'): string => {
+  const num = Number(amount) || 0;
+  if (Math.abs(num) < 0.005) return `${currency} 0`;
+  return num < 0
+    ? `- ${currency} ${Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+    : `${currency} ${num.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+};
+
 export const formatJobHolderDateNoTime = (dateStr?: string, ts?: string): string => {
-  const raw = (dateStr || '').trim() || (ts || '').slice(0, 10);
-  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  let dt: Date | null = null;
-  if (m) {
-    dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  } else if (ts) {
-    const parsed = new Date(ts);
-    if (!Number.isNaN(parsed.getTime())) dt = parsed;
-  }
-  if (!dt || Number.isNaN(dt.getTime())) return '-';
-  const weekday = dt.toLocaleDateString('en-US', { weekday: 'short' });
-  const day = dt.getDate();
-  const month = dt.toLocaleDateString('en-US', { month: 'short' });
-  const year = String(dt.getFullYear()).slice(-2);
-  return `${weekday}, ${day} ${month} ${year}`;
+  const clean = toPlainDateYMD(dateStr) || toPlainDateYMD(ts);
+  if (!clean) return '-';
+  return formatDDMMYYYY(clean);
 };
 
 export const resolveJobHolderAdvanceAmounts = (row: {
@@ -587,9 +583,9 @@ export const resolveJobHolderAdvanceAmounts = (row: {
   };
 };
 
-export const downloadAdvancePartyListPdf = (params: {
+const buildAdvancePartyListPdfDoc = (params: {
   tabLabel: string;
-  categoryKey?: string;
+  categoryKey: string;
   rows: Array<{
     party: AdvanceParty;
     categoryLabel: string;
@@ -602,7 +598,7 @@ export const downloadAdvancePartyListPdf = (params: {
   totalBalance: number;
   includeZeroBalance?: boolean;
   settings: FactorySettings;
-}) => {
+}): { doc: jsPDF; fileName: string; title: string } => {
   const { tabLabel, rows, includeZeroBalance = false, settings } = params;
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -642,7 +638,7 @@ export const downloadAdvancePartyListPdf = (params: {
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
+    `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
     10,
     39.5
   );
@@ -727,9 +723,51 @@ export const downloadAdvancePartyListPdf = (params: {
   });
 
   const slug = (tabLabel || 'all').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  openPdfInViewer(doc, `advance-ledger-parties-${slug}.pdf`, {
+  return {
+    doc,
+    fileName: `advance-ledger-parties-${slug}.pdf`,
     title: `Advance Ledger - ${tabLabel}`
-  });
+  };
+};
+
+export const downloadAdvancePartyListPdf = (params: {
+  tabLabel: string;
+  categoryKey: string;
+  rows: Array<{
+    party: AdvanceParty;
+    categoryLabel: string;
+    totalGiven: number;
+    totalRecovered: number;
+    balance: number;
+    lastActivityDate: string;
+    lastActivityTs: string;
+  }>;
+  totalBalance: number;
+  includeZeroBalance?: boolean;
+  settings: FactorySettings;
+}) => {
+  const { doc, fileName, title } = buildAdvancePartyListPdfDoc(params);
+  openPdfInViewer(doc, fileName, { title });
+};
+
+export const shareAdvancePartyListPdf = async (params: {
+  tabLabel: string;
+  categoryKey: string;
+  rows: Array<{
+    party: AdvanceParty;
+    categoryLabel: string;
+    totalGiven: number;
+    totalRecovered: number;
+    balance: number;
+    lastActivityDate: string;
+    lastActivityTs: string;
+  }>;
+  totalBalance: number;
+  includeZeroBalance?: boolean;
+  settings: FactorySettings;
+}) => {
+  const { doc, fileName, title } = buildAdvancePartyListPdfDoc(params);
+  return sharePdfDocument(doc, fileName, title);
 };
 
 export const downloadAdvancePartyKhataPdf = (params: {
@@ -769,7 +807,7 @@ export const downloadAdvancePartyKhataPdf = (params: {
   doc.setFontSize(9);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}   |   Phone: ${party.phone || '-'}   |   Entries: ${rows.length}`,
+    `Date: ${formatDDMMYYYY(new Date().toISOString())}   |   Phone: ${party.phone || '-'}   |   Entries: ${rows.length}`,
     10,
     39.5
   );
@@ -786,7 +824,7 @@ export const downloadAdvancePartyKhataPdf = (params: {
             fallback: 'Entry'
           });
           const detailText = disp.billNoLabel
-            ? [`${disp.billNoLabel}  [BILL]`, disp.detailText].filter(Boolean).join(' · ')
+            ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
             : disp.detailText;
           const rBal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
           return [
@@ -908,7 +946,7 @@ export const downloadAdvanceBillsListPdf = (params: {
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`,
+    `Date: ${formatDDMMYYYY(new Date().toISOString())}`,
     10,
     39.5
   );
@@ -999,12 +1037,12 @@ export const downloadAdvanceBillsListPdf = (params: {
   });
 };
 
-export const downloadAdvanceSingleBillPdf = (params: {
+export const buildAdvanceSingleBillPdfDoc = (params: {
   entry: AdvanceEntry;
   party?: AdvanceParty | null;
   partyBalance?: number;
   settings: FactorySettings;
-}) => {
+}): { doc: jsPDF; fileName: string; title: string } => {
   const { entry, party, partyBalance = 0, settings } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const sellerName = getExportSellerName(settings.factoryName);
@@ -1067,7 +1105,8 @@ export const downloadAdvanceSingleBillPdf = (params: {
   }
 
   const hasItems = Array.isArray(entry.items) && entry.items.length > 0;
-  const detailText = sanitizeLedgerText(entry.detail || entry.note || '-', 'Advance');
+  const hasAttachments = Array.isArray(entry.attachments) && entry.attachments.length > 0;
+  const detailText = sanitizeLedgerText(entry.detail || entry.note || '', '');
   const itemRows = hasItems
     ? (entry.items || []).map((it, idx) => {
         const isMinus = it.rowType === 'minus';
@@ -1080,65 +1119,76 @@ export const downloadAdvanceSingleBillPdf = (params: {
           `${isMinus ? '- ' : ''}${formatRs(Number(it.amount) || 0, currency)}`
         ];
       })
-    : [['1', detailText, '1', formatRs(absAmt, currency), formatRs(absAmt, currency)]];
+    : hasAttachments && Math.abs(amt) < 0.005
+      ? []
+      : [['1', detailText || 'Advance Entry', '1', formatRs(absAmt, currency), formatRsSigned(amt, currency)]];
 
   const totalPairsDisplay = hasItems
     ? (entry.items || []).reduce((s, it) => s + (it.rowType === 'minus' ? -(Number(it.qty) || 0) : Number(it.qty) || 0), 0)
     : 1;
 
-  autoTable(doc, {
-    startY: extraPartyLine ? 55 : 50,
-    margin: { left: 10, right: 10, bottom: 16 },
-    theme: 'grid',
-    head: [['#', 'ITEM / DETAIL', 'QTY', 'RATE', 'AMOUNT']],
-    body: itemRows,
-    foot: [['', 'NET BILL TOTAL', totalPairsDisplay.toLocaleString(), '-', formatRs(absAmt, currency)]],
-    styles: {
-      fontSize: 10,
-      cellPadding: 3,
-      fillColor: [255, 255, 255],
-      textColor: [0, 0, 0],
-      lineColor: [71, 85, 105],
-      fontStyle: 'bold'
-    },
-    headStyles: {
-      fillColor: [241, 245, 249],
-      textColor: [15, 23, 42],
-      lineColor: [30, 41, 59],
-      fontStyle: 'bold'
-    },
-    footStyles: {
-      fillColor: [239, 246, 255],
-      textColor: [15, 23, 42],
-      lineColor: [30, 41, 59],
-      fontStyle: 'bold'
-    },
-    columnStyles: {
-      0: { cellWidth: 12, halign: 'center' },
-      2: { cellWidth: 22, halign: 'right' },
-      3: { cellWidth: 34, halign: 'right' },
-      4: { cellWidth: 38, halign: 'right' }
-    },
-    didParseCell: data => {
-      if (data.section === 'body' && data.column.index === 4) {
-        if (hasItems) {
-          const item = (entry.items || [])[data.row.index];
-          data.cell.styles.textColor = item?.rowType === 'minus' ? [220, 38, 38] : amt >= 0 ? [220, 38, 38] : [22, 163, 74];
-        } else {
+  let y = extraPartyLine ? 55 : 50;
+  if (itemRows.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 10, right: 10, bottom: 16 },
+      theme: 'grid',
+      head: [['#', 'ITEM / DETAIL', 'QTY', 'RATE', 'AMOUNT']],
+      body: itemRows,
+      foot: [['', 'NET BILL TOTAL', totalPairsDisplay.toLocaleString(), '-', formatRsSigned(amt, currency)]],
+      styles: {
+        fontSize: 10,
+        cellPadding: 3,
+        fillColor: [255, 255, 255],
+        textColor: [0, 0, 0],
+        lineColor: [71, 85, 105],
+        fontStyle: 'bold'
+      },
+      headStyles: {
+        fillColor: [241, 245, 249],
+        textColor: [15, 23, 42],
+        lineColor: [30, 41, 59],
+        fontStyle: 'bold'
+      },
+      footStyles: {
+        fillColor: [239, 246, 255],
+        textColor: [15, 23, 42],
+        lineColor: [30, 41, 59],
+        fontStyle: 'bold'
+      },
+      columnStyles: {
+        0: { cellWidth: 12, halign: 'center' },
+        2: { cellWidth: 22, halign: 'right' },
+        3: { cellWidth: 34, halign: 'right' },
+        4: { cellWidth: 38, halign: 'right' }
+      },
+      didParseCell: data => {
+        if (data.section === 'body' && data.column.index === 4) {
+          if (hasItems) {
+            const item = (entry.items || [])[data.row.index];
+            data.cell.styles.textColor = item?.rowType === 'minus' ? [220, 38, 38] : amt >= 0 ? [220, 38, 38] : [22, 163, 74];
+          } else {
+            data.cell.styles.textColor = amt >= 0 ? [220, 38, 38] : [22, 163, 74];
+          }
+        }
+        if (data.section === 'foot' && data.column.index === 4) {
           data.cell.styles.textColor = amt >= 0 ? [220, 38, 38] : [22, 163, 74];
         }
       }
-      if (data.section === 'foot' && data.column.index === 4) {
-        data.cell.styles.textColor = amt >= 0 ? [220, 38, 38] : [22, 163, 74];
-      }
-    }
-  });
+    });
+    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    y = (typeof last?.finalY === 'number' ? last.finalY : y + 30) + 6;
+  } else if (hasAttachments) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Attached Files: ${entry.attachments!.length} document/photo attached.`, 10, y + 2);
+    y += 10;
+  }
 
   if (Array.isArray(entry.adjustments) && entry.adjustments.length > 0) {
-    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
-    const adjStartY = (typeof last?.finalY === 'number' ? last.finalY : 120) + 6;
     autoTable(doc, {
-      startY: adjStartY,
+      startY: y,
       margin: { left: 10, right: 10, bottom: 16 },
       theme: 'grid',
       head: [['#', 'Category', 'Description', '+ / -', 'Amount']],
@@ -1156,10 +1206,88 @@ export const downloadAdvanceSingleBillPdf = (params: {
         4: { halign: 'right', cellWidth: 36 }
       }
     });
+    const lastAdj = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    y = (typeof lastAdj?.finalY === 'number' ? lastAdj.finalY : y + 25) + 6;
   }
 
-  openPdfInViewer(doc, `advance-bill-${refLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`, {
+  // Requirement 10: Compact Bill Summary (hide zero lines, always show Total Amount & FINAL BALANCE)
+  const totalPlusVal = Number(entry.totalPlusAmount) || 0;
+  const totalMinusVal = Number(entry.totalMinusAmount) || 0;
+  const advDeducted = Array.isArray(entry.advanceRows)
+    ? entry.advanceRows.reduce((s, r) => s + (Number(r.amount) || 0), 0)
+    : 0;
+  const preBal = Number(entry.preBalanceSnapshot) || 0;
+  const finalBalance = entry.finalTotalAmount !== undefined ? Number(entry.finalTotalAmount) || 0 : amt + preBal - advDeducted;
+  const sumX = pageWidth - 88;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+
+  if (Math.abs(totalPlusVal) >= 0.005) {
+    doc.setTextColor(22, 163, 74);
+    doc.text('Total Plus Amount:', sumX, y);
+    doc.text(formatRs(totalPlusVal, currency), pageWidth - 10, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(totalMinusVal) >= 0.005) {
+    doc.setTextColor(220, 38, 38);
+    doc.text('Total Minus Amount:', sumX, y);
+    doc.text(`- ${formatRs(totalMinusVal, currency)}`, pageWidth - 10, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(advDeducted) >= 0.005) {
+    doc.setTextColor(190, 18, 60);
+    doc.text('Advance (Deducted):', sumX, y);
+    doc.text(`- ${formatRs(advDeducted, currency)}`, pageWidth - 10, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(preBal) >= 0.005) {
+    doc.setTextColor(0, 0, 0);
+    doc.text('Previous Balance:', sumX, y);
+    doc.text(formatRsSigned(preBal, currency), pageWidth - 10, y, { align: 'right' });
+    y += 5.5;
+  }
+
+  doc.setDrawColor(148, 163, 184);
+  doc.line(sumX, y - 1.5, pageWidth - 10, y - 1.5);
+  y += 2.5;
+  doc.setFontSize(10);
+  doc.setTextColor(0, 0, 0);
+  doc.text('Total Amount:', sumX, y);
+  doc.text(formatRsSigned(amt, currency), pageWidth - 10, y, { align: 'right' });
+  y += 6;
+
+  doc.setDrawColor(0, 0, 0);
+  doc.line(sumX, y - 1.5, pageWidth - 10, y - 1.5);
+  y += 3;
+  doc.setFontSize(11);
+  doc.setTextColor(finalBalance < 0 ? 190 : 0, finalBalance < 0 ? 18 : 0, finalBalance < 0 ? 60 : 0);
+  doc.text('FINAL BALANCE:', sumX, y);
+  doc.text(formatRsSigned(finalBalance, currency), pageWidth - 10, y, { align: 'right' });
+
+  return {
+    doc,
+    fileName: `advance-bill-${refLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`,
     title: `Advance Bill No. ${refLabel} — ${partyName}`
-  });
+  };
+};
+
+export const downloadAdvanceSingleBillPdf = (params: {
+  entry: AdvanceEntry;
+  party?: AdvanceParty | null;
+  partyBalance?: number;
+  settings: FactorySettings;
+}) => {
+  const { doc, fileName, title } = buildAdvanceSingleBillPdfDoc(params);
+  openPdfInViewer(doc, fileName, { title });
+};
+
+export const shareAdvanceSingleBillPdf = async (params: {
+  entry: AdvanceEntry;
+  party?: AdvanceParty | null;
+  partyBalance?: number;
+  settings: FactorySettings;
+}) => {
+  const { doc, fileName, title } = buildAdvanceSingleBillPdfDoc(params);
+  return sharePdfDocument(doc, fileName, title);
 };
 

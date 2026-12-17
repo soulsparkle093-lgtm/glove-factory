@@ -21,6 +21,7 @@ import { openPdfInViewer } from '../../utils/pdfViewerBus';
 import { openArticleCuttingPdfPreview } from '../../utils/articlePdfHelper';
 import { AdvanceEntry } from '../../types/factory';
 import { findAdvancePartiesForCutter, getCutterAdvanceSummary } from '../../utils/advanceLedger';
+import { DateInputDMY } from '../common/DateInputDMY';
 
 interface CuttingLedgerProps {
   cutter: Cutter | null | undefined;
@@ -539,17 +540,15 @@ export const CuttingLedger: React.FC<CuttingLedgerProps> = ({
             </select>
             {dateFilter === 'Others' && (
               <div className="flex items-center gap-2 text-xs">
-                <input
-                  type="date"
+                <DateInputDMY
                   value={fromDate}
-                  onChange={e => setFromDate(e.target.value)}
+                  onChange={setFromDate}
                   className="rounded-lg border border-slate-300 px-2 py-1 text-xs"
                 />
                 <span>to</span>
-                <input
-                  type="date"
+                <DateInputDMY
                   value={toDate}
-                  onChange={e => setToDate(e.target.value)}
+                  onChange={setToDate}
                   className="rounded-lg border border-slate-300 px-2 py-1 text-xs"
                 />
               </div>

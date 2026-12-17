@@ -626,6 +626,7 @@ export interface PartyTransaction {
   itemCategory?: string;
   receiveDate?: string;
   billAdjustmentType?: 'advance' | 'advance_ledger_cut' | 'expense' | 'cash_expense';
+  attachments?: BillAttachment[];
   createdAt: string;
 }
 

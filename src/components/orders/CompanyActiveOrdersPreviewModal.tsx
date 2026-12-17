@@ -28,7 +28,7 @@ import {
   generateCompanyActiveOrdersPdf
 } from '../../utils/orderPdfExport';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
-import { openPdfInViewer } from '../../utils/pdfViewerBus';
+import { openPdfInViewer, sharePdfBlob } from '../../utils/pdfViewerBus';
 import { db, doc, serverTimestamp, setDoc } from '../../firebase';
 
 interface CompanyActiveOrdersPreviewModalProps {
@@ -294,48 +294,12 @@ export const CompanyActiveOrdersPreviewModal: React.FC<CompanyActiveOrdersPrevie
   const handleShare = async () => {
     if (previewRows.length === 0) return;
     const result = buildPdfResult();
-    const summaryText = [
-      `${companyName.toUpperCase()} - PURCHASE ORDER STATUS (${effectiveMode.toUpperCase()})`,
-      `Date: ${todayStr} | Orders: ${ordersInReport.length}`,
-      `Order Qty: ${fmtNum(totals.orderQty)} | Cutting Receive: ${fmtNum(totals.cuttingReceiveQty)} | Cutting Bal: ${fmtNum(totals.cuttingBalance)}`,
-      `Delivery Qty: ${fmtNum(totals.deliveryQty)} | Delivery Bal: ${fmtNum(totals.deliveryBalance)}`
-    ].join('\n');
-
     try {
-      const pdfFile = new File([result.blob], result.fileName, { type: 'application/pdf' });
-      const nav = navigator as Navigator & {
-        canShare?: (data: ShareData) => boolean;
-      };
-      if (typeof nav.share === 'function' && nav.canShare?.({ files: [pdfFile] })) {
-        await nav.share({
-          title: `${companyName} - Purchase Order Status`,
-          text: summaryText,
-          files: [pdfFile]
-        });
-        URL.revokeObjectURL(result.blobUrl);
-        return;
-      }
-      if (typeof nav.share === 'function') {
-        await nav.share({
-          title: `${companyName} - Purchase Order Status`,
-          text: summaryText
-        });
-        URL.revokeObjectURL(result.blobUrl);
-        return;
-      }
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(summaryText);
-        onShowToast?.('Report summary copied for sharing!', 'success');
-      }
-    } catch {
-      if (navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(summaryText);
-          onShowToast?.('Report summary copied for sharing!', 'success');
-        } catch {
-          // ignore user cancel
-        }
-      }
+      await sharePdfBlob(
+        result.blob,
+        result.fileName,
+        `${companyName} - Purchase Order Status`
+      );
     } finally {
       window.setTimeout(() => {
         try {

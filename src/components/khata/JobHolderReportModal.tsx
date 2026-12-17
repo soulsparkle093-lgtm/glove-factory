@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo } from 'react';
-import { Download, Printer, X } from 'lucide-react';
+import { Download, Printer, Share2, X } from 'lucide-react';
 import { AdvanceParty } from '../../types/factory';
 import { FactorySettings } from '../../data/initialFactoryData';
 import {
   downloadAdvancePartyListPdf,
   formatJobHolderDateNoTime,
-  resolveJobHolderAdvanceAmounts
+  resolveJobHolderAdvanceAmounts,
+  shareAdvancePartyListPdf
 } from '../../utils/advanceLedger';
 import { getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
@@ -128,6 +129,23 @@ export const JobHolderReportModal: React.FC<JobHolderReportModalProps> = ({
               className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white text-blue-800 hover:bg-blue-50 shadow-xs cursor-pointer transition"
             >
               <Download className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void shareAdvancePartyListPdf({
+                  tabLabel: tabLabel || 'JOB HOLDER ADV',
+                  categoryKey: 'job_holder',
+                  rows,
+                  totalBalance,
+                  settings
+                })
+              }
+              title="Share PDF"
+              aria-label="Share PDF"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white shadow-xs cursor-pointer transition"
+            >
+              <Share2 className="w-4 h-4" />
             </button>
             <button
               type="button"

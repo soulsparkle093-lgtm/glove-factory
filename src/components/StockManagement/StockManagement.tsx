@@ -54,6 +54,7 @@ import {
   increment, 
   arrayUnion 
 } from '../../firebase';
+import { DateInputDMY } from '../common/DateInputDMY';
 
 const normalizeStockSize = (rawSize?: string): string => {
   const key = canonicalSizeKey(rawSize);
@@ -3957,7 +3958,7 @@ export const StockManagement: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700">Date *</label>
-                  <input type="date" required value={inFormDate} onChange={e => setInFormDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+                  <DateInputDMY required value={inFormDate} onChange={val => setInFormDate(val)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-700">Quantity (Pairs) *</label>
@@ -4054,7 +4055,7 @@ export const StockManagement: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700">Date *</label>
-                  <input type="date" required value={outFormDate} onChange={e => setOutFormDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+                  <DateInputDMY required value={outFormDate} onChange={val => setOutFormDate(val)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-700">Size *</label>
@@ -5660,7 +5661,7 @@ export const StockManagement: React.FC = () => {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="text-xs font-bold text-slate-700">Date *</label>
-                    <input type="date" required value={allocateDate} onChange={e => setAllocateDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+                    <DateInputDMY required value={allocateDate} onChange={val => setAllocateDate(val)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
                   </div>
                   <div>
                     <label className="text-xs font-bold text-slate-700">Pairs to Allocate *</label>
@@ -5716,7 +5717,7 @@ export const StockManagement: React.FC = () => {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="text-xs font-bold text-slate-700">Date *</label>
-                    <input type="date" required value={wapsiDate} onChange={e => setWapsiDate(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
+                    <DateInputDMY required value={wapsiDate} onChange={val => setWapsiDate(val)} className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs" />
                   </div>
                   <div>
                     <label className="text-xs font-bold text-slate-700">Size *</label>
@@ -5814,10 +5815,9 @@ export const StockManagement: React.FC = () => {
               <form onSubmit={handleSaveInEdit} className="mt-4 space-y-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700">Date</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     value={editInDate}
-                    onChange={e => setEditInDate(e.target.value)}
+                    onChange={val => setEditInDate(val)}
                     className="mt-1 w-full rounded-xl border border-slate-300 p-2 text-xs"
                     required
                   />
@@ -5887,10 +5887,9 @@ export const StockManagement: React.FC = () => {
               <form onSubmit={handleSaveOutEdit} className="mt-4 space-y-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700">Date</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     value={editOutDate}
-                    onChange={e => setEditOutDate(e.target.value)}
+                    onChange={val => setEditOutDate(val)}
                     className="mt-1 w-full rounded-xl border border-slate-300 p-2 text-xs"
                     required
                   />
@@ -5967,10 +5966,9 @@ export const StockManagement: React.FC = () => {
               <form onSubmit={handleSaveReturnEdit} className="mt-4 space-y-3.5">
                 <div>
                   <label className="text-xs font-bold text-slate-700">Return Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     value={editReturnDate}
-                    onChange={e => setEditReturnDate(e.target.value)}
+                    onChange={val => setEditReturnDate(val)}
                     className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs focus:border-amber-500 focus:outline-none"
                     required
                   />
@@ -6718,7 +6716,7 @@ export const StockManagement: React.FC = () => {
                         <div>
                           <span className="font-bold text-slate-800">{item.displayName || item.name}</span>
                           <span className="ml-2 text-[10px] text-slate-400">
-                            Deleted on {new Date(item.deletedAt).toLocaleDateString()}
+                            Deleted on {formatDate(item.deletedAt)}
                           </span>
                         </div>
                         <button
@@ -7486,11 +7484,10 @@ export const StockManagement: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-700">Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={deliverDate}
-                    onChange={e => setDeliverDate(e.target.value)}
+                    onChange={val => setDeliverDate(val)}
                     className="mt-1 w-full rounded-xl border border-slate-300 p-2.5 text-xs focus:border-blue-500 focus:outline-none"
                   />
                 </div>
@@ -7600,11 +7597,10 @@ export const StockManagement: React.FC = () => {
                   <label className="text-xs font-bold text-slate-700 block mb-1">
                     Date *
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={bulkDeliveryDate}
-                    onChange={e => setBulkDeliveryDate(e.target.value)}
+                    onChange={val => setBulkDeliveryDate(val)}
                     className="w-full rounded-xl border border-slate-300 bg-white p-2 text-xs focus:border-blue-500 focus:outline-none"
                   />
                 </div>
@@ -8136,11 +8132,10 @@ export const StockManagement: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 shrink-0 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                 <div>
                   <label className="text-xs font-bold text-slate-700 block mb-1">Stock IN Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={addItemDate}
-                    onChange={e => setAddItemDate(e.target.value)}
+                    onChange={val => setAddItemDate(val)}
                     className="w-full rounded-xl border border-slate-300 bg-white p-2 text-xs focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
@@ -8439,11 +8434,10 @@ export const StockManagement: React.FC = () => {
                   <label className="text-xs font-bold text-slate-700 block mb-1">
                     Transfer Date *
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={transferDate}
-                    onChange={e => setTransferDate(e.target.value)}
+                    onChange={val => setTransferDate(val)}
                     className="w-full rounded-xl border border-slate-300 p-2.5 text-xs focus:border-blue-500 focus:outline-none"
                   />
                 </div>
@@ -8617,11 +8611,10 @@ export const StockManagement: React.FC = () => {
                   <label className="text-xs font-bold text-slate-700 block mb-1">
                     Delivery Date *
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={editDeliveryForm.date}
-                    onChange={e => setEditDeliveryForm(prev => ({ ...prev, date: e.target.value }))}
+                    onChange={val => setEditDeliveryForm(prev => ({ ...prev, date: val }))}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold bg-white text-slate-900"
                   />
                 </div>

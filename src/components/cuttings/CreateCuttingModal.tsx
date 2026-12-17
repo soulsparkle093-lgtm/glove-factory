@@ -5,6 +5,7 @@ import { CuttingType } from '../../types/factory';
 import { formatCurrency, getTodayKarachiDate } from '../../utils/factoryFormatters';
 import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
+import { DateInputDMY } from '../common/DateInputDMY';
 
 interface CreateCuttingModalProps {
   isOpen: boolean;
@@ -433,11 +434,10 @@ export const CreateCuttingModal: React.FC<CreateCuttingModalProps> = ({
             <label className="block text-xs font-bold text-slate-700 mb-1">
               Assignment Date
             </label>
-            <input
-              type="date"
+            <DateInputDMY
               required
               value={date}
-              onChange={e => setDate(e.target.value)}
+              onChange={setDate}
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300"
             />
           </div>

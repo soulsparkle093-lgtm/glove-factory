@@ -6,6 +6,7 @@ import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { SearchablePartyDropdown } from '../common/SearchablePartyDropdown';
 import { findDuplicateOrderNo, useSubmitLock } from '../../utils/formHelpers';
 import { addDaysToYMD, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
+import { DateInputDMY } from '../common/DateInputDMY';
 
 interface CreateOrderModalProps {
   isOpen: boolean;
@@ -542,11 +543,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Order Date
                 </label>
-                <input
-                  type="date"
+                <DateInputDMY
                   required
                   value={orderDate}
-                  onChange={e => setOrderDate(e.target.value)}
+                  onChange={setOrderDate}
                   className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
                 />
               </div>
@@ -555,11 +555,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Delivery Due Date
                 </label>
-                <input
-                  type="date"
+                <DateInputDMY
                   required
                   value={deliveryDate}
-                  onChange={e => setDeliveryDate(e.target.value)}
+                  onChange={setDeliveryDate}
                   className="w-full px-3 py-2 text-xs sm:text-sm font-bold text-blue-700 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
                 />
               </div>

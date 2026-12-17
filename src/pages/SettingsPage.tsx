@@ -20,6 +20,7 @@ import { useFactory } from '../context/FactoryContext';
 import { SecurityKeyId } from '../types/factory';
 import { changeUserAppPassword, getUserAppLockState, hasCustomAppPassword } from '../utils/appLock';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { formatDate } from '../utils/factoryFormatters';
 
 interface SecurityKeyDefinition {
   id: SecurityKeyId;
@@ -327,13 +328,7 @@ export const SettingsPage: React.FC = () => {
 
   const formatDateOnly = (iso?: string) => {
     if (!iso) return 'Not changed yet';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '—';
-    return d.toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric'
-    });
+    return formatDate(iso) || '—';
   };
 
   const formatTimeOnly = (iso?: string) => {

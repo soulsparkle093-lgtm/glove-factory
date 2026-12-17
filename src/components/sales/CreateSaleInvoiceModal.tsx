@@ -5,6 +5,7 @@ import { formatCurrency, getTodayKarachiDate } from '../../utils/factoryFormatte
 import { DuplicateConfirmModal } from '../common/DuplicateConfirmModal';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { findRecentDuplicateEntry, useSubmitLock } from '../../utils/formHelpers';
+import { DateInputDMY } from '../common/DateInputDMY';
 
 interface CreateSaleInvoiceModalProps {
   isOpen: boolean;
@@ -274,11 +275,10 @@ export const CreateSaleInvoiceModal: React.FC<CreateSaleInvoiceModalProps> = ({
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Invoice Date
               </label>
-              <input
-                type="date"
+              <DateInputDMY
                 required
                 value={date}
-                onChange={e => setDate(e.target.value)}
+                onChange={setDate}
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white"
               />
             </div>

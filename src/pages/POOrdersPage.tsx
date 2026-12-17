@@ -28,6 +28,7 @@ import { SearchablePartyDropdown } from '../components/common/SearchablePartyDro
 import { normalizePartyName } from '../utils/partySimilarity';
 import { openPdfUrlInViewer } from '../utils/pdfViewerBus';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
+import { DateInputDMY } from '../components/common/DateInputDMY';
 
 const PO_FORM_STATUS_OPTIONS: POStatus[] = [
   'Pending',
@@ -824,11 +825,10 @@ export const POOrdersPage: React.FC = () => {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 PO Date <span className="text-rose-500">*</span>
               </label>
-              <input
-                type="date"
+              <DateInputDMY
                 required
                 value={poDate}
-                onChange={e => setPoDate(e.target.value)}
+                onChange={setPoDate}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
               />
             </div>
@@ -837,11 +837,10 @@ export const POOrdersPage: React.FC = () => {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 Delivery Date (Last Date) <span className="text-rose-500">*</span>
               </label>
-              <input
-                type="date"
+              <DateInputDMY
                 required
                 value={deliveryDate}
-                onChange={e => setDeliveryDate(e.target.value)}
+                onChange={setDeliveryDate}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 bg-white"
               />
             </div>

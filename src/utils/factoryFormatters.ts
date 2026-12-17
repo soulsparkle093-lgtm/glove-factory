@@ -44,11 +44,14 @@ export const toPlainDateYMD = (value?: unknown): string => {
       const d = ymdMatch[3].padStart(2, '0');
       return `${y}-${m}-${d}`;
     }
-    // DD/MM/YYYY or DD-MM-YYYY or DD/MM/YY or DD-MM-YY
+    // DD/MM/YYYY or DD-MM-YYYY (also safely handle legacy MM/DD/YYYY when second token > 12)
     const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
     if (dmyMatch) {
-      const d = dmyMatch[1].padStart(2, '0');
-      const m = dmyMatch[2].padStart(2, '0');
+      const p1 = Number(dmyMatch[1]);
+      const p2 = Number(dmyMatch[2]);
+      const isLegacyUsMdy = p2 > 12 && p1 >= 1 && p1 <= 12;
+      const d = String(isLegacyUsMdy ? p2 : p1).padStart(2, '0');
+      const m = String(isLegacyUsMdy ? p1 : p2).padStart(2, '0');
       const rawY = dmyMatch[3];
       const y = rawY.length === 2 ? `20${rawY}` : rawY;
       return `${y}-${m}-${d}`;
@@ -138,9 +141,8 @@ export const formatDate = (dateString?: unknown): string => {
   const ymd = toPlainDateYMD(dateString);
   if (ymd) {
     const [year, month, day] = ymd.split('-');
-    const mIdx = Number(month) - 1;
-    if (mIdx >= 0 && mIdx < 12) {
-      return `${day} ${MONTH_NAMES_SHORT[mIdx]} ${year}`;
+    if (year && month && day) {
+      return `${day}/${month}/${year}`;
     }
   }
   return toComparableString(dateString);
@@ -152,11 +154,10 @@ export const formatStockInDateTime = (
 ): { dateFormatted: string; timeFormatted: string; fullFormatted: string } => {
   const ymd = toPlainDateYMD(dateString) || toPlainDateYMD(createdAt) || getTodayKarachiDate();
   const [y, m, dayNum] = ymd.split('-').map(Number);
-  const utc = new Date(Date.UTC(y, (m || 1) - 1, dayNum || 1));
-  const weekday = WEEKDAY_NAMES_SHORT[utc.getUTCDay()] || '';
-  const month = MONTH_NAMES_SHORT[(m || 1) - 1] || '';
-  const year2 = String(y || '').slice(-2);
-  const dateFormatted = `${weekday}, ${dayNum} ${month} ${year2}`;
+  const dd = String(dayNum || 1).padStart(2, '0');
+  const mm = String(m || 1).padStart(2, '0');
+  const yyyy = String(y || new Date().getFullYear());
+  const dateFormatted = `${dd}/${mm}/${yyyy}`;
 
   let timeFormatted = '';
   if (createdAt) {

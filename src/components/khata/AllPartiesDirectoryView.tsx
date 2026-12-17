@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ArrowLeft, ChevronRight, Download, Eye, EyeOff, Printer, Search, SlidersHorizontal, Users } from 'lucide-react';
-import { openPdfInViewer } from '../../utils/pdfViewerBus';
-import { getExportSellerName } from '../../utils/exportLedgerPdf';
+import { ArrowLeft, ChevronRight, Download, Eye, EyeOff, Printer, Search, Share2, SlidersHorizontal, Users } from 'lucide-react';
+import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
+import { formatDDMMYYYY, getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { formatJobHolderDateNoTime } from '../../utils/advanceLedger';
 
@@ -82,7 +82,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
 
   const sellerName = getExportSellerName(companyName || 'HIGH AIMS ENTERPRISES');
 
-  const handleDownloadPdf = () => {
+  const buildPdfDoc = () => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
 
@@ -94,7 +94,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
     doc.text(`${sellerName} — All Parties List`, 18, 17.5);
     doc.setFontSize(9);
     doc.text(
-      `Parties: ${filteredRows.length}   |   You Will Give: ${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}   |   You Will Get: ${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}   |   Parties: ${filteredRows.length}   |   You Will Give: ${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}   |   You Will Get: ${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
       18,
       23
     );
@@ -158,9 +158,19 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
       }
     });
 
-    openPdfInViewer(doc, 'all-parties-list.pdf', {
-      title: `${sellerName} — All Parties List`
-    });
+    const fileName = 'all-parties-list.pdf';
+    const docTitle = `${sellerName} — All Parties List`;
+    return { doc, fileName, docTitle };
+  };
+
+  const handleDownloadPdf = () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    openPdfInViewer(doc, fileName, { title: docTitle });
+  };
+
+  const handleSharePdf = async () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    await sharePdfDocument(doc, fileName, docTitle);
   };
 
   return (
@@ -232,6 +242,16 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
             >
               <Download className="w-3.5 h-3.5" />
               <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSharePdf}
+              title="Share PDF"
+              aria-label="Share PDF"
+              className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-[12px] font-black shadow-xs cursor-pointer transition"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share</span>
             </button>
           </div>
         </div>

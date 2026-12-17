@@ -22,6 +22,7 @@ import { DuplicateConfirmModal } from '../components/common/DuplicateConfirmModa
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 import { findAdvancePartiesForStaff, getStaffAdvanceSummary } from '../utils/advanceLedger';
+import { DateInputDMY } from '../components/common/DateInputDMY';
 
 export const StaffPage: React.FC = () => {
   const {
@@ -914,11 +915,10 @@ export const StaffPage: React.FC = () => {
               <div className="p-5 space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={salaryForm.date}
-                    onChange={e => setSalaryForm(f => ({ ...f, date: e.target.value }))}
+                    onChange={val => setSalaryForm(f => ({ ...f, date: val }))}
                     className="w-full px-3 py-2 text-sm font-mono font-bold rounded-xl border border-slate-300"
                   />
                 </div>
@@ -983,11 +983,10 @@ export const StaffPage: React.FC = () => {
               <div className="p-5 space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={addAdvanceForm.date}
-                    onChange={e => setAddAdvanceForm(f => ({ ...f, date: e.target.value }))}
+                    onChange={val => setAddAdvanceForm(f => ({ ...f, date: val }))}
                     className="w-full px-3 py-2 text-sm font-mono font-bold rounded-xl border border-slate-300"
                   />
                 </div>
@@ -1068,11 +1067,10 @@ export const StaffPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Date *</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={deductAdvanceForm.date}
-                    onChange={e => setDeductAdvanceForm(f => ({ ...f, date: e.target.value }))}
+                    onChange={val => setDeductAdvanceForm(f => ({ ...f, date: val }))}
                     className="w-full px-3 py-2 text-sm font-mono font-bold rounded-xl border border-slate-300"
                   />
                 </div>

@@ -165,15 +165,14 @@ const SECTION_HEADINGS: Record<OrderPdfSectionKey, string> = {
 
 const formatPrintDateTime = (date: Date): string => {
   try {
-    return date.toLocaleString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
+    const dmy = formatDate(date.toISOString());
+    const tm = date.toLocaleTimeString('en-US', {
+      timeZone: 'Asia/Karachi',
       hour: '2-digit',
       minute: '2-digit',
-      second: '2-digit',
       hour12: true
     });
+    return `${dmy} | ${tm}`;
   } catch {
     return date.toISOString();
   }
@@ -2520,18 +2519,9 @@ const formatPoStatusNum = (val: number): string => {
   return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
 };
 
-const COMPACT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
 export const formatCompactReportDate = (raw?: string): string => {
   const clean = (raw || '').trim();
   if (!clean) return '-';
-  const ymdMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (ymdMatch) {
-    const day = ymdMatch[3];
-    const monthIdx = Number(ymdMatch[2]) - 1;
-    const monthName = COMPACT_MONTHS[monthIdx] || ymdMatch[2];
-    return `${day} ${monthName}`;
-  }
   return formatDate(clean) || clean;
 };
 

@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ArrowLeft, Download, Printer } from 'lucide-react';
-import { openPdfInViewer } from '../../utils/pdfViewerBus';
-import { getExportSellerName } from '../../utils/exportLedgerPdf';
+import { ArrowLeft, Download, Printer, Share2 } from 'lucide-react';
+import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
+import { formatDDMMYYYY, getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 
 export interface OrangeReportInputRow {
@@ -133,7 +133,7 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
   const isNetGet = computed.netBalance > 0;
   const netDirLabel = isNetZero ? 'Settled' : isNetGet ? 'You Will Get' : 'You Will Give';
 
-  const handleDownloadPdf = () => {
+  const buildPdfDoc = () => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
 
@@ -152,7 +152,7 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
     doc.setFontSize(9);
     doc.setTextColor(51, 65, 85);
     doc.text(
-      new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      formatDDMMYYYY(new Date().toISOString()),
       pageWidth - 14,
       24,
       { align: 'right' }
@@ -251,9 +251,18 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
       }
     });
 
-    openPdfInViewer(doc, `${reportTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`, {
-      title: `${sellerName} — ${reportTitle}`
-    });
+    const fileName = `${reportTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`;
+    return { doc, fileName, docTitle: `${sellerName} — ${reportTitle}` };
+  };
+
+  const handleDownloadPdf = () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    openPdfInViewer(doc, fileName, { title: docTitle });
+  };
+
+  const handleSharePdf = async () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    await sharePdfDocument(doc, fileName, docTitle);
   };
 
   return (
@@ -319,7 +328,17 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-white text-blue-800 hover:bg-blue-50 text-xs font-black shadow-xs cursor-pointer transition"
             >
               <Download className="w-4 h-4" />
-              <span>PDF</span>
+              <span>Download</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSharePdf}
+              title="Share PDF"
+              aria-label="Share PDF"
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-black shadow-xs cursor-pointer transition"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>Share</span>
             </button>
             <button
               type="button"

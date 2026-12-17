@@ -49,6 +49,7 @@ import { buildSameEntryMessage, useSubmitLock } from '../utils/formHelpers';
 import { findAdvancePartiesForMaker, getMakerAdvanceSummary, normalizeAdvanceCategoryKey } from '../utils/advanceLedger';
 import { limit } from 'firebase/firestore';
 import { collection, db, deleteDoc, doc, onSnapshot, query, setDoc } from '../firebase';
+import { DateInputDMY } from '../components/common/DateInputDMY';
 
 type WorkspaceSubTab = 'workspace' | 'roster' | 'bills' | 'orders';
 type StitchingDateFilter =
@@ -2171,11 +2172,11 @@ export const StitchingPage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
                 From
-                <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+                <DateInputDMY value={fromDate} onChange={val => setFromDate(val)} className="rounded-lg border border-slate-300 px-2 py-1 text-xs w-[116px]" />
               </label>
               <label className="flex items-center gap-1 text-xs font-semibold text-slate-600">
                 To
-                <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="rounded-lg border border-slate-300 px-2 py-1 text-xs" />
+                <DateInputDMY value={toDate} onChange={val => setToDate(val)} className="rounded-lg border border-slate-300 px-2 py-1 text-xs w-[116px]" />
               </label>
             </div>
           )}
@@ -3026,11 +3027,10 @@ export const StitchingPage: React.FC = () => {
             <div className="grid gap-3 sm:grid-cols-[180px_1fr_auto]">
               <label className="block text-xs font-bold text-slate-700">
                 1. Date *
-                <input
+                <DateInputDMY
                   required
-                  type="date"
                   value={entryForm.date}
-                  onChange={e => setEntryForm(c => ({ ...c, date: e.target.value }))}
+                  onChange={val => setEntryForm(c => ({ ...c, date: val }))}
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
                 />
               </label>
@@ -3516,11 +3516,10 @@ export const StitchingPage: React.FC = () => {
               </div>
               <label className="block col-span-2 sm:col-span-1">
                 <span className="block text-[10px] font-bold uppercase text-slate-500">Bill Date *</span>
-                <input
+                <DateInputDMY
                   required
-                  type="date"
                   value={billForm.billDate}
-                  onChange={e => setBillForm(c => ({ ...c, billDate: e.target.value }))}
+                  onChange={val => setBillForm(c => ({ ...c, billDate: val }))}
                   className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold"
                 />
               </label>
@@ -3850,7 +3849,7 @@ export const StitchingPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block text-xs font-bold text-slate-700">
                 Date *
-                <input required type="date" value={editEntryForm.date} onChange={e => setEditEntryForm(c => ({ ...c, date: e.target.value }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                <DateInputDMY required value={editEntryForm.date} onChange={val => setEditEntryForm(c => ({ ...c, date: val }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
               </label>
               <label className="block text-xs font-bold text-slate-700">
                 Pairs *
@@ -3904,7 +3903,7 @@ export const StitchingPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block text-xs font-bold text-slate-700">
                 Date *
-                <input required type="date" value={cashbookForm.date} onChange={e => setCashbookForm(c => ({ ...c, date: e.target.value }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                <DateInputDMY required value={cashbookForm.date} onChange={val => setCashbookForm(c => ({ ...c, date: val }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
               </label>
               <label className="block text-xs font-bold text-slate-700">
                 Amount (Rs.) *
@@ -3995,7 +3994,7 @@ export const StitchingPage: React.FC = () => {
             </div>
             <label className="block text-xs font-bold text-slate-700">
               Date *
-              <input required type="date" value={advanceForm.date} onChange={e => setAdvanceForm(c => ({ ...c, date: e.target.value }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+              <DateInputDMY required value={advanceForm.date} onChange={val => setAdvanceForm(c => ({ ...c, date: val }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
             </label>
             <label className="block text-xs font-bold text-slate-700">
               Amount (Rs.) *

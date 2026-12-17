@@ -10,6 +10,7 @@ import {
   Plus,
   Printer,
   Search,
+  Share2,
   X
 } from 'lucide-react';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
@@ -30,7 +31,7 @@ import {
   formatKhataDateTime,
   getExportSellerName
 } from '../../utils/exportLedgerPdf';
-import { openPdfInViewer } from '../../utils/pdfViewerBus';
+import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
 
 export interface CombinedLedgerEntryItem {
   id: string;
@@ -158,7 +159,7 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
   const netBalColor = getBalanceColor(netBalance);
   const sellerName = getExportSellerName(companyName || 'HIGH AIMS ENTERPRISES');
 
-  const handleDownloadPdf = () => {
+  const buildPdfDoc = () => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
     const chronological = [...filteredEntries].reverse();
@@ -185,7 +186,7 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
     doc.setFontSize(8.5);
     doc.setTextColor(51, 65, 85);
     doc.text(
-      `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}   |   Entries: ${chronological.length}${activeCombineLabel ? `   |   Filter: ${activeCombineLabel}` : ''}`,
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}   |   Entries: ${chronological.length}${activeCombineLabel ? `   |   Filter: ${activeCombineLabel}` : ''}`,
       10,
       39.5
     );
@@ -208,7 +209,7 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                 fallback: 'Entry'
               });
               const detailStr = disp.billNoLabel
-                ? [`${disp.billNoLabel}  [BILL]`, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+                ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
                 : disp.detailText;
               const pBal = Math.abs(r.partyBalanceAfter) < 0.005 ? 0 : r.partyBalanceAfter;
               return [
@@ -285,11 +286,19 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
       }
     });
 
-    openPdfInViewer(
-      doc,
-      `${ledgerBadge.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-combine-entries.pdf`,
-      { title: `${ledgerTitle} — Combine Entries` }
-    );
+    const fileName = `${ledgerBadge.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-combine-entries.pdf`;
+    const docTitle = `${ledgerTitle} — Combine Entries`;
+    return { doc, fileName, docTitle };
+  };
+
+  const handleDownloadPdf = () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    openPdfInViewer(doc, fileName, { title: docTitle });
+  };
+
+  const handleSharePdf = async () => {
+    const { doc, fileName, docTitle } = buildPdfDoc();
+    await sharePdfDocument(doc, fileName, docTitle);
   };
 
   return (
@@ -466,6 +475,14 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
             </button>
             <button
               type="button"
+              onClick={handleSharePdf}
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-extrabold cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share</span>
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
               title="Print"
               className="hidden sm:inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[12px] font-extrabold cursor-pointer"
@@ -543,18 +560,15 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                             <span className="text-[13.5px] font-black text-slate-900 leading-snug">
                               {disp.billNoLabel}
                             </span>
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                              BILL
-                            </span>
                             {item.hasAttachments && (
                               <span title="Has attachment">
                                 <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                               </span>
                             )}
                           </div>
-                          {(disp.itemsLabel || disp.detailText) && (
+                          {disp.detailText && (
                             <div className="text-[11px] font-bold text-slate-600 truncate">
-                              {[disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')}
+                              {disp.detailText}
                             </div>
                           )}
                         </div>
@@ -663,21 +677,13 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                         {disp.billNoLabel ? (
                           <div className="inline-flex flex-wrap items-center gap-1.5">
                             <span className="font-black text-blue-700">{disp.billNoLabel}</span>
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-[9.5px] uppercase tracking-wide">
-                              BILL
-                            </span>
                             {item.hasAttachments && (
                               <span title="Has attachment">
                                 <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                               </span>
                             )}
-                            {disp.itemsLabel && (
-                              <span className="text-[11px] font-semibold text-slate-500">
-                                · {disp.itemsLabel}
-                              </span>
-                            )}
                             {disp.detailText && (
-                              <span className="text-slate-700">· {disp.detailText}</span>
+                              <span className="text-slate-700">- {disp.detailText}</span>
                             )}
                           </div>
                         ) : (

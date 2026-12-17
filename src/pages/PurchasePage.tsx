@@ -10,6 +10,7 @@ import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { findRecentDuplicateEntry, useSubmitLock } from '../utils/formHelpers';
 import { SearchablePartyDropdown } from '../components/common/SearchablePartyDropdown';
 import { normalizePartyName } from '../utils/partySimilarity';
+import { DateInputDMY } from '../components/common/DateInputDMY';
 
 const RAW_MATERIAL_PRESETS = [
   'Goatskin Leather (Grade A)',
@@ -723,11 +724,10 @@ export const PurchasePage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Purchase Date</label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={date}
-                    onChange={e => setDate(e.target.value)}
+                    onChange={setDate}
                     className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300"
                   />
                 </div>

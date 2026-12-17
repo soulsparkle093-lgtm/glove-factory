@@ -474,7 +474,7 @@ export const StockPage: React.FC = () => {
                           <div className="min-w-0">
                             <span className="font-bold text-slate-800 erp-wrap-text">{item.displayName || item.name}</span>
                             <span className="ml-2 text-[10px] text-slate-400">
-                              Deleted on {new Date(item.deletedAt).toLocaleDateString()}
+                              Deleted on {formatDate(item.deletedAt)}
                             </span>
                           </div>
                           <button

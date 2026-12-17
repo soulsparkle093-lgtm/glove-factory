@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import nodemailer from 'nodemailer';
+import { GoogleGenAI } from '@google/genai';
 
 const portArgIdx = process.argv.indexOf('--port');
 const cliPort = portArgIdx !== -1 ? Number(process.argv[portArgIdx + 1]) : NaN;
@@ -175,9 +176,393 @@ async function sendOtpEmail(toEmail: string, code: string, purposeLabel: string)
   throw configErr;
 }
 
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/heic',
+  'image/heif',
+]);
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/wave',
+  'audio/x-wav',
+  'audio/aac',
+  'audio/flac',
+]);
+
+const BILL_EXTRACT_SCHEMA = {
+  type: 'object',
+  properties: {
+    billNo: {
+      type: 'string',
+      description: 'Invoice or bill number found on the bill or spoken (e.g. 4516). Empty string if not found.',
+    },
+    billDate: {
+      type: 'string',
+      description: 'Bill date normalized strictly to YYYY-MM-DD (assume DD/MM/YYYY for ambiguous slash/dash dates like 20/07/2026). Empty string if not found.',
+    },
+    partyName: {
+      type: 'string',
+      description: 'Customer, Buyer, Supplier, or M/s party name printed/written/spoken on the bill. Empty string if unclear.',
+    },
+    notes: {
+      type: 'string',
+      description: 'Short remarks, reference, or description if clearly present. Empty string if none.',
+    },
+    totalAmount: {
+      type: 'number',
+      description: 'Grand total bill amount in numbers (0 if unreadable or not present).',
+    },
+    direction: {
+      type: 'string',
+      description: 'One of "give", "take", or "" if unclear.',
+    },
+    transcript: {
+      type: 'string',
+      description: 'Clean summary/transcript of spoken audio (empty for image mode).',
+    },
+    items: {
+      type: 'array',
+      description: 'Line items extracted from the bill. Empty array if no clear line items.',
+      items: {
+        type: 'object',
+        properties: {
+          rowType: { type: 'string', description: '"plus" or "minus"' },
+          article: { type: 'string', description: 'Article / Item / Product name & description' },
+          size: { type: 'string', description: 'Size or Unit (e.g. Standard, L, Pairs, Kg, Dozen). Empty string if not stated.' },
+          qty: { type: 'number', description: 'Quantity (0 if unreadable or not stated)' },
+          rate: { type: 'number', description: 'Unit rate (0 if unreadable or not stated)' },
+          amount: { type: 'number', description: 'Line total amount (0 if unreadable or not stated)' },
+        },
+        required: ['article', 'qty', 'rate', 'amount'],
+      },
+    },
+    unreadableFields: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Names of fields that could not be clearly read (e.g. "billDate", "rate").',
+    },
+  },
+  required: ['billNo', 'billDate', 'partyName', 'totalAmount', 'items', 'unreadableFields'],
+};
+
+function sanitizeMimeType(rawMime: string): string {
+  const base = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (base === 'image/jpg') return 'image/jpeg';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  return base;
+}
+
+function normalizeExtractedBillPayload(raw: Record<string, unknown>) {
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const num = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : 0;
+  };
+  let billDate = str(raw.billDate);
+  // Ensure YYYY-MM-DD
+  if (billDate && !/^\d{4}-\d{2}-\d{2}$/.test(billDate)) {
+    const dmy = billDate.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
+    if (dmy) {
+      const dd = dmy[1].padStart(2, '0');
+      const mm = dmy[2].padStart(2, '0');
+      const yyyy = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+      const dayN = Number(dd);
+      const monN = Number(mm);
+      if (monN >= 1 && monN <= 12 && dayN >= 1 && dayN <= 31) {
+        billDate = `${yyyy}-${mm}-${dd}`;
+      } else {
+        billDate = '';
+      }
+    } else {
+      billDate = '';
+    }
+  }
+  const rawItems = Array.isArray(raw.items) ? raw.items : [];
+  const items = rawItems
+    .map((entry) => {
+      const it = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+      const article = str(it.article);
+      const size = str(it.size);
+      let qty = num(it.qty);
+      let rate = num(it.rate);
+      let amount = num(it.amount);
+      if (qty > 0 && rate > 0 && amount === 0) {
+        amount = Number((qty * rate).toFixed(2));
+      } else if (qty > 0 && amount > 0 && rate === 0) {
+        rate = Number((amount / qty).toFixed(2));
+      } else if (rate > 0 && amount > 0 && qty === 0) {
+        qty = Number((amount / rate).toFixed(2));
+      }
+      const rowType = str(it.rowType).toLowerCase() === 'minus' ? ('minus' as const) : ('plus' as const);
+      return { rowType, article, size, qty, rate, amount };
+    })
+    .filter((it) => it.article || it.qty > 0 || it.rate > 0 || it.amount > 0);
+
+  let totalAmount = num(raw.totalAmount);
+  if (totalAmount === 0 && items.length > 0) {
+    const sum = items.reduce((s, it) => s + (it.rowType === 'minus' ? -it.amount : it.amount), 0);
+    if (sum > 0) totalAmount = Number(sum.toFixed(2));
+  }
+
+  const dirRaw = str(raw.direction).toLowerCase();
+  const direction = dirRaw === 'give' || dirRaw === 'take' ? dirRaw : '';
+  const unreadableFields = Array.isArray(raw.unreadableFields)
+    ? raw.unreadableFields.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+
+  return {
+    billNo: str(raw.billNo),
+    billDate,
+    partyName: str(raw.partyName),
+    notes: str(raw.notes),
+    totalAmount,
+    direction,
+    transcript: str(raw.transcript),
+    items,
+    unreadableFields,
+  };
+}
+
+async function runWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const transient = /429|503|timeout|network|econnreset|unavailable/i.test(msg);
+    if (!transient) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return await fn();
+  }
+}
+
 async function startServer() {
   const app = express();
+  app.use('/api/ai', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '1mb' }));
+
+  app.post('/api/ai/extract-bill', async (req: Request, res: Response) => {
+    try {
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        res.status(503).json({
+          error: 'AI bill reader is not configured. Please add GEMINI_API_KEY in Settings > Secrets.',
+        });
+        return;
+      }
+
+      const mode = req.body?.mode === 'voice' ? 'voice' : req.body?.mode === 'image' ? 'image' : '';
+      const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+      const rawData = typeof req.body?.data === 'string' ? req.body.data.trim() : '';
+      const contextHint =
+        req.body?.contextHint && typeof req.body.contextHint === 'object' ? req.body.contextHint : {};
+
+      if (!mode || !rawData) {
+        res.status(400).json({ error: 'Please select a bill image/PDF or record a voice note first.' });
+        return;
+      }
+
+      const cleanBase64 = rawData.replace(/^data:[^;]+;base64,/, '').trim();
+      if (!cleanBase64 || cleanBase64.length > 14_000_000) {
+        res.status(400).json({ error: 'File or audio recording is too large or empty.' });
+        return;
+      }
+
+      const cleanMime = sanitizeMimeType(rawMime);
+      const isPdf = cleanMime === 'application/pdf';
+      const isImg = ALLOWED_IMAGE_MIMES.has(cleanMime);
+      const isAudio = ALLOWED_AUDIO_MIMES.has(cleanMime);
+
+      if (mode === 'image' && !isImg && !isPdf) {
+        res.status(400).json({ error: `Unsupported bill file type (${cleanMime || 'unknown'}). Use JPG, PNG, WebP, or PDF.` });
+        return;
+      }
+      if (mode === 'voice' && !isAudio) {
+        res.status(400).json({ error: `Unsupported audio format (${cleanMime || 'unknown'}).` });
+        return;
+      }
+
+      const knownParties: string[] = Array.isArray(contextHint.knownParties)
+        ? contextHint.knownParties
+            .filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0)
+            .slice(0, 60)
+        : [];
+      const currency = typeof contextHint.currency === 'string' && contextHint.currency.trim() ? contextHint.currency.trim() : 'Rs.';
+      const ledgerScope = typeof contextHint.ledgerScope === 'string' ? contextHint.ledgerScope : 'local';
+      const entryKind = contextHint.entryKind === 'random_entry' ? 'random_entry' : 'bill';
+
+      const systemInstruction = [
+        'You are an accurate Pakistani/South Asian factory & wholesale invoice/khata OCR and voice-entry parser.',
+        'Extract bill/entry fields strictly as JSON matching the schema.',
+        'Rules:',
+        '1. NEVER invent, guess, or hallucinate unreadable handwritten numbers or names. If a field is unclear or missing, leave string fields as "" and numeric fields as 0, and add its name to unreadableFields.',
+        '2. Dates on bills follow DD/MM/YYYY (day first, then month, then year). Convert extracted date to YYYY-MM-DD.',
+        '3. Look for Party / Customer / Supplier name after labels like M/s, Messers, Name, Party, Customer, To, From, or header buyer box.',
+        '4. Extract every legible line item (article/description, size/unit, qty, rate, line amount). If handwritten item is only "Item Name" and "Amount" without qty/rate, set article and amount, leaving qty=0 and rate=0.',
+        '5. If the bill or voice specifies a grand total (e.g., Total 6,630 or amount 6630), put it in totalAmount.',
+        knownParties.length > 0
+          ? `6. Existing ${ledgerScope} parties in this ERP (match spelling when clearly the same party, otherwise keep what is written/spoken): ${knownParties.join(' | ')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const promptText =
+        mode === 'image'
+          ? `Read this ${entryKind === 'random_entry' ? 'voucher/receipt/bill' : 'bill/invoice'} carefully (printed or handwritten, English or Urdu numerals/text, currency ${currency}). Extract Bill No., Bill Date (DD/MM/YYYY -> YYYY-MM-DD), Party (M/s) name, line items (article, size/unit, qty, rate, amount), and Grand Total. Leave unclear fields blank.`
+          : `Listen carefully to this voice note (supports English, Urdu, and Roman Urdu, e.g. "Bill number 4516, party ATRACTION GRAPHICS, amount 6630"). Transcribe what was spoken into "transcript" and extract billNo, billDate (YYYY-MM-DD), partyName, items, totalAmount, and notes. Leave unmentioned fields blank/0.`;
+
+      let interactionText: string | undefined;
+
+      if (mode === 'voice') {
+        try {
+          const voiceInteraction = await runWithRetry(() =>
+            ai.interactions.create({
+              model: 'gemini-4-hydrogen',
+              system_instruction: systemInstruction,
+              input: [
+                {
+                  type: 'audio',
+                  mime_type: cleanMime,
+                  data: cleanBase64,
+                },
+                {
+                  type: 'text',
+                  text: promptText,
+                },
+              ],
+              generation_config: { thinking_level: 'low' },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: BILL_EXTRACT_SCHEMA,
+              },
+              store: false,
+            })
+          );
+          interactionText = voiceInteraction.output_text;
+        } catch {
+          // Fallback: transcribe via dedicated audioAi model then structure via gemini-4-hydrogen
+          const transcribed = await runWithRetry(() =>
+            audioAi.interactions.create({
+              model: 'gemini-3.5-transcribe',
+              input: [
+                {
+                  type: 'audio',
+                  mime_type: cleanMime,
+                  data: cleanBase64,
+                },
+                {
+                  type: 'text',
+                  text: 'Transcribe this voice note verbatim. It may mix English, Urdu, Roman Urdu, party names, bill numbers, and amounts.',
+                },
+              ],
+              store: false,
+            })
+          );
+          const transcript = transcribed.output_text?.trim() || '';
+          if (!transcript) {
+            throw new Error('Could not hear clear speech in the voice note. Please try speaking closer to the mic.');
+          }
+          const structured = await runWithRetry(() =>
+            ai.interactions.create({
+              model: 'gemini-4-hydrogen',
+              system_instruction: systemInstruction,
+              input: `Voice transcript: "${transcript}"\n\n${promptText}`,
+              generation_config: { thinking_level: 'low' },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: BILL_EXTRACT_SCHEMA,
+              },
+              store: false,
+            })
+          );
+          interactionText = structured.output_text;
+          if (interactionText) {
+            const parsed = JSON.parse(interactionText) as Record<string, unknown>;
+            if (!parsed.transcript) parsed.transcript = transcript;
+            res.json({ ok: true, data: normalizeExtractedBillPayload(parsed) });
+            return;
+          }
+        }
+      } else {
+        const mediaBlock = isPdf
+          ? {
+              type: 'document' as const,
+              mime_type: 'application/pdf',
+              data: cleanBase64,
+            }
+          : {
+              type: 'image' as const,
+              mime_type: cleanMime,
+              data: cleanBase64,
+            };
+
+        const imageInteraction = await runWithRetry(() =>
+          ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            system_instruction: systemInstruction,
+            input: [
+              mediaBlock,
+              {
+                type: 'text',
+                text: promptText,
+              },
+            ],
+            generation_config: { thinking_level: 'low' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: BILL_EXTRACT_SCHEMA,
+            },
+            store: false,
+          })
+        );
+        interactionText = imageInteraction.output_text;
+      }
+
+      const rawJsonStr = interactionText?.trim() || '{}';
+      const parsed = JSON.parse(rawJsonStr) as Record<string, unknown>;
+      res.json({ ok: true, data: normalizeExtractedBillPayload(parsed) });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'AI could not read this bill right now.';
+      const isKeyErr = /API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(msg);
+      const isQuotaErr = /RESOURCE_EXHAUSTED|429/i.test(msg);
+      const status = isKeyErr ? 403 : isQuotaErr ? 429 : 500;
+      res.status(status).json({
+        error: isKeyErr
+          ? 'Gemini API key error. Please verify GEMINI_API_KEY in Settings > Secrets.'
+          : isQuotaErr
+            ? 'AI rate limit reached temporarily. Please wait a few seconds and try again.'
+            : msg,
+      });
+    }
+  });
 
   app.post('/api/ledger/verify-local-key', (req: Request, res: Response) => {
     const rawKey = typeof req.body?.key === 'string' ? req.body.key.trim() : '';

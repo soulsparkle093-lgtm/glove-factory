@@ -1,12 +1,12 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ExportBill, Party, PartyTransaction } from '../types/factory';
+import { ExportBill, Party, PartyTransaction, ReceiveBill } from '../types/factory';
 import { FactorySettings } from '../data/initialFactoryData';
 import { formatGloveItemName } from './formHelpers';
 import { splitBillItemsAndAdjustments } from './billAdjustments';
 
 import { toPlainDateYMD } from './factoryFormatters';
-import { openPdfInViewer } from './pdfViewerBus';
+import { openPdfInViewer, sharePdfDocument } from './pdfViewerBus';
 import {
   formatLedgerEntryDisplay,
   getExportBillHighAimsSpec,
@@ -18,16 +18,13 @@ import {
   YOU_GOT_RGB
 } from './ledgerBalanceColor';
 
-const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
 export const formatDDMMYYYY = (dateStr?: string): string => {
   if (!dateStr || dateStr === '-') return '-';
   const clean = toPlainDateYMD(dateStr);
   if (!clean) return dateStr;
   const parts = clean.split('-');
   if (parts.length === 3) {
-    return `${parts[2]}-${parts[1]}-${parts[0]}`;
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
   }
   return dateStr;
 };
@@ -41,14 +38,7 @@ export const formatKhataDateTime = (dateStr?: unknown, timestampStr?: unknown): 
         : '';
   if (!baseDate) return '-';
 
-  const [y, m, dayNum] = baseDate.split('-').map(Number);
-  if (!y || !m || !dayNum) return baseDate;
-  const utc = new Date(Date.UTC(y, m - 1, dayNum));
-
-  const weekday = WEEKDAY_NAMES_SHORT[utc.getUTCDay()] || '';
-  const day = String(dayNum).padStart(2, '0');
-  const month = MONTH_NAMES_SHORT[m - 1] || '';
-  const yr = String(y).slice(-2);
+  const dmy = formatDDMMYYYY(baseDate);
 
   let timePart = '';
   let parsedTs: Date | null = null;
@@ -86,10 +76,10 @@ export const formatKhataDateTime = (dateStr?: unknown, timestampStr?: unknown): 
       minute: '2-digit',
       hour12: true
     });
-    timePart = ` - ${karachiTime}`;
+    timePart = ` | ${karachiTime}`;
   }
 
-  return `${weekday}, ${day} ${month} ${yr}${timePart}`;
+  return `${dmy}${timePart}`;
 };
 
 export const getExportSellerName = (factoryName?: string): string => {
@@ -107,6 +97,14 @@ export const getExportSellerName = (factoryName?: string): string => {
 const formatRs = (amount: number, currency = 'Rs.'): string => {
   const num = Number(amount) || 0;
   return `${currency} ${Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+};
+
+const formatRsSigned = (amount: number, currency = 'Rs.'): string => {
+  const num = Number(amount) || 0;
+  if (Math.abs(num) < 0.005) return `${currency} 0`;
+  return num < 0
+    ? `- ${currency} ${Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+    : `${currency} ${num.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 };
 
 const drawWhiteHeader = (doc: jsPDF, sellerName: string, subtitle: string) => {
@@ -173,7 +171,7 @@ export const downloadExportPartyListPdf = (params: {
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
+    `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
     10,
     39.5
   );
@@ -311,7 +309,7 @@ export const downloadExportPartyKhataPdf = (params: {
   doc.setFontSize(9);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    `Date: ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}  |  Phone: ${party.phone || '-'}  |  Entries: ${chronological.length}`,
+    `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Phone: ${party.phone || '-'}  |  Entries: ${chronological.length}`,
     10,
     39.5
   );
@@ -341,7 +339,7 @@ export const downloadExportPartyKhataPdf = (params: {
               fallback: 'Entry'
             });
             const detailText = disp.billNoLabel
-              ? [`${disp.billNoLabel}  [BILL]`, disp.itemsLabel, disp.detailText].filter(Boolean).join(' · ')
+              ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
               : disp.detailText;
             const gaveAmt = Number(r.youGave ?? r.billAmount ?? 0);
             const gotAmt = Number(r.youGot ?? r.paymentReceived ?? 0);
@@ -425,11 +423,11 @@ export const downloadExportPartyKhataPdf = (params: {
   });
 };
 
-export const downloadExportBillPdf = (params: {
+export const buildExportBillPdfDoc = (params: {
   bill: ExportBill;
   party?: Party | null;
   settings: FactorySettings;
-}) => {
+}): { doc: jsPDF; fileName: string; title: string } => {
   const { bill, party, settings } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -499,6 +497,8 @@ export const downloadExportBillPdf = (params: {
   doc.text(formatDDMMYYYY(bill.date), pageWidth - 14, 56, { align: 'right' });
 
   const split = splitBillItemsAndAdjustments(bill);
+  const effBillAmt = bill.isCancelled ? 0 : (Number(bill.billAmount) || 0);
+  const hasAttachments = Array.isArray(bill.attachments) && bill.attachments.length > 0;
   const items =
     split.glovesItems.length > 0
       ? split.glovesItems.map((it, idx) => {
@@ -511,17 +511,17 @@ export const downloadExportBillPdf = (params: {
             it.rowType === 'minus' ? `- ${formatRs(Number(it.amount) || 0, currency)}` : formatRs(Number(it.amount) || 0, currency)
           ];
         })
-      : split.adjustments.length > 0
+      : split.adjustments.length > 0 || (hasAttachments && Math.abs(effBillAmt) < 0.005)
         ? []
         : [
             [
               1,
               isMaterialReceipt
                 ? (bill.description || 'Material Receipt')
-                : formatGloveItemName(bill.description || 'Export Gloves'),
+                : formatGloveItemName(bill.description || 'Bill Entry'),
               (Number(bill.totalPairs) || 0).toLocaleString(),
               '-',
-              formatRs(bill.billAmount, currency)
+              formatRsSigned(effBillAmt, currency)
             ]
           ];
 
@@ -563,7 +563,7 @@ export const downloadExportBillPdf = (params: {
           } else {
             const isGiveEntry = bill.entryType === 'give';
             const baseGave = bill.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
-            const isGaveSide = (Number(bill.billAmount) || 0) < 0 ? !baseGave : baseGave;
+            const isGaveSide = effBillAmt < 0 ? !baseGave : baseGave;
             data.cell.styles.textColor = isGaveSide ? [220, 38, 38] : [22, 163, 74];
           }
         }
@@ -571,6 +571,12 @@ export const downloadExportBillPdf = (params: {
     });
     const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
     y = (typeof last?.finalY === 'number' ? last.finalY : 120) + 6;
+  } else if (hasAttachments && split.adjustments.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Attached Files: ${bill.attachments!.length} document/photo attached.`, 14, y);
+    y += 8;
   }
 
   if (split.adjustments.length > 0) {
@@ -618,71 +624,144 @@ export const downloadExportBillPdf = (params: {
     y += 4;
   }
 
-  const paidAmt = Number(bill.paidAmount) || 0;
-  const remBal = Math.max(0, (Number(bill.billAmount) || 0) - paidAmt);
+  // Requirement 10: Compact Bill Summary — zero (0) lines are hidden; Total Amount & FINAL BALANCE always visible
+  const totalPlusVal = Number(bill.totalPlusAmount) || 0;
+  const totalMinusVal = Number(bill.totalMinusAmount) || 0;
+  const othersVal = Number(bill.othersAmount) || 0;
+  const specDiscVal = Number(bill.specialDiscount) || 0;
+  const advVal = Number(bill.advanceAmount) || 0;
+  const expVal = Number(bill.expenseAmount) || 0;
+  const cashExpVal = Number(bill.cashExpenseAmount) || 0;
+  const paidAmt = bill.isCancelled ? 0 : (Number(bill.paidAmount) || 0);
+  const preBalVal = Number(bill.preBalanceSnapshot) || 0;
+  const netAfterAdv = effBillAmt - advVal - expVal - cashExpVal;
+  const finalBalanceVal = bill.isCancelled
+    ? preBalVal
+    : bill.finalTotalAmount !== undefined
+      ? Number(bill.finalTotalAmount) || 0
+      : netAfterAdv + preBalVal - paidAmt;
 
-  if (split.hasAnyAdjustments) {
-    const summaryX = pageWidth - 82;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(0, 0, 0);
-    doc.text('Total Gloves Pairs:', summaryX, y);
-    doc.text(`${split.glovesTotalPairs.toLocaleString()} Pairs`, pageWidth - 14, y, { align: 'right' });
-    y += 5.5;
-    doc.text('Total Gloves Amount:', summaryX, y);
-    doc.text(formatRs(split.glovesAmount, currency), pageWidth - 14, y, { align: 'right' });
-    y += 5.5;
-    doc.setTextColor(5, 120, 80);
-    doc.text('+ Total Expenses:', summaryX, y);
-    doc.text(`+ ${formatRs(split.totalExpensePlus, currency)}`, pageWidth - 14, y, { align: 'right' });
-    y += 5.5;
-    doc.text('+ Total Freight:', summaryX, y);
-    doc.text(`+ ${formatRs(split.totalFreightPlus, currency)}`, pageWidth - 14, y, { align: 'right' });
-    if (split.totalOtherPlus > 0) {
-      y += 5.5;
-      doc.text('+ Total Tax / Other:', summaryX, y);
-      doc.text(`+ ${formatRs(split.totalOtherPlus, currency)}`, pageWidth - 14, y, { align: 'right' });
-    }
-    y += 5.5;
-    doc.setTextColor(190, 18, 60);
-    doc.text('- Total Minus:', summaryX, y);
-    doc.text(`- ${formatRs(split.totalAdjustmentsMinus, currency)}`, pageWidth - 14, y, { align: 'right' });
-    y += 6;
-    doc.setDrawColor(0, 0, 0);
-    doc.line(summaryX, y - 3, pageWidth - 14, y - 3);
-    doc.setFontSize(11);
-    doc.setTextColor(0, 0, 0);
-    doc.text('TOTAL BALANCE:', summaryX, y + 2);
-    doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y + 2, { align: 'right' });
-    if (paidAmt > 0) {
-      y += 7;
-      doc.setFontSize(9);
-      doc.text('Advance / Paid:', summaryX, y + 2);
-      doc.text(`- ${formatRs(paidAmt, currency)}`, pageWidth - 14, y + 2, { align: 'right' });
-      y += 5.5;
-      doc.setFontSize(10);
-      doc.text('Remaining Balance:', summaryX, y + 2);
-      doc.text(formatRs(remBal, currency), pageWidth - 14, y + 2, { align: 'right' });
-    }
-  } else {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.setTextColor(0, 0, 0);
-    doc.text('Total', pageWidth - 65, y);
-    doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y, { align: 'right' });
+  const summaryX = pageWidth - 88;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
 
-    y += 7;
-    doc.setDrawColor(0, 0, 0);
-    doc.line(pageWidth - 70, y - 4, pageWidth - 14, y - 4);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.setTextColor(0, 0, 0);
-    doc.text('Grand Total', pageWidth - 65, y + 2);
-    doc.text(formatRs(bill.billAmount, currency), pageWidth - 14, y + 2, { align: 'right' });
+  if (Math.abs(totalPlusVal) >= 0.005) {
+    doc.setTextColor(22, 163, 74);
+    doc.text('Total Plus Amount:', summaryX, y);
+    doc.text(formatRs(totalPlusVal, currency), pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(totalMinusVal) >= 0.005) {
+    doc.setTextColor(220, 38, 38);
+    doc.text('Total Minus Amount:', summaryX, y);
+    doc.text(`- ${formatRs(totalMinusVal, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
   }
 
+  if (split.hasAnyAdjustments) {
+    if (split.glovesTotalPairs > 0) {
+      doc.setTextColor(0, 0, 0);
+      doc.text('Total Gloves Pairs:', summaryX, y);
+      doc.text(`${split.glovesTotalPairs.toLocaleString()} Pairs`, pageWidth - 14, y, { align: 'right' });
+      y += 5.5;
+    }
+    if (Math.abs(split.glovesAmount) >= 0.005) {
+      doc.setTextColor(0, 0, 0);
+      doc.text('Total Gloves Amount:', summaryX, y);
+      doc.text(formatRsSigned(split.glovesAmount, currency), pageWidth - 14, y, { align: 'right' });
+      y += 5.5;
+    }
+    if (split.totalExpensePlus > 0) {
+      doc.setTextColor(5, 120, 80);
+      doc.text('+ Total Expenses:', summaryX, y);
+      doc.text(`+ ${formatRs(split.totalExpensePlus, currency)}`, pageWidth - 14, y, { align: 'right' });
+      y += 5.5;
+    }
+    if (split.totalFreightPlus > 0) {
+      doc.setTextColor(5, 120, 80);
+      doc.text('+ Total Freight:', summaryX, y);
+      doc.text(`+ ${formatRs(split.totalFreightPlus, currency)}`, pageWidth - 14, y, { align: 'right' });
+      y += 5.5;
+    }
+    if (split.totalOtherPlus > 0) {
+      doc.setTextColor(5, 120, 80);
+      doc.text('+ Total Tax / Other:', summaryX, y);
+      doc.text(`+ ${formatRs(split.totalOtherPlus, currency)}`, pageWidth - 14, y, { align: 'right' });
+      y += 5.5;
+    }
+    if (split.totalAdjustmentsMinus > 0) {
+      doc.setTextColor(190, 18, 60);
+      doc.text('- Total Minus:', summaryX, y);
+      doc.text(`- ${formatRs(split.totalAdjustmentsMinus, currency)}`, pageWidth - 14, y, { align: 'right' });
+      y += 5.5;
+    }
+  }
+
+  if (Math.abs(othersVal) >= 0.005) {
+    doc.setTextColor(5, 120, 80);
+    doc.text('Others (+):', summaryX, y);
+    doc.text(`+ ${formatRs(othersVal, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(specDiscVal) >= 0.005) {
+    doc.setTextColor(190, 18, 60);
+    doc.text('Special Discount:', summaryX, y);
+    doc.text(`- ${formatRs(specDiscVal, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+
+  // Always show Total Amount (even if 0 or negative)
+  doc.setDrawColor(148, 163, 184);
+  doc.line(summaryX, y - 1.5, pageWidth - 14, y - 1.5);
+  y += 2.5;
+  doc.setFontSize(10);
+  doc.setTextColor(effBillAmt < 0 ? 190 : 0, effBillAmt < 0 ? 18 : 0, effBillAmt < 0 ? 60 : 0);
+  doc.text('Total Amount:', summaryX, y);
+  doc.text(formatRsSigned(effBillAmt, currency), pageWidth - 14, y, { align: 'right' });
+  y += 6;
+
+  doc.setFontSize(9);
+  if (Math.abs(advVal) >= 0.005) {
+    doc.setTextColor(190, 18, 60);
+    doc.text('Advance (Deducted):', summaryX, y);
+    doc.text(`- ${formatRs(advVal, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(expVal) >= 0.005) {
+    doc.setTextColor(190, 18, 60);
+    doc.text('Expense:', summaryX, y);
+    doc.text(`- ${formatRs(expVal, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(cashExpVal) >= 0.005) {
+    doc.setTextColor(190, 18, 60);
+    doc.text('Cash Expense:', summaryX, y);
+    doc.text(`- ${formatRs(cashExpVal, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(preBalVal) >= 0.005) {
+    doc.setTextColor(0, 0, 0);
+    doc.text('Previous Balance:', summaryX, y);
+    doc.text(formatRsSigned(preBalVal, currency), pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+  if (Math.abs(paidAmt) >= 0.005) {
+    doc.setTextColor(22, 163, 74);
+    doc.text('Paid Amount:', summaryX, y);
+    doc.text(`- ${formatRs(paidAmt, currency)}`, pageWidth - 14, y, { align: 'right' });
+    y += 5.5;
+  }
+
+  doc.setDrawColor(0, 0, 0);
+  doc.line(summaryX, y - 1.5, pageWidth - 14, y - 1.5);
+  y += 3;
+  doc.setFontSize(11);
+  doc.setTextColor(finalBalanceVal < 0 ? 190 : 0, finalBalanceVal < 0 ? 18 : 0, finalBalanceVal < 0 ? 60 : 0);
+  doc.text('FINAL BALANCE:', summaryX, y);
+  doc.text(formatRsSigned(finalBalanceVal, currency), pageWidth - 14, y, { align: 'right' });
+
   if (bill.description || bill.orderNo) {
-    y += 14;
+    y += 12;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(0, 0, 0);
@@ -697,9 +776,29 @@ export const downloadExportBillPdf = (params: {
   }
 
   const slug = (bill.billNo || 'bill').replace(/[^a-z0-9_-]+/gi, '-');
-  openPdfInViewer(doc, `bill-${slug}.pdf`, {
+  return {
+    doc,
+    fileName: `bill-${slug}.pdf`,
     title: `Bill No. ${stripHashes(bill.billNo)} — ${bill.companyName}`
-  });
+  };
+};
+
+export const downloadExportBillPdf = (params: {
+  bill: ExportBill;
+  party?: Party | null;
+  settings: FactorySettings;
+}) => {
+  const { doc, fileName, title } = buildExportBillPdfDoc(params);
+  openPdfInViewer(doc, fileName, { title });
+};
+
+export const shareExportBillPdf = async (params: {
+  bill: ExportBill;
+  party?: Party | null;
+  settings: FactorySettings;
+}) => {
+  const { doc, fileName, title } = buildExportBillPdfDoc(params);
+  return sharePdfDocument(doc, fileName, title);
 };
 
 export const downloadAllExportBillsPdf = (params: {
@@ -726,7 +825,7 @@ export const downloadAllExportBillsPdf = (params: {
     36
   );
   doc.setFontSize(8.5);
-  doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 42);
+  doc.text(`Generated: ${formatKhataDateTime(new Date().toISOString(), new Date())}`, 14, 42);
 
   autoTable(doc, {
     startY: 47,
@@ -812,7 +911,7 @@ export const downloadExportStockPdf = (params: {
   doc.setTextColor(0, 0, 0);
   doc.text(`Total Articles: ${items.length}  |  Total Stock Qty: ${totalQty.toLocaleString()} Pairs`, 14, 36);
   doc.setFontSize(8.5);
-  doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 42);
+  doc.text(`Generated: ${formatKhataDateTime(new Date().toISOString(), new Date())}`, 14, 42);
 
   autoTable(doc, {
     startY: 47,
@@ -877,7 +976,7 @@ export const downloadExportPaymentsPdf = (params: {
     36
   );
   doc.setFontSize(8.5);
-  doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 42);
+  doc.text(`Generated: ${formatKhataDateTime(new Date().toISOString(), new Date())}`, 14, 42);
 
   autoTable(doc, {
     startY: 47,
@@ -925,3 +1024,58 @@ export const downloadExportPaymentsPdf = (params: {
     title: 'Payments Summary Report'
   });
 };
+
+export const mapReceiveBillToExportBill = (rb: ReceiveBill): ExportBill => ({
+  id: rb.id,
+  billNo: rb.billNo,
+  date: rb.date,
+  partyId: rb.partyId,
+  companyName: rb.partyName || 'Supplier',
+  orderId: rb.orderId || '',
+  orderNo: rb.orderNo || '',
+  entryMode: rb.entryMode || 'manual',
+  entryType: 'give',
+  entryKind: rb.entryKind || 'bill',
+  billCategory: 'material_receipt',
+  ledgerScope: rb.ledgerScope,
+  items: rb.items,
+  adjustments: rb.adjustments,
+  glovesAmount: rb.subTotal,
+  totalPairs: rb.totalPairs || rb.qty || 0,
+  subTotal: rb.subTotal,
+  advanceAmount: rb.advanceLedgerCutAmount,
+  billAmount: rb.amount,
+  paidAmount: rb.paidAmount ?? (rb.status === 'paid' ? rb.amount : 0),
+  status: rb.status || 'unpaid',
+  isDispatched: false,
+  dispatchedOn: '',
+  attachments: rb.attachments,
+  description: rb.description,
+  createdAt: rb.createdAt,
+  updatedAt: rb.updatedAt
+});
+
+export const downloadReceiveBillPdf = (params: {
+  bill: ReceiveBill;
+  party?: Party | null;
+  settings: FactorySettings;
+}) => {
+  return downloadExportBillPdf({
+    bill: mapReceiveBillToExportBill(params.bill),
+    party: params.party,
+    settings: params.settings
+  });
+};
+
+export const shareReceiveBillPdf = async (params: {
+  bill: ReceiveBill;
+  party?: Party | null;
+  settings: FactorySettings;
+}) => {
+  return shareExportBillPdf({
+    bill: mapReceiveBillToExportBill(params.bill),
+    party: params.party,
+    settings: params.settings
+  });
+};
+

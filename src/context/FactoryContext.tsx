@@ -6537,11 +6537,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : (cleanItems && cleanItems.length > 0 ? itemsSum : (cleanAdjustments.length > 0 ? (Number(params.glovesAmount) || 0) : (Number(params.billAmount) || 0)));
     const rawAmount = Number((baseBeforeAdj + adjPlusTotal - adjMinusTotal).toFixed(2));
     const amount = hasPlusMinus ? rawAmount : Math.max(0, rawAmount);
+    const hasAttachments = Boolean(cleanAttachments && cleanAttachments.length > 0);
     const hasPositivePlusOrMinus =
       (hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0)) ||
       (cleanAdjustments.length > 0 && (adjPlusTotal > 0 || adjMinusTotal > 0));
-    if (!params.billNo.trim() || (!hasPositivePlusOrMinus && amount <= 0)) {
-      throw new Error('Bill No and positive Bill Amount are required.');
+    if (!params.billNo.trim() || (!hasPositivePlusOrMinus && amount <= 0 && !hasAttachments)) {
+      throw new Error('Bill No and either a positive Bill Amount or an attached PDF/picture are required.');
     }
 
     const advLedgerAdj = params.advanceLedgerAdjustment;
@@ -6696,14 +6697,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       totalPairs: pairs,
       billAmount: amount,
       paidAmount: initialPaidAmt,
-      status: (params.markPaid || (initialPaidAmt + effectiveAdvanceAmt + expAmt + cashExpAmt + advLedgerCutAmt >= amount)) ? 'paid' : 'unpaid',
+      status: (params.markPaid || (amount > 0 && initialPaidAmt + effectiveAdvanceAmt + expAmt + cashExpAmt + advLedgerCutAmt >= amount)) ? 'paid' : 'unpaid',
       isDispatched: false,
       dispatchedOn: '',
       linkedDeliveryIds: autoLinkedDeliveryIds.length > 0 ? autoLinkedDeliveryIds : undefined,
       description:
         advLedgerCutAmt > 0
           ? `Bill ${amount.toLocaleString()} - Advance Cut ${advLedgerCutAmt.toLocaleString()} = Payable ${payableNowAmount.toLocaleString()}`
-          : (params.description?.trim() || `${effScope === 'local' ? 'Local' : 'Export'} Bill ${params.billNo.trim()}${params.orderNo ? ` (${params.orderNo})` : ''}`),
+          : (params.description?.trim() || undefined),
       createdAt: now,
       updatedAt: now
     };
@@ -7215,11 +7216,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : (cleanItems && cleanItems.length > 0 ? itemsSum : (resolvedAdjustments.length > 0 ? (Number(updates.glovesAmount ?? existing.glovesAmount) || 0) : (Number(updates.billAmount) || 0)));
     const rawNewAmount = Number((baseBeforeAdj + adjPlusTotal - adjMinusTotal).toFixed(2));
     const newAmount = hasPlusMinus ? rawNewAmount : Math.max(0, rawNewAmount);
+    const nextBillCategory: BillCategory = updates.billCategory ?? existing.billCategory ?? 'gloves_pairs';
+    const nextAttachments: BillAttachment[] | undefined =
+      updates.attachments !== undefined
+        ? updates.attachments.filter(a => a && a.url)
+        : existing.attachments;
+    const hasAttachmentsUpdate = Boolean(nextAttachments && nextAttachments.length > 0);
     const hasPositivePlusOrMinus =
       (hasPlusMinus && (computedPlusAmt > 0 || computedMinusAmt > 0)) ||
       (resolvedAdjustments.length > 0 && (adjPlusTotal > 0 || adjMinusTotal > 0));
-    if (!updates.billNo.trim() || (!hasPositivePlusOrMinus && newAmount <= 0)) {
-      throw new Error('Bill No and positive Bill Amount are required.');
+    if (!updates.billNo.trim() || (!hasPositivePlusOrMinus && newAmount <= 0 && !hasAttachmentsUpdate)) {
+      throw new Error('Bill No and either a positive Bill Amount or an attached PDF/picture are required.');
     }
 
     const nextAdvAmt = isLocalPaperUpdate ? Math.max(0, Number(updates.advanceAmount ?? existing.advanceAmount) || 0) : existing.advanceAmount;
@@ -7239,16 +7246,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextStatus: 'paid' | 'unpaid' =
       updates.markPaid !== undefined
         ? (updates.markPaid ? 'paid' : 'unpaid')
-        : (totalSettled >= newAmount ? 'paid' : 'unpaid');
+        : (newAmount > 0 && totalSettled >= newAmount ? 'paid' : 'unpaid');
 
     const normArt = (s: string) => (s || '').trim().toLowerCase();
     const normSz = (s: string) => (s || '').trim().toLowerCase().replace(/^size\s*/i, '');
-
-    const nextBillCategory: BillCategory = updates.billCategory ?? existing.billCategory ?? 'gloves_pairs';
-    const nextAttachments: BillAttachment[] | undefined =
-      updates.attachments !== undefined
-        ? updates.attachments.filter(a => a && a.url)
-        : existing.attachments;
 
     // Stock return when unassigning/moving a linked Order bill to No Order / Unassigned
     const deletedDeliveryIdsLocal = new Set<string>();
@@ -7482,12 +7483,16 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
       if (!linkedBillTx) {
+        const nextMainTxType: 'credit' | 'debit' =
+          newAmount < 0
+            ? (nextType === 'give' ? 'debit' : 'credit')
+            : (nextType === 'give' ? 'credit' : 'debit');
         txsToUpsert.push({
           id: uniqueId('ptx-exb'),
           partyId: nextPartyId,
           partyName: nextCompanyName,
-          type: nextType === 'give' ? 'credit' : 'debit',
-          amount: newAmount,
+          type: nextMainTxType,
+          amount: Math.abs(newAmount),
           date: updatedBill.date,
           description: updatedBill.description || `Bill ${updatedBill.billNo}`,
           referenceType: 'export_bill',
@@ -8755,8 +8760,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ? Math.max(0, Number((itemsSubTotal + adjNet).toFixed(2)))
       : itemsSubTotal;
     const cleanBillNo = (params.billNo || '').trim();
-    if (!cleanBillNo || amount <= 0) {
-      throw new Error('Bill No. and a positive Bill Amount are required.');
+    const cleanAttachments = Array.isArray(params.attachments) ? params.attachments.filter(a => a && a.url) : [];
+    const hasAttachments = cleanAttachments.length > 0;
+    if (!cleanBillNo || (amount <= 0 && !hasAttachments)) {
+      throw new Error('Bill No. and either a positive Bill Amount or an attached PDF/picture are required.');
     }
 
     const advLedgerAdj = params.advanceLedgerAdjustment;
@@ -8843,7 +8850,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         payableNowAmount,
         paidAmount: advLedgerCutAmt
       } : {}),
-      status: (params.markPaid || advLedgerCutAmt >= amount) ? 'paid' : 'unpaid',
+      status: (params.markPaid || (amount > 0 && advLedgerCutAmt >= amount)) ? 'paid' : 'unpaid',
       itemCategory: params.itemCategory?.trim() || undefined,
       description:
         advLedgerCutAmt > 0
@@ -8853,9 +8860,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       bankName: params.bankName?.trim() || undefined,
       receiptNo: params.receiptNo?.trim() || undefined,
       linkedCuttingIds: params.linkedCuttingIds,
-      ...(Array.isArray(params.attachments) && params.attachments.length > 0
-        ? { attachments: params.attachments.filter(a => a && a.url) }
-        : {}),
+      ...(hasAttachments ? { attachments: cleanAttachments } : {}),
       createdCuttingByReceiveBill: false,
       createdAt: now,
       updatedAt: now
@@ -9473,7 +9478,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!party) throw new Error('Select a valid Advance Party.');
     const rawAmount = Number(data.amount) || 0;
     const hasBillItems = Array.isArray(data.items) && data.items.length > 0;
-    if (rawAmount === 0 && !hasBillItems) throw new Error('Enter a non-zero Advance amount.');
+    const cleanAttachments = Array.isArray(data.attachments) ? data.attachments.filter(a => a && a.url) : [];
+    const hasAttachments = cleanAttachments.length > 0;
+    if (rawAmount === 0 && !hasBillItems && !(data.entryKind === 'bill' && hasAttachments)) {
+      throw new Error('Enter a non-zero Advance amount or attach a bill PDF/picture.');
+    }
     if (data.type === 'correction' && !(data.correctionReason || '').trim()) {
       throw new Error('Correction Reason is mandatory for Correction Entries.');
     }
@@ -9494,11 +9503,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const auditId = uniqueId('aud');
     const cleanBillNo = (data.billNo || data.refNo || '').trim() || undefined;
     const cleanDetail = (data.detail || '').trim() || (
-      data.type === 'advance_given'
-        ? 'Advance Given'
-        : data.type === 'advance_recovered'
-          ? 'Advance Recovered'
-          : 'Correction Entry'
+      data.entryKind === 'bill'
+        ? ''
+        : data.type === 'advance_given'
+          ? 'Advance Given'
+          : data.type === 'advance_recovered'
+            ? 'Advance Recovered'
+            : 'Correction Entry'
     );
     const entryHash = computeEntryHash({
       id: entryId,
@@ -9670,7 +9681,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const rawAmount = Number(data.amount) || 0;
     const hasBillItems = Array.isArray(data.items) && data.items.length > 0;
-    if (rawAmount === 0 && !hasBillItems) throw new Error('Enter a non-zero Advance amount.');
+    const cleanAttachments = data.attachments !== undefined
+      ? data.attachments.filter(a => a && a.url)
+      : (existing.attachments || []);
+    const hasAttachments = cleanAttachments.length > 0;
+    if (rawAmount === 0 && !hasBillItems && !((data.entryKind || existing.entryKind) === 'bill' && hasAttachments)) {
+      throw new Error('Enter a non-zero Advance amount or attach a bill PDF/picture.');
+    }
 
     const signedAmount =
       data.type === 'advance_given'
@@ -9686,7 +9703,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const computerName = formatComputerLabel();
     const auditId = uniqueId('aud');
     const cleanBillNo = (data.billNo || data.refNo || existing.billNo || existing.refNo || '').trim() || undefined;
-    const cleanDetail = (data.detail || '').trim() || existing.detail;
+    const cleanDetail = data.detail !== undefined ? data.detail.trim() : existing.detail;
     const entryHash = computeEntryHash({
       id: entryId,
       partyId: party.id,
@@ -10064,8 +10081,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ? Math.max(0, Number((itemsSubTotal + adjNet).toFixed(2)))
       : itemsSubTotal;
     const cleanBillNo = (params.billNo || '').trim();
-    if (!cleanBillNo || amount <= 0) {
-      throw new Error('Bill No. and a positive Bill Amount are required.');
+    const resolvedAttachments = params.attachments !== undefined
+      ? params.attachments.filter(a => a && a.url)
+      : (existing.attachments || []);
+    const hasAttachments = resolvedAttachments.length > 0;
+    if (!cleanBillNo || (amount <= 0 && !hasAttachments)) {
+      throw new Error('Bill No. and either a positive Bill Amount or an attached PDF/picture are required.');
     }
 
     const effDate = params.date || existing.date;

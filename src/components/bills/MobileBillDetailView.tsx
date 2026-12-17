@@ -492,38 +492,55 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {items.map((it, idx) => (
-                    <tr
-                      key={it.id || idx}
-                      className={
-                        isCancelled
-                          ? 'opacity-60 line-through'
-                          : it.isMinus
-                            ? 'bg-rose-50/70'
-                            : 'bg-white'
-                      }
-                    >
-                      <td className="py-2 px-2 font-bold text-slate-900 break-words leading-snug align-top">
-                        {preserveRawArticle ? it.article : formatGloveItemName(it.article)}
-                        {it.subLabel && (
-                          <span className="block text-[9.5px] font-mono font-normal text-slate-500 mt-0.5 break-words">
-                            {it.subLabel}
-                          </span>
-                        )}
+                  {items.length > 0 ? (
+                    items.map((it, idx) => (
+                      <tr
+                        key={it.id || idx}
+                        className={
+                          isCancelled
+                            ? 'opacity-60 line-through'
+                            : it.isMinus
+                              ? 'bg-rose-50/70'
+                              : 'bg-white'
+                        }
+                      >
+                        <td className="py-2 px-2 font-bold text-slate-900 break-words leading-snug align-top">
+                          {preserveRawArticle ? it.article : formatGloveItemName(it.article)}
+                          {it.subLabel && (
+                            <span className="block text-[9.5px] font-mono font-normal text-slate-500 mt-0.5 break-words">
+                              {it.subLabel}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-1 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
+                          {Number(it.qty || 0).toLocaleString()}
+                        </td>
+                        <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
+                          {it.rate > 0 ? formatCurrency(it.rate, currency) : '-'}
+                        </td>
+                        <td className={`py-2 px-2 text-right font-mono tabular-nums font-black whitespace-nowrap text-[10.5px] sm:text-[12px] align-top ${it.isMinus ? 'text-rose-700' : 'text-slate-900'}`}>
+                          {it.isMinus
+                            ? `- ${formatCurrency(Math.abs(Number(it.amount) || 0), currency)}`
+                            : formatCurrency(Number(it.amount) || 0, currency)}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr className="bg-white">
+                      <td className="py-2.5 px-2 font-bold text-slate-500 break-words leading-snug align-top">
+                        {attachments && attachments.length > 0
+                          ? 'Attachment-only Bill (PDF / Picture attached)'
+                          : detailsNote || 'Bill Entry'}
                       </td>
-                      <td className="py-2 px-1 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
-                        {Number(it.qty || 0).toLocaleString()}
-                      </td>
-                      <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
-                        {it.rate > 0 ? formatCurrency(it.rate, currency) : '-'}
-                      </td>
-                      <td className={`py-2 px-2 text-right font-mono tabular-nums font-black whitespace-nowrap text-[10.5px] sm:text-[12px] align-top ${it.isMinus ? 'text-rose-700' : 'text-slate-900'}`}>
-                        {it.isMinus
-                          ? `- ${formatCurrency(Math.abs(Number(it.amount) || 0), currency)}`
-                          : formatCurrency(Number(it.amount) || 0, currency)}
+                      <td className="py-2.5 px-1 text-right font-mono tabular-nums text-slate-400 align-top">-</td>
+                      <td className="py-2.5 px-1 text-right font-mono tabular-nums text-slate-400 align-top">-</td>
+                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-black text-slate-900 whitespace-nowrap align-top">
+                        {totalAmount < 0
+                          ? `-${formatCurrency(Math.abs(totalAmount), currency)}`
+                          : formatCurrency(totalAmount, currency)}
                       </td>
                     </tr>
-                  ))}
+                  )}
                 </tbody>
                 <tfoot className={`border-t-2 font-black ${isCancelled ? 'bg-rose-50 border-rose-200' : 'bg-blue-50 border-blue-200'}`}>
                   <tr>
@@ -595,28 +612,36 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                 })}
               </div>
               <div className="bg-slate-50 border-t border-slate-200 p-3 space-y-1 text-[11px] sm:text-xs font-mono">
-                <div className="flex items-center justify-between gap-2 text-slate-700 font-bold">
-                  <span className="min-w-0 break-words">Total Gloves Amount</span>
-                  <span className="shrink-0 tabular-nums font-black text-slate-900 whitespace-nowrap">{formatCurrency(glovesAmount ?? 0, currency)}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-emerald-700 font-bold">
-                  <span className="min-w-0 break-words">+ Total Expenses</span>
-                  <span className="shrink-0 tabular-nums font-black whitespace-nowrap">+ {formatCurrency(totalExpensePlus, currency)}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-emerald-700 font-bold">
-                  <span className="min-w-0 break-words">+ Total Freight</span>
-                  <span className="shrink-0 tabular-nums font-black whitespace-nowrap">+ {formatCurrency(totalFreightPlus, currency)}</span>
-                </div>
+                {Math.abs(glovesAmount ?? 0) >= 0.005 && (
+                  <div className="flex items-center justify-between gap-2 text-slate-700 font-bold">
+                    <span className="min-w-0 break-words">Total Gloves Amount</span>
+                    <span className="shrink-0 tabular-nums font-black text-slate-900 whitespace-nowrap">{formatCurrency(glovesAmount ?? 0, currency)}</span>
+                  </div>
+                )}
+                {totalExpensePlus > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-emerald-700 font-bold">
+                    <span className="min-w-0 break-words">+ Total Expenses</span>
+                    <span className="shrink-0 tabular-nums font-black whitespace-nowrap">+ {formatCurrency(totalExpensePlus, currency)}</span>
+                  </div>
+                )}
+                {totalFreightPlus > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-emerald-700 font-bold">
+                    <span className="min-w-0 break-words">+ Total Freight</span>
+                    <span className="shrink-0 tabular-nums font-black whitespace-nowrap">+ {formatCurrency(totalFreightPlus, currency)}</span>
+                  </div>
+                )}
                 {totalOtherPlus > 0 && (
                   <div className="flex items-center justify-between gap-2 text-emerald-700 font-bold">
                     <span className="min-w-0 break-words">+ Total Tax / Other</span>
                     <span className="shrink-0 tabular-nums font-black whitespace-nowrap">+ {formatCurrency(totalOtherPlus, currency)}</span>
                   </div>
                 )}
-                <div className="flex items-center justify-between gap-2 text-rose-700 font-bold">
-                  <span className="min-w-0 break-words">- Total Minus</span>
-                  <span className="shrink-0 tabular-nums font-black whitespace-nowrap">- {formatCurrency(totalAdjustmentsMinus, currency)}</span>
-                </div>
+                {totalAdjustmentsMinus > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-rose-700 font-bold">
+                    <span className="min-w-0 break-words">- Total Minus</span>
+                    <span className="shrink-0 tabular-nums font-black whitespace-nowrap">- {formatCurrency(totalAdjustmentsMinus, currency)}</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-300 text-xs sm:text-sm font-black text-blue-700">
                   <span className="min-w-0 break-words">= TOTAL BALANCE</span>
                   <span className="shrink-0 tabular-nums whitespace-nowrap">
