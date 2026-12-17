@@ -116,6 +116,196 @@ export interface OrderDeliveryBreakdownResult {
   hasUnspecifiedSizeEntries: boolean;
 }
 
+export interface UnlinkedExportBillOutEntry {
+  id: string;
+  billId: string;
+  billNo: string;
+  date: string;
+  orderId: string;
+  orderNo: string;
+  companyName: string;
+  article: string;
+  size: string;
+  qty: number;
+  rate: number;
+  amount: number;
+  description?: string;
+}
+
+/**
+ * Computes Export Bill items that represent direct/extra Stock OUT and Order delivery
+ * (not already backed by a matching deliveryHistory row).
+ * Pass 1 claims explicit links (linkedDeliveryIds / billNo) with remaining available quantity.
+ * Pass 2 claims remaining unclaimed deliveries for non-manual order-linked bills without linkedDeliveryIds.
+ * Any remaining bill item qty >= 1 is emitted deterministically as `expbill-${b.id}-${idx}`.
+ */
+export function computeUnlinkedExportBillOutEntries(params: {
+  exportBills?: ExportBill[];
+  deliveryHistory?: DeliveryHistoryEntry[];
+  deletedDeliveryIds?: Set<string> | string[];
+  deletedOrderIds?: Set<string> | string[];
+  targetArticle?: string;
+}): UnlinkedExportBillOutEntry[] {
+  const {
+    exportBills = [],
+    deliveryHistory = [],
+    deletedDeliveryIds,
+    deletedOrderIds,
+    targetArticle
+  } = params;
+
+  const deletedDelSet =
+    deletedDeliveryIds instanceof Set
+      ? deletedDeliveryIds
+      : new Set(deletedDeliveryIds || []);
+  const deletedOrdSet =
+    deletedOrderIds instanceof Set
+      ? deletedOrderIds
+      : new Set(deletedOrderIds || []);
+  const targetArtNorm = targetArticle ? normalizeTextKey(targetArticle) : '';
+
+  const activeDeliveries = (deliveryHistory || []).filter(d => {
+    if (!d || deletedDelSet.has(d.id) || (d as any).isDeleted) return false;
+    if (d.article && d.article.includes(',')) return false;
+    if (d.orderId && deletedOrdSet.has(d.orderId)) return false;
+    if (d.customerOrderId && deletedOrdSet.has(d.customerOrderId)) return false;
+    if (isReturnInwardEntry(d)) return false;
+    return Math.abs(Number(d.quantity) || 0) > 0;
+  });
+
+  const availByDelId = new Map<string, number>();
+  activeDeliveries.forEach(d => {
+    availByDelId.set(d.id, Math.abs(Number(d.quantity) || 0));
+  });
+
+  interface PendingBillLine {
+    id: string;
+    bill: ExportBill;
+    article: string;
+    artNorm: string;
+    size: string;
+    szCanon: string;
+    origQty: number;
+    remainingQty: number;
+    rate: number;
+    amount: number;
+    date: string;
+  }
+
+  const pendingLines: PendingBillLine[] = [];
+
+  (exportBills || []).forEach(b => {
+    if (!b || b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+    if (b.orderId && deletedOrdSet.has(b.orderId)) return;
+    const dateStr = toPlainDateYMD(b.date || b.createdAt) || getTodayKarachiDate();
+    (b.items || []).forEach((itm, idx) => {
+      if (itm.rowType === 'minus') return;
+      const art = (itm.article || '').trim();
+      if (!art || isNonStockLedgerEntryName(art)) return;
+      const expId = `expbill-${b.id}-${idx}`;
+      if (deletedDelSet.has(expId)) return;
+      const qty = Math.abs(Number(itm.qty) || 0);
+      if (qty <= 0) return;
+      const cleanSize = (itm.size || 'Standard').trim() || 'Standard';
+      const rate = Number(itm.rate) || 0;
+      pendingLines.push({
+        id: expId,
+        bill: b,
+        article: art,
+        artNorm: normalizeTextKey(art),
+        size: cleanSize,
+        szCanon: canonicalSizeKey(cleanSize),
+        origQty: qty,
+        remainingQty: qty,
+        rate,
+        amount: Number(itm.amount) || qty * rate,
+        date: dateStr
+      });
+    });
+  });
+
+  const consumeFromDeliveries = (
+    line: PendingBillLine,
+    matcher: (d: DeliveryHistoryEntry) => boolean
+  ) => {
+    for (const d of activeDeliveries) {
+      if (line.remainingQty <= 0) break;
+      const avail = availByDelId.get(d.id) || 0;
+      if (avail <= 0) continue;
+      if (!matcher(d)) continue;
+      const take = Math.min(line.remainingQty, avail);
+      availByDelId.set(d.id, avail - take);
+      line.remainingQty -= take;
+    }
+  };
+
+  // Pass 1: Explicit links (linkedDeliveryIds or matching non-empty billNo)
+  pendingLines.forEach(line => {
+    const linkedIds = new Set(line.bill.linkedDeliveryIds || []);
+    const bBillNoLow = normalizeTextKey(line.bill.billNo);
+    const hasExplicitLink = (d: DeliveryHistoryEntry) =>
+      linkedIds.has(d.id) || (Boolean(bBillNoLow) && normalizeTextKey(d.billNo) === bBillNoLow);
+
+    if (linkedIds.size === 0 && !bBillNoLow) return;
+
+    consumeFromDeliveries(line, d => {
+      if (normalizeTextKey(d.article) !== line.artNorm) return false;
+      if (!hasExplicitLink(d)) return false;
+      const dSz = canonicalSizeKey(d.size);
+      if (!line.szCanon || line.szCanon === 'standard' || !dSz || dSz === 'standard') return true;
+      return dSz === line.szCanon;
+    });
+
+    if (line.remainingQty > 0 && linkedIds.size > 0) {
+      consumeFromDeliveries(line, d => normalizeTextKey(d.article) === line.artNorm && linkedIds.has(d.id));
+    }
+  });
+
+  // Pass 2: Automatic bills linked only via orderId (without linkedDeliveryIds) consume unclaimed order deliveries
+  pendingLines.forEach(line => {
+    if (line.remainingQty <= 0) return;
+    if (!line.bill.orderId) return;
+    if (line.bill.entryMode === 'manual') return;
+    if ((line.bill.linkedDeliveryIds || []).length > 0) return;
+    const ordId = line.bill.orderId;
+    consumeFromDeliveries(line, d => {
+      if (normalizeTextKey(d.article) !== line.artNorm) return false;
+      if (d.orderId !== ordId && d.customerOrderId !== ordId) return false;
+      const dSz = canonicalSizeKey(d.size);
+      if (!line.szCanon || line.szCanon === 'standard' || !dSz || dSz === 'standard') return true;
+      return dSz === line.szCanon;
+    });
+    if (line.remainingQty > 0) {
+      consumeFromDeliveries(
+        line,
+        d => normalizeTextKey(d.article) === line.artNorm && (d.orderId === ordId || d.customerOrderId === ordId)
+      );
+    }
+  });
+
+  return pendingLines
+    .filter(line => line.remainingQty > 0 && (!targetArtNorm || line.artNorm === targetArtNorm))
+    .map(line => {
+      const rate = line.rate;
+      const amount = line.remainingQty === line.origQty ? line.amount : line.remainingQty * rate;
+      return {
+        id: line.id,
+        billId: line.bill.id,
+        billNo: (line.bill.billNo || '').trim() || '-',
+        date: line.date,
+        orderId: line.bill.orderId || '',
+        orderNo: line.bill.orderNo || '',
+        companyName: line.bill.companyName || '',
+        article: line.article,
+        size: line.size,
+        qty: line.remainingQty,
+        rate,
+        amount,
+        description: line.bill.description
+      };
+    });
+}
+
 /**
  * Single Source of Truth for an order's Delivery History + Return Inward calculation.
  * Never guesses Size 10 when size is blank/missing, deduplicates strictly by doc ID
@@ -327,62 +517,36 @@ export function getOrderDeliveryBreakdown(params: {
 
   // Merge unlinked active Export Bill items belonging to this order so direct/manual bills
   // immediately reflect in Delivered & Cutting Stock (-50 before cutting) without double-counting deliveryHistory
-  (exportBills || []).forEach(b => {
-    if (!b || b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
-    if (!doesBillBelongToOrder(b, order)) return;
-    const bBillNoLow = normalizeTextKey(b.billNo);
-    const linkedIds = new Set(b.linkedDeliveryIds || []);
-    (b.items || []).forEach((itm, idx) => {
-      const art = (itm.article || '').trim();
-      if (!art || isNonStockLedgerEntryName(art)) return;
-      const qty = Math.abs(Number(itm.qty) || 0);
-      if (qty <= 0) return;
-      const expId = `expbill-${b.id}-${idx}`;
-      if (seenIds.has(expId) || deletedSet.has(expId)) return;
-
-      const artK = normalizeTextKey(art);
-      const szK = canonicalSizeKey(itm.size);
-      const alreadyInDel = matchingStock.some(d => {
-        if (deletedSet.has(d.id) || isReturnInwardEntry(d)) return false;
-        if (normalizeTextKey(d.article) !== artK) return false;
-        if (linkedIds.has(d.id)) {
-          return !szK || szK === 'standard' || canonicalSizeKey(d.size) === szK;
-        }
-        return Boolean(
-          (bBillNoLow && normalizeTextKey(d.billNo) === bBillNoLow) ||
-          (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId))
-        ) && (!szK || szK === 'standard' || canonicalSizeKey(d.size) === szK || (d.orderId === b.orderId || d.customerOrderId === b.orderId));
-      });
-      if (alreadyInDel) return;
-
-      seenIds.add(expId);
-      const cleanSize = (itm.size || 'Standard').trim() || 'Standard';
-      const normSz = normalizeSizeKey(cleanSize);
-      const hasExplicitSize = normSz.length > 0 && normSz !== 'all';
-      const dateStr = toPlainDateYMD(b.date || b.createdAt) || getTodayKarachiDate();
-      const rate = Number(itm.rate) || 0;
-      const amount = Number(itm.amount) || qty * rate;
-
-      entries.push({
-        id: expId,
-        orderId,
-        date: dateStr,
-        gatePassNo: 'Direct Bill',
-        billNo: (b.billNo || '').trim() || '-',
-        article: art,
-        size: cleanSize,
-        hasExplicitSize,
-        qty,
-        entryType: 'delivery',
-        customerName: b.companyName || order.customerName || '',
-        vehicleNo: '',
-        driverName: '',
-        biltyNo: '',
-        rate,
-        amount,
-        notes: b.description || `Direct Export Bill #${b.billNo || ''}`,
-        source: 'export_bill_fallback'
-      });
+  const orderExportBills = (exportBills || []).filter(b => b && doesBillBelongToOrder(b, order));
+  const unlinkedBillEntries = computeUnlinkedExportBillOutEntries({
+    exportBills: orderExportBills,
+    deliveryHistory: matchingStock,
+    deletedDeliveryIds: deletedSet
+  });
+  unlinkedBillEntries.forEach(eb => {
+    if (seenIds.has(eb.id)) return;
+    seenIds.add(eb.id);
+    const normSz = normalizeSizeKey(eb.size);
+    const hasExplicitSize = normSz.length > 0 && normSz !== 'all';
+    entries.push({
+      id: eb.id,
+      orderId,
+      date: eb.date,
+      gatePassNo: 'Direct Bill',
+      billNo: eb.billNo || '-',
+      article: eb.article,
+      size: eb.size,
+      hasExplicitSize,
+      qty: eb.qty,
+      entryType: 'delivery',
+      customerName: eb.companyName || order.customerName || '',
+      vehicleNo: '',
+      driverName: '',
+      biltyNo: '',
+      rate: eb.rate,
+      amount: eb.amount,
+      notes: eb.description || `Direct Export Bill #${eb.billNo || ''}`,
+      source: 'export_bill_fallback'
     });
   });
 

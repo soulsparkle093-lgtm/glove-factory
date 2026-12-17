@@ -43,7 +43,7 @@ import { ExtraDeliveryConfirmModal, ExtraDeliveryLineBreakdown } from '../common
 import { buildSameEntryMessage, useSubmitLock } from '../../utils/formHelpers';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { openPdfInViewer } from '../../utils/pdfViewerBus';
-import { canonicalSizeKey, isReturnInwardEntry, normalizeTextKey } from '../../utils/deliveryCalculations';
+import { canonicalSizeKey, computeUnlinkedExportBillOutEntries, isReturnInwardEntry, normalizeTextKey } from '../../utils/deliveryCalculations';
 import { isNonStockLedgerEntryName } from '../../utils/stockFilters';
 import { 
   db, 
@@ -717,31 +717,13 @@ export const StockManagement: React.FC = () => {
       histOutByArt.set(key, (histOutByArt.get(key) || 0) + signedQty);
     });
 
-    (exportBills || []).forEach(b => {
-      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
-      const bBillNoLow = norm(b.billNo || '');
-      const linkedSet = new Set(b.linkedDeliveryIds || []);
-      (b.items || []).forEach((itm, idx) => {
-        const art = (itm.article || '').trim();
-        if (!art || isNonStockLedgerEntryName(art)) return;
-        const key = norm(art);
-        const alreadyInDel = (deliveryHistory || []).some(
-          d =>
-            !deletedDeliverySet.has(d.id) &&
-            d.entryType !== 'return_inward' &&
-            norm(d.article || '') === key &&
-            (linkedSet.has(d.id) ||
-              (bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
-              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
-        );
-        if (alreadyInDel) return;
-        const expId = `expbill-${b.id}-${idx}`;
-        if (deletedDeliverySet.has(expId)) return;
-        const qty = Math.abs(Number(itm.qty) || 0);
-        if (qty > 0) {
-          histOutByArt.set(key, (histOutByArt.get(key) || 0) + qty);
-        }
-      });
+    computeUnlinkedExportBillOutEntries({
+      exportBills,
+      deliveryHistory,
+      deletedDeliveryIds: deletedDeliverySet
+    }).forEach(eb => {
+      const key = norm(eb.article);
+      histOutByArt.set(key, (histOutByArt.get(key) || 0) + eb.qty);
     });
 
     // Order totals per article (cutting received & delivered linked to customer orders)
@@ -2598,45 +2580,28 @@ export const StockManagement: React.FC = () => {
       }
     });
 
-    (exportBills || []).forEach(b => {
-      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
-      const bBillNoLow = norm(b.billNo || '');
-      const linkedSet = new Set(b.linkedDeliveryIds || []);
-      (b.items || []).forEach((itm, idx) => {
-        const art = (itm.article || '').trim();
-        if (!art || isNonStockLedgerEntryName(art)) return;
-        const key = norm(art);
-        const alreadyInDel = (deliveryHistory || []).some(
-          d =>
-            !deletedDeliverySet.has(d.id) &&
-            d.entryType !== 'return_inward' &&
-            norm(d.article || '') === key &&
-            (linkedSet.has(d.id) ||
-              (bBillNoLow && norm(d.billNo || '') === bBillNoLow) ||
-              (b.orderId && (d.orderId === b.orderId || d.customerOrderId === b.orderId)))
-        );
-        if (alreadyInDel) return;
-        const expId = `expbill-${b.id}-${idx}`;
-        if (deletedDeliverySet.has(expId)) return;
-        const qty = Math.abs(Number(itm.qty) || 0);
-        if (qty <= 0) return;
-        const existing = map.get(key);
-        if (existing) {
-          existing.deliveriesCount += 1;
-          if (itm.size) existing.sizes.add(itm.size);
-          if (b.date && (!existing.lastDispatchDate || b.date > existing.lastDispatchDate)) {
-            existing.lastDispatchDate = b.date;
-          }
-        } else {
-          map.set(key, {
-            articleName: art,
-            totalOut: qty,
-            deliveriesCount: 1,
-            lastDispatchDate: b.date || '',
-            sizes: new Set(itm.size ? [itm.size] : ['Standard'])
-          });
+    computeUnlinkedExportBillOutEntries({
+      exportBills,
+      deliveryHistory,
+      deletedDeliveryIds: deletedDeliverySet
+    }).forEach(eb => {
+      const key = norm(eb.article);
+      const existing = map.get(key);
+      if (existing) {
+        existing.deliveriesCount += 1;
+        if (eb.size) existing.sizes.add(eb.size);
+        if (eb.date && (!existing.lastDispatchDate || eb.date > existing.lastDispatchDate)) {
+          existing.lastDispatchDate = eb.date;
         }
-      });
+      } else {
+        map.set(key, {
+          articleName: eb.article,
+          totalOut: eb.qty,
+          deliveriesCount: 1,
+          lastDispatchDate: eb.date || '',
+          sizes: new Set(eb.size ? [eb.size] : ['Standard'])
+        });
+      }
     });
 
     const q = searchQuery.trim().toLowerCase();

@@ -143,6 +143,7 @@ export interface CustomerOrder {
   totalOrder?: number;
   totalCuttingReceived?: number;
   totalDelivered?: number;
+  dispatchedPairs?: number;
   stockBalance?: number;
   remaining?: number;
   totalAmount?: number;
