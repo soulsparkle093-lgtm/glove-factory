@@ -32,6 +32,7 @@ import {
   Plus,
   Home,
   Printer,
+  Receipt,
   RefreshCw,
   Search,
   Send,
@@ -47,7 +48,10 @@ import { useFactory } from '../../context/FactoryContext';
 import {
   AdvanceEntry,
   AdvanceParty,
-  CustomCategoryColor
+  CustomCategoryColor,
+  ExportBillAdjustment,
+  ExportBillAdjustmentCategory,
+  ExportBillItem
 } from '../../types/factory';
 import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { formatDDMMYYYY, formatKhataDateTime, getExportSellerName } from '../../utils/exportLedgerPdf';
@@ -74,6 +78,8 @@ import {
   YOU_GOT_BTN_CLASS,
   YOU_GOT_TEXT_CLASS
 } from '../../utils/ledgerBalanceColor';
+import { BILL_ADJUSTMENT_CATEGORIES } from '../../utils/billAdjustments';
+import { formatGloveItemName } from '../../utils/formHelpers';
 import { CombineDataModal } from './CombineDataModal';
 import { CombinedLedgerEntriesModal, CombinedLedgerEntryItem } from './CombinedLedgerEntriesModal';
 import { DeleteCategoryConfirmModal } from './DeleteCategoryConfirmModal';
@@ -165,7 +171,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     linkAdvancePartyTarget,
     deleteAdvanceParty,
     addAdvanceEntry,
+    updateAdvanceEntry,
     deleteAdvanceEntry,
+    getDistinctArticles,
     syncAdvanceLedgerFromServer,
     createCustomPartyCategory,
     renameLedgerCategory,
@@ -299,6 +307,42 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [entryDetail, setEntryDetail] = useState('');
   const [entryNote, setEntryNote] = useState('');
   const [isSavingEntry, setIsSavingEntry] = useState(false);
+
+  // Full Itemised Create / Edit Advance Bill Modal (Ledger + Advance Bills + Stock)
+  interface AdvBillDraftRow {
+    id: string;
+    rowType: 'plus' | 'minus';
+    article: string;
+    size: string;
+    qty: string;
+    rate: string;
+  }
+  interface AdvBillDraftAdjustment {
+    id: string;
+    category: ExportBillAdjustmentCategory;
+    description: string;
+    sign: 'plus' | 'minus';
+    amount: string;
+  }
+  interface AdvBillDraftAdvanceRow {
+    id: string;
+    description: string;
+    amount: string;
+  }
+
+  const [isAdvBillModalOpen, setIsAdvBillModalOpen] = useState(false);
+  const [editingAdvBill, setEditingAdvBill] = useState<AdvanceEntry | null>(null);
+  const [advBillPartyId, setAdvBillPartyId] = useState('');
+  const [advBillMode, setAdvBillMode] = useState<'advance_given' | 'advance_recovered'>('advance_given');
+  const [advBillNo, setAdvBillNo] = useState('');
+  const [advBillDate, setAdvBillDate] = useState(getTodayKarachiDate);
+  const [advBillDetails, setAdvBillDetails] = useState('');
+  const [advBillItems, setAdvBillItems] = useState<AdvBillDraftRow[]>([]);
+  const [advBillAdjustments, setAdvBillAdjustments] = useState<AdvBillDraftAdjustment[]>([]);
+  const [advBillAdvanceRows, setAdvBillAdvanceRows] = useState<AdvBillDraftAdvanceRow[]>([]);
+  const [advBillAdvBeforeInput, setAdvBillAdvBeforeInput] = useState('0');
+  const [advBillPreBalanceInput, setAdvBillPreBalanceInput] = useState('0');
+  const [isSavingAdvBill, setIsSavingAdvBill] = useState(false);
 
   // Double Entry Prompt Modal
   const [duplicateWarningState, setDuplicateWarningState] = useState<{
@@ -805,6 +849,274 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     setEntryDetail(mode === 'advance_given' ? 'Advance Given - Cash' : 'Advance Recovered / Cut');
     setEntryNote('');
     setIsEntryModalOpen(true);
+  };
+
+  const articleSuggestions = useMemo(() => {
+    try {
+      return getDistinctArticles().map(a => a.articleName).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }, [getDistinctArticles]);
+
+  const computePriorBalanceForAdvParty = (pId: string, excludeEntryId?: string): number => {
+    const p = advanceParties.find(ap => ap.id === pId);
+    if (!p) return 0;
+    const filtered = excludeEntryId
+      ? advanceEntries.filter(e => e.id !== excludeEntryId)
+      : advanceEntries;
+    return getAdvanceStatsForParty(pId, filtered, p.createdAt, p.openingBalance).balance;
+  };
+
+  const openAdvBillModal = (presetPartyId?: string, billToEdit?: AdvanceEntry) => {
+    if (!isOnline) {
+      showToast('OFFLINE - Advance Entry Not Allowed', 'error');
+      return;
+    }
+    if (advanceParties.length === 0) {
+      showToast('Please add an Advance Party first', 'error');
+      openAddPartyModal();
+      return;
+    }
+    if (billToEdit) {
+      const targetPartyId = billToEdit.partyId || presetPartyId || selectedParty?.id || advanceParties[0]?.id || '';
+      const mode: 'advance_given' | 'advance_recovered' =
+        billToEdit.type === 'advance_recovered' || (Number(billToEdit.amount) || 0) < 0
+          ? 'advance_recovered'
+          : 'advance_given';
+      setEditingAdvBill(billToEdit);
+      setAdvBillPartyId(targetPartyId);
+      setAdvBillMode(mode);
+      setAdvBillNo(billToEdit.refNo || billToEdit.billNo || nextAutoAdvanceRef);
+      setAdvBillDate(toPlainDateYMD(billToEdit.date) || getTodayKarachiDate());
+      setAdvBillDetails(billToEdit.detail || billToEdit.note || '');
+      if (billToEdit.items && billToEdit.items.length > 0) {
+        setAdvBillItems(
+          billToEdit.items.map((it, idx) => ({
+            id: it.id || `adv-it-${idx}-${Date.now()}`,
+            rowType: it.rowType === 'minus' ? 'minus' : 'plus',
+            article: it.article || '',
+            size: it.size || 'Standard',
+            qty: it.qty > 0 ? String(it.qty) : '',
+            rate: it.rate > 0 ? String(it.rate) : ''
+          }))
+        );
+      } else {
+        const absAmt = Math.abs(Number(billToEdit.amount) || 0);
+        setAdvBillItems([
+          {
+            id: `adv-it-0-${Date.now()}`,
+            rowType: 'plus',
+            article: billToEdit.detail || '',
+            size: 'Standard',
+            qty: absAmt > 0 ? '1' : '',
+            rate: absAmt > 0 ? String(absAmt) : ''
+          }
+        ]);
+      }
+      setAdvBillAdjustments(
+        (billToEdit.adjustments || []).map((adj, idx) => ({
+          id: adj.id || `adv-adj-${idx}-${Date.now()}`,
+          category: adj.category || 'Expense',
+          description: adj.description || '',
+          sign: adj.sign === 'minus' ? 'minus' : 'plus',
+          amount: adj.amount > 0 ? String(adj.amount) : ''
+        }))
+      );
+      setAdvBillAdvanceRows(
+        (billToEdit.advanceRows || []).map((ar, idx) => ({
+          id: ar.id || `adv-ded-${idx}-${Date.now()}`,
+          description: ar.description || 'Advance Deducted',
+          amount: ar.amount > 0 ? String(ar.amount) : ''
+        }))
+      );
+      const priorBal = computePriorBalanceForAdvParty(targetPartyId, billToEdit.id);
+      setAdvBillAdvBeforeInput(
+        billToEdit.advanceBalanceBefore !== undefined
+          ? String(billToEdit.advanceBalanceBefore)
+          : String(Math.max(0, priorBal))
+      );
+      setAdvBillPreBalanceInput(
+        billToEdit.preBalanceSnapshot !== undefined
+          ? String(billToEdit.preBalanceSnapshot)
+          : String(priorBal)
+      );
+    } else {
+      const targetPartyId = presetPartyId || selectedParty?.id || advanceParties[0]?.id || '';
+      const priorBal = computePriorBalanceForAdvParty(targetPartyId);
+      setEditingAdvBill(null);
+      setAdvBillPartyId(targetPartyId);
+      setAdvBillMode('advance_given');
+      setAdvBillNo(nextAutoAdvanceRef);
+      setAdvBillDate(getTodayKarachiDate());
+      setAdvBillDetails('');
+      setAdvBillItems([
+        {
+          id: `adv-it-${Date.now()}`,
+          rowType: 'plus',
+          article: '',
+          size: 'Standard',
+          qty: '',
+          rate: ''
+        }
+      ]);
+      setAdvBillAdjustments([]);
+      setAdvBillAdvanceRows([]);
+      setAdvBillAdvBeforeInput(String(Math.max(0, priorBal)));
+      setAdvBillPreBalanceInput(String(priorBal));
+    }
+    setIsAdvBillModalOpen(true);
+  };
+
+  const advBillCalculations = useMemo(() => {
+    let plusPairs = 0;
+    let minusPairs = 0;
+    let totalPlusAmount = 0;
+    let totalMinusAmount = 0;
+    const validItems: ExportBillItem[] = [];
+
+    advBillItems.forEach((row, idx) => {
+      const qty = Math.max(0, Number(row.qty) || 0);
+      const rate = Math.max(0, Number(row.rate) || 0);
+      const lineTotal = Number((qty * rate).toFixed(2));
+      const isMinus = row.rowType === 'minus';
+      if (isMinus) {
+        minusPairs += qty;
+        totalMinusAmount += lineTotal;
+      } else {
+        plusPairs += qty;
+        totalPlusAmount += lineTotal;
+      }
+      if (row.article.trim() && qty > 0) {
+        validItems.push({
+          id: row.id || `adv-it-${idx}-${Date.now()}`,
+          article: formatGloveItemName(row.article.trim()),
+          size: row.size.trim() || 'Standard',
+          rowType: row.rowType,
+          qty,
+          rate,
+          amount: lineTotal
+        });
+      }
+    });
+
+    const glovesAmount = Number((totalPlusAmount - totalMinusAmount).toFixed(2));
+    const totalPairs = plusPairs - minusPairs;
+
+    let adjPlus = 0;
+    let adjMinus = 0;
+    const validAdjustments: ExportBillAdjustment[] = [];
+    advBillAdjustments.forEach((adj, idx) => {
+      const amt = Math.max(0, Number(adj.amount) || 0);
+      if (adj.sign === 'minus') adjMinus += amt;
+      else adjPlus += amt;
+      if (amt > 0 || adj.description.trim()) {
+        validAdjustments.push({
+          id: adj.id || `adv-adj-${idx}-${Date.now()}`,
+          category: adj.category,
+          description: adj.description.trim() || adj.category,
+          sign: adj.sign,
+          amount: amt
+        });
+      }
+    });
+
+    const advanceDeducted = advBillAdvanceRows.reduce((s, ar) => s + Math.max(0, Number(ar.amount) || 0), 0);
+    const advBefore = Number(advBillAdvBeforeInput) || 0;
+    const advRemaining = Number((advBefore - advanceDeducted).toFixed(2));
+
+    const netBillTotal = Number((glovesAmount + adjPlus - adjMinus - advanceDeducted).toFixed(2));
+    const preBalance = Number(advBillPreBalanceInput) || 0;
+    const signedEffect = advBillMode === 'advance_recovered' ? -netBillTotal : netBillTotal;
+    const autoLedgerBalance = Number((preBalance + signedEffect).toFixed(2));
+
+    return {
+      plusPairs,
+      minusPairs,
+      totalPairs,
+      totalPlusAmount: Number(totalPlusAmount.toFixed(2)),
+      totalMinusAmount: Number(totalMinusAmount.toFixed(2)),
+      glovesAmount,
+      adjPlus: Number(adjPlus.toFixed(2)),
+      adjMinus: Number(adjMinus.toFixed(2)),
+      advanceDeducted: Number(advanceDeducted.toFixed(2)),
+      advBefore,
+      advRemaining,
+      netBillTotal,
+      preBalance,
+      signedEffect,
+      autoLedgerBalance,
+      validItems,
+      validAdjustments
+    };
+  }, [advBillItems, advBillAdjustments, advBillAdvanceRows, advBillAdvBeforeInput, advBillPreBalanceInput, advBillMode]);
+
+  const handleSaveAdvBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOnline) {
+      showToast('OFFLINE - Advance Entry Not Allowed', 'error');
+      return;
+    }
+    if (!advBillPartyId) {
+      showToast('Please select an Advance Party', 'error');
+      return;
+    }
+    if (advBillCalculations.validItems.length === 0 && advBillCalculations.validAdjustments.length === 0) {
+      showToast('Enter at least one bill item with article and qty', 'error');
+      return;
+    }
+    const partyObj = advanceParties.find(p => p.id === advBillPartyId);
+    const normalizedDate = toPlainDateYMD(advBillDate) || getTodayKarachiDate();
+    const itemSummary = advBillCalculations.validItems
+      .map(it => `${it.rowType === 'minus' ? '-' : ''}${it.article}${it.size !== 'Standard' ? ` (${it.size})` : ''} x${it.qty}`)
+      .join(', ');
+    const detailStr = advBillDetails.trim() || itemSummary || `Advance Bill ${advBillNo.trim()}`;
+    const validAdvRows = advBillAdvanceRows
+      .filter(ar => (Number(ar.amount) || 0) > 0 || ar.description.trim())
+      .map((ar, idx) => ({
+        id: ar.id || `adv-ded-${idx}-${Date.now()}`,
+        description: ar.description.trim() || 'Advance Deducted',
+        amount: Math.max(0, Number(ar.amount) || 0)
+      }));
+
+    try {
+      setIsSavingAdvBill(true);
+      const billPayload = {
+        partyId: advBillPartyId,
+        partyName: partyObj?.name || '',
+        type: advBillMode,
+        entryKind: 'bill' as const,
+        amount: advBillCalculations.netBillTotal,
+        date: normalizedDate,
+        refNo: advBillNo.trim() || nextAutoAdvanceRef,
+        billNo: advBillNo.trim() || nextAutoAdvanceRef,
+        detail: detailStr,
+        items: advBillCalculations.validItems,
+        adjustments: advBillCalculations.validAdjustments,
+        glovesAmount: advBillCalculations.glovesAmount,
+        totalPairs: advBillCalculations.totalPairs,
+        totalPlusAmount: advBillCalculations.totalPlusAmount,
+        totalMinusAmount: advBillCalculations.totalMinusAmount,
+        subTotal: Number((advBillCalculations.glovesAmount + advBillCalculations.adjPlus - advBillCalculations.adjMinus).toFixed(2)),
+        advanceRows: validAdvRows,
+        advanceBalanceBefore: advBillCalculations.advBefore,
+        advanceBalanceAfter: advBillCalculations.advRemaining,
+        preBalanceSnapshot: advBillCalculations.preBalance,
+        finalTotalAmount: advBillCalculations.autoLedgerBalance
+      };
+
+      if (editingAdvBill) {
+        await updateAdvanceEntry(editingAdvBill.id, billPayload);
+      } else {
+        await addAdvanceEntry(billPayload);
+      }
+      setIsAdvBillModalOpen(false);
+      setEditingAdvBill(null);
+    } catch (err: any) {
+      showToast(err?.message || 'Could not save Advance Bill', 'error');
+    } finally {
+      setIsSavingAdvBill(false);
+    }
   };
 
   const executeSaveAdvanceEntry = async (
@@ -1344,10 +1656,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 type="button"
                 disabled={!isOnline}
                 onClick={() =>
-                  openEntryModal(
-                    'advance_given',
-                    advBillFilterPartyId !== 'all' ? advBillFilterPartyId : undefined,
-                    'bill'
+                  openAdvBillModal(
+                    advBillFilterPartyId !== 'all' ? advBillFilterPartyId : undefined
                   )
                 }
                 className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-xs font-black tracking-wide shadow-xs cursor-pointer whitespace-nowrap disabled:opacity-50"
@@ -1945,12 +2255,64 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0 whitespace-nowrap">
-                        <div className={`font-mono font-black text-[15.5px] sm:text-[16px] tabular-nums ${rowBalColor.textClass}`}>
-                          {hideBalances ? '•••••' : formatCurrency(Math.abs(row.balance), settings.currency)}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="text-right shrink-0 whitespace-nowrap">
+                          <div className={`font-mono font-black text-[15.5px] sm:text-[16px] tabular-nums ${rowBalColor.textClass}`}>
+                            {hideBalances ? '•••••' : formatCurrency(Math.abs(row.balance), settings.currency)}
+                          </div>
+                          <div className={`text-[12px] font-bold mt-0.5 ${rowBalColor.textClass}`}>
+                            {rowBalColor.shortHint}
+                          </div>
                         </div>
-                        <div className={`text-[12px] font-bold mt-0.5 ${rowBalColor.textClass}`}>
-                          {rowBalColor.shortHint}
+
+                        <div className="relative shrink-0" onClick={e => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              setOpenPartyActionMenuId(prev => (prev === row.party.id ? null : row.party.id));
+                            }}
+                            title={`Options for ${row.party.name}`}
+                            aria-label={`Options for ${row.party.name}`}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-700 hover:bg-blue-100/70 transition cursor-pointer"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                          {openPartyActionMenuId === row.party.id && (
+                            <div
+                              onClick={e => e.stopPropagation()}
+                              className="absolute right-0 top-full mt-1 w-36 rounded-xl border border-slate-200 bg-white shadow-xl py-1 z-40"
+                            >
+                              <button
+                                type="button"
+                                disabled={!isOnline}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setOpenPartyActionMenuId(null);
+                                  openAddPartyModal(row.party);
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-700 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                              {canDeleteRecords && (
+                                <button
+                                  type="button"
+                                  disabled={!isOnline}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setOpenPartyActionMenuId(null);
+                                    setPartyToDelete(row.party);
+                                  }}
+                                  className="w-full px-3 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Delete</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -2108,12 +2470,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </button>
                 </div>
 
-                {/* Sub-Tabs: Entries (M) | BILLS (N) */}
-                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 grid grid-cols-2 gap-1.5 shrink-0">
+                {/* Sub-Tabs: Entries (M) | BILLS (N) | + Create Bill */}
+                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setAdvPartySubTab('entries')}
-                    className={`py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                    className={`py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
                       advPartySubTab === 'entries'
                         ? 'bg-blue-700 text-white shadow-2xs'
                         : 'bg-white text-slate-600 border border-slate-200'
@@ -2124,13 +2486,22 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setAdvPartySubTab('bills')}
-                    className={`py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                    className={`py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
                       advPartySubTab === 'bills'
                         ? 'bg-blue-700 text-white shadow-2xs'
                         : 'bg-white text-blue-700 border border-blue-200'
                     }`}
                   >
                     ALL BILLS ({selectedPartyAdvanceEntries.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => openAdvBillModal(selectedParty.id)}
+                    className="py-1.5 rounded-lg text-[11px] font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus className="w-3 h-3 stroke-[2.75]" />
+                    <span>Create Bill</span>
                   </button>
                 </div>
 
@@ -2517,9 +2888,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     </div>
                   </div>
 
-                  {/* 4. Sub-Tabs: Entries (M) | ALL BILLS (N) */}
+                  {/* 4. Sub-Tabs: Entries (M) | ALL BILLS (N) | + Create Bill */}
                   <div className="bg-slate-50 border-b border-slate-200 px-3 py-1.5 shrink-0">
-                    <div className="max-w-5xl mx-auto w-full grid grid-cols-2 gap-2">
+                    <div className="max-w-5xl mx-auto w-full grid grid-cols-3 gap-2">
                       <button
                         type="button"
                         onClick={() => setAdvPartySubTab('entries')}
@@ -2541,6 +2912,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         }`}
                       >
                         ALL BILLS ({selectedPartyAdvanceEntries.length})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!isOnline}
+                        onClick={() => openAdvBillModal(selectedParty.id)}
+                        className="py-1.5 rounded-lg text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
+                        <span>+ Create Bill</span>
                       </button>
                     </div>
                   </div>
@@ -2795,10 +3175,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             <tr>
                               <td className="px-2 sm:px-3.5 py-2.5">TOTAL</td>
                               <td className="px-2 sm:px-3.5 py-2.5 text-blue-700">{selectedPartyKhataRows.length} Entries</td>
-                              <td className="px-1.5 sm:px-3.5 py-2.5 text-right font-mono tabular-nums text-red-700">
+                              <td className={`px-1.5 sm:px-3.5 py-2.5 text-right font-mono tabular-nums ${YOU_GAVE_TEXT_CLASS}`}>
                                 {formatCurrency(selectedPartyStats.totalGiven, settings.currency)}
                               </td>
-                              <td className="px-1.5 sm:px-3.5 py-2.5 text-right font-mono tabular-nums text-green-700">
+                              <td className={`px-1.5 sm:px-3.5 py-2.5 text-right font-mono tabular-nums ${YOU_GOT_TEXT_CLASS}`}>
                                 {formatCurrency(selectedPartyStats.totalRecovered, settings.currency)}
                               </td>
                               <td className={`px-2 sm:px-3.5 py-2.5 text-right font-mono tabular-nums ${partyColor.textClass}`}>
@@ -2991,6 +3371,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         ALL BILLS ({selectedPartyAdvanceEntries.length})
                       </button>
                     </div>
+                    <button
+                      type="button"
+                      disabled={!isOnline}
+                      onClick={() => openAdvBillModal(selectedParty.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black cursor-pointer whitespace-nowrap shadow-2xs shrink-0 disabled:opacity-50"
+                    >
+                      <Plus className="w-3 h-3 stroke-[2.75]" />
+                      <span>+ Create Bill</span>
+                    </button>
                     <div className="relative flex-1">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                       <input
@@ -3067,8 +3456,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           <tr>
                             <th className="px-2.5 py-2 whitespace-nowrap">Date</th>
                             <th className="px-2.5 py-2">Detail</th>
-                            <th className="px-2.5 py-2 text-right whitespace-nowrap">You Gave</th>
-                            <th className="px-2.5 py-2 text-right whitespace-nowrap">You Got</th>
+                            <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#DC2626]">You Gave</th>
+                            <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#16A34A]">You Got</th>
                             <th className="px-2.5 py-2 text-right whitespace-nowrap">Balance</th>
                             <th className="px-2 py-2 w-12 print:hidden" />
                           </tr>
@@ -3935,6 +4324,581 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         </div>
       )}
 
+      {/* FULL ITEMISED CREATE / EDIT ADVANCE BILL MODAL (Party Ledger + Advance Bills + Stock) */}
+      {isAdvBillModalOpen && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isSavingAdvBill) setIsAdvBillModalOpen(false);
+          }}
+          className="fixed inset-0 z-[85] flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
+        >
+          <form
+            onSubmit={handleSaveAdvBill}
+            onClick={e => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden my-auto max-h-[94vh] flex flex-col border border-slate-200"
+          >
+            <div className="px-5 py-3.5 bg-blue-700 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Receipt className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-black text-base truncate">
+                    {editingAdvBill
+                      ? 'Edit Advance Bill (Updates Ledger, Bills & Stock)'
+                      : 'Add Advance Bill (Saves to Party Ledger & Advance Bills)'}
+                  </h3>
+                  <p className="text-[11px] text-blue-100 truncate">
+                    Multi-size / rate rows supported &bull; Automatic Stock sync &amp; [+ Plus] / [- Minus] toggle
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSavingAdvBill && setIsAdvBillModalOpen(false)}
+                className="p-1.5 hover:bg-white/20 rounded-lg cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 text-xs">
+              {/* [ You Gave ] / [ You Got ] Direction Toggle */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wide text-slate-700">
+                  Bill Ledger Side *
+                </span>
+                <div className="grid grid-cols-2 gap-2 flex-1 max-w-sm">
+                  <button
+                    type="button"
+                    onClick={() => setAdvBillMode('advance_given')}
+                    className={`py-2 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
+                      advBillMode === 'advance_given'
+                        ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                        : 'bg-white text-[#DC2626] border-red-200 hover:bg-red-50'
+                    }`}
+                  >
+                    You Gave
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdvBillMode('advance_recovered')}
+                    className={`py-2 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
+                      advBillMode === 'advance_recovered'
+                        ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                        : 'bg-white text-[#16A34A] border-green-200 hover:bg-green-50'
+                    }`}
+                  >
+                    You Got
+                  </button>
+                </div>
+              </div>
+
+              {/* Header Fields */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Advance Party *</label>
+                  <select
+                    required
+                    value={advBillPartyId}
+                    onChange={e => {
+                      const nextId = e.target.value;
+                      setAdvBillPartyId(nextId);
+                      const priorBal = computePriorBalanceForAdvParty(nextId, editingAdvBill?.id);
+                      setAdvBillAdvBeforeInput(String(Math.max(0, priorBal)));
+                      setAdvBillPreBalanceInput(String(priorBal));
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-slate-900 text-xs"
+                  >
+                    {advanceParties.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCategories)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Bill No. *</label>
+                  <input
+                    type="text"
+                    required
+                    value={advBillNo}
+                    onChange={e => setAdvBillNo(e.target.value)}
+                    placeholder="ADV-001"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-black text-slate-900 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Bill Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={advBillDate}
+                    onChange={e => setAdvBillDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-900 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Details / Notes</label>
+                  <input
+                    type="text"
+                    value={advBillDetails}
+                    onChange={e => setAdvBillDetails(e.target.value)}
+                    placeholder="Optional note..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-slate-900 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Bill Items Table */}
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black uppercase text-[11px] text-slate-700">
+                    Bill Items (Article / Size / Qty / Rate / Amount)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdvBillItems(prev => [
+                          ...prev,
+                          { id: `adv-it-${Date.now()}-${Math.random()}`, rowType: 'plus', article: '', size: 'Standard', qty: '', rate: '' }
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] cursor-pointer shadow-2xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ Add Item Row</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdvBillItems(prev => [
+                          ...prev,
+                          { id: `adv-it-${Date.now()}-${Math.random()}`, rowType: 'minus', article: '', size: 'Standard', qty: '', rate: '' }
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] cursor-pointer shadow-2xs"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                      <span>- Minus Item Row</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdvBillAdvanceRows(prev => [
+                          ...prev,
+                          { id: `adv-ded-${Date.now()}-${Math.random()}`, description: 'Advance Deducted', amount: '' }
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-black text-[11px] cursor-pointer shadow-2xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ Advance Row</span>
+                    </button>
+                  </div>
+                </div>
+                <DragScrollDiv className="overflow-x-auto">
+                  <table className="w-full min-w-[660px] text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 font-bold text-[10px] uppercase text-slate-600">
+                      <tr>
+                        <th className="py-2 px-2.5 w-24">Type</th>
+                        <th className="py-2 px-2.5">Article *</th>
+                        <th className="py-2 px-2.5 w-24">Size</th>
+                        <th className="py-2 px-2.5 w-24">Qty *</th>
+                        <th className="py-2 px-2.5 w-24">Rate *</th>
+                        <th className="py-2 px-2.5 w-28 text-right">Amount</th>
+                        <th className="py-2 px-2 w-10 text-center">Del</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {advBillItems.map((row, idx) => {
+                        const isMinus = row.rowType === 'minus';
+                        const rowAmt = Number(((Number(row.qty) || 0) * (Number(row.rate) || 0)).toFixed(2));
+                        return (
+                          <tr key={row.id} className={isMinus ? 'bg-rose-50/75' : 'bg-emerald-50/35'}>
+                            <td className="py-2 px-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAdvBillItems(prev =>
+                                    prev.map((r, i) =>
+                                      i === idx ? { ...r, rowType: r.rowType === 'minus' ? 'plus' : 'minus' } : r
+                                    )
+                                  )
+                                }
+                                title={isMinus ? 'Click to switch to + Plus' : 'Click to switch to - Minus'}
+                                className={`inline-flex items-center px-2 py-1 rounded-md text-[10px] font-black uppercase border cursor-pointer transition whitespace-nowrap ${
+                                  isMinus
+                                    ? 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700'
+                                    : 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                                }`}
+                              >
+                                {isMinus ? '[- Minus]' : '[+ Plus]'}
+                              </button>
+                            </td>
+                            <td className="py-2 px-2.5">
+                              <input
+                                type="text"
+                                list="adv-bill-articles"
+                                value={row.article}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setAdvBillItems(prev => prev.map((r, i) => (i === idx ? { ...r, article: v } : r)));
+                                }}
+                                placeholder={isMinus ? 'Returned goods / deduction...' : 'e.g. 4 Way Black'}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                              />
+                            </td>
+                            <td className="py-2 px-2.5">
+                              <input
+                                type="text"
+                                list="adv-bill-sizes"
+                                value={row.size}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setAdvBillItems(prev => prev.map((r, i) => (i === idx ? { ...r, size: v } : r)));
+                                }}
+                                placeholder="Standard"
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                              />
+                            </td>
+                            <td className="py-2 px-2.5">
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                value={row.qty}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setAdvBillItems(prev => prev.map((r, i) => (i === idx ? { ...r, qty: v } : r)));
+                                }}
+                                onFocus={e => e.target.select()}
+                                placeholder="0"
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-right"
+                              />
+                            </td>
+                            <td className="py-2 px-2.5">
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                value={row.rate}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setAdvBillItems(prev => prev.map((r, i) => (i === idx ? { ...r, rate: v } : r)));
+                                }}
+                                onFocus={e => e.target.select()}
+                                placeholder="0"
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-right"
+                              />
+                            </td>
+                            <td
+                              className={`py-2 px-2.5 text-right font-mono font-black whitespace-nowrap ${
+                                isMinus ? 'text-[#DC2626]' : 'text-slate-900'
+                              }`}
+                            >
+                              {isMinus ? `- ${formatCurrency(rowAmt, settings.currency)}` : formatCurrency(rowAmt, settings.currency)}
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              {advBillItems.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAdvBillItems(prev => prev.filter((_, i) => i !== idx))}
+                                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Remove row"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </DragScrollDiv>
+                <datalist id="adv-bill-articles">
+                  {articleSuggestions.map(art => (
+                    <option key={art} value={art} />
+                  ))}
+                </datalist>
+                <datalist id="adv-bill-sizes">
+                  <option value="Standard" />
+                  <option value="S" />
+                  <option value="M" />
+                  <option value="L" />
+                  <option value="XL" />
+                  <option value="2XL" />
+                </datalist>
+              </div>
+
+              {/* Additional Expenses / Freight / Discounts (Non-Stock) */}
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <span className="font-black uppercase text-[11px] text-slate-700">
+                    Additional Expenses / Freight / Discounts (Non-Stock)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAdvBillAdjustments(prev => [
+                        ...prev,
+                        { id: `adv-adj-${Date.now()}-${Math.random()}`, category: 'Expense', description: '', sign: 'plus', amount: '' }
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Expense / Discount</span>
+                  </button>
+                </div>
+                {advBillAdjustments.length > 0 && (
+                  <div className="p-3 space-y-2 bg-white">
+                    {advBillAdjustments.map((adj, idx) => (
+                      <div key={adj.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <div className="sm:col-span-3">
+                          <select
+                            value={adj.category}
+                            onChange={e => {
+                              const v = e.target.value as ExportBillAdjustmentCategory;
+                              setAdvBillAdjustments(prev => prev.map((x, i) => (i === idx ? { ...x, category: v } : x)));
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-xs"
+                          >
+                            {BILL_ADJUSTMENT_CATEGORIES.map(c => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-4">
+                          <input
+                            type="text"
+                            value={adj.description}
+                            onChange={e => {
+                              const v = e.target.value;
+                              setAdvBillAdjustments(prev => prev.map((x, i) => (i === idx ? { ...x, description: v } : x)));
+                            }}
+                            placeholder="Description (e.g. Freight / Discount)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAdvBillAdjustments(prev =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, sign: x.sign === 'minus' ? 'plus' : 'minus' } : x
+                                )
+                              )
+                            }
+                            className={`w-full py-1.5 rounded-lg font-black text-[11px] border cursor-pointer ${
+                              adj.sign === 'minus'
+                                ? 'bg-rose-50 text-rose-700 border-rose-300'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                            }`}
+                          >
+                            {adj.sign === 'minus' ? '- Minus' : '+ Plus'}
+                          </button>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={adj.amount}
+                            onChange={e => {
+                              const v = e.target.value;
+                              setAdvBillAdjustments(prev => prev.map((x, i) => (i === idx ? { ...x, amount: v } : x)));
+                            }}
+                            placeholder="Amount"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold text-right text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-1 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setAdvBillAdjustments(prev => prev.filter((_, i) => i !== idx))}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Advance Rows */}
+              {advBillAdvanceRows.length > 0 && (
+                <div className="rounded-xl border-2 border-blue-300 bg-blue-50/70 overflow-hidden">
+                  <div className="px-4 py-2 bg-blue-700 text-white font-black text-[11px] uppercase flex items-center justify-between">
+                    <span>Advance Rows (Deducted From Bill Total)</span>
+                    <span className="font-mono">- {formatCurrency(advBillCalculations.advanceDeducted, settings.currency)}</span>
+                  </div>
+                  <div className="p-3 space-y-2">
+                    {advBillAdvanceRows.map((ar, idx) => (
+                      <div key={ar.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white border border-blue-200 rounded-lg p-2">
+                        <div className="sm:col-span-2">
+                          <span className="inline-block px-2 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-300 text-[10px] font-black uppercase">
+                            ADVANCE -
+                          </span>
+                        </div>
+                        <div className="sm:col-span-6">
+                          <input
+                            type="text"
+                            value={ar.description}
+                            onChange={e => {
+                              const v = e.target.value;
+                              setAdvBillAdvanceRows(prev => prev.map((x, i) => (i === idx ? { ...x, description: v } : x)));
+                            }}
+                            placeholder="Advance description"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 text-xs font-semibold"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={ar.amount}
+                            onChange={e => {
+                              const v = e.target.value;
+                              setAdvBillAdvanceRows(prev => prev.map((x, i) => (i === idx ? { ...x, amount: v } : x)));
+                            }}
+                            placeholder="Amount"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 font-mono font-bold text-right text-blue-800 text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-1 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setAdvBillAdvanceRows(prev => prev.filter((_, i) => i !== idx))}
+                            className="p-1.5 text-blue-600 hover:text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Advance Tracking & Totals Summary */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 space-y-2.5">
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-blue-800 mb-1">
+                      Total Advance Previously ({settings.currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={advBillAdvBeforeInput}
+                      onChange={e => setAdvBillAdvBeforeInput(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white font-mono font-bold text-xs text-slate-900"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">Advance Deducted In This Bill</span>
+                      <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-blue-700">
+                        - {formatCurrency(advBillCalculations.advanceDeducted, settings.currency)}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-black uppercase text-blue-800 mb-1">Remaining Advance Balance</span>
+                      <div className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white font-mono font-black text-xs text-slate-900">
+                        {formatCurrency(Math.abs(advBillCalculations.advRemaining), settings.currency)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[10px] font-black uppercase text-slate-700 mb-1">Previous Balance</label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={advBillPreBalanceInput}
+                        onChange={e => setAdvBillPreBalanceInput(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs"
+                      />
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-black uppercase text-slate-700 mb-1">Auto Ledger Balance</span>
+                      <div className={`px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono font-black text-xs ${getBalanceColor(advBillCalculations.autoLedgerBalance).textClass}`}>
+                        {formatCurrency(Math.abs(advBillCalculations.autoLedgerBalance), settings.currency)} ({getBalanceColor(advBillCalculations.autoLedgerBalance).shortHint})
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                  <div className="flex justify-between text-xs font-bold text-slate-700">
+                    <span>Total Gloves Pairs:</span>
+                    <span className="font-mono font-black">{advBillCalculations.totalPairs.toLocaleString()} Pairs</span>
+                  </div>
+                  <div className="flex justify-between text-xs font-bold text-slate-700">
+                    <span>Total Gloves Amount:</span>
+                    <span className="font-mono font-black">
+                      {advBillCalculations.glovesAmount < 0 ? '- ' : ''}{formatCurrency(Math.abs(advBillCalculations.glovesAmount), settings.currency)}
+                    </span>
+                  </div>
+                  {advBillCalculations.adjPlus > 0 && (
+                    <div className="flex justify-between text-xs font-bold text-emerald-700">
+                      <span>+ Additional Expenses / Freight:</span>
+                      <span className="font-mono font-black">+ {formatCurrency(advBillCalculations.adjPlus, settings.currency)}</span>
+                    </div>
+                  )}
+                  {advBillCalculations.adjMinus > 0 && (
+                    <div className="flex justify-between text-xs font-bold text-rose-700">
+                      <span>- Discounts / Deductions:</span>
+                      <span className="font-mono font-black">- {formatCurrency(advBillCalculations.adjMinus, settings.currency)}</span>
+                    </div>
+                  )}
+                  <div className="pt-2 border-t border-slate-300 flex justify-between items-center">
+                    <span className="text-sm font-black text-slate-900">Net Bill Amount:</span>
+                    <span className={`text-base font-mono font-black ${advBillCalculations.signedEffect >= 0 ? YOU_GAVE_TEXT_CLASS : YOU_GOT_TEXT_CLASS}`}>
+                      {advBillCalculations.netBillTotal < 0 ? '- ' : ''}{formatCurrency(Math.abs(advBillCalculations.netBillTotal), settings.currency)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isSavingAdvBill}
+                onClick={() => setIsAdvBillModalOpen(false)}
+                className="px-4 py-2 rounded-xl font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingAdvBill || !isOnline}
+                className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-xl font-black text-white cursor-pointer disabled:opacity-50 ${
+                  advBillMode === 'advance_given'
+                    ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                    : 'bg-[#16A34A] hover:bg-[#15803D]'
+                }`}
+              >
+                {isSavingAdvBill ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                <span>
+                  {isSavingAdvBill
+                    ? 'Saving...'
+                    : editingAdvBill
+                      ? 'Update Advance Bill'
+                      : 'Save Advance Bill'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Combine Data Categories Modal */}
       <CombineDataModal
         isOpen={isCombineModalOpen}
@@ -4509,17 +5473,32 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       }
                     : undefined
                 }
-                items={[
-                  {
-                    id: billEntry.id,
-                    article: detailText,
-                    subLabel: billEntry.linkedBillNo ? `Linked Bill: ${stripHashes(billEntry.linkedBillNo)}` : undefined,
-                    qty: 1,
-                    rate: absAmt,
-                    amount: absAmt
-                  }
-                ]}
-                totalQty={1}
+                items={
+                  Array.isArray(billEntry.items) && billEntry.items.length > 0
+                    ? billEntry.items.map((it, idx) => ({
+                        id: it.id || `${billEntry.id}-${idx}`,
+                        article: `${it.rowType === 'minus' ? '[- Minus] ' : ''}${it.article}`,
+                        subLabel: it.size && it.size.toLowerCase() !== 'standard' ? `Size: ${it.size}` : undefined,
+                        qty: Number(it.qty) || 0,
+                        rate: Number(it.rate) || 0,
+                        amount: it.rowType === 'minus' ? -(Number(it.amount) || 0) : Number(it.amount) || 0
+                      }))
+                    : [
+                        {
+                          id: billEntry.id,
+                          article: detailText,
+                          subLabel: billEntry.linkedBillNo ? `Linked Bill: ${stripHashes(billEntry.linkedBillNo)}` : undefined,
+                          qty: 1,
+                          rate: absAmt,
+                          amount: absAmt
+                        }
+                      ]
+                }
+                totalQty={
+                  Array.isArray(billEntry.items) && billEntry.items.length > 0
+                    ? billEntry.items.reduce((s, it) => s + (it.rowType === 'minus' ? -(Number(it.qty) || 0) : Number(it.qty) || 0), 0)
+                    : 1
+                }
                 totalAmount={absAmt}
                 currency={settings.currency}
                 detailsNote={
@@ -4539,11 +5518,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 onEdit={
                   !isSyntheticOpening && isOnline
                     ? () => {
-                        setCorrectionTarget(billEntry);
-                        setCorrectionDirection(billEntry.amount >= 0 ? 'reduce' : 'add');
-                        setCorrectionAmount('');
-                        setCorrectionReason('');
-                        setCorrectionDate(getTodayKarachiDate());
+                        if ((billEntry.items && billEntry.items.length > 0) || billEntry.entryKind === 'bill') {
+                          openAdvBillModal(billEntry.partyId, billEntry);
+                        } else {
+                          setCorrectionTarget(billEntry);
+                          setCorrectionDirection(billEntry.amount >= 0 ? 'reduce' : 'add');
+                          setCorrectionAmount('');
+                          setCorrectionReason('');
+                          setCorrectionDate(getTodayKarachiDate());
+                        }
                         setSelectedAdvBillDetail(null);
                       }
                     : undefined
@@ -4575,7 +5558,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               />
             </div>
 
-            {/* LAPTOP / DESKTOP BILL DETAIL MODAL (>= 769px) - UNCHANGED */}
+            {/* LAPTOP / DESKTOP BILL DETAIL MODAL (>= 769px) */}
             <div
               onClick={e => {
                 if (e.target === e.currentTarget) setSelectedAdvBillDetail(null);
@@ -4648,29 +5631,65 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        <tr className="bg-white">
-                          <td className="px-3 py-3 font-mono font-bold text-slate-500 whitespace-nowrap">1</td>
-                          <td className="px-3 py-3 font-bold text-slate-900">
-                            {detailText}
-                            {billEntry.linkedBillNo && (
-                              <span className="block text-[11px] font-semibold text-blue-600 mt-0.5">
-                                Linked Bill: {stripHashes(billEntry.linkedBillNo)}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-3 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">1</td>
-                          <td className="px-3 py-3 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
-                            {formatCurrency(absAmt, settings.currency)}
-                          </td>
-                          <td className={`px-3 py-3 text-right font-mono font-black tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
-                            {formatCurrency(absAmt, settings.currency)}
-                          </td>
-                        </tr>
+                        {Array.isArray(billEntry.items) && billEntry.items.length > 0 ? (
+                          billEntry.items.map((it, idx) => {
+                            const isMinus = it.rowType === 'minus';
+                            const itemAmt = Number(it.amount) || 0;
+                            return (
+                              <tr key={it.id || idx} className={isMinus ? 'bg-rose-50/70' : 'bg-white'}>
+                                <td className="px-3 py-2.5 font-mono font-bold text-slate-500 whitespace-nowrap">{idx + 1}</td>
+                                <td className="px-3 py-2.5 font-bold text-slate-900">
+                                  {isMinus && (
+                                    <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">
+                                      - MINUS
+                                    </span>
+                                  )}
+                                  {it.article}
+                                  {it.size && it.size.toLowerCase() !== 'standard' && (
+                                    <span className="ml-1.5 text-[11px] font-semibold text-slate-500">({it.size})</span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
+                                  {isMinus ? `- ${(Number(it.qty) || 0).toLocaleString()}` : (Number(it.qty) || 0).toLocaleString()}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
+                                  {formatCurrency(Number(it.rate) || 0, settings.currency)}
+                                </td>
+                                <td className={`px-3 py-2.5 text-right font-mono font-black tabular-nums whitespace-nowrap ${isMinus || amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
+                                  {isMinus ? `- ${formatCurrency(itemAmt, settings.currency)}` : formatCurrency(itemAmt, settings.currency)}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        ) : (
+                          <tr className="bg-white">
+                            <td className="px-3 py-3 font-mono font-bold text-slate-500 whitespace-nowrap">1</td>
+                            <td className="px-3 py-3 font-bold text-slate-900">
+                              {detailText}
+                              {billEntry.linkedBillNo && (
+                                <span className="block text-[11px] font-semibold text-blue-600 mt-0.5">
+                                  Linked Bill: {stripHashes(billEntry.linkedBillNo)}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">1</td>
+                            <td className="px-3 py-3 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
+                              {formatCurrency(absAmt, settings.currency)}
+                            </td>
+                            <td className={`px-3 py-3 text-right font-mono font-black tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
+                              {formatCurrency(absAmt, settings.currency)}
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                       <tfoot>
                         <tr className="bg-blue-50 border-t-2 border-blue-200 font-black text-slate-900">
                           <td colSpan={2} className="px-3 py-2.5 whitespace-nowrap">TOTAL</td>
-                          <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">1</td>
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            {Array.isArray(billEntry.items) && billEntry.items.length > 0
+                              ? billEntry.items.reduce((s, it) => s + (it.rowType === 'minus' ? -(Number(it.qty) || 0) : Number(it.qty) || 0), 0).toLocaleString()
+                              : 1}
+                          </td>
                           <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">-</td>
                           <td className={`px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                             {formatCurrency(absAmt, settings.currency)}
@@ -4696,21 +5715,36 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-2">
                     {!isSyntheticOpening && isOnline && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCorrectionTarget(billEntry);
-                          setCorrectionDirection(billEntry.amount >= 0 ? 'reduce' : 'add');
-                          setCorrectionAmount('');
-                          setCorrectionReason('');
-                          setCorrectionDate(getTodayKarachiDate());
-                          setSelectedAdvBillDetail(null);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-black cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Correction Entry</span>
-                      </button>
+                      <>
+                        {((billEntry.items && billEntry.items.length > 0) || billEntry.entryKind === 'bill') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              openAdvBillModal(billEntry.partyId, billEntry);
+                              setSelectedAdvBillDetail(null);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit Bill</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCorrectionTarget(billEntry);
+                            setCorrectionDirection(billEntry.amount >= 0 ? 'reduce' : 'add');
+                            setCorrectionAmount('');
+                            setCorrectionReason('');
+                            setCorrectionDate(getTodayKarachiDate());
+                            setSelectedAdvBillDetail(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-black cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Correction Entry</span>
+                        </button>
+                      </>
                     )}
                     {partyObj && (
                       <button

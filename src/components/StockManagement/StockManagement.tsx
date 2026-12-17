@@ -68,6 +68,7 @@ export const StockManagement: React.FC = () => {
     articleStock = [],
     deliveryHistory = [],
     exportBills = [],
+    advanceEntries = [],
     cuttingEntries = [],
     cuttingTransactions = [],
     stockLedger = [],
@@ -719,6 +720,7 @@ export const StockManagement: React.FC = () => {
 
     computeUnlinkedExportBillOutEntries({
       exportBills,
+      advanceEntries,
       deliveryHistory,
       deletedDeliveryIds: deletedDeliverySet
     }).forEach(eb => {
@@ -2582,12 +2584,14 @@ export const StockManagement: React.FC = () => {
 
     computeUnlinkedExportBillOutEntries({
       exportBills,
+      advanceEntries,
       deliveryHistory,
       deletedDeliveryIds: deletedDeliverySet
     }).forEach(eb => {
       const key = norm(eb.article);
       const existing = map.get(key);
       if (existing) {
+        existing.totalOut += eb.qty;
         existing.deliveriesCount += 1;
         if (eb.size) existing.sizes.add(eb.size);
         if (eb.date && (!existing.lastDispatchDate || eb.date > existing.lastDispatchDate)) {

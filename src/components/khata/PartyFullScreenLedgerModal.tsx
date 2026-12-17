@@ -149,10 +149,22 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
         4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
       },
       didParseCell: data => {
-        if (data.section === 'body' && data.column.index === 1) {
+        if (data.section === 'body') {
           const rowItem = displayRows[data.row.index];
-          if (rowItem?.isRealBill) {
+          if (data.column.index === 1 && rowItem?.isRealBill) {
             data.cell.styles.textColor = [6, 95, 70];
+          }
+          if (data.column.index === 4 && rowItem) {
+            const b = Math.abs(Number(rowItem.balance) || 0) < 0.005 ? 0 : Number(rowItem.balance) || 0;
+            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+          }
+        }
+        if (data.section === 'foot') {
+          if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
+          if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 4) {
+            const cb = Math.abs(currentBalance) < 0.005 ? 0 : currentBalance;
+            data.cell.styles.textColor = cb > 0 ? [220, 38, 38] : cb < 0 ? [22, 163, 74] : [100, 116, 139];
           }
         }
       }

@@ -1428,6 +1428,19 @@ export interface AdvanceEntry {
   billNo?: string;
   detail: string;
   note?: string;
+  items?: ExportBillItem[];
+  adjustments?: ExportBillAdjustment[];
+  glovesAmount?: number;
+  totalPairs?: number;
+  totalPlusAmount?: number;
+  totalMinusAmount?: number;
+  subTotal?: number;
+  advanceRows?: Array<{ id: string; description: string; amount: number }>;
+  advanceBalanceBefore?: number;
+  advanceBalanceAfter?: number;
+  preBalanceSnapshot?: number;
+  finalTotalAmount?: number;
+  billStatus?: 'paid' | 'unpaid';
   linkedBillId?: string;
   linkedBillNo?: string;
   linkedBillScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
@@ -1443,6 +1456,7 @@ export interface AdvanceEntry {
   createdBy?: string;
   computer?: string;
   createdAt: string;
+  updatedAt?: string;
   serverTimestamp?: string | unknown;
 }
 

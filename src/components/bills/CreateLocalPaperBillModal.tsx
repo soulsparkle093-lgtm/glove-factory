@@ -37,6 +37,7 @@ interface CreateLocalPaperBillModalProps {
     companyName: string;
     billNo: string;
     date: string;
+    entryType: 'give' | 'take';
     items: Array<{
       id: string;
       article: string;
@@ -90,6 +91,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
   onSave
 }) => {
   const [selectedPartyId, setSelectedPartyId] = useState('');
+  const [entryType, setEntryType] = useState<'give' | 'take'>('take');
   const [billNo, setBillNo] = useState('');
   const [billDate, setBillDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -146,6 +148,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
     setErrorMsg('');
     if (editingBill) {
       setSelectedPartyId(editingBill.partyId || party?.id || '');
+      setEntryType(editingBill.entryType === 'give' ? 'give' : 'take');
       setBillNo(editingBill.billNo || defaultBillNo);
       setBillDate(toPlainDateYMD(editingBill.date) || getTodayKarachiDate());
       setNotes(editingBill.description || '');
@@ -205,7 +208,9 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
         setPreBalTouched(false);
       }
     } else {
-      setSelectedPartyId(party?.id || localParties[0]?.id || '');
+      const initParty = party || localParties[0];
+      setSelectedPartyId(initParty?.id || '');
+      setEntryType(initParty?.type === 'supplier' || initParty?.type === 'cutter_maker' ? 'give' : 'take');
       setBillNo(defaultBillNo);
       setBillDate(getTodayKarachiDate());
       setNotes('');
@@ -382,6 +387,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
         companyName: activeParty?.name || 'Unassigned',
         billNo: billNo.trim(),
         date: toPlainDateYMD(billDate) || getTodayKarachiDate(),
+        entryType,
         items: validRows.map(r => ({
           id: r.id,
           article: r.description.trim(),
@@ -460,6 +466,37 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
         </div>
 
         <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
+          {/* Ledger Entry Side Toggle: [ You Gave ] (Red) vs [ You Got ] (Green) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-black uppercase text-slate-700">
+              Ledger Entry Side:
+            </span>
+            <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:min-w-[260px]">
+              <button
+                type="button"
+                onClick={() => setEntryType('give')}
+                className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                  entryType === 'give'
+                    ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                    : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
+                }`}
+              >
+                You Gave
+              </button>
+              <button
+                type="button"
+                onClick={() => setEntryType('take')}
+                className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                  entryType === 'take'
+                    ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                    : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
+                }`}
+              >
+                You Got
+              </button>
+            </div>
+          </div>
+
           {/* Header Fields */}
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
             <div>
@@ -576,15 +613,24 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                     return (
                       <tr key={row.id} className={isMinus ? 'bg-rose-50/75' : 'bg-emerald-50/40'}>
                         <td className="py-2 px-2.5">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded text-[10px] font-black uppercase border ${
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRows(prev =>
+                                prev.map((r, i) =>
+                                  i === idx ? { ...r, rowType: r.rowType === 'minus' ? 'plus' : 'minus' } : r
+                                )
+                              )
+                            }
+                            title={isMinus ? 'Click to switch to + Plus' : 'Click to switch to - Minus'}
+                            className={`inline-flex items-center px-2 py-1 rounded-md text-[10px] font-black uppercase border cursor-pointer transition whitespace-nowrap ${
                               isMinus
-                                ? 'bg-rose-100 text-rose-800 border-rose-300'
-                                : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                ? 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700'
+                                : 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
                             }`}
                           >
-                            {isMinus ? 'MINUS -' : 'PLUS +'}
-                          </span>
+                            {isMinus ? '[- Minus]' : '[+ Plus]'}
+                          </button>
                         </td>
                         <td className="py-2 px-2.5">
                           <input

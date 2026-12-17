@@ -234,11 +234,18 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
         if (data.section === 'body' && data.column.index === 4) {
           const rowItem = computed.visibleRows[data.row.index];
           if (rowItem?.direction === 'get') {
-            data.cell.styles.textColor = [22, 163, 74];
-          } else if (rowItem?.direction === 'give') {
             data.cell.styles.textColor = [220, 38, 38];
+          } else if (rowItem?.direction === 'give') {
+            data.cell.styles.textColor = [22, 163, 74];
           } else {
             data.cell.styles.textColor = [100, 116, 139];
+          }
+        }
+        if (data.section === 'foot') {
+          if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
+          if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 4) {
+            data.cell.styles.textColor = isNetZero ? [100, 116, 139] : isNetGet ? [220, 38, 38] : [22, 163, 74];
           }
         }
       }
@@ -415,17 +422,17 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                             <span className="font-bold text-slate-500">{currency} 0 (Settled)</span>
                           ) : r.direction === 'get' ? (
                             <div className="inline-flex flex-col items-end">
-                              <span className="font-black text-green-600">
+                              <span className="font-black text-[#DC2626]">
                                 {fmtAmt(r.absBalance, currency)}
                               </span>
-                              <span className="text-[11px] font-bold text-green-700">You Will Get</span>
+                              <span className="text-[11px] font-bold text-[#DC2626]">You Will Get</span>
                             </div>
                           ) : (
                             <div className="inline-flex flex-col items-end">
-                              <span className="font-black text-red-600">
+                              <span className="font-black text-[#16A34A]">
                                 {fmtAmt(r.absBalance, currency)}
                               </span>
-                              <span className="text-[11px] font-bold text-red-700">You Will Give</span>
+                              <span className="text-[11px] font-bold text-[#16A34A]">You Will Give</span>
                             </div>
                           )}
                         </td>
@@ -439,15 +446,15 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                     <td className="px-4 py-3.5 text-xs sm:text-sm text-blue-800">
                       {computed.visibleRows.length} Parties
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-red-700 whitespace-nowrap">
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
                       {fmtAmt(computed.totalGive, currency)}
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-green-700 whitespace-nowrap">
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
                       {fmtAmt(computed.totalGet, currency)}
                     </td>
                     <td
                       className={`px-4 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${
-                        isNetZero ? 'text-slate-600' : isNetGet ? 'text-green-700' : 'text-red-700'
+                        isNetZero ? 'text-slate-600' : isNetGet ? 'text-[#DC2626]' : 'text-[#16A34A]'
                       }`}
                     >
                       {fmtAmt(computed.netBalance, currency)} ({netDirLabel})

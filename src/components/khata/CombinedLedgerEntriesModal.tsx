@@ -254,10 +254,22 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
         5: { halign: 'right', cellWidth: 31 }
       },
       didParseCell: data => {
-        if (data.section === 'body' && data.column.index === 2) {
+        if (data.section === 'body') {
           const rowItem = chronological[data.row.index];
-          if (rowItem?.isRealBill) {
+          if (data.column.index === 2 && rowItem?.isRealBill) {
             data.cell.styles.textColor = [6, 95, 70];
+          }
+          if (data.column.index === 5 && rowItem) {
+            const b = Math.abs(Number(rowItem.partyBalanceAfter) || 0) < 0.005 ? 0 : Number(rowItem.partyBalanceAfter) || 0;
+            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+          }
+        }
+        if (data.section === 'foot') {
+          if (data.column.index === 3) data.cell.styles.textColor = [220, 38, 38];
+          if (data.column.index === 4) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 5) {
+            const nb = Math.abs(netBalance) < 0.005 ? 0 : netBalance;
+            data.cell.styles.textColor = nb > 0 ? [220, 38, 38] : nb < 0 ? [22, 163, 74] : [100, 116, 139];
           }
         }
       }

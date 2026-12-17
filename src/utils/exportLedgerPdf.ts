@@ -227,6 +227,23 @@ export const downloadExportPartyListPdf = (params: {
       2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
       3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
       4: { halign: 'right', cellWidth: 46, fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && data.column.index === 4) {
+        const r = filteredRows[data.row.index];
+        if (r) {
+          const b = Math.abs(Number(r.balanceDue) || 0) < 0.005 ? 0 : Number(r.balanceDue) || 0;
+          data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+        }
+      }
+      if (data.section === 'foot') {
+        if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
+        if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 4) {
+          data.cell.styles.textColor =
+            Math.abs(cleanNetTotal) < 0.005 ? [100, 116, 139] : cleanNetTotal > 0 ? [220, 38, 38] : [22, 163, 74];
+        }
+      }
     }
   });
 
@@ -367,10 +384,22 @@ export const downloadExportPartyKhataPdf = (params: {
       4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
     },
     didParseCell: data => {
-      if (data.section === 'body' && data.column.index === 1) {
+      if (data.section === 'body') {
         const rowItem = chronological[data.row.index];
-        if (rowItem?.isRealBill) {
+        if (data.column.index === 1 && rowItem?.isRealBill) {
           data.cell.styles.textColor = [6, 95, 70];
+        }
+        if (data.column.index === 4 && rowItem) {
+          const b = Math.abs(Number(rowItem.balance) || 0) < 0.005 ? 0 : Number(rowItem.balance) || 0;
+          data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+        }
+      }
+      if (data.section === 'foot') {
+        if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
+        if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 4) {
+          data.cell.styles.textColor =
+            cleanFinalBal === 0 ? [100, 116, 139] : cleanFinalBal > 0 ? [220, 38, 38] : [22, 163, 74];
         }
       }
     }
@@ -491,6 +520,19 @@ export const downloadExportBillPdf = (params: {
         2: { halign: 'right' },
         3: { halign: 'right' },
         4: { halign: 'right', fontStyle: 'bold' }
+      },
+      didParseCell: data => {
+        if (data.section === 'body' && data.column.index === 4) {
+          const gloveRow = split.glovesItems[data.row.index];
+          if (gloveRow?.rowType === 'minus') {
+            data.cell.styles.textColor = [220, 38, 38];
+          } else {
+            const isGiveEntry = bill.entryType === 'give';
+            const baseGave = bill.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
+            const isGaveSide = (Number(bill.billAmount) || 0) < 0 ? !baseGave : baseGave;
+            data.cell.styles.textColor = isGaveSide ? [220, 38, 38] : [22, 163, 74];
+          }
+        }
       }
     });
     const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
@@ -691,6 +733,21 @@ export const downloadAllExportBillsPdf = (params: {
       0: { halign: 'center', cellWidth: 8 },
       5: { halign: 'right' },
       6: { halign: 'right', fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && data.column.index === 6) {
+        const b = bills[data.row.index];
+        if (b) {
+          if (b.isCancelled) {
+            data.cell.styles.textColor = [190, 18, 60];
+          } else {
+            const isGiveEntry = b.entryType === 'give';
+            const baseGave = b.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
+            const isGaveSide = (Number(b.billAmount) || 0) < 0 ? !baseGave : baseGave;
+            data.cell.styles.textColor = isGaveSide ? [220, 38, 38] : [22, 163, 74];
+          }
+        }
+      }
     }
   });
 
@@ -819,6 +876,14 @@ export const downloadExportPaymentsPdf = (params: {
     columnStyles: {
       0: { halign: 'center', cellWidth: 8 },
       6: { halign: 'right', fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && (data.column.index === 4 || data.column.index === 6)) {
+        const tx = transactions[data.row.index];
+        if (tx) {
+          data.cell.styles.textColor = tx.type === 'debit' ? [220, 38, 38] : [22, 163, 74];
+        }
+      }
     }
   });
 

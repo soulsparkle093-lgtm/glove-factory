@@ -1,4 +1,5 @@
 import {
+  AdvanceEntry,
   CustomerOrder,
   CuttingEntry,
   CuttingStockTransfer,
@@ -130,17 +131,21 @@ export interface UnlinkedExportBillOutEntry {
   rate: number;
   amount: number;
   description?: string;
+  isReturn?: boolean;
+  sourceScope?: 'export' | 'local' | 'advance';
 }
 
 /**
- * Computes Export Bill items that represent direct/extra Stock OUT and Order delivery
+ * Computes Export, Local, and Advance Bill items that represent direct/extra Stock OUT
+ * (Plus rows -> positive qty) or Stock Return/IN (Minus rows -> negative qty)
  * (not already backed by a matching deliveryHistory row).
  * Pass 1 claims explicit links (linkedDeliveryIds / billNo) with remaining available quantity.
  * Pass 2 claims remaining unclaimed deliveries for non-manual order-linked bills without linkedDeliveryIds.
- * Any remaining bill item qty >= 1 is emitted deterministically as `expbill-${b.id}-${idx}`.
+ * Any remaining bill item qty >= 1 is emitted deterministically as `expbill-${b.id}-${idx}` or `advbill-${ae.id}-${idx}`.
  */
 export function computeUnlinkedExportBillOutEntries(params: {
   exportBills?: ExportBill[];
+  advanceEntries?: AdvanceEntry[];
   deliveryHistory?: DeliveryHistoryEntry[];
   deletedDeliveryIds?: Set<string> | string[];
   deletedOrderIds?: Set<string> | string[];
@@ -148,6 +153,7 @@ export function computeUnlinkedExportBillOutEntries(params: {
 }): UnlinkedExportBillOutEntry[] {
   const {
     exportBills = [],
+    advanceEntries = [],
     deliveryHistory = [],
     deletedDeliveryIds,
     deletedOrderIds,
@@ -193,32 +199,59 @@ export function computeUnlinkedExportBillOutEntries(params: {
   }
 
   const pendingLines: PendingBillLine[] = [];
+  const returnEntries: UnlinkedExportBillOutEntry[] = [];
 
   (exportBills || []).forEach(b => {
-    if (!b || b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+    if (!b || b.isCancelled) return;
     if (b.orderId && deletedOrdSet.has(b.orderId)) return;
     const dateStr = toPlainDateYMD(b.date || b.createdAt) || getTodayKarachiDate();
+    const scope: 'export' | 'local' = b.ledgerScope === 'local' ? 'local' : 'export';
     (b.items || []).forEach((itm, idx) => {
-      if (itm.rowType === 'minus') return;
       const art = (itm.article || '').trim();
       if (!art || isNonStockLedgerEntryName(art)) return;
+      const artNorm = normalizeTextKey(art);
       const expId = `expbill-${b.id}-${idx}`;
       if (deletedDelSet.has(expId)) return;
       const qty = Math.abs(Number(itm.qty) || 0);
       if (qty <= 0) return;
       const cleanSize = (itm.size || 'Standard').trim() || 'Standard';
       const rate = Number(itm.rate) || 0;
+      const lineAmt = Math.abs(Number(itm.amount)) || qty * rate;
+
+      if (itm.rowType === 'minus') {
+        if (!targetArtNorm || artNorm === targetArtNorm) {
+          returnEntries.push({
+            id: expId,
+            billId: b.id,
+            billNo: (b.billNo || '').trim() || '-',
+            date: dateStr,
+            orderId: b.orderId || '',
+            orderNo: b.orderNo || '',
+            companyName: b.companyName || (scope === 'local' ? 'Local Party' : 'Export Customer'),
+            article: art,
+            size: cleanSize,
+            qty: -qty,
+            rate,
+            amount: -lineAmt,
+            description: b.description,
+            isReturn: true,
+            sourceScope: scope
+          });
+        }
+        return;
+      }
+
       pendingLines.push({
         id: expId,
         bill: b,
         article: art,
-        artNorm: normalizeTextKey(art),
+        artNorm,
         size: cleanSize,
         szCanon: canonicalSizeKey(cleanSize),
         origQty: qty,
         remainingQty: qty,
         rate,
-        amount: Number(itm.amount) || qty * rate,
+        amount: lineAmt,
         date: dateStr
       });
     });
@@ -283,11 +316,49 @@ export function computeUnlinkedExportBillOutEntries(params: {
     }
   });
 
-  return pendingLines
+  const advanceBillEntries: UnlinkedExportBillOutEntry[] = [];
+  (advanceEntries || []).forEach(ae => {
+    if (!ae || !Array.isArray(ae.items) || ae.items.length === 0) return;
+    const dateStr = toPlainDateYMD(ae.date || ae.createdAt) || getTodayKarachiDate();
+    ae.items.forEach((itm, idx) => {
+      const art = (itm.article || '').trim();
+      if (!art || isNonStockLedgerEntryName(art)) return;
+      const artNorm = normalizeTextKey(art);
+      if (targetArtNorm && artNorm !== targetArtNorm) return;
+      const advId = `advbill-${ae.id}-${idx}`;
+      if (deletedDelSet.has(advId)) return;
+      const qty = Math.abs(Number(itm.qty) || 0);
+      if (qty <= 0) return;
+      const cleanSize = (itm.size || 'Standard').trim() || 'Standard';
+      const rate = Number(itm.rate) || 0;
+      const lineAmt = Math.abs(Number(itm.amount)) || qty * rate;
+      const isMinus = itm.rowType === 'minus';
+      advanceBillEntries.push({
+        id: advId,
+        billId: ae.id,
+        billNo: (ae.billNo || ae.refNo || '').trim() || '-',
+        date: dateStr,
+        orderId: '',
+        orderNo: '',
+        companyName: ae.partyName || 'Advance Party',
+        article: art,
+        size: cleanSize,
+        qty: isMinus ? -qty : qty,
+        rate,
+        amount: isMinus ? -lineAmt : lineAmt,
+        description: ae.detail || ae.note,
+        isReturn: isMinus,
+        sourceScope: 'advance'
+      });
+    });
+  });
+
+  const outLines: UnlinkedExportBillOutEntry[] = pendingLines
     .filter(line => line.remainingQty > 0 && (!targetArtNorm || line.artNorm === targetArtNorm))
     .map(line => {
       const rate = line.rate;
       const amount = line.remainingQty === line.origQty ? line.amount : line.remainingQty * rate;
+      const scope: 'export' | 'local' = line.bill.ledgerScope === 'local' ? 'local' : 'export';
       return {
         id: line.id,
         billId: line.bill.id,
@@ -295,15 +366,19 @@ export function computeUnlinkedExportBillOutEntries(params: {
         date: line.date,
         orderId: line.bill.orderId || '',
         orderNo: line.bill.orderNo || '',
-        companyName: line.bill.companyName || '',
+        companyName: line.bill.companyName || (scope === 'local' ? 'Local Party' : 'Export Customer'),
         article: line.article,
         size: line.size,
         qty: line.remainingQty,
         rate,
         amount,
-        description: line.bill.description
+        description: line.bill.description,
+        isReturn: false,
+        sourceScope: scope
       };
     });
+
+  return [...outLines, ...returnEntries, ...advanceBillEntries];
 }
 
 /**

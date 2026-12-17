@@ -45,6 +45,7 @@ import {
   ExtraCuttingTransfer,
   ExtraCuttingSale,
   ExportBill,
+  ExportBillItem,
   ExportBillAdjustment,
   ReceiveBill,
   BalanceTransfer,
@@ -1103,8 +1104,22 @@ interface FactoryContextType {
     amount: number;
     date: string;
     refNo?: string;
+    billNo?: string;
     detail: string;
     note?: string;
+    items?: ExportBillItem[];
+    adjustments?: ExportBillAdjustment[];
+    glovesAmount?: number;
+    totalPairs?: number;
+    totalPlusAmount?: number;
+    totalMinusAmount?: number;
+    subTotal?: number;
+    advanceRows?: Array<{ id: string; description: string; amount: number }>;
+    advanceBalanceBefore?: number;
+    advanceBalanceAfter?: number;
+    preBalanceSnapshot?: number;
+    finalTotalAmount?: number;
+    billStatus?: 'paid' | 'unpaid';
     linkedBillId?: string;
     linkedBillNo?: string;
     linkedBillScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
@@ -1116,6 +1131,33 @@ interface FactoryContextType {
     correctionReason?: string;
     entryKind?: 'bill' | 'random_entry';
   }) => Promise<AdvanceEntry>;
+  updateAdvanceEntry: (
+    entryId: string,
+    data: {
+      partyId?: string;
+      type: AdvanceEntryType;
+      amount: number;
+      date: string;
+      refNo?: string;
+      billNo?: string;
+      detail: string;
+      note?: string;
+      items?: ExportBillItem[];
+      adjustments?: ExportBillAdjustment[];
+      glovesAmount?: number;
+      totalPairs?: number;
+      totalPlusAmount?: number;
+      totalMinusAmount?: number;
+      subTotal?: number;
+      advanceRows?: Array<{ id: string; description: string; amount: number }>;
+      advanceBalanceBefore?: number;
+      advanceBalanceAfter?: number;
+      preBalanceSnapshot?: number;
+      finalTotalAmount?: number;
+      billStatus?: 'paid' | 'unpaid';
+      entryKind?: 'bill' | 'random_entry';
+    }
+  ) => Promise<AdvanceEntry>;
   deleteAdvanceEntry: (entryId: string, options?: { reason?: string }) => Promise<void>;
   syncAdvanceLedgerFromServer: () => Promise<void>;
   getAdvanceBalanceForParty: (partyId: string) => number;
@@ -6978,7 +7020,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (createdAuditLog) {
       setAuditLogs(prev => [createdAuditLog!, ...prev]);
     }
-    if (effScope !== 'local' && effEntryType !== 'give' && cleanItems && cleanItems.length > 0) {
+    if (cleanItems && cleanItems.length > 0) {
       const affectedArticles = Array.from(
         new Set(cleanItems.map(it => it.article.trim()).filter(a => a && !isNonStockLedgerEntryName(a)))
       );
@@ -7334,7 +7376,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const linkedTxs = partyTransactions.filter(t => t.exportBillId === billId || t.referenceId === billId);
     const linkedBillTx = linkedTxs.find(
-      t => t.referenceType === 'export_bill' || (t.referenceType !== 'cash_payment' && t.type === (oldType === 'give' ? 'credit' : 'debit'))
+      t => t.referenceType === 'export_bill' || (t.referenceType !== 'cash_payment' && !t.billAdjustmentType)
     );
     const linkedPaymentTxs = linkedTxs.filter(
       t => t.id !== linkedBillTx?.id && t.referenceType === 'cash_payment' && !t.billAdjustmentType
@@ -7663,7 +7705,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ].filter(a => a && !isNonStockLedgerEntryName(a))
       )
     );
-    if (affectedStockArticles.length > 0 && (existing.ledgerScope !== 'local' || nextScope !== 'local')) {
+    if (affectedStockArticles.length > 0) {
       await resyncStockFromHistory(affectedStockArticles, {
         silent: true,
         skipUnmarkDeleted: true,
@@ -7873,7 +7915,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (expDelIdsToPurge.length > 0) {
       await markDeliveriesDeleted(expDelIdsToPurge);
     }
-    if (affectedArticles.length > 0 && existing.ledgerScope !== 'local') {
+    if (affectedArticles.length > 0) {
       await resyncStockFromHistory(affectedArticles, {
         silent: true,
         skipUnmarkDeleted: true,
@@ -9334,10 +9376,26 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await batch.commit();
     }
 
+    const nextAdvEntriesAfterPartyDelete = advanceEntries.filter(e => e.partyId !== partyId);
     setAdvanceParties(prev => prev.filter(p => p.id !== partyId));
-    setAdvanceEntries(prev => prev.filter(e => e.partyId !== partyId));
+    setAdvanceEntries(nextAdvEntriesAfterPartyDelete);
     setAuditLogs(prev => [auditDoc, ...prev]);
     setAdvanceLedgerSyncedAt(now);
+
+    const affectedPartyStockArticles = Array.from(
+      new Set(
+        partyEntries
+          .flatMap(e => (e.items || []).map(i => (i.article || '').trim()))
+          .filter(a => a && !isNonStockLedgerEntryName(a))
+      )
+    );
+    if (affectedPartyStockArticles.length > 0) {
+      await resyncStockFromHistory(affectedPartyStockArticles, {
+        silent: true,
+        skipUnmarkDeleted: true,
+        advanceEntriesOverride: nextAdvEntriesAfterPartyDelete
+      });
+    }
     showToast(`Advance Party "${targetParty.name}" deleted cleanly`);
   };
 
@@ -9347,8 +9405,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     amount: number;
     date: string;
     refNo?: string;
+    billNo?: string;
     detail: string;
     note?: string;
+    items?: ExportBillItem[];
+    adjustments?: ExportBillAdjustment[];
+    glovesAmount?: number;
+    totalPairs?: number;
+    totalPlusAmount?: number;
+    totalMinusAmount?: number;
+    subTotal?: number;
+    advanceRows?: Array<{ id: string; description: string; amount: number }>;
+    advanceBalanceBefore?: number;
+    advanceBalanceAfter?: number;
+    preBalanceSnapshot?: number;
+    finalTotalAmount?: number;
+    billStatus?: 'paid' | 'unpaid';
     linkedBillId?: string;
     linkedBillNo?: string;
     linkedBillScope?: 'local' | 'export' | 'cutting' | 'stitching' | 'staff';
@@ -9364,16 +9436,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const party = advanceParties.find(p => p.id === data.partyId);
     if (!party) throw new Error('Select a valid Advance Party.');
     const rawAmount = Number(data.amount) || 0;
-    if (rawAmount === 0) throw new Error('Enter a non-zero Advance amount.');
+    const hasBillItems = Array.isArray(data.items) && data.items.length > 0;
+    if (rawAmount === 0 && !hasBillItems) throw new Error('Enter a non-zero Advance amount.');
     if (data.type === 'correction' && !(data.correctionReason || '').trim()) {
       throw new Error('Correction Reason is mandatory for Correction Entries.');
     }
 
     const signedAmount =
       data.type === 'advance_given'
-        ? Math.abs(rawAmount)
+        ? (data.entryKind === 'bill' ? rawAmount : Math.abs(rawAmount))
         : data.type === 'advance_recovered'
-          ? -Math.abs(rawAmount)
+          ? (data.entryKind === 'bill' ? -rawAmount : -Math.abs(rawAmount))
           : rawAmount;
 
     const now = new Date().toISOString();
@@ -9383,6 +9456,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const computerName = formatComputerLabel();
     const entryId = uniqueId('adve');
     const auditId = uniqueId('aud');
+    const cleanBillNo = (data.billNo || data.refNo || '').trim() || undefined;
     const cleanDetail = (data.detail || '').trim() || (
       data.type === 'advance_given'
         ? 'Advance Given'
@@ -9396,9 +9470,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       type: data.type,
       amount: signedAmount,
       date: entryDate,
-      refNo: data.refNo || '',
+      refNo: cleanBillNo || '',
       detail: cleanDetail
     });
+
+    const cleanItems = Array.isArray(data.items) && data.items.length > 0
+      ? data.items.map(it => ({
+          ...it,
+          article: (it.article || '').trim(),
+          size: (it.size || 'Standard').trim() || 'Standard',
+          rowType: it.rowType === 'minus' ? ('minus' as const) : ('plus' as const),
+          qty: Math.abs(Number(it.qty) || 0),
+          rate: Number(it.rate) || 0,
+          amount: Math.abs(Number(it.amount)) || Math.abs(Number(it.qty) || 0) * (Number(it.rate) || 0)
+        }))
+      : undefined;
 
     const newEntry: AdvanceEntry = {
       id: entryId,
@@ -9409,9 +9495,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...(data.entryKind ? { entryKind: data.entryKind } : {}),
       amount: signedAmount,
       date: entryDate,
-      refNo: (data.refNo || '').trim() || undefined,
+      refNo: (data.refNo || cleanBillNo || '').trim() || undefined,
+      billNo: cleanBillNo,
       detail: cleanDetail,
       note: (data.note || '').trim() || undefined,
+      items: cleanItems,
+      adjustments: data.adjustments,
+      glovesAmount: data.glovesAmount,
+      totalPairs: data.totalPairs,
+      totalPlusAmount: data.totalPlusAmount,
+      totalMinusAmount: data.totalMinusAmount,
+      subTotal: data.subTotal,
+      advanceRows: data.advanceRows,
+      advanceBalanceBefore: data.advanceBalanceBefore,
+      advanceBalanceAfter: data.advanceBalanceAfter,
+      preBalanceSnapshot: data.preBalanceSnapshot,
+      finalTotalAmount: data.finalTotalAmount,
+      billStatus: data.billStatus,
       linkedBillId: data.linkedBillId || undefined,
       linkedBillNo: data.linkedBillNo || undefined,
       linkedBillScope: data.linkedBillScope || undefined,
@@ -9437,6 +9537,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       partyId: party.id,
       partyName: party.name,
       entryId,
+      billNo: cleanBillNo,
+      totalPairs: data.totalPairs,
       amount: signedAmount,
       entryHash,
       detail: `${cleanDetail}${data.correctionReason ? ` [Reason: ${data.correctionReason.trim()}]` : ''}${data.isPossibleDuplicate ? ' [Confirmed Duplicate]' : ''}`,
@@ -9458,17 +9560,193 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     });
 
-    setAdvanceEntries(prev => [newEntry, ...prev]);
+    const nextAdvEntries = [newEntry, ...advanceEntries];
+    setAdvanceEntries(nextAdvEntries);
     setAuditLogs(prev => [auditDoc, ...prev]);
     setAdvanceLedgerSyncedAt(new Date().toISOString());
+
+    const affectedStockArticles = Array.from(
+      new Set((cleanItems || []).map(i => i.article.trim()).filter(a => a && !isNonStockLedgerEntryName(a)))
+    );
+    if (affectedStockArticles.length > 0) {
+      await resyncStockFromHistory(affectedStockArticles, {
+        silent: true,
+        skipUnmarkDeleted: true,
+        advanceEntriesOverride: nextAdvEntries
+      });
+    }
+
     showToast(
-      data.type === 'advance_given'
-        ? `Advance Rs. ${Math.abs(signedAmount).toLocaleString()} given to ${party.name}`
-        : data.type === 'advance_recovered'
-          ? `Advance Rs. ${Math.abs(signedAmount).toLocaleString()} recovered from ${party.name}`
-          : `Correction entry saved for ${party.name}`
+      data.entryKind === 'bill'
+        ? `Advance Bill ${cleanBillNo || ''} saved for ${party.name}`
+        : data.type === 'advance_given'
+          ? `Advance Rs. ${Math.abs(signedAmount).toLocaleString()} given to ${party.name}`
+          : data.type === 'advance_recovered'
+            ? `Advance Rs. ${Math.abs(signedAmount).toLocaleString()} recovered from ${party.name}`
+            : `Correction entry saved for ${party.name}`
     );
     return newEntry;
+  };
+
+  const updateAdvanceEntry = async (
+    entryId: string,
+    data: {
+      partyId?: string;
+      type: AdvanceEntryType;
+      amount: number;
+      date: string;
+      refNo?: string;
+      billNo?: string;
+      detail: string;
+      note?: string;
+      items?: ExportBillItem[];
+      adjustments?: ExportBillAdjustment[];
+      glovesAmount?: number;
+      totalPairs?: number;
+      totalPlusAmount?: number;
+      totalMinusAmount?: number;
+      subTotal?: number;
+      advanceRows?: Array<{ id: string; description: string; amount: number }>;
+      advanceBalanceBefore?: number;
+      advanceBalanceAfter?: number;
+      preBalanceSnapshot?: number;
+      finalTotalAmount?: number;
+      billStatus?: 'paid' | 'unpaid';
+      entryKind?: 'bill' | 'random_entry';
+    }
+  ): Promise<AdvanceEntry> => {
+    assertOnlineForAdvance();
+    const docRef = doc(db!, 'advance_entries', entryId);
+    let existing = advanceEntries.find(e => e.id === entryId);
+    if (!existing) {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) existing = { ...(snap.data() as AdvanceEntry), id: snap.id };
+    }
+    if (!existing) throw new Error('Advance entry not found.');
+
+    const targetPartyId = data.partyId || existing.partyId;
+    const party = advanceParties.find(p => p.id === targetPartyId);
+    if (!party) throw new Error('Select a valid Advance Party.');
+
+    const rawAmount = Number(data.amount) || 0;
+    const hasBillItems = Array.isArray(data.items) && data.items.length > 0;
+    if (rawAmount === 0 && !hasBillItems) throw new Error('Enter a non-zero Advance amount.');
+
+    const signedAmount =
+      data.type === 'advance_given'
+        ? (data.entryKind === 'bill' ? rawAmount : Math.abs(rawAmount))
+        : data.type === 'advance_recovered'
+          ? (data.entryKind === 'bill' ? -rawAmount : -Math.abs(rawAmount))
+          : rawAmount;
+
+    const now = new Date().toISOString();
+    const entryDate = (data.date || existing.date || '').slice(0, 10) || now.slice(0, 10);
+    const cid = activeCompanyIdRef.current;
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
+    const computerName = formatComputerLabel();
+    const auditId = uniqueId('aud');
+    const cleanBillNo = (data.billNo || data.refNo || existing.billNo || existing.refNo || '').trim() || undefined;
+    const cleanDetail = (data.detail || '').trim() || existing.detail;
+    const entryHash = computeEntryHash({
+      id: entryId,
+      partyId: party.id,
+      type: data.type,
+      amount: signedAmount,
+      date: entryDate,
+      refNo: cleanBillNo || '',
+      detail: cleanDetail
+    });
+
+    const cleanItems = Array.isArray(data.items) && data.items.length > 0
+      ? data.items.map(it => ({
+          ...it,
+          article: (it.article || '').trim(),
+          size: (it.size || 'Standard').trim() || 'Standard',
+          rowType: it.rowType === 'minus' ? ('minus' as const) : ('plus' as const),
+          qty: Math.abs(Number(it.qty) || 0),
+          rate: Number(it.rate) || 0,
+          amount: Math.abs(Number(it.amount)) || Math.abs(Number(it.qty) || 0) * (Number(it.rate) || 0)
+        }))
+      : undefined;
+
+    const updatedEntry: AdvanceEntry = {
+      ...existing,
+      partyId: party.id,
+      partyName: party.name,
+      type: data.type,
+      entryKind: data.entryKind || existing.entryKind,
+      amount: signedAmount,
+      date: entryDate,
+      refNo: (data.refNo || cleanBillNo || '').trim() || undefined,
+      billNo: cleanBillNo,
+      detail: cleanDetail,
+      note: data.note !== undefined ? ((data.note || '').trim() || undefined) : existing.note,
+      items: cleanItems,
+      adjustments: data.adjustments,
+      glovesAmount: data.glovesAmount,
+      totalPairs: data.totalPairs,
+      totalPlusAmount: data.totalPlusAmount,
+      totalMinusAmount: data.totalMinusAmount,
+      subTotal: data.subTotal,
+      advanceRows: data.advanceRows,
+      advanceBalanceBefore: data.advanceBalanceBefore,
+      advanceBalanceAfter: data.advanceBalanceAfter,
+      preBalanceSnapshot: data.preBalanceSnapshot,
+      finalTotalAmount: data.finalTotalAmount,
+      billStatus: data.billStatus,
+      entryHash,
+      updatedAt: now
+    };
+
+    const auditDoc: AuditLogEntry = {
+      id: auditId,
+      companyId: cid,
+      module: 'advance_ledger',
+      action: 'advance_entry_updated',
+      who: actorName,
+      computer: computerName,
+      partyId: party.id,
+      partyName: party.name,
+      entryId,
+      billNo: cleanBillNo,
+      totalPairs: data.totalPairs,
+      amount: signedAmount,
+      entryHash,
+      detail: `Updated ${cleanDetail}${cleanBillNo ? ` (${cleanBillNo})` : ''}`,
+      timestamp: now
+    };
+
+    await runTransaction(db!, async tx => {
+      tx.set(docRef, stripUndefined({ ...updatedEntry, serverTimestamp: serverTimestamp() }));
+      tx.set(
+        doc(db!, 'audit_logs', auditId),
+        stripUndefined({ ...auditDoc, serverTimestamp: serverTimestamp() })
+      );
+    });
+
+    const nextAdvEntries = advanceEntries.map(e => (e.id === entryId ? updatedEntry : e));
+    setAdvanceEntries(nextAdvEntries);
+    setAuditLogs(prev => [auditDoc, ...prev]);
+    setAdvanceLedgerSyncedAt(now);
+
+    const affectedStockArticles = Array.from(
+      new Set(
+        [
+          ...(existing.items || []).map(i => (i.article || '').trim()),
+          ...(cleanItems || []).map(i => i.article.trim())
+        ].filter(a => a && !isNonStockLedgerEntryName(a))
+      )
+    );
+    if (affectedStockArticles.length > 0) {
+      await resyncStockFromHistory(affectedStockArticles, {
+        silent: true,
+        skipUnmarkDeleted: true,
+        advanceEntriesOverride: nextAdvEntries
+      });
+    }
+
+    showToast(`Advance ${data.entryKind === 'bill' ? `Bill ${cleanBillNo || ''}` : 'Entry'} updated`);
+    return updatedEntry;
   };
 
   const deleteAdvanceEntry = async (
@@ -9528,10 +9806,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     });
 
-    setAdvanceEntries(prev => prev.filter(e => e.id !== entryId));
+    const nextAdvEntries = advanceEntries.filter(e => e.id !== entryId);
+    setAdvanceEntries(nextAdvEntries);
     setAuditLogs(prev => [auditDoc, ...prev]);
     setAdvanceLedgerSyncedAt(now);
-    showToast(`Advance entry deleted — balance recalculated`);
+
+    const affectedStockArticles = Array.from(
+      new Set((existing.items || []).map(i => (i.article || '').trim()).filter(a => a && !isNonStockLedgerEntryName(a)))
+    );
+    if (affectedStockArticles.length > 0) {
+      await resyncStockFromHistory(affectedStockArticles, {
+        silent: true,
+        skipUnmarkDeleted: true,
+        advanceEntriesOverride: nextAdvEntries
+      });
+    }
+
+    showToast(`Advance entry deleted — balance & stock recalculated`);
   };
 
   const deleteReceiveBill = async (receiveBillId: string): Promise<void> => {
@@ -18760,11 +19051,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       silent?: boolean;
       skipUnmarkDeleted?: boolean;
       exportBillsOverride?: ExportBill[];
+      advanceEntriesOverride?: AdvanceEntry[];
       deliveryHistoryOverride?: DeliveryHistoryEntry[];
       ordersOverride?: CustomerOrder[];
     }
   ): Promise<number> {
     const liveExportBills = options?.exportBillsOverride ?? exportBills;
+    const liveAdvanceEntries = options?.advanceEntriesOverride ?? advanceEntries;
     const liveDeliveryHistory = options?.deliveryHistoryOverride ?? deliveryHistory;
     const liveOrders = options?.ordersOverride ?? orders;
 
@@ -19009,9 +19302,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
-    // Unlinked Export Bills subtract from Stock as Export OUT without double-counting deliveryHistory
+    // Unlinked Export, Local, and Advance Bills adjust Stock (Plus -> OUT, Minus -> Return IN)
     computeUnlinkedExportBillOutEntries({
       exportBills: liveExportBills,
+      advanceEntries: liveAdvanceEntries,
       deliveryHistory: liveDeliveryHistory,
       deletedDeliveryIds: deletedDeliveryIdsRef.current,
       deletedOrderIds: deletedOrderIdsRef.current
@@ -20081,9 +20375,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    // 4. Unlinked Export Bills (Export sales not already represented by deliveryHistory)
+    // 4. Unlinked Export, Local, and Advance Bills (Plus -> delivery OUT, Minus -> return_inward IN)
     computeUnlinkedExportBillOutEntries({
       exportBills,
+      advanceEntries,
       deliveryHistory,
       deletedDeliveryIds: deletedDeliveryIdSet,
       deletedOrderIds: deletedOrderIdSet,
@@ -20091,24 +20386,32 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }).forEach(eb => {
       if (seenIds.has(eb.id) || deletedDeliveryIdSet.has(eb.id)) return;
       seenIds.add(eb.id);
+      const isRet = Boolean(eb.isReturn) || eb.qty < 0;
+      const scopeLabel = eb.sourceScope === 'local' ? 'Local Bill' : eb.sourceScope === 'advance' ? 'Advance Bill' : 'Export Bill';
+      const defaultPartyLabel = eb.sourceScope === 'local' ? 'Local Party' : eb.sourceScope === 'advance' ? 'Advance Party' : 'Export Customer';
       items.push({
         id: eb.id,
         date: eb.date,
         orderName: eb.orderNo
-          ? `Export Bill #${eb.billNo} (#${eb.orderNo}) - ${eb.companyName}`
-          : `Export Bill #${eb.billNo} - ${eb.companyName}`,
+          ? `${scopeLabel} #${eb.billNo} (#${eb.orderNo}) - ${eb.companyName}`
+          : `${scopeLabel} #${eb.billNo} - ${eb.companyName}`,
         orderNo: eb.orderNo || '',
-        customerName: eb.companyName || 'Export Customer',
+        customerName: eb.companyName || defaultPartyLabel,
         quantity: eb.qty,
-        entryType: 'delivery',
-        destination: `Export Bill #${eb.billNo}${eb.companyName ? ` - ${eb.companyName}` : ''}`,
+        entryType: isRet ? 'return_inward' : 'delivery',
+        destination: isRet
+          ? `${scopeLabel} #${eb.billNo} Return (+Stock)${eb.companyName ? ` - ${eb.companyName}` : ''}`
+          : `${scopeLabel} #${eb.billNo}${eb.companyName ? ` - ${eb.companyName}` : ''}`,
         size: eb.size || 'Standard',
-        notes: eb.description || `Export Bill #${eb.billNo}`,
+        notes: eb.description || `${scopeLabel} #${eb.billNo}`,
         rawEntry: {
-          ...exportBills.find(b => b.id === eb.billId),
+          ...(eb.sourceScope === 'advance'
+            ? advanceEntries.find(ae => ae.id === eb.billId)
+            : exportBills.find(b => b.id === eb.billId)),
           article: eb.article,
           size: eb.size || 'Standard',
-          billNo: eb.billNo
+          billNo: eb.billNo,
+          isReturn: isRet
         }
       });
     });
@@ -20343,9 +20646,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
-    // 7. Export Bills (Direct or order-linked bills introducing new/existing glove articles)
+    // 7. Export, Local, and Advance Bills introducing new/existing glove articles
     (exportBills || []).forEach(b => {
-      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.isCancelled) return;
       if (b.orderId && deletedOrderIdSet.has(b.orderId)) return;
       const linkedOrd = b.orderId ? orders.find(o => o.id === b.orderId) : undefined;
       (b.items || []).forEach((itm, idx) => {
@@ -20359,7 +20662,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           date: b.date || b.createdAt,
           orderNo: b.orderNo || linkedOrd?.orderNo || '',
           customerName: b.companyName || linkedOrd?.customerName || '',
-          source: 'Export Bill'
+          source: b.ledgerScope === 'local' ? 'Local Bill' : 'Export Bill'
+        });
+      });
+    });
+    (advanceEntries || []).forEach(ae => {
+      if (!ae || !Array.isArray(ae.items) || ae.items.length === 0) return;
+      ae.items.forEach((itm, idx) => {
+        const art = (itm.article || '').trim();
+        if (!art || isNonStockLedgerEntryName(art)) return;
+        const advId = `advbill-${ae.id}-${idx}`;
+        if (deletedDeliveryIdSet.has(advId)) return;
+        const qty = Math.abs(Number(itm.qty) || 0);
+        if (qty <= 0) return;
+        recordArticle(art, itm.size || 'Standard', Number(itm.rate) || 0, {
+          date: ae.date || ae.createdAt,
+          orderNo: '',
+          customerName: ae.partyName || '',
+          source: 'Advance Bill'
         });
       });
     });
@@ -20526,8 +20846,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
     (exportBills || []).forEach(b => {
-      if (b.isCancelled || b.ledgerScope === 'local' || b.entryType === 'give') return;
+      if (b.isCancelled) return;
       (b.items || []).forEach(itm => {
+        if (isNonStockLedgerEntryName(itm.article)) return;
+        if ((itm.article || '').trim().toLowerCase() === targetArtNorm) {
+          splitCanonicalSizes(itm.size || 'Standard').forEach(sz => ensureSize(sz));
+        }
+      });
+    });
+    (advanceEntries || []).forEach(ae => {
+      if (!ae || !Array.isArray(ae.items)) return;
+      ae.items.forEach(itm => {
         if (isNonStockLedgerEntryName(itm.article)) return;
         if ((itm.article || '').trim().toLowerCase() === targetArtNorm) {
           splitCanonicalSizes(itm.size || 'Standard').forEach(sz => ensureSize(sz));
@@ -28065,6 +28394,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         linkAdvancePartyTarget,
         deleteAdvanceParty,
         addAdvanceEntry,
+        updateAdvanceEntry,
         deleteAdvanceEntry,
         syncAdvanceLedgerFromServer,
         getAdvanceBalanceForParty,
