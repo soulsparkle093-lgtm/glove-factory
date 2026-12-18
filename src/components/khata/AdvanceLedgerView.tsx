@@ -1551,8 +1551,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           r.balance
         ],
         cellStyles: {
-          3: r.givenDebit > 0 ? { bold: true, color: 'FF16A34A' } : undefined,
-          4: r.recoveredCredit > 0 ? { bold: true, color: 'FFDC2626' } : undefined,
+          3: r.givenDebit > 0 ? { bold: true, color: 'FFDC2626' } : undefined,
+          4: r.recoveredCredit > 0 ? { bold: true, color: 'FF16A34A' } : undefined,
           5: {
             bold: true,
             color:
@@ -1566,8 +1566,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         mergeCols: 3,
         label: 'TOTAL',
         cells: {
-          3: { value: selectedPartyStats.totalGiven, color: 'FF16A34A' },
-          4: { value: selectedPartyStats.totalRecovered, color: 'FFDC2626' },
+          3: { value: selectedPartyStats.totalGiven, color: 'FFDC2626' },
+          4: { value: selectedPartyStats.totalRecovered, color: 'FF16A34A' },
           5: {
             value: selectedPartyStats.balance,
             color: selectedPartyStats.balance > 0 ? 'FFDC2626' : 'FF16A34A'
@@ -2006,8 +2006,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     </div>
                     <div className="text-right shrink-0 whitespace-nowrap">
                       <div
-                        className={`font-mono font-black text-sm tabular-nums ${
-                          amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                        className={`font-mono font-black text-sm tabular-nums whitespace-nowrap ${
+                          amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
                         }`}
                       >
                         {formatCurrency(Math.abs(amt), settings.currency)}
@@ -2077,7 +2077,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         </td>
                         <td
                           className={`px-3.5 py-2.5 text-right font-mono font-black tabular-nums whitespace-nowrap ${
-                            amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                            amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
                           }`}
                         >
                           {formatCurrency(Math.abs(amt), settings.currency)}
@@ -2565,11 +2565,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
 
                 {/* 2. Prominent Centered Total Balance + YOU WILL GET / YOU WILL GIVE */}
-                <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-col items-center justify-center text-center shrink-0">
-                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                <div className={`px-4 py-3 border-b flex flex-col items-center justify-center text-center shrink-0 ${partyColor.boxClass}`}>
+                  <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
                     TOTAL BALANCE
                   </span>
-                  <span className={`text-[24px] font-black font-mono tabular-nums leading-tight mt-0.5 ${partyColor.textClass}`}>
+                  <span className={`text-[24px] font-black font-mono tabular-nums whitespace-nowrap leading-tight mt-0.5 ${partyColor.textClass}`}>
                     {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
                   </span>
                   <span className={`text-[11px] font-black uppercase tracking-wide mt-0.5 ${partyColor.textClass}`}>
@@ -2798,7 +2798,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                 </div>
                               </div>
                               <div className="text-right shrink-0 whitespace-nowrap">
-                                <div className={`font-mono font-black text-sm tabular-nums ${amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                                <div className={`font-mono font-black text-sm tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                                   {formatCurrency(Math.abs(amt), settings.currency)}
                                 </div>
                                 <div className="text-[10px] font-bold text-blue-600">View Detail &rarr;</div>
@@ -2810,11 +2810,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     )
                   ) : (
                     <>
-                      <div className="sticky top-0 z-10 bg-blue-50/95 border-b border-blue-200 px-3 py-2 flex items-center justify-between gap-2 text-[10.5px] font-extrabold uppercase tracking-wide text-blue-900">
+                      <div className="sticky top-0 z-10 bg-blue-50/95 border-b border-blue-200 px-3 py-2 flex items-center justify-between gap-1 text-[10px] font-extrabold uppercase tracking-wide text-blue-900">
                         <div className="flex-1 min-w-0">Entries ({selectedPartyKhataRows.length})</div>
                         <div className="flex items-center shrink-0">
-                          <div className="w-[82px] text-right text-[#16A34A]">YOU GAVE</div>
-                          <div className="w-[82px] text-right text-[#DC2626]">YOU GOT</div>
+                          <div className="w-[92px] px-1 text-right text-[#DC2626] whitespace-nowrap">YOU GAVE</div>
+                          <div className="w-[92px] px-1 text-right text-[#16A34A] whitespace-nowrap">YOU GOT</div>
                         </div>
                       </div>
 
@@ -2875,21 +2875,23 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                       {rowHasAttachment && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                                     </div>
                                   )}
-                                  <div className={`text-[10.5px] font-bold font-mono tabular-nums mt-0.5 ${rowBalClass}`}>
-                                    Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                  <div className="mt-1">
+                                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono tabular-nums whitespace-nowrap ${getBalanceColor(row.balance).badgeClass}`}>
+                                      Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                    </span>
                                   </div>
                                 </div>
-                                <div className="flex items-center shrink-0">
+                                <div className="flex items-stretch self-stretch -my-2.5 shrink-0">
                                   <div
-                                    className={`w-[82px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
-                                      row.givenDebit > 0 ? 'text-[#16A34A]' : 'text-slate-300'
+                                    className={`w-[92px] px-1 py-2.5 flex items-center justify-end bg-red-50/80 font-mono font-extrabold text-[10.5px] tabular-nums whitespace-nowrap ${
+                                      row.givenDebit > 0 ? 'text-[#DC2626]' : 'text-slate-300'
                                     }`}
                                   >
                                     {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
                                   </div>
                                   <div
-                                    className={`w-[82px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
-                                      row.recoveredCredit > 0 ? 'text-[#DC2626]' : 'text-slate-300'
+                                    className={`w-[92px] px-1 py-2.5 flex items-center justify-end bg-green-50/80 font-mono font-extrabold text-[10.5px] tabular-nums whitespace-nowrap ${
+                                      row.recoveredCredit > 0 ? 'text-[#16A34A]' : 'text-slate-300'
                                     }`}
                                   >
                                     {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
@@ -2996,11 +2998,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </div>
 
                   {/* 2. Prominent Centered Total Balance + YOU WILL GET / YOU WILL GIVE */}
-                  <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-col items-center justify-center text-center shrink-0">
-                    <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                  <div className={`px-4 py-3 border-b flex flex-col items-center justify-center text-center shrink-0 ${partyColor.boxClass}`}>
+                    <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
                       TOTAL BALANCE
                     </span>
-                    <span className={`text-[24px] sm:text-[26px] font-black font-mono tabular-nums leading-tight mt-0.5 ${partyColor.textClass}`}>
+                    <span className={`text-[24px] sm:text-[26px] font-black font-mono tabular-nums whitespace-nowrap leading-tight mt-0.5 ${partyColor.textClass}`}>
                       {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
                     </span>
                     <span className={`text-[11px] font-black uppercase tracking-wide mt-0.5 ${partyColor.textClass}`}>
@@ -3266,8 +3268,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             <tr>
                               <th className="w-[17%] sm:w-[14%] px-2 sm:px-3.5 py-2.5">Date</th>
                               <th className="w-[32%] sm:w-auto px-2 sm:px-3.5 py-2.5">Detail</th>
-                              <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#16A34A]">You Gave</th>
-                              <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#DC2626]">You Got</th>
+                              <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#DC2626] bg-red-50/70 whitespace-nowrap">You Gave</th>
+                              <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#16A34A] bg-green-50/70 whitespace-nowrap">You Got</th>
                               <th className="w-[17%] sm:w-[16%] px-2 sm:px-3.5 py-2.5 text-right">Balance</th>
                               <th className="hidden sm:table-cell w-14 px-2 py-2.5 print:hidden" />
                             </tr>
@@ -3324,14 +3326,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                         </span>
                                       )}
                                     </td>
-                                    <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.givenDebit > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                                    <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap align-top bg-red-50/60 ${row.givenDebit > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
                                       {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
                                     </td>
-                                    <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.recoveredCredit > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                                    <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap align-top bg-green-50/60 ${row.recoveredCredit > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                       {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
                                     </td>
-                                    <td className={`px-2 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${rowBalClass}`}>
-                                      {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                    <td className="px-2 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap align-top">
+                                      <span className={`inline-flex items-center px-1.5 py-0.5 rounded ${getBalanceColor(row.balance).badgeClass}`}>
+                                        {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                      </span>
                                     </td>
                                     <td
                                       onClick={e => e.stopPropagation()}
@@ -3503,12 +3507,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
 
                 {/* Top Balance Only */}
-                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-baseline gap-x-3 gap-y-1 shrink-0">
+                <div className={`px-3.5 py-2.5 border-b flex flex-wrap items-baseline gap-x-3 gap-y-1 shrink-0 ${partyColor.boxClass}`}>
                   <div className="text-[12px] font-extrabold uppercase tracking-wide text-slate-600 shrink-0">
                     TOTAL BALANCE
                   </div>
                   <div className="flex items-baseline gap-2 min-w-0">
-                    <span className={`text-[17px] sm:text-[19px] font-black font-mono tabular-nums ${partyColor.textClass}`}>
+                    <span className={`text-[17px] sm:text-[19px] font-black font-mono tabular-nums whitespace-nowrap ${partyColor.textClass}`}>
                       {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
                     </span>
                     <span className={`text-[11px] font-extrabold uppercase ${partyColor.textClass}`}>
@@ -3676,8 +3680,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           <tr>
                             <th className="px-2.5 py-2 whitespace-nowrap">Date</th>
                             <th className="px-2.5 py-2">Detail</th>
-                            <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#16A34A]">You Gave</th>
-                            <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#DC2626]">You Got</th>
+                            <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#DC2626] bg-red-50/70">You Gave</th>
+                            <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#16A34A] bg-green-50/70">You Got</th>
                             <th className="px-2.5 py-2 text-right whitespace-nowrap">Balance</th>
                             <th className="px-2 py-2 w-12 print:hidden" />
                           </tr>
@@ -3734,14 +3738,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                       </span>
                                     )}
                                   </td>
-                                  <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.givenDebit > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                                  <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-red-50/60 ${row.givenDebit > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
                                     {row.givenDebit > 0 ? formatCurrency(row.givenDebit, settings.currency) : '-'}
                                   </td>
-                                  <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.recoveredCredit > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                                  <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-green-50/60 ${row.recoveredCredit > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                     {row.recoveredCredit > 0 ? formatCurrency(row.recoveredCredit, settings.currency) : '-'}
                                   </td>
-                                  <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowBalClass}`}>
-                                    {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                  <td className="px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap">
+                                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded ${getBalanceColor(row.balance).badgeClass}`}>
+                                      {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                    </span>
                                   </td>
                                   <td
                                     onClick={e => e.stopPropagation()}
@@ -4014,7 +4020,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           >
             <div
               className={`px-6 py-4 text-white flex items-center justify-between shrink-0 ${
-                entryMode === 'advance_given' ? 'bg-[#16A34A]' : 'bg-[#DC2626]'
+                entryMode === 'advance_given' ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
               }`}
             >
               <h3 className="font-bold text-base">
@@ -4171,7 +4177,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         }}
                         className={`py-2 rounded-lg font-bold text-xs cursor-pointer transition ${
                           entryMode === 'advance_given'
-                            ? 'bg-[#16A34A] text-white shadow-xs'
+                            ? 'bg-[#DC2626] text-white shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -4188,7 +4194,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         }}
                         className={`py-2 rounded-lg font-bold text-xs cursor-pointer transition ${
                           entryMode === 'advance_recovered'
-                            ? 'bg-[#DC2626] text-white shadow-xs'
+                            ? 'bg-[#16A34A] text-white shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -4292,8 +4298,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 disabled={isSavingEntry || !isOnline}
                 className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-xl font-black text-white cursor-pointer disabled:opacity-50 ${
                   entryMode === 'advance_given'
-                    ? 'bg-[#16A34A] hover:bg-emerald-700'
-                    : 'bg-[#DC2626] hover:bg-rose-700'
+                    ? 'bg-[#DC2626] hover:bg-red-700'
+                    : 'bg-[#16A34A] hover:bg-green-700'
                 }`}
               >
                 {isSavingEntry ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
@@ -4806,8 +4812,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           onClick={() => setAdvBillMode('advance_given')}
                           className={`py-2 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
                             advBillMode === 'advance_given'
-                              ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
-                              : 'bg-white text-[#16A34A] border-green-200 hover:bg-green-50'
+                              ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                              : 'bg-white text-[#DC2626] border-red-200 hover:bg-red-50'
                           }`}
                         >
                           You Gave
@@ -4817,8 +4823,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                           onClick={() => setAdvBillMode('advance_recovered')}
                           className={`py-2 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
                             advBillMode === 'advance_recovered'
-                              ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
-                              : 'bg-white text-[#DC2626] border-red-200 hover:bg-red-50'
+                              ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                              : 'bg-white text-[#16A34A] border-green-200 hover:bg-green-50'
                           }`}
                         >
                           You Got
@@ -5537,8 +5543,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 disabled={isSavingAdvBill || !isOnline}
                 className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-xl font-black text-white cursor-pointer disabled:opacity-50 ${
                   advBillMode === 'advance_given'
-                    ? 'bg-[#16A34A] hover:bg-[#15803D]'
-                    : 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                    ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                    : 'bg-[#16A34A] hover:bg-[#15803D]'
                 }`}
               >
                 {isSavingAdvBill ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
@@ -6277,7 +6283,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     ? billEntry.items.map((it, idx) => ({
                         id: it.id || `${billEntry.id}-${idx}`,
                         article: `${it.rowType === 'minus' ? '[- Minus] ' : ''}${it.article}`,
-                        subLabel: it.size && it.size.toLowerCase() !== 'standard' ? `Size: ${it.size}` : undefined,
+                        subLabel: `Size: ${(it.size || 'Standard').trim() || 'Standard'}`,
                         qty: Number(it.qty) || 0,
                         rate: Number(it.rate) || 0,
                         amount: it.rowType === 'minus' ? -(Number(it.amount) || 0) : Number(it.amount) || 0
@@ -6436,7 +6442,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         </div>
                         <div>
                           <span className="text-[10px] font-bold uppercase text-slate-500 block">Entry Type</span>
-                          <span className={`text-sm font-black ${amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                          <span className={`text-sm font-black ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                             {billEntry.type === 'correction'
                               ? 'Correction Entry'
                               : amt >= 0
@@ -6477,7 +6483,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             )}
                             <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200">
                               <span className="text-xs font-black uppercase text-slate-700 shrink-0">Amount</span>
-                              <span className={`font-mono font-black text-base tabular-nums ${amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                              <span className={`font-mono font-black text-base tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                                 {formatCurrency(absAmt, settings.currency)}
                               </span>
                             </div>
@@ -6510,19 +6516,19 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                           </span>
                                         )}
                                         {it.article}
-                                        {it.size && it.size.toLowerCase() !== 'standard' && (
-                                          <span className="ml-1.5 text-[11px] font-semibold text-slate-500">({it.size})</span>
-                                        )}
+                                        <span className="ml-1.5 text-[11px] font-semibold text-slate-500">
+                                          (Size: {(it.size || 'Standard').trim() || 'Standard'})
+                                        </span>
                                       </td>
                                       <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
                                         {(Number(it.qty) || 0) > 0
-                                          ? (isMinus ? `- ${(Number(it.qty) || 0).toLocaleString()}` : (Number(it.qty) || 0).toLocaleString())
-                                          : '-'}
+                                          ? (isMinus ? `- ${(Number(it.qty) || 0).toLocaleString()} Pairs` : `${(Number(it.qty) || 0).toLocaleString()} Pairs`)
+                                          : '0 Pairs'}
                                       </td>
                                       <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
                                         {formatCurrency(Number(it.rate) || 0, settings.currency)}
                                       </td>
-                                      <td className={`px-3 py-2.5 text-right font-mono font-black tabular-nums whitespace-nowrap ${isMinus ? 'text-[#DC2626]' : amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                                      <td className={`px-3 py-2.5 text-right font-mono font-black tabular-nums whitespace-nowrap ${isMinus ? 'text-[#DC2626]' : amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                                         {isMinus ? `- ${formatCurrency(itemAmt, settings.currency)}` : formatCurrency(itemAmt, settings.currency)}
                                       </td>
                                     </tr>
@@ -6538,7 +6544,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                   </td>
                                   <td className="px-3 py-3 text-right font-mono text-slate-400 whitespace-nowrap">-</td>
                                   <td className="px-3 py-3 text-right font-mono text-slate-400 whitespace-nowrap">-</td>
-                                  <td className={`px-3 py-3 text-right font-mono font-black tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                                  <td className={`px-3 py-3 text-right font-mono font-black tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                                     {formatCurrency(absAmt, settings.currency)}
                                   </td>
                                 </tr>
@@ -6556,7 +6562,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                   })()}
                                 </td>
                                 <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">-</td>
-                                <td className={`px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                                <td className={`px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                                   {formatCurrency(absAmt, settings.currency)}
                                 </td>
                               </tr>

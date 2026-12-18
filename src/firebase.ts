@@ -13,7 +13,8 @@ import {
   createUserWithEmailAndPassword
 } from 'firebase/auth';
 import { 
-  getFirestore, 
+  getFirestore,
+  initializeFirestore,
   Firestore,
   collection, 
   collectionGroup,
@@ -62,10 +63,21 @@ try {
     app = getApp();
   }
 
-  // Use the dedicated databaseId provisioned for this ERP
-  db = firebaseConfig.firestoreDatabaseId 
-    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(app);
+  // Use the dedicated databaseId provisioned for this ERP with auto long-polling fallback
+  // so WebChannel stalls inside iframe/proxied networks do not drop the client offline.
+  const dbId = firebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    db = initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true
+      },
+      dbId
+    );
+  } catch {
+    db = dbId ? getFirestore(app, dbId) : getFirestore(app);
+  }
 
   if (typeof window !== 'undefined') {
     try {
@@ -80,11 +92,22 @@ try {
 
   isFirebaseOnline = true;
   if (typeof window !== 'undefined') {
-    void getDocFromServer(doc(db, 'test', 'connection')).catch(err => {
-      if (err instanceof Error && err.message.includes('the client is offline')) {
-        console.error('Firebase Firestore connection check: client is offline.');
+    const testConnection = async (attempt = 0): Promise<void> => {
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+        isFirebaseOnline = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('the client is offline') || msg.includes('unavailable')) {
+          if (attempt < 1) {
+            await new Promise(resolve => setTimeout(resolve, 2500));
+            return testConnection(attempt + 1);
+          }
+          console.warn('Firestore connection check deferred (operating with local cache until network responds).');
+        }
       }
-    });
+    };
+    void testConnection();
   }
 } catch (error: any) {
   console.error("Firebase initialization failed:", error?.message);

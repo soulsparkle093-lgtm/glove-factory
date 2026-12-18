@@ -28,7 +28,7 @@ interface OrangeViewReportModalProps {
 }
 
 const fmtAmt = (val: number, currency = 'Rs.') =>
-  `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-US')}`;
+  `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-IN')}`;
 
 export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
   isOpen,
@@ -226,8 +226,8 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
       styles: { fontSize: 9.5, cellPadding: 2.5, textColor: [0, 0, 0], lineColor: [71, 85, 105], fontStyle: 'bold' },
       columnStyles: {
         1: { cellWidth: 28 },
-        2: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74], fontStyle: 'bold' },
-        3: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38], fontStyle: 'bold' },
+        2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38], fontStyle: 'bold' },
+        3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74], fontStyle: 'bold' },
         4: { halign: 'right', fontStyle: 'bold', cellWidth: 46 }
       },
       didParseCell: data => {
@@ -242,8 +242,8 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 2) data.cell.styles.textColor = [22, 163, 74];
-          if (data.column.index === 3) data.cell.styles.textColor = [220, 38, 38];
+          if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
+          if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
           if (data.column.index === 4) {
             data.cell.styles.textColor = isNetZero ? [100, 116, 139] : isNetGet ? [220, 38, 38] : [22, 163, 74];
           }
@@ -430,10 +430,10 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                         <td className="px-4 py-3 text-xs sm:text-sm font-semibold text-blue-700">
                           {r.category}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGave > 0 ? 'text-[#16A34A]' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGave > 0 ? 'text-[#DC2626] bg-red-50/70' : 'text-slate-400'}`}>
                           {fmtAmt(r.youGave, currency)}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGot > 0 ? 'text-[#DC2626]' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGot > 0 ? 'text-[#16A34A] bg-green-50/70' : 'text-slate-400'}`}>
                           {fmtAmt(r.youGot, currency)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
@@ -465,10 +465,10 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                     <td className="px-4 py-3.5 text-xs sm:text-sm text-blue-800">
                       {computed.visibleRows.length} Parties
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
                       {fmtAmt(computed.totalGive, currency)}
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
                       {fmtAmt(computed.totalGet, currency)}
                     </td>
                     <td

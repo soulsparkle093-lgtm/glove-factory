@@ -376,7 +376,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
               <div className="shrink-0 self-center px-1 text-center">
                 <span
                   className={`text-[11px] font-black tracking-tight whitespace-nowrap ${
-                    directionTone === 'gave' ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                    directionTone === 'gave' ? 'text-[#DC2626]' : 'text-[#16A34A]'
                   }`}
                 >
                   {directionLabel}
@@ -544,10 +544,10 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                   <table className="w-full table-fixed text-left text-[11px] sm:text-[12px] border-collapse">
                     <thead className="bg-blue-50 border-b border-blue-200 text-blue-900 font-black uppercase text-[9.5px] sm:text-[10.5px]">
                       <tr>
-                        <th className="py-2 px-2 w-[39%]">ITEM</th>
-                        <th className="py-2 px-1 text-right whitespace-nowrap w-[14%]">QTY</th>
-                        <th className="py-2 px-1 text-right whitespace-nowrap w-[19%]">RATE</th>
-                        <th className="py-2 px-2 text-right whitespace-nowrap w-[28%]">AMOUNT</th>
+                        <th className="py-2 px-2 w-[37%]">ITEM / SIZE</th>
+                        <th className="py-2 px-1 text-right whitespace-nowrap w-[18%]">PAIRS</th>
+                        <th className="py-2 px-1 text-right whitespace-nowrap w-[18%]">RATE</th>
+                        <th className="py-2 px-2 text-right whitespace-nowrap w-[27%]">AMOUNT</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -572,7 +572,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                               )}
                             </td>
                             <td className="py-2 px-1 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
-                              {Number(it.qty || 0) > 0 ? Number(it.qty).toLocaleString() : '-'}
+                              {Number(it.qty || 0) > 0 ? `${Number(it.qty).toLocaleString()} Pr` : '0 Pr'}
                             </td>
                             <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
                               {it.rate > 0 ? formatCurrency(it.rate, currency) : '-'}
@@ -607,7 +607,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                           {adjustments && adjustments.length > 0 ? 'Total Gloves' : 'Total'}
                         </td>
                         <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap text-[10.5px] sm:text-[12px]">
-                          {isCancelled ? '0' : Number(totalQty || 0) > 0 ? Number(totalQty).toLocaleString() : '-'}
+                          {isCancelled ? '0 Pr' : `${Number(totalQty || 0).toLocaleString()} Pr`}
                         </td>
                         <td className="py-2 px-1 whitespace-nowrap" />
                         <td className={`py-2 px-2 text-right font-mono tabular-nums text-[11px] sm:text-[13px] whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>

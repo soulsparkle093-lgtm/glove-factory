@@ -96,15 +96,15 @@ export const getExportSellerName = (factoryName?: string): string => {
 
 const formatRs = (amount: number, currency = 'Rs.'): string => {
   const num = Number(amount) || 0;
-  return `${currency} ${Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  return `${currency} ${Math.abs(num).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 };
 
 const formatRsSigned = (amount: number, currency = 'Rs.'): string => {
   const num = Number(amount) || 0;
   if (Math.abs(num) < 0.005) return `${currency} 0`;
   return num < 0
-    ? `- ${currency} ${Math.abs(num).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
-    : `${currency} ${num.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+    ? `- ${currency} ${Math.abs(num).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+    : `${currency} ${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 };
 
 const drawWhiteHeader = (doc: jsPDF, sellerName: string, subtitle: string) => {
@@ -161,13 +161,26 @@ export const downloadExportPartyListPdf = (params: {
   drawWhiteHeader(doc, sellerName, `${ledgerLabel.toUpperCase()} — ${tabLabel}`);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(0, 0, 0);
-  doc.text(
-    `Total You Will Give: ${formatRs(totalWillGive, currency)}   |   Total You Will Get: ${formatRs(totalWillGet, currency)}   |   Net: ${formatRs(cleanNetTotal, currency)} (${netDir})`,
-    10,
-    34
-  );
+  doc.setFontSize(9.5);
+  let sx = 10;
+  const giveText = `Total You Will Give: ${formatRs(totalWillGive, currency)}`;
+  doc.setTextColor(...YOU_GOT_RGB);
+  doc.text(giveText, sx, 34);
+  sx += doc.getTextWidth(giveText);
+  doc.setTextColor(71, 85, 105);
+  doc.text('   |   ', sx, 34);
+  sx += doc.getTextWidth('   |   ');
+  const getText = `Total You Will Get: ${formatRs(totalWillGet, currency)}`;
+  doc.setTextColor(...YOU_GAVE_RGB);
+  doc.text(getText, sx, 34);
+  sx += doc.getTextWidth(getText);
+  doc.setTextColor(71, 85, 105);
+  doc.text('   |   ', sx, 34);
+  sx += doc.getTextWidth('   |   ');
+  const netRgb =
+    Math.abs(cleanNetTotal) < 0.005 ? SETTLED_RGB : cleanNetTotal > 0 ? YOU_GAVE_RGB : YOU_GOT_RGB;
+  doc.setTextColor(...netRgb);
+  doc.text(`Net: ${formatRs(cleanNetTotal, currency)} (${netDir})`, sx, 34);
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
   doc.text(
@@ -231,24 +244,53 @@ export const downloadExportPartyListPdf = (params: {
     },
     columnStyles: {
       1: { cellWidth: 28 },
-      2: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
-      3: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
+      2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
       4: { halign: 'right', cellWidth: 46, fontStyle: 'bold' }
     },
     didParseCell: data => {
-      if (data.section === 'body' && data.column.index === 4) {
-        const r = filteredRows[data.row.index];
-        if (r) {
-          const b = Math.abs(Number(r.balanceDue) || 0) < 0.005 ? 0 : Number(r.balanceDue) || 0;
-          data.cell.styles.textColor = b > 0 ? YOU_GOT_RGB : b < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
+      if (data.section === 'head') {
+        if (data.column.index === 2) {
+          data.cell.styles.textColor = YOU_GAVE_RGB;
+          data.cell.styles.fillColor = [254, 242, 242];
+        }
+        if (data.column.index === 3) {
+          data.cell.styles.textColor = YOU_GOT_RGB;
+          data.cell.styles.fillColor = [240, 253, 244];
+        }
+      }
+      if (data.section === 'body') {
+        if (data.column.index === 2) {
+          data.cell.styles.fillColor = [254, 242, 242];
+          data.cell.styles.textColor = YOU_GAVE_RGB;
+        }
+        if (data.column.index === 3) {
+          data.cell.styles.fillColor = [240, 253, 244];
+          data.cell.styles.textColor = YOU_GOT_RGB;
+        }
+        if (data.column.index === 4) {
+          const r = filteredRows[data.row.index];
+          if (r) {
+            const b = Math.abs(Number(r.balanceDue) || 0) < 0.005 ? 0 : Number(r.balanceDue) || 0;
+            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : SETTLED_RGB;
+            data.cell.styles.fillColor = b > 0 ? [254, 242, 242] : b < 0 ? [240, 253, 244] : [248, 250, 252];
+          }
         }
       }
       if (data.section === 'foot') {
-        if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
-        if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
+        if (data.column.index === 2) {
+          data.cell.styles.textColor = YOU_GAVE_RGB;
+          data.cell.styles.fillColor = [254, 242, 242];
+        }
+        if (data.column.index === 3) {
+          data.cell.styles.textColor = YOU_GOT_RGB;
+          data.cell.styles.fillColor = [240, 253, 244];
+        }
         if (data.column.index === 4) {
           data.cell.styles.textColor =
-            Math.abs(cleanNetTotal) < 0.005 ? SETTLED_RGB : cleanNetTotal > 0 ? YOU_GOT_RGB : YOU_GAVE_RGB;
+            Math.abs(cleanNetTotal) < 0.005 ? SETTLED_RGB : cleanNetTotal > 0 ? [220, 38, 38] : [22, 163, 74];
+          data.cell.styles.fillColor =
+            Math.abs(cleanNetTotal) < 0.005 ? [248, 250, 252] : cleanNetTotal > 0 ? [254, 242, 242] : [240, 253, 244];
         }
       }
     }
@@ -315,7 +357,8 @@ export const downloadExportPartyKhataPdf = (params: {
   );
 
   doc.setFontSize(10.5);
-  doc.setTextColor(0, 0, 0);
+  const headerBalRgb = cleanFinalBal === 0 ? SETTLED_RGB : cleanFinalBal > 0 ? YOU_GAVE_RGB : YOU_GOT_RGB;
+  doc.setTextColor(...headerBalRgb);
   doc.text(
     `Total Balance: ${formatRs(cleanFinalBal, currency)} (${balLabel})`,
     pageWidth - 10,
@@ -386,15 +429,31 @@ export const downloadExportPartyKhataPdf = (params: {
     },
     columnStyles: {
       0: { cellWidth: 25 },
-      2: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
-      3: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
+      2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
+      3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
       4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
     },
     didParseCell: data => {
+      if (data.section === 'head') {
+        if (data.column.index === 2) {
+          data.cell.styles.textColor = YOU_GAVE_RGB;
+          data.cell.styles.fillColor = [254, 242, 242];
+        }
+        if (data.column.index === 3) {
+          data.cell.styles.textColor = YOU_GOT_RGB;
+          data.cell.styles.fillColor = [240, 253, 244];
+        }
+      }
       if (data.section === 'body') {
         const rowItem = chronological[data.row.index];
         if (data.column.index === 1 && rowItem?.isRealBill) {
           data.cell.styles.textColor = [6, 95, 70];
+        }
+        if (data.column.index === 2) {
+          data.cell.styles.fillColor = [254, 242, 242];
+        }
+        if (data.column.index === 3) {
+          data.cell.styles.fillColor = [240, 253, 244];
         }
         if (data.column.index === 4 && rowItem) {
           const gaveAmt = Number(rowItem.youGave ?? rowItem.billAmount ?? 0);
@@ -404,14 +463,24 @@ export const downloadExportPartyKhataPdf = (params: {
             got: gotAmt,
             balance: rowItem.balance
           });
+          const rb = Math.abs(rowItem.balance) < 0.005 ? 0 : rowItem.balance;
+          data.cell.styles.fillColor = rb > 0 ? [254, 242, 242] : rb < 0 ? [240, 253, 244] : [248, 250, 252];
         }
       }
       if (data.section === 'foot') {
-        if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
-        if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
+        if (data.column.index === 2) {
+          data.cell.styles.textColor = YOU_GAVE_RGB;
+          data.cell.styles.fillColor = [254, 242, 242];
+        }
+        if (data.column.index === 3) {
+          data.cell.styles.textColor = YOU_GOT_RGB;
+          data.cell.styles.fillColor = [240, 253, 244];
+        }
         if (data.column.index === 4) {
           data.cell.styles.textColor =
-            cleanFinalBal === 0 ? SETTLED_RGB : cleanFinalBal > 0 ? YOU_GOT_RGB : YOU_GAVE_RGB;
+            cleanFinalBal === 0 ? SETTLED_RGB : cleanFinalBal > 0 ? [220, 38, 38] : [22, 163, 74];
+          data.cell.styles.fillColor =
+            cleanFinalBal === 0 ? [248, 250, 252] : cleanFinalBal > 0 ? [254, 242, 242] : [240, 253, 244];
         }
       }
     }
@@ -564,7 +633,7 @@ export const buildExportBillPdfDoc = (params: {
             const isGiveEntry = bill.entryType === 'give';
             const baseGave = bill.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
             const isGaveSide = effBillAmt < 0 ? !baseGave : baseGave;
-            data.cell.styles.textColor = isGaveSide ? [22, 163, 74] : [220, 38, 38];
+            data.cell.styles.textColor = isGaveSide ? [220, 38, 38] : [22, 163, 74];
           }
         }
       }
@@ -756,7 +825,13 @@ export const buildExportBillPdfDoc = (params: {
   doc.line(summaryX, y - 1.5, pageWidth - 14, y - 1.5);
   y += 3;
   doc.setFontSize(11);
-  doc.setTextColor(finalBalanceVal < 0 ? 190 : 0, finalBalanceVal < 0 ? 18 : 0, finalBalanceVal < 0 ? 60 : 0);
+  if (Math.abs(finalBalanceVal) < 0.005) {
+    doc.setTextColor(100, 116, 139);
+  } else if (finalBalanceVal > 0) {
+    doc.setTextColor(220, 38, 38);
+  } else {
+    doc.setTextColor(22, 163, 74);
+  }
   doc.text('FINAL BALANCE:', summaryX, y);
   doc.text(formatRsSigned(finalBalanceVal, currency), pageWidth - 14, y, { align: 'right' });
 
@@ -877,7 +952,7 @@ export const downloadAllExportBillsPdf = (params: {
             const isGiveEntry = b.entryType === 'give';
             const baseGave = b.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
             const isGaveSide = (Number(b.billAmount) || 0) < 0 ? !baseGave : baseGave;
-            data.cell.styles.textColor = isGaveSide ? [22, 163, 74] : [220, 38, 38];
+            data.cell.styles.textColor = isGaveSide ? [220, 38, 38] : [22, 163, 74];
           }
         }
       }
@@ -969,12 +1044,20 @@ export const downloadExportPaymentsPdf = (params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.setTextColor(0, 0, 0);
-  doc.text(
-    `Entries: ${transactions.length}  |  Total You Gave: ${formatRs(totalGave, currency)}  |  Total You Got: ${formatRs(totalGot, currency)}`,
-    14,
-    36
-  );
+  let px = 14;
+  const entrySeg = `Entries: ${transactions.length}  |  `;
+  doc.setTextColor(15, 23, 42);
+  doc.text(entrySeg, px, 36);
+  px += doc.getTextWidth(entrySeg);
+  const gaveSeg = `Total You Gave: ${formatRs(totalGave, currency)}`;
+  doc.setTextColor(...YOU_GAVE_RGB);
+  doc.text(gaveSeg, px, 36);
+  px += doc.getTextWidth(gaveSeg);
+  doc.setTextColor(71, 85, 105);
+  doc.text('  |  ', px, 36);
+  px += doc.getTextWidth('  |  ');
+  doc.setTextColor(...YOU_GOT_RGB);
+  doc.text(`Total You Got: ${formatRs(totalGot, currency)}`, px, 36);
   doc.setFontSize(8.5);
   doc.text(`Generated: ${formatKhataDateTime(new Date().toISOString(), new Date())}`, 14, 42);
 
@@ -1014,7 +1097,7 @@ export const downloadExportPaymentsPdf = (params: {
       if (data.section === 'body' && (data.column.index === 4 || data.column.index === 6)) {
         const tx = transactions[data.row.index];
         if (tx) {
-          data.cell.styles.textColor = tx.type === 'debit' ? [22, 163, 74] : [220, 38, 38];
+          data.cell.styles.textColor = tx.type === 'debit' ? [220, 38, 38] : [22, 163, 74];
         }
       }
     }

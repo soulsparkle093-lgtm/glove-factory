@@ -679,8 +679,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                     onClick={() => setEntryType('give')}
                     className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                       entryType === 'give'
-                        ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
-                        : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
+                        ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                        : 'bg-white text-[#DC2626] border-red-200 hover:bg-red-50'
                     }`}
                   >
                     You Gave
@@ -690,8 +690,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                     onClick={() => setEntryType('take')}
                     className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                       entryType === 'take'
-                        ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
-                        : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
+                        ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                        : 'bg-white text-[#16A34A] border-green-200 hover:bg-green-50'
                     }`}
                   >
                     You Got
@@ -776,8 +776,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                   onClick={() => setEntryType('give')}
                   className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                     entryType === 'give'
-                      ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
-                      : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
+                      ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                      : 'bg-white text-[#DC2626] border-red-200 hover:bg-red-50'
                   }`}
                 >
                   You Gave
@@ -787,8 +787,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                   onClick={() => setEntryType('take')}
                   className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                     entryType === 'take'
-                      ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
-                      : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
+                      ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                      : 'bg-white text-[#16A34A] border-green-200 hover:bg-green-50'
                   }`}
                 >
                   You Got

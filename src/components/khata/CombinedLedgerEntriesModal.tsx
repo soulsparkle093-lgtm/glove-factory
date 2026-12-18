@@ -75,7 +75,7 @@ interface CombinedLedgerEntriesModalProps {
 }
 
 const fmtRs = (val: number, currency = 'Rs.') =>
-  `${currency} ${Math.abs(Number(val) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  `${currency} ${Math.abs(Number(val) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProps> = ({
   isOpen,
@@ -262,25 +262,51 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
         5: { halign: 'right', cellWidth: 31 }
       },
       didParseCell: data => {
+        if (data.section === 'head') {
+          if (data.column.index === 3) {
+            data.cell.styles.textColor = YOU_GAVE_RGB;
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 4) {
+            data.cell.styles.textColor = YOU_GOT_RGB;
+            data.cell.styles.fillColor = [240, 253, 244];
+          }
+        }
         if (data.section === 'body') {
           const rowItem = chronological[data.row.index];
           if (data.column.index === 2 && rowItem?.isRealBill) {
             data.cell.styles.textColor = [6, 95, 70];
           }
+          if (data.column.index === 3) {
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 4) {
+            data.cell.styles.fillColor = [240, 253, 244];
+          }
           if (data.column.index === 5 && rowItem) {
-            data.cell.styles.textColor = getLedgerRowBalanceRgb({
+            const rgb = getLedgerRowBalanceRgb({
               gave: rowItem.youGave,
               got: rowItem.youGot,
               balance: rowItem.partyBalanceAfter
             });
+            data.cell.styles.textColor = rgb;
+            const bal = Math.abs(rowItem.partyBalanceAfter) < 0.005 ? 0 : rowItem.partyBalanceAfter;
+            data.cell.styles.fillColor = bal > 0 ? [254, 242, 242] : bal < 0 ? [240, 253, 244] : [248, 250, 252];
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 3) data.cell.styles.textColor = YOU_GAVE_RGB;
-          if (data.column.index === 4) data.cell.styles.textColor = YOU_GOT_RGB;
+          if (data.column.index === 3) {
+            data.cell.styles.textColor = YOU_GAVE_RGB;
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 4) {
+            data.cell.styles.textColor = YOU_GOT_RGB;
+            data.cell.styles.fillColor = [240, 253, 244];
+          }
           if (data.column.index === 5) {
             const nb = Math.abs(netBalance) < 0.005 ? 0 : netBalance;
-            data.cell.styles.textColor = nb > 0 ? YOU_GOT_RGB : nb < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
+            data.cell.styles.textColor = nb > 0 ? [220, 38, 38] : nb < 0 ? [22, 163, 74] : SETTLED_RGB;
+            data.cell.styles.fillColor = nb > 0 ? [254, 242, 242] : nb < 0 ? [240, 253, 244] : [248, 250, 252];
           }
         }
       }
@@ -389,21 +415,21 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
 
         {/* Summary Cards: Total Balance (once!) + You Will Give / You Will Get */}
         <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-xl border border-green-200 bg-white px-2.5 sm:px-3 py-2 min-w-0">
-            <span className="text-[10.5px] font-bold text-slate-500 block uppercase">You will give</span>
-            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#16A34A] block truncate mt-0.5">
+          <div className="rounded-xl border border-green-200 bg-green-50/70 px-2.5 sm:px-3 py-2 min-w-0">
+            <span className="text-[10.5px] font-bold text-slate-600 block uppercase">You will give</span>
+            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#16A34A] block truncate whitespace-nowrap mt-0.5">
               {formatCurrency(totalWillGive, currency)}
             </span>
           </div>
-          <div className="rounded-xl border border-red-200 bg-white px-2.5 sm:px-3 py-2 min-w-0">
-            <span className="text-[10.5px] font-bold text-slate-500 block uppercase">You will get</span>
-            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#DC2626] block truncate mt-0.5">
+          <div className="rounded-xl border border-red-200 bg-red-50/70 px-2.5 sm:px-3 py-2 min-w-0">
+            <span className="text-[10.5px] font-bold text-slate-600 block uppercase">You will get</span>
+            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#DC2626] block truncate whitespace-nowrap mt-0.5">
               {formatCurrency(totalWillGet, currency)}
             </span>
           </div>
-          <div className="rounded-xl border border-blue-200 bg-white px-2.5 sm:px-3 py-2 min-w-0">
-            <span className="text-[10.5px] font-bold text-blue-700 block uppercase">Total Balance</span>
-            <span className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums block truncate mt-0.5 ${netBalColor.textClass}`}>
+          <div className={`rounded-xl border px-2.5 sm:px-3 py-2 min-w-0 ${netBalColor.boxClass}`}>
+            <span className="text-[10.5px] font-bold text-slate-600 block uppercase">Total Balance</span>
+            <span className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums block truncate whitespace-nowrap mt-0.5 ${netBalColor.textClass}`}>
               {formatCurrency(Math.abs(netBalance), currency)}{' '}
               <span className="text-[10px] font-extrabold">{netBalColor.shortHint}</span>
             </span>
@@ -583,21 +609,23 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                         </div>
                       )}
 
-                      <div className={`text-[10.5px] font-bold font-mono tabular-nums mt-0.5 ${rowBalClass}`}>
-                        Bal. {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
+                      <div className="mt-1">
+                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono tabular-nums whitespace-nowrap ${getBalanceColor(item.partyBalanceAfter).badgeClass} ${rowBalClass}`}>
+                          Bal. {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
+                        </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center shrink-0">
+                    <div className="flex items-stretch shrink-0">
                       <div
-                        className={`w-[80px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
+                        className={`w-[86px] px-1 flex items-center justify-end text-right font-mono font-extrabold text-[11px] tabular-nums whitespace-nowrap bg-red-50/75 ${
                           item.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'
                         }`}
                       >
                         {item.youGave > 0 ? formatCurrency(item.youGave, currency) : '-'}
                       </div>
                       <div
-                        className={`w-[80px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
+                        className={`w-[86px] px-1 flex items-center justify-end text-right font-mono font-extrabold text-[11px] tabular-nums whitespace-nowrap bg-green-50/75 ${
                           item.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'
                         }`}
                       >
@@ -619,8 +647,8 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                 <th className="px-3.5 py-2.5 whitespace-nowrap">Date</th>
                 <th className="px-3.5 py-2.5 whitespace-nowrap">Party Name</th>
                 <th className="px-3.5 py-2.5">Detail</th>
-                <th className="px-3.5 py-2.5 text-right whitespace-nowrap">You Gave</th>
-                <th className="px-3.5 py-2.5 text-right whitespace-nowrap">You Got</th>
+                <th className="px-3.5 py-2.5 text-right whitespace-nowrap text-[#DC2626] bg-red-50/80">You Gave</th>
+                <th className="px-3.5 py-2.5 text-right whitespace-nowrap text-[#16A34A] bg-green-50/80">You Got</th>
                 <th className="px-3.5 py-2.5 text-right whitespace-nowrap">Party Bal.</th>
               </tr>
             </thead>
@@ -697,14 +725,16 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                           </span>
                         )}
                       </td>
-                      <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${item.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                      <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-red-50/60 ${item.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
                         {item.youGave > 0 ? formatCurrency(item.youGave, currency) : '-'}
                       </td>
-                      <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${item.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                      <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-green-50/60 ${item.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                         {item.youGot > 0 ? formatCurrency(item.youGot, currency) : '-'}
                       </td>
-                      <td className={`px-3.5 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowBalClass}`}>
-                        {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
+                      <td className="px-3.5 py-2 text-right whitespace-nowrap">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded font-mono font-bold text-xs tabular-nums ${getBalanceColor(item.partyBalanceAfter).badgeClass} ${rowBalClass}`}>
+                          {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
+                        </span>
                       </td>
                     </tr>
                   );

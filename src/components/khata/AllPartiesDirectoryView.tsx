@@ -15,7 +15,7 @@ export interface DigiKhataPartyRow {
   category?: string;
   lastActivity?: string;
   entityKind: 'party' | 'banda';
-  /** Positive => You Will Get (Green), Negative => You Will Give (Red), 0 => Settled */
+  /** Positive => You Will Get (Red), Negative => You Will Give (Green), 0 => Settled */
   balance: number;
 }
 
@@ -31,7 +31,7 @@ interface AllPartiesDirectoryViewProps {
 const fmtAmt = (val: number, currency = 'Rs.') =>
   Math.round(Math.abs(val)) === 0
     ? '0'
-    : `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-US')}`;
+    : `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-IN')}`;
 
 const getMonogram = (name: string) => {
   const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
@@ -95,11 +95,21 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
     doc.setTextColor(15, 23, 42);
     doc.text(`${sellerName} — All Parties List`, 18, 17.5);
     doc.setFontSize(9);
-    doc.text(
-      `Date: ${formatDDMMYYYY(new Date().toISOString())}   |   Parties: ${filteredRows.length}   |   You Will Give: ${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}   |   You Will Get: ${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
-      18,
-      23
-    );
+    let sx = 18;
+    const prefixSeg = `Date: ${formatDDMMYYYY(new Date().toISOString())}   |   Parties: ${filteredRows.length}   |   `;
+    doc.setTextColor(51, 65, 85);
+    doc.text(prefixSeg, sx, 23);
+    sx += doc.getTextWidth(prefixSeg);
+    const giveSeg = `You Will Give: ${currency} ${Math.round(totals.totalGive).toLocaleString('en-IN')}`;
+    doc.setTextColor(22, 163, 74);
+    doc.text(giveSeg, sx, 23);
+    sx += doc.getTextWidth(giveSeg);
+    doc.setTextColor(51, 65, 85);
+    doc.text('   |   ', sx, 23);
+    sx += doc.getTextWidth('   |   ');
+    const getSeg = `You Will Get: ${currency} ${Math.round(totals.totalGet).toLocaleString('en-IN')}`;
+    doc.setTextColor(220, 38, 38);
+    doc.text(getSeg, sx, 23);
 
     autoTable(doc, {
       startY: 31,
@@ -117,8 +127,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
               return [
                 r.name,
                 typeStr,
-                give > 0 ? `${currency} ${Math.round(give).toLocaleString('en-US')}` : `${currency} 0`,
-                get > 0 ? `${currency} ${Math.round(get).toLocaleString('en-US')}` : `${currency} 0`,
+                give > 0 ? `${currency} ${Math.round(give).toLocaleString('en-IN')}` : `${currency} 0`,
+                get > 0 ? `${currency} ${Math.round(get).toLocaleString('en-IN')}` : `${currency} 0`,
                 balLabel
               ];
             })
@@ -127,9 +137,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
         [
           'GRAND TOTAL',
           `${filteredRows.length} Parties`,
-          `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`,
-          `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`,
-          `${fmtAmt(totals.netBalance, currency)} (${totals.netBalance >= 0 ? 'You Will Get' : 'You Will Give'})`
+          `${currency} ${Math.round(totals.totalGive).toLocaleString('en-IN')}`,
+          `${currency} ${Math.round(totals.totalGet).toLocaleString('en-IN')}`,
+          `${fmtAmt(totals.netBalance, currency)} (${Math.abs(totals.netBalance) < 0.005 ? 'Settled' : totals.netBalance > 0 ? 'You Will Get' : 'You Will Give'})`
         ]
       ],
       styles: { fontSize: 8.2, cellPadding: 2.2, textColor: [15, 23, 42], lineColor: [71, 85, 105] },
@@ -137,24 +147,52 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
       footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [30, 41, 59] },
       columnStyles: {
         1: { cellWidth: 28 },
-        2: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [22, 163, 74] },
-        3: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [220, 38, 38] },
+        2: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [220, 38, 38] },
+        3: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [22, 163, 74] },
         4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
       },
       didParseCell: data => {
-        if (data.section === 'body' && data.column.index === 4) {
-          const r = filteredRows[data.row.index];
-          if (r) {
-            const b = Math.abs(Number(r.balance) || 0) < 0.005 ? 0 : Number(r.balance) || 0;
-            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+        if (data.section === 'head') {
+          if (data.column.index === 2) {
+            data.cell.styles.textColor = [220, 38, 38];
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 3) {
+            data.cell.styles.textColor = [22, 163, 74];
+            data.cell.styles.fillColor = [240, 253, 244];
+          }
+        }
+        if (data.section === 'body') {
+          if (data.column.index === 2) {
+            data.cell.styles.fillColor = [254, 242, 242];
+            data.cell.styles.textColor = [220, 38, 38];
+          }
+          if (data.column.index === 3) {
+            data.cell.styles.fillColor = [240, 253, 244];
+            data.cell.styles.textColor = [22, 163, 74];
+          }
+          if (data.column.index === 4) {
+            const r = filteredRows[data.row.index];
+            if (r) {
+              const b = Math.abs(Number(r.balance) || 0) < 0.005 ? 0 : Number(r.balance) || 0;
+              data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
+              data.cell.styles.fillColor = b > 0 ? [254, 242, 242] : b < 0 ? [240, 253, 244] : [248, 250, 252];
+            }
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 2) data.cell.styles.textColor = [22, 163, 74];
-          if (data.column.index === 3) data.cell.styles.textColor = [220, 38, 38];
+          if (data.column.index === 2) {
+            data.cell.styles.textColor = [220, 38, 38];
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 3) {
+            data.cell.styles.textColor = [22, 163, 74];
+            data.cell.styles.fillColor = [240, 253, 244];
+          }
           if (data.column.index === 4) {
             const nb = Math.abs(totals.netBalance) < 0.005 ? 0 : totals.netBalance;
             data.cell.styles.textColor = nb > 0 ? [220, 38, 38] : nb < 0 ? [22, 163, 74] : [100, 116, 139];
+            data.cell.styles.fillColor = nb > 0 ? [254, 242, 242] : nb < 0 ? [240, 253, 244] : [248, 250, 252];
           }
         }
       }
@@ -327,9 +365,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                 onOpenAllTransactions ? 'hover:bg-green-100/70 cursor-pointer' : 'cursor-default'
               }`}
             >
-              <div className="text-[12px] font-bold text-slate-600">You will give</div>
-              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#16A34A] truncate">
-                {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`}
+              <div className="text-[12px] font-bold text-[#16A34A]">You will give</div>
+              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate">
+                {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-IN')}`}
               </div>
             </button>
             <button
@@ -339,9 +377,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                 onOpenAllTransactions ? 'hover:bg-red-100/70 cursor-pointer' : 'cursor-default'
               }`}
             >
-              <div className="text-[12px] font-bold text-slate-600">You will get</div>
-              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#DC2626] truncate">
-                {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`}
+              <div className="text-[12px] font-bold text-[#DC2626]">You will get</div>
+              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate">
+                {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-IN')}`}
               </div>
             </button>
           </div>
@@ -440,8 +478,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                   <th className="px-4 sm:px-6 py-3.5">Party / Individual Name</th>
                   <th className="px-4 py-3.5">Category / Type</th>
                   <th className="px-4 py-3.5 whitespace-nowrap">Last Activity</th>
-                  <th className="px-4 py-3.5 text-right">You Will Give</th>
-                  <th className="px-4 py-3.5 text-right">You Will Get</th>
+                  <th className="px-4 py-3.5 text-right bg-green-50/95 text-[#16A34A]">You Will Give</th>
+                  <th className="px-4 py-3.5 text-right bg-red-50/95 text-[#DC2626]">You Will Get</th>
                   <th className="px-4 sm:px-6 py-3.5 text-right">Balance</th>
                   <th className="px-3 py-3.5 w-14 text-center"></th>
                 </tr>
@@ -484,10 +522,10 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                         <td className="px-4 py-3.5 font-mono text-xs sm:text-sm font-semibold text-slate-600 whitespace-nowrap">
                           {lastAct}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#16A34A] whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#DC2626] whitespace-nowrap">
                           {hideBalances ? '•••••' : giveAmt > 0 ? fmtAmt(giveAmt, currency) : <span className="text-slate-300">0</span>}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#DC2626] whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#16A34A] whitespace-nowrap">
                           {hideBalances ? '•••••' : getAmt > 0 ? fmtAmt(getAmt, currency) : <span className="text-slate-300">0</span>}
                         </td>
                         <td className="px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums font-black text-[14px] whitespace-nowrap">
@@ -521,11 +559,11 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                     {filterKind === 'all' ? 'All Accounts' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only'}
                   </td>
                   <td className="px-4 py-3.5"></td>
-                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
-                    {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`}
-                  </td>
                   <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
-                    {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`}
+                    {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-IN')}`}
+                  </td>
+                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
+                    {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-IN')}`}
                   </td>
                   <td
                     className={`px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${

@@ -411,13 +411,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                                 billRow.billEntries.map((be, biIdx) => (
                                   <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
                                     Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
-                                    <button
-                                      type="button"
-                                      onClick={() => onOpenBillDetail ? onOpenBillDetail(be.billId) : onOpenBillsModal?.(row.article)}
-                                      className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
-                                    >
-                                      (Bill No: {be.billNo})
-                                    </button>
+                                    <span className="text-blue-700 font-bold">
+                                      (Bill Number {be.billNo})
+                                    </span>
                                   </div>
                                 ))
                               ) : (
@@ -581,20 +577,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     <div className="text-[12px] font-bold text-emerald-700">
                       Billed: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
                       {billSummary.billSummaries.length > 0 && (
-                        <span className="text-blue-700 ml-1">
-                          (Bill No:{' '}
-                          {billSummary.billSummaries.map((bs, idx) => (
-                            <React.Fragment key={bs.billId}>
-                              {idx > 0 && ', '}
-                              <button
-                                type="button"
-                                onClick={() => onOpenBillDetail ? onOpenBillDetail(bs.billId) : onOpenBillsModal?.()}
-                                className="hover:underline cursor-pointer font-bold text-blue-700"
-                              >
-                                {bs.billNo}
-                              </button>
-                            </React.Fragment>
-                          ))}
+                        <span className="text-blue-700 ml-1 font-bold">
+                          (Bill Number{' '}
+                          {billSummary.billSummaries.map(bs => bs.billNo).join(', ')}
                           )
                         </span>
                       )}
@@ -789,18 +774,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                             billRow.billEntries.map((be, biIdx) => (
                               <div key={`${be.billId}-${biIdx}`} className="font-bold text-emerald-700 leading-snug">
                                 Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (onOpenBillDetail) onOpenBillDetail(be.billId);
-                                    else onOpenBillsModal?.(row.article);
-                                  }}
-                                  className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
-                                  title={`Open Bill ${be.billNo}`}
-                                >
-                                  (Bill No: {be.billNo})
-                                </button>
+                                <span className="text-blue-700 font-bold">
+                                  (Bill Number {be.billNo})
+                                </span>
                               </div>
                             ))
                           ) : (
@@ -972,20 +948,9 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
                     <div className="text-emerald-700 font-bold">
                       Billed: <span className="text-slate-900">{billSummary.billedPairs.toLocaleString()} Pairs</span>
                       {billSummary.billSummaries.length > 0 && (
-                        <span className="text-blue-700 ml-1">
-                          (Bill No:{' '}
-                          {billSummary.billSummaries.map((bs, idx) => (
-                            <React.Fragment key={bs.billId}>
-                              {idx > 0 && ', '}
-                              <button
-                                type="button"
-                                onClick={() => onOpenBillDetail ? onOpenBillDetail(bs.billId) : onOpenBillsModal?.()}
-                                className="hover:underline cursor-pointer font-bold text-blue-700"
-                              >
-                                {bs.billNo}
-                              </button>
-                            </React.Fragment>
-                          ))}
+                        <span className="text-blue-700 ml-1 font-bold">
+                          (Bill Number{' '}
+                          {billSummary.billSummaries.map(bs => bs.billNo).join(', ')}
                           )
                         </span>
                       )}

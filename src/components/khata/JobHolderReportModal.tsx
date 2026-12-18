@@ -30,7 +30,7 @@ interface JobHolderReportModalProps {
 }
 
 const fmtAmt = (val: number, currency = 'Rs.') =>
-  `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-US')}`;
+  `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-IN')}`;
 
 export const JobHolderReportModal: React.FC<JobHolderReportModalProps> = ({
   isOpen,

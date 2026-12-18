@@ -570,7 +570,7 @@ export const StockManagement: React.FC = () => {
     });
 
     (orders || []).forEach(ord => {
-      if ((ord as any).isDeleted || isOrderInactiveStatus(ord.status)) return;
+      if ((ord as any).isDeleted || ord.isAutoOrder || ord.id?.startsWith('autoord-') || isOrderInactiveStatus(ord.status)) return;
       if (!getOrderDerivedMetrics) return;
       const derived = getOrderDerivedMetrics(ord);
       if (!derived) return;
@@ -6556,6 +6556,14 @@ export const StockManagement: React.FC = () => {
                             {inHand === 0 && (
                               <span className="rounded border border-rose-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
                                 0 Hand
+                              </span>
+                            )}
+                            {inHand < 0 && (
+                              <span
+                                title="Dispatched or billed OUT exceeds recorded Stock IN"
+                                className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700"
+                              >
+                                IN Pending
                               </span>
                             )}
                           </div>

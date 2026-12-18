@@ -5731,14 +5731,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   >
                     <div className="grid grid-cols-2 gap-3 flex-1 min-w-0">
                       <div className="min-w-0">
-                        <span className="text-[10px] font-extrabold uppercase text-slate-500 block">You Will Get</span>
-                        <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] truncate block">
+                        <span className="text-[10px] font-extrabold uppercase text-[#DC2626] block">You Will Get</span>
+                        <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate block">
                           {formatCurrency(localCombinedSummary.totalWillGet, settings.currency)}
                         </span>
                       </div>
                       <div className="min-w-0 border-l border-slate-200 pl-3">
-                        <span className="text-[10px] font-extrabold uppercase text-slate-500 block">You Will Give</span>
-                        <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] truncate block">
+                        <span className="text-[10px] font-extrabold uppercase text-[#16A34A] block">You Will Give</span>
+                        <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate block">
                           {formatCurrency(localCombinedSummary.totalWillGive, settings.currency)}
                         </span>
                       </div>
@@ -5994,11 +5994,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
 
                         {/* 2. Prominent Centered Total Balance + YOU WILL GET / YOU WILL GIVE */}
-                        <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-col items-center justify-center text-center shrink-0">
-                          <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                        <div className={`px-4 py-3 border-b flex flex-col items-center justify-center text-center shrink-0 ${balColor.boxClass}`}>
+                          <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
                             TOTAL BALANCE
                           </span>
-                          <span className={`text-[24px] font-black font-mono tabular-nums leading-tight mt-0.5 ${balColor.textClass}`}>
+                          <span className={`text-[24px] font-black font-mono tabular-nums whitespace-nowrap leading-tight mt-0.5 ${balColor.textClass}`}>
                             {formatCurrency(Math.abs(localBal), settings.currency)}
                           </span>
                           <span className={`text-[11px] font-black uppercase tracking-wide mt-0.5 ${balColor.textClass}`}>
@@ -6198,11 +6198,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                             )
                           ) : (
                             <>
-                              <div className="sticky top-0 z-10 bg-blue-50/95 border-b border-blue-200 px-3 py-2 flex items-center justify-between gap-2 text-[10.5px] font-extrabold uppercase tracking-wide text-blue-900">
+                              <div className="sticky top-0 z-10 bg-blue-50/95 border-b border-blue-200 px-3 py-2 flex items-center justify-between gap-1 text-[10px] font-extrabold uppercase tracking-wide text-blue-900">
                                 <div className="flex-1 min-w-0">Entries ({filteredLocalRows.length})</div>
                                 <div className="flex items-center shrink-0">
-                                  <div className="w-[82px] text-right text-[#16A34A]">YOU GAVE</div>
-                                  <div className="w-[82px] text-right text-[#DC2626]">YOU GOT</div>
+                                  <div className="w-[92px] px-1 text-right text-[#DC2626] whitespace-nowrap">YOU GAVE</div>
+                                  <div className="w-[92px] px-1 text-right text-[#16A34A] whitespace-nowrap">YOU GOT</div>
                                 </div>
                               </div>
 
@@ -6282,21 +6282,23 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                               {rowHasAttachment && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                                             </div>
                                           )}
-                                          <div className={`text-[10.5px] font-bold font-mono tabular-nums mt-0.5 ${rowBalClass}`}>
-                                            Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                          <div className="mt-1">
+                                            <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums whitespace-nowrap ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                              Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                            </span>
                                           </div>
                                         </div>
-                                        <div className="flex items-center shrink-0">
+                                        <div className="flex items-stretch shrink-0 -my-2.5 self-stretch">
                                           <div
-                                            className={`w-[82px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
-                                              row.youGave > 0 ? 'text-[#16A34A]' : 'text-slate-300'
+                                            className={`w-[92px] px-1.5 flex items-center justify-end text-right font-extrabold text-[10.5px] tabular-nums whitespace-nowrap bg-red-50/80 ${
+                                              row.youGave > 0 ? 'text-[#DC2626]' : 'text-slate-300'
                                             }`}
                                           >
                                             {row.youGave > 0 ? formatCurrency(row.youGave, settings.currency) : '-'}
                                           </div>
                                           <div
-                                            className={`w-[82px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
-                                              row.youGot > 0 ? 'text-[#DC2626]' : 'text-slate-300'
+                                            className={`w-[92px] px-1.5 flex items-center justify-end text-right font-extrabold text-[10.5px] tabular-nums whitespace-nowrap bg-green-50/80 ${
+                                              row.youGot > 0 ? 'text-[#16A34A]' : 'text-slate-300'
                                             }`}
                                           >
                                             {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
@@ -6400,11 +6402,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           </div>
 
                           {/* 2. Prominent Centered Total Balance + YOU WILL GET / YOU WILL GIVE */}
-                          <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-col items-center justify-center text-center shrink-0">
-                            <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                          <div className={`px-4 py-3 border-b flex flex-col items-center justify-center text-center shrink-0 ${balColor.boxClass}`}>
+                            <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
                               TOTAL BALANCE
                             </span>
-                            <span className={`text-[24px] sm:text-[26px] font-black font-mono tabular-nums leading-tight mt-0.5 ${balColor.textClass}`}>
+                            <span className={`text-[24px] sm:text-[26px] font-black font-mono tabular-nums whitespace-nowrap leading-tight mt-0.5 ${balColor.textClass}`}>
                               {formatCurrency(Math.abs(localBal), settings.currency)}
                             </span>
                             <span className={`text-[11px] font-black uppercase tracking-wide mt-0.5 ${balColor.textClass}`}>
@@ -6621,8 +6623,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     <tr>
                                       <th className="w-[17%] sm:w-[14%] px-2 sm:px-3.5 py-2.5">Date</th>
                                       <th className="w-[32%] sm:w-auto px-2 sm:px-3.5 py-2.5">Detail</th>
-                                      <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#16A34A]">You Gave</th>
-                                      <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#DC2626]">You Got</th>
+                                      <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#DC2626] bg-red-50/70 whitespace-nowrap">You Gave</th>
+                                      <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#16A34A] bg-green-50/70 whitespace-nowrap">You Got</th>
                                       <th className="w-[17%] sm:w-[16%] px-2 sm:px-3.5 py-2.5 text-right">Balance</th>
                                     </tr>
                                   </thead>
@@ -6694,14 +6696,16 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                                 </span>
                                               )}
                                             </td>
-                                            <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                                            <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top whitespace-nowrap bg-red-50/60 ${row.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
                                               {row.youGave > 0 ? formatCurrency(row.youGave, settings.currency) : '-'}
                                             </td>
-                                            <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                                            <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top whitespace-nowrap bg-green-50/60 ${row.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                               {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
                                             </td>
-                                            <td className={`px-2 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${rowBalClass}`}>
-                                              {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                            <td className="px-2 sm:px-3.5 py-2 text-right align-top whitespace-nowrap">
+                                              <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[10.5px] sm:text-xs tabular-nums ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                                {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                              </span>
                                             </td>
                                           </tr>
                                         );
@@ -6823,12 +6827,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         </div>
 
                         {/* Top Balance Only */}
-                        <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-baseline gap-x-3 gap-y-1 shrink-0">
+                        <div className={`px-3.5 py-2.5 border-b flex flex-wrap items-baseline gap-x-3 gap-y-1 shrink-0 ${balColor.boxClass}`}>
                           <div className="text-[12px] font-extrabold uppercase tracking-wide text-slate-600 shrink-0">
                             TOTAL BALANCE
                           </div>
                           <div className="flex items-baseline gap-2 min-w-0">
-                            <span className={`text-[17px] sm:text-[19px] font-black font-mono tabular-nums ${balColor.textClass}`}>
+                            <span className={`text-[17px] sm:text-[19px] font-black font-mono tabular-nums whitespace-nowrap ${balColor.textClass}`}>
                               {formatCurrency(Math.abs(localBal), settings.currency)}
                             </span>
                             <span className={`text-[11px] font-extrabold uppercase ${balColor.textClass}`}>
@@ -6953,8 +6957,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 <tr>
                                   <th className="px-2.5 py-2 whitespace-nowrap">Date</th>
                                   <th className="px-2.5 py-2">Detail</th>
-                                  <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#16A34A]">You Gave</th>
-                                  <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#DC2626]">You Got</th>
+                                  <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#DC2626] bg-red-50/70">You Gave</th>
+                                  <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#16A34A] bg-green-50/70">You Got</th>
                                   <th className="px-2.5 py-2 text-right whitespace-nowrap">Balance</th>
                                 </tr>
                               </thead>
@@ -7026,14 +7030,16 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                             </span>
                                           )}
                                         </td>
-                                        <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                                        <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-red-50/60 ${row.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
                                           {row.youGave > 0 ? formatCurrency(row.youGave, settings.currency) : '-'}
                                         </td>
-                                        <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                                        <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-green-50/60 ${row.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                           {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
                                         </td>
-                                        <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowBalClass}`}>
-                                          {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                                          <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[11px] tabular-nums ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                            {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                          </span>
                                         </td>
                                       </tr>
                                     );
@@ -8371,14 +8377,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       >
                         <div className="grid grid-cols-2 gap-3 flex-1 min-w-0">
                           <div className="min-w-0">
-                            <span className="text-[10px] font-extrabold uppercase text-slate-500 block">You Will Get</span>
-                            <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] truncate block">
+                            <span className="text-[10px] font-extrabold uppercase text-[#DC2626] block">You Will Get</span>
+                            <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate block">
                               {formatCurrency(exportCombinedSummary.totalWillGet, settings.currency)}
                             </span>
                           </div>
                           <div className="min-w-0 border-l border-slate-200 pl-3">
-                            <span className="text-[10px] font-extrabold uppercase text-slate-500 block">You Will Give</span>
-                            <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] truncate block">
+                            <span className="text-[10px] font-extrabold uppercase text-[#16A34A] block">You Will Give</span>
+                            <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate block">
                               {formatCurrency(exportCombinedSummary.totalWillGive, settings.currency)}
                             </span>
                           </div>
@@ -8689,11 +8695,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                             </div>
 
                             {/* 2. Prominent Centered Total Balance + YOU WILL GET / YOU WILL GIVE */}
-                            <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-col items-center justify-center text-center shrink-0">
-                              <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                            <div className={`px-4 py-3 border-b flex flex-col items-center justify-center text-center shrink-0 ${balColor.boxClass}`}>
+                              <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
                                 TOTAL BALANCE
                               </span>
-                              <span className={`text-[24px] font-black font-mono tabular-nums leading-tight mt-0.5 ${balColor.textClass}`}>
+                              <span className={`text-[24px] font-black font-mono tabular-nums whitespace-nowrap leading-tight mt-0.5 ${balColor.textClass}`}>
                                 {formatCurrency(Math.abs(partyBal), settings.currency)}
                               </span>
                               <span className={`text-[11px] font-black uppercase tracking-wide mt-0.5 ${balColor.textClass}`}>
@@ -8894,11 +8900,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 )
                               ) : (
                                 <>
-                                  <div className="sticky top-0 z-10 bg-blue-50/95 border-b border-blue-200 px-3 py-2 flex items-center justify-between gap-2 text-[10.5px] font-extrabold uppercase tracking-wide text-blue-900">
+                                  <div className="sticky top-0 z-10 bg-blue-50/95 border-b border-blue-200 px-3 py-2 flex items-center justify-between gap-1 text-[10px] font-extrabold uppercase tracking-wide text-blue-900">
                                     <div className="flex-1 min-w-0">Entries ({filteredLedgerRows.length})</div>
                                     <div className="flex items-center shrink-0">
-                                      <div className="w-[82px] text-right text-[#16A34A]">YOU GAVE</div>
-                                      <div className="w-[82px] text-right text-[#DC2626]">YOU GOT</div>
+                                      <div className="w-[92px] px-1 text-right text-[#DC2626] whitespace-nowrap">YOU GAVE</div>
+                                      <div className="w-[92px] px-1 text-right text-[#16A34A] whitespace-nowrap">YOU GOT</div>
                                     </div>
                                   </div>
 
@@ -8969,21 +8975,23 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                                   {rowHasAttachment && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                                                 </div>
                                               )}
-                                              <div className={`text-[10.5px] font-bold font-mono tabular-nums mt-0.5 ${rowBalClass}`}>
-                                                Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                              <div className="mt-1">
+                                                <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums whitespace-nowrap ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                                  Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                                </span>
                                               </div>
                                             </div>
-                                            <div className="flex items-center shrink-0">
+                                            <div className="flex items-stretch shrink-0 -my-2.5 self-stretch">
                                               <div
-                                                className={`w-[82px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
-                                                  row.billAmount > 0 ? 'text-[#16A34A]' : 'text-slate-300'
+                                                className={`w-[92px] px-1.5 flex items-center justify-end text-right font-extrabold text-[10.5px] tabular-nums whitespace-nowrap bg-red-50/80 ${
+                                                  row.billAmount > 0 ? 'text-[#DC2626]' : 'text-slate-300'
                                                 }`}
                                               >
                                                 {row.billAmount > 0 ? formatCurrency(row.billAmount, settings.currency) : '-'}
                                               </div>
                                               <div
-                                                className={`w-[82px] text-right font-mono font-extrabold text-[12px] tabular-nums ${
-                                                  row.paymentReceived > 0 ? 'text-[#DC2626]' : 'text-slate-300'
+                                                className={`w-[92px] px-1.5 flex items-center justify-end text-right font-extrabold text-[10.5px] tabular-nums whitespace-nowrap bg-green-50/80 ${
+                                                  row.paymentReceived > 0 ? 'text-[#16A34A]' : 'text-slate-300'
                                                 }`}
                                               >
                                                 {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
@@ -9089,11 +9097,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                               </div>
 
                               {/* 2. Prominent Centered Total Balance + YOU WILL GET / YOU WILL GIVE */}
-                              <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-col items-center justify-center text-center shrink-0">
-                                <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                              <div className={`px-4 py-3 border-b flex flex-col items-center justify-center text-center shrink-0 ${balColor.boxClass}`}>
+                                <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
                                   TOTAL BALANCE
                                 </span>
-                                <span className={`text-[24px] sm:text-[26px] font-black font-mono tabular-nums leading-tight mt-0.5 ${balColor.textClass}`}>
+                                <span className={`text-[24px] sm:text-[26px] font-black font-mono tabular-nums whitespace-nowrap leading-tight mt-0.5 ${balColor.textClass}`}>
                                   {formatCurrency(Math.abs(partyBal), settings.currency)}
                                 </span>
                                 <span className={`text-[11px] font-black uppercase tracking-wide mt-0.5 ${balColor.textClass}`}>
@@ -9317,8 +9325,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                         <tr>
                                           <th className="w-[17%] sm:w-[14%] px-2 sm:px-3.5 py-2.5">Date</th>
                                           <th className="w-[32%] sm:w-auto px-2 sm:px-3.5 py-2.5">Detail</th>
-                                          <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#16A34A]">You Gave</th>
-                                          <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#DC2626]">You Got</th>
+                                          <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#DC2626] bg-red-50/70 whitespace-nowrap">You Gave</th>
+                                          <th className="w-[17%] sm:w-[15%] px-1.5 sm:px-3.5 py-2.5 text-right text-[#16A34A] bg-green-50/70 whitespace-nowrap">You Got</th>
                                           <th className="w-[17%] sm:w-[16%] px-2 sm:px-3.5 py-2.5 text-right">Balance</th>
                                         </tr>
                                       </thead>
@@ -9381,14 +9389,16 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                                     </span>
                                                   )}
                                                 </td>
-                                                <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.billAmount > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                                                <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top whitespace-nowrap bg-red-50/60 ${row.billAmount > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
                                                   {row.billAmount > 0 ? formatCurrency(row.billAmount, settings.currency) : '-'}
                                                 </td>
-                                                <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${row.paymentReceived > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                                                <td className={`px-1.5 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top whitespace-nowrap bg-green-50/60 ${row.paymentReceived > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                                   {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
                                                 </td>
-                                                <td className={`px-2 sm:px-3.5 py-2 text-right font-mono font-bold tabular-nums align-top ${rowBalClass}`}>
-                                                  {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                                <td className="px-2 sm:px-3.5 py-2 text-right align-top whitespace-nowrap">
+                                                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[10.5px] sm:text-xs tabular-nums ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                                    {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                                  </span>
                                                 </td>
                                               </tr>
                                             );
@@ -9511,12 +9521,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                             </div>
 
                             {/* Top Balance Only */}
-                            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-baseline gap-x-3 gap-y-1 shrink-0">
+                            <div className={`px-3.5 py-2.5 border-b flex flex-wrap items-baseline gap-x-3 gap-y-1 shrink-0 ${balColor.boxClass}`}>
                               <div className="text-[12px] font-extrabold uppercase tracking-wide text-slate-600 shrink-0">
                                 TOTAL BALANCE
                               </div>
                               <div className="flex items-baseline gap-2 min-w-0">
-                                <span className={`text-[17px] sm:text-[19px] font-black font-mono tabular-nums ${balColor.textClass}`}>
+                                <span className={`text-[17px] sm:text-[19px] font-black font-mono tabular-nums whitespace-nowrap ${balColor.textClass}`}>
                                   {formatCurrency(Math.abs(partyBal), settings.currency)}
                                 </span>
                                 <span className={`text-[11px] font-extrabold uppercase ${balColor.textClass}`}>
@@ -9648,8 +9658,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     <tr>
                                       <th className="px-2.5 py-2 whitespace-nowrap">Date</th>
                                       <th className="px-2.5 py-2">Detail</th>
-                                      <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#16A34A]">You Gave</th>
-                                      <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#DC2626]">You Got</th>
+                                      <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#DC2626] bg-red-50/70">You Gave</th>
+                                      <th className="px-2.5 py-2 text-right whitespace-nowrap text-[#16A34A] bg-green-50/70">You Got</th>
                                       <th className="px-2.5 py-2 text-right whitespace-nowrap">Balance</th>
                                     </tr>
                                   </thead>
@@ -9712,14 +9722,16 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                                 </span>
                                               )}
                                             </td>
-                                            <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.billAmount > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
+                                            <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-red-50/60 ${row.billAmount > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
                                               {row.billAmount > 0 ? formatCurrency(row.billAmount, settings.currency) : '-'}
                                             </td>
-                                            <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${row.paymentReceived > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
+                                            <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap bg-green-50/60 ${row.paymentReceived > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
                                               {row.paymentReceived > 0 ? formatCurrency(row.paymentReceived, settings.currency) : '-'}
                                             </td>
-                                            <td className={`px-2.5 py-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${rowBalClass}`}>
-                                              {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                            <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                                              <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[11px] tabular-nums ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                                {formatCurrency(Math.abs(row.balance), settings.currency)}
+                                              </span>
                                             </td>
                                           </tr>
                                         );
@@ -10567,7 +10579,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   ? billSplit.glovesItems.map((it, idx) => ({
                       id: it.id || String(idx),
                       article: it.article,
-                      subLabel: it.size && it.size.toLowerCase() !== 'standard' ? it.size : undefined,
+                      subLabel: `Size: ${(it.size || 'Standard').trim() || 'Standard'}`,
                       qty: Number(it.qty) || 0,
                       rate: Number(it.rate) || 0,
                       amount: Number(it.amount) || 0,
@@ -10579,6 +10591,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         {
                           id: 'fallback-1',
                           article: billDetail.description || ((billDetail.attachments?.length || 0) > 0 ? 'Attachment-only Bill' : 'Export Gloves'),
+                          subLabel: `Size: Standard • ${(Number(billDetail.totalPairs) || 0) > 0 ? `${(Number(billDetail.totalPairs) || 0).toLocaleString()} Pairs` : 'Amount Only'}`,
                           qty: Number(billDetail.totalPairs) || 0,
                           rate: 0,
                           amount: Number(billDetail.billAmount) || 0
@@ -10935,8 +10948,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-black uppercase text-[10px]">
                           <tr>
                             <th className="py-2.5 px-3 w-10 text-center whitespace-nowrap">#</th>
-                            <th className="py-2.5 px-3 min-w-[160px]">ITEM</th>
-                            <th className="py-2.5 px-3 text-right whitespace-nowrap">Qty</th>
+                            <th className="py-2.5 px-3 min-w-[160px]">ITEM / SIZE</th>
+                            <th className="py-2.5 px-3 text-right whitespace-nowrap">PAIRS</th>
                             <th className="py-2.5 px-3 text-right whitespace-nowrap">RATE</th>
                             <th className="py-2.5 px-3 text-right whitespace-nowrap">AMOUNT</th>
                           </tr>
@@ -10948,14 +10961,12 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 <td className="py-2.5 px-3 text-center font-mono text-slate-500 whitespace-nowrap">{idx + 1}</td>
                                 <td className="py-2.5 px-3 font-bold text-slate-900">
                                   {billDetail.billCategory === 'material_receipt' ? it.article : formatGloveItemName(it.article)}
-                                  {it.size && it.size.toLowerCase() !== 'standard' && (
-                                    <span className="ml-1.5 text-xs font-mono font-normal text-slate-500">
-                                      ({it.size})
-                                    </span>
-                                  )}
+                                  <span className="ml-1.5 text-xs font-mono font-normal text-slate-500">
+                                    (Size: {(it.size || 'Standard').trim() || 'Standard'})
+                                  </span>
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
-                                  {Number(it.qty) > 0 ? Number(it.qty).toLocaleString() : '-'}
+                                  {Number(it.qty) > 0 ? `${Number(it.qty).toLocaleString()} Pairs` : '0 Pairs'}
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                                   {formatCurrency(Number(it.rate) || 0, settings.currency)}
@@ -10985,33 +10996,33 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   ? (billDetail.description || 'Material Receipt')
                                   : formatGloveItemName(billDetail.description || 'Export Gloves')}
                               </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
-                                {(Number(billDetail.totalPairs) || 0) > 0 ? (Number(billDetail.totalPairs) || 0).toLocaleString() : '-'}
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                                  {(Number(billDetail.totalPairs) || 0) > 0 ? `${(Number(billDetail.totalPairs) || 0).toLocaleString()} Pairs` : '0 Pairs'}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">-</td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                                  {formatCurrency(billDetail.billAmount, settings.currency)}
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                          <tfoot className={`border-t font-black ${isCancelled ? 'bg-rose-50/70 border-rose-200' : 'bg-blue-50/60 border-blue-200'}`}>
+                            <tr>
+                              <td className="py-3 px-3 whitespace-nowrap" colSpan={2}>
+                                {billSplit.hasAnyAdjustments ? 'Total Gloves' : 'Total'}
                               </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">-</td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
-                                {formatCurrency(billDetail.billAmount, settings.currency)}
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                        <tfoot className={`border-t font-black ${isCancelled ? 'bg-rose-50/70 border-rose-200' : 'bg-blue-50/60 border-blue-200'}`}>
-                          <tr>
-                            <td className="py-3 px-3 whitespace-nowrap" colSpan={2}>
-                              {billSplit.hasAnyAdjustments ? 'Total Gloves' : 'Total'}
-                            </td>
-                            <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                              {isCancelled ? (
-                                <span>
-                                  0{' '}
-                                  <span className="text-[10px] font-normal line-through text-slate-400">
-                                    ({(Number(billDetail.originalTotalPairs ?? billSplit.glovesTotalPairs) || 0).toLocaleString()})
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                                {isCancelled ? (
+                                  <span>
+                                    0 Pairs{' '}
+                                    <span className="text-[10px] font-normal line-through text-slate-400">
+                                      ({(Number(billDetail.originalTotalPairs ?? billSplit.glovesTotalPairs) || 0).toLocaleString()})
+                                    </span>
                                   </span>
-                                </span>
-                              ) : (
-                                billSplit.glovesTotalPairs > 0 ? billSplit.glovesTotalPairs.toLocaleString() : '-'
-                              )}
-                            </td>
+                                ) : (
+                                  `${billSplit.glovesTotalPairs.toLocaleString()} Pairs`
+                                )}
+                              </td>
                             <td className="py-3 px-3 whitespace-nowrap" />
                             <td className={`py-3 px-3 text-right font-mono tabular-nums text-sm sm:text-base whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
                               {isCancelled
@@ -11954,7 +11965,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               onClick={e => e.stopPropagation()}
               className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden max-h-[92vh] flex flex-col border border-slate-200"
             >
-              <div className={`px-6 py-4 text-white flex items-center justify-between shrink-0 ${isEditYouGave ? 'bg-[#16A34A]' : 'bg-[#DC2626]'}`}>
+              <div className={`px-6 py-4 text-white flex items-center justify-between shrink-0 ${isEditYouGave ? 'bg-[#DC2626]' : 'bg-[#16A34A]'}`}>
                 <div>
                   <h3 className="font-bold text-base">
                     {isEditYouGave ? 'You Gave Entry' : 'You Got Entry'}
@@ -11976,7 +11987,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       onClick={() => setTxEditType(isLocalEditTx ? 'credit' : 'debit')}
                       className={`py-2 rounded-lg font-black text-xs cursor-pointer transition ${
                         isEditYouGave
-                          ? 'bg-[#16A34A] text-white shadow-xs'
+                          ? 'bg-[#DC2626] text-white shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -11987,7 +11998,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       onClick={() => setTxEditType(isLocalEditTx ? 'debit' : 'credit')}
                       className={`py-2 rounded-lg font-black text-xs cursor-pointer transition ${
                         !isEditYouGave
-                          ? 'bg-[#DC2626] text-white shadow-xs'
+                          ? 'bg-[#16A34A] text-white shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -12669,7 +12680,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         onClick={() => setDirectDebitDirection('debit')}
                         className={`py-2 rounded-lg font-bold text-xs cursor-pointer transition ${
                           directDebitDirection === 'debit'
-                            ? 'bg-[#16A34A] text-white shadow-xs'
+                            ? 'bg-[#DC2626] text-white shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -12680,7 +12691,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         onClick={() => setDirectDebitDirection('credit')}
                         className={`py-2 rounded-lg font-bold text-xs cursor-pointer transition ${
                           directDebitDirection === 'credit'
-                            ? 'bg-[#DC2626] text-white shadow-xs'
+                            ? 'bg-[#16A34A] text-white shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -12754,8 +12765,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                               onClick={() => setBillEntryType(billModalScope === 'local' ? 'give' : 'take')}
                               className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                                 isYouGaveSelected
-                                  ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
-                                  : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
+                                  ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                                  : 'bg-white text-[#DC2626] border-red-200 hover:bg-red-50'
                               }`}
                             >
                               You Gave
@@ -12765,8 +12776,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                               onClick={() => setBillEntryType(billModalScope === 'local' ? 'take' : 'give')}
                               className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                                 !isYouGaveSelected
-                                  ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
-                                  : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
+                                  ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                                  : 'bg-white text-[#16A34A] border-green-200 hover:bg-green-50'
                               }`}
                             >
                               You Got
@@ -14078,8 +14089,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   className={`px-5 py-2 rounded-xl text-xs font-black text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
                     billSaveKind === 'direct_debit'
                       ? directDebitDirection === 'credit'
-                        ? 'bg-[#DC2626] hover:bg-red-700'
-                        : 'bg-[#16A34A] hover:bg-green-700'
+                        ? 'bg-[#16A34A] hover:bg-green-700'
+                        : 'bg-[#DC2626] hover:bg-red-700'
                       : 'bg-blue-600 hover:bg-blue-700'
                   }`}
                 >
@@ -14369,7 +14380,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               onClick={e => e.stopPropagation()}
               className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden my-auto max-h-[92vh] flex flex-col border border-slate-200"
             >
-              <div className="px-6 py-4 bg-[#DC2626] text-white flex items-center justify-between shrink-0">
+              <div className="px-6 py-4 bg-[#16A34A] text-white flex items-center justify-between shrink-0">
                 <h3 className="font-bold text-base">YOU GOT {settings.currency} — Record Payment</h3>
                 <button type="button" onClick={() => !isSavingExportPayment && setIsAddExportPaymentOpen(false)} className="p-1 hover:bg-white/20 rounded-lg cursor-pointer">
                   <X className="w-5 h-5" />
@@ -14794,7 +14805,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         onClick={() => setRcvRandomDirection('credit')}
                         className={`py-2 rounded-lg font-bold text-xs cursor-pointer transition ${
                           rcvRandomDirection === 'credit'
-                            ? 'bg-[#DC2626] text-white shadow-xs'
+                            ? 'bg-[#16A34A] text-white shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -14805,7 +14816,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         onClick={() => setRcvRandomDirection('debit')}
                         className={`py-2 rounded-lg font-bold text-xs cursor-pointer transition ${
                           rcvRandomDirection === 'debit'
-                            ? 'bg-[#16A34A] text-white shadow-xs'
+                            ? 'bg-[#DC2626] text-white shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -15560,8 +15571,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   className={`px-5 py-2 rounded-xl text-xs font-black text-white cursor-pointer flex items-center gap-1.5 disabled:opacity-50 ${
                     rcvSaveKind === 'random_entry'
                       ? rcvRandomDirection === 'debit'
-                        ? 'bg-[#16A34A] hover:bg-green-700'
-                        : 'bg-[#DC2626] hover:bg-red-700'
+                        ? 'bg-[#DC2626] hover:bg-red-700'
+                        : 'bg-[#16A34A] hover:bg-green-700'
                       : 'bg-blue-600 hover:bg-blue-700'
                   }`}
                 >
@@ -15634,7 +15645,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               ? rb.items.map((it, i) => ({
                   id: it.id || String(i),
                   article: it.article,
-                  subLabel: it.size && it.size.toLowerCase() !== 'standard' ? it.size : undefined,
+                  subLabel: `Size: ${(it.size || 'Standard').trim() || 'Standard'}`,
                   qty: Number(it.qty) || 0,
                   rate: Number(it.rate) || 0,
                   amount: Number(it.amount) || 0
@@ -16012,7 +16023,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               ? lbSplit.glovesItems.map((it, idx) => ({
                   id: it.id || String(idx),
                   article: it.article,
-                  subLabel: it.unit || (it.size && it.size.toLowerCase() !== 'standard' ? it.size : undefined),
+                  subLabel: it.unit || `Size: ${(it.size || 'Standard').trim() || 'Standard'}`,
                   qty: Number(it.qty) || 0,
                   rate: Number(it.rate) || 0,
                   amount: Number(it.amount) || 0,
@@ -17046,7 +17057,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
             >
               <div
                 className={`px-6 py-4 text-white flex items-center justify-between shrink-0 ${
-                  localEntryModalKind === 'you_gave' ? 'bg-[#16A34A]' : 'bg-[#DC2626]'
+                  localEntryModalKind === 'you_gave' ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
                 }`}
               >
                 <h3 className="font-bold text-base">
@@ -17938,13 +17949,16 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 .slice()
                 .sort((a, b) => toSortableDateTime(a.date, a.createdAt).localeCompare(toSortableDateTime(b.date, b.createdAt)));
               let bal = Number(p.openingBalance) || 0;
+              const liveBalVal = Math.abs(getLiveBal(p)) < 0.005 ? 0 : getLiveBal(p);
+              const liveBalClr = getBalanceColor(liveBalVal);
+              const openBalClr = getBalanceColor(bal);
               return (
                 <div>
                   <div className="mb-4 flex justify-between font-bold">
                     <span>Party: {p.name} ({p.phone || '-'})</span>
-                    <span>
-                      Current Balance: {formatCurrency(Math.abs(getLiveBal(p)), settings.currency)}{' '}
-                      ({getLiveBal(p) >= 0 ? 'You will get' : 'You will give'})
+                    <span className={`whitespace-nowrap ${liveBalClr.textClass}`}>
+                      Current Balance: {formatCurrency(Math.abs(liveBalVal), settings.currency)}{' '}
+                      ({liveBalVal === 0 ? 'Settled' : liveBalVal > 0 ? 'You will get' : 'You will give'})
                     </span>
                   </div>
                   <table className="w-full border-collapse border border-slate-300">
@@ -17953,8 +17967,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         <th className="border border-slate-300 p-2 text-left">Date</th>
                         <th className="border border-slate-300 p-2 text-left">Bill No.</th>
                         <th className="border border-slate-300 p-2 text-left">Entries</th>
-                        <th className="border border-slate-300 p-2 text-right">You Gave</th>
-                        <th className="border border-slate-300 p-2 text-right">You Got</th>
+                        <th className="border border-slate-300 p-2 text-right bg-red-50 text-[#DC2626]">You Gave</th>
+                        <th className="border border-slate-300 p-2 text-right bg-green-50 text-[#16A34A]">You Got</th>
                         <th className="border border-slate-300 p-2 text-right">Balance</th>
                       </tr>
                     </thead>
@@ -17964,17 +17978,17 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           <td className="border border-slate-300 p-2">-</td>
                           <td className="border border-slate-300 p-2">-</td>
                           <td className="border border-slate-300 p-2">Opening Balance</td>
-                          <td className="border border-slate-300 p-2 text-right">
+                          <td className="border border-slate-300 p-2 text-right bg-red-50/70 text-[#DC2626] font-bold whitespace-nowrap">
                             {(isLocalScope ? p.openingBalance < 0 : p.openingBalance > 0)
                               ? formatCurrency(Math.abs(p.openingBalance), settings.currency)
                               : '-'}
                           </td>
-                          <td className="border border-slate-300 p-2 text-right">
+                          <td className="border border-slate-300 p-2 text-right bg-green-50/70 text-[#16A34A] font-bold whitespace-nowrap">
                             {(isLocalScope ? p.openingBalance > 0 : p.openingBalance < 0)
                               ? formatCurrency(Math.abs(p.openingBalance), settings.currency)
                               : '-'}
                           </td>
-                          <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(bal, settings.currency)}</td>
+                          <td className={`border border-slate-300 p-2 text-right font-bold whitespace-nowrap ${openBalClr.textClass}`}>{formatCurrency(Math.abs(bal), settings.currency)}</td>
                         </tr>
                       )}
                       {txs.map(t => {
@@ -17982,14 +17996,15 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         bal += isDebit ? t.amount : -t.amount;
                         const col1Amt = isLocalScope ? (!isDebit ? t.amount : 0) : (isDebit ? t.amount : 0);
                         const col2Amt = isLocalScope ? (isDebit ? t.amount : 0) : (!isDebit ? t.amount : 0);
+                        const rowBalClr = getBalanceColor(bal);
                         return (
                           <tr key={t.id}>
                             <td className="border border-slate-300 p-2">{formatDDMMYYYY(t.date)}</td>
                             <td className="border border-slate-300 p-2">{t.billNo || '-'}</td>
                             <td className="border border-slate-300 p-2">{sanitizeLedgerText(formatGloveItemName(t.description), 'Entry')}</td>
-                            <td className="border border-slate-300 p-2 text-right">{col1Amt > 0 ? formatCurrency(col1Amt, settings.currency) : '-'}</td>
-                            <td className="border border-slate-300 p-2 text-right">{col2Amt > 0 ? formatCurrency(col2Amt, settings.currency) : '-'}</td>
-                            <td className="border border-slate-300 p-2 text-right font-bold">{formatCurrency(bal, settings.currency)}</td>
+                            <td className="border border-slate-300 p-2 text-right bg-red-50/70 text-[#DC2626] font-bold whitespace-nowrap">{col1Amt > 0 ? formatCurrency(col1Amt, settings.currency) : '-'}</td>
+                            <td className="border border-slate-300 p-2 text-right bg-green-50/70 text-[#16A34A] font-bold whitespace-nowrap">{col2Amt > 0 ? formatCurrency(col2Amt, settings.currency) : '-'}</td>
+                            <td className={`border border-slate-300 p-2 text-right font-bold whitespace-nowrap ${rowBalClr.textClass}`}>{formatCurrency(Math.abs(bal), settings.currency)}</td>
                           </tr>
                         );
                       })}
@@ -19215,9 +19230,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               <div className={hasAtt ? 'p-4 sm:p-5 grid grid-cols-1 md:grid-cols-[1fr_290px] gap-4 overflow-y-auto flex-1 text-xs' : 'p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 text-xs'}>
                 <div className="space-y-3.5 min-w-0">
                   {/* Amount + Direction Card */}
-                  <div className={`rounded-2xl border-2 p-4 flex items-center justify-between gap-3 ${isEntryYouGave ? 'bg-emerald-50/70 border-emerald-200' : 'bg-rose-50/70 border-rose-200'}`}>
+                  <div className={`rounded-2xl border-2 p-4 flex items-center justify-between gap-3 ${isEntryYouGave ? 'bg-red-50/70 border-red-200' : 'bg-green-50/70 border-green-200'}`}>
                     <div>
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10.5px] font-black uppercase tracking-wide text-white ${isEntryYouGave ? 'bg-[#16A34A]' : 'bg-[#DC2626]'}`}>
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10.5px] font-black uppercase tracking-wide text-white ${isEntryYouGave ? 'bg-[#DC2626]' : 'bg-[#16A34A]'}`}>
                         {isEntryYouGave ? 'You Gave' : 'You Got'}
                       </span>
                       <div className="text-[11px] font-bold text-slate-500 mt-1.5">
@@ -19406,11 +19421,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
             <div className="p-5 space-y-4 text-xs">
               <p className="text-slate-700 font-semibold leading-relaxed">
                 This entry for <strong>{pendingTxDirectionConfirm.partyName}</strong> will be moved from{' '}
-                <span className={pendingTxDirectionConfirm.fromLabel === 'You Gave' ? 'font-black text-[#16A34A]' : 'font-black text-[#DC2626]'}>
+                <span className={pendingTxDirectionConfirm.fromLabel === 'You Gave' ? 'font-black text-[#DC2626]' : 'font-black text-[#16A34A]'}>
                   '{pendingTxDirectionConfirm.fromLabel}'
                 </span>{' '}
                 to{' '}
-                <span className={pendingTxDirectionConfirm.toLabel === 'You Gave' ? 'font-black text-[#16A34A]' : 'font-black text-[#DC2626]'}>
+                <span className={pendingTxDirectionConfirm.toLabel === 'You Gave' ? 'font-black text-[#DC2626]' : 'font-black text-[#16A34A]'}>
                   '{pendingTxDirectionConfirm.toLabel}'
                 </span>
                 .
@@ -19542,11 +19557,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
               <div className="p-5 space-y-4 text-xs sm:text-sm">
                 <p className="text-slate-700 font-semibold leading-relaxed">
                   This entry for <strong>{partyName}</strong> ({formatCurrency(amt, settings.currency)}) will be safely moved from{' '}
-                  <span className={fromLabel === 'You Gave' ? 'font-black text-[#16A34A]' : 'font-black text-[#DC2626]'}>
+                  <span className={fromLabel === 'You Gave' ? 'font-black text-[#DC2626]' : 'font-black text-[#16A34A]'}>
                     '{fromLabel}'
                   </span>{' '}
                   to{' '}
-                  <span className={toLabel === 'You Gave' ? 'font-black text-[#16A34A]' : 'font-black text-[#DC2626]'}>
+                  <span className={toLabel === 'You Gave' ? 'font-black text-[#DC2626]' : 'font-black text-[#16A34A]'}>
                     '{toLabel}'
                   </span>
                   .

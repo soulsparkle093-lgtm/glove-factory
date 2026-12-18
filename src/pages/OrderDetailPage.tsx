@@ -297,20 +297,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [isCancellingBill, setIsCancellingBill] = useState(false);
   const [moveBillTarget, setMoveBillTarget] = useState<ExportBill | null>(null);
   const [balanceTransferToDelete, setBalanceTransferToDelete] = useState<{ id: string; summary: string } | null>(null);
-  const openOrderBillById = (billId: string) => {
-    if (!canViewBills) {
-      showToast('Permission Denied: You do not have permission to view bills.', 'error');
-      return;
-    }
-    const found = exportBills.find(b => b.id === billId);
-    if (found) {
-      requestBillUnlock(() => {
-        setSelectedOrderBillDetail(found);
-      });
-    } else {
-      setBillModalStatusFilter('all');
-      setIsOrderBillsModalOpen(true);
-    }
+  const openOrderBillById = (_billId: string) => {
+    // Req 42 FINAL: Inside Customer Orders, show ONLY the Bill Number (full bill stays strictly in Ledger).
+    return;
   };
   const openCancelReasonById = (billId: string) => {
     if (!canViewBills) {
@@ -4177,28 +4166,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                       </span>
                     )}
                     {matchedExportBill && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          requestBillUnlock(() => {
-                            setSelectedExportBillId(matchedExportBill.id);
-                            setActiveModule('khata');
-                          });
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-bold border transition cursor-pointer ${
-                          matchedExportBill.isDispatched
-                            ? 'bg-blue-100 text-blue-900 border-blue-300 hover:bg-blue-200'
-                            : 'bg-emerald-100 text-emerald-900 border-emerald-300 hover:bg-emerald-200'
-                        }`}
-                        title="Click to open Bill in Export Ledger"
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-bold border bg-blue-50 text-blue-900 border-blue-200"
                       >
                         <Receipt className="w-3.5 h-3.5" />
-                        <span>
-                          {matchedExportBill.isDispatched
-                            ? `Bill Dispatch - Dispatched on ${formatDate(matchedExportBill.dispatchedOn || matchedExportBill.date)}`
-                            : `Bill Attached - Bill No. ${matchedExportBill.billNo} - Date ${formatDate(matchedExportBill.date)}`}
-                        </span>
-                      </button>
+                        <span>Bill Number {matchedExportBill.billNo}</span>
+                      </span>
                     )}
                     <button
                       type="button"
@@ -4507,37 +4480,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
 
               <div className={`${itemBase} border-emerald-300 bg-emerald-50 text-emerald-800`}>
                 <Receipt className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!canViewBills) {
-                      showToast('Permission Denied: You do not have permission to view bills.', 'error');
-                      return;
-                    }
-                    setBillModalArticleFilter(null);
-                    setIsOrderBillsModalOpen(true);
-                  }}
-                  className="hover:underline cursor-pointer inline-flex items-center gap-1"
-                  title="Click to open Bills for this Order"
-                >
+                <span className="inline-flex items-center gap-1">
                   <span className="text-[11px] font-sans uppercase tracking-wide text-emerald-700">Billed:</span>
                   <span className="text-slate-900">{orderBillSummary.billedPairs.toLocaleString()} Pairs</span>
-                </button>
+                </span>
                 {orderBillSummary.billSummaries.length > 0 ? (
-                  <span className="text-[11px] text-blue-700">
-                    (Bill No:{' '}
-                    {orderBillSummary.billSummaries.map((bs, idx) => (
-                      <React.Fragment key={bs.billId}>
-                        {idx > 0 && ', '}
-                        <button
-                          type="button"
-                          onClick={() => openOrderBillById(bs.billId)}
-                          className="hover:underline cursor-pointer font-bold text-blue-700"
-                        >
-                          {bs.billNo}
-                        </button>
-                      </React.Fragment>
-                    ))}
+                  <span className="text-[11px] font-bold text-blue-700">
+                    (Bill Number{' '}
+                    {orderBillSummary.billSummaries.map(bs => bs.billNo).join(', ')}
                     )
                   </span>
                 ) : orderBillSummary.cancelledBills.length === 0 ? (
@@ -4548,20 +4498,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               </div>
 
               {orderBillSummary.cancelledBills.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!canViewBills) {
-                      showToast('Permission Denied: You do not have permission to view bills.', 'error');
-                      return;
-                    }
-                    setBillModalArticleFilter(null);
-                    setBillModalStatusFilter('cancelled');
-                    setIsOrderBillsModalOpen(true);
-                  }}
-                  className={`${itemBase} border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer`}
-                  title="Click to inspect cancelled delivery bills"
-                >
+                <div className={`${itemBase} border-rose-300 bg-rose-50 text-rose-700`}>
                   <Ban className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                   <span className="line-through font-black">
                     {orderBillSummary.cancelledBills.map(cb => cb.billNo).join(', ')}
@@ -4569,23 +4506,10 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black uppercase">
                     DELIVERY CANCELLED - GOODS NOT DELIVERED
                   </span>
-                </button>
+                </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (!canViewBills) {
-                    showToast('Permission Denied: You do not have permission to view bills.', 'error');
-                    return;
-                  }
-                  setBillModalArticleFilter(null);
-                  setBillModalStatusFilter('all');
-                  setIsOrderBillsModalOpen(true);
-                }}
-                className={`${itemBase} transition cursor-pointer border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700`}
-                title="Click to open Bills for this Order"
-              >
+              <div className={`${itemBase} border-rose-300 bg-rose-50 text-rose-700`}>
                 <span className="text-[11px] font-sans uppercase tracking-wide text-rose-600">Pending:</span>
                 <span className="text-slate-900">
                   {billRehGayaQty < 0
@@ -4605,7 +4529,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     {billRehGayaQty.toLocaleString()} Pairs Unbilled
                   </span>
                 ) : null}
-              </button>
+              </div>
 
               {totalBalanceTransferredOut > 0 && (
                 <div className={`${itemBase} border-blue-300 bg-blue-50 text-blue-900`}>
@@ -5220,13 +5144,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                     billRow.billEntries.map((be, biIdx) => (
                                       <div key={`${be.billId}-${biIdx}`} className="text-[11px] font-bold text-emerald-700 leading-snug">
                                         Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
-                                        <button
-                                          type="button"
-                                          onClick={() => openOrderBillById(be.billId)}
-                                          className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
-                                        >
-                                          (Bill No: {be.billNo})
-                                        </button>
+                                        <span className="text-blue-700 font-bold">
+                                          (Bill Number {be.billNo})
+                                        </span>
                                       </div>
                                     ))
                                   ) : (
@@ -5534,17 +5454,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                       billRow.billEntries.map((be, biIdx) => (
                                         <div key={`${be.billId}-${biIdx}`} className="font-bold text-emerald-700 leading-snug">
                                           Billed: <span className="text-slate-900">{be.qty.toLocaleString()} Pairs</span>{' '}
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              openOrderBillById(be.billId);
-                                            }}
-                                            className="text-blue-700 hover:text-blue-900 hover:underline font-bold cursor-pointer"
-                                            title={`Open Bill ${be.billNo}`}
-                                          >
-                                            (Bill No: {be.billNo})
-                                          </button>
+                                          <span className="text-blue-700 font-bold">
+                                            (Bill Number {be.billNo})
+                                          </span>
                                         </div>
                                       ))
                                     ) : (
@@ -5756,20 +5668,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                         <div className="text-xs text-emerald-700">
                                           Billed: <span className="text-slate-900">{artBilledQty.toLocaleString()} Pairs</span>
                                           {artBillRefs.length > 0 && (
-                                            <span className="text-blue-700 ml-1">
-                                              (Bill No:{' '}
-                                              {artBillRefs.map(([bId, bNo], idx) => (
-                                                <React.Fragment key={bId}>
-                                                  {idx > 0 && ', '}
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => openOrderBillById(bId)}
-                                                    className="hover:underline cursor-pointer font-bold text-blue-700"
-                                                  >
-                                                    {bNo}
-                                                  </button>
-                                                </React.Fragment>
-                                              ))}
+                                            <span className="text-blue-700 ml-1 font-bold">
+                                              (Bill Number{' '}
+                                              {artBillRefs.map(([, bNo]) => bNo).join(', ')}
                                               )
                                             </span>
                                           )}
@@ -5917,11 +5818,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         orderId={order.id}
         articleName=""
         totalOrder={totalOriginalPairs}
-        onOpenBillsModal={(art) => {
-          setBillModalArticleFilter(art || null);
-          setIsOrderBillsModalOpen(true);
-        }}
-        onOpenBillDetail={openOrderBillById}
         onTransferBalanceRow={(row) => {
           setBalanceTransferModal({
             article: row.article,
@@ -7703,20 +7599,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               Billed:{' '}
               <span className="text-slate-900">{orderBillSummary.billedPairs.toLocaleString()} Pairs</span>
               {orderBillSummary.billSummaries.length > 0 && (
-                <span className="text-blue-700 ml-1">
-                  (Bill No:{' '}
-                  {orderBillSummary.billSummaries.map((bs, idx) => (
-                    <React.Fragment key={bs.billId}>
-                      {idx > 0 && ', '}
-                      <button
-                        type="button"
-                        onClick={() => openOrderBillById(bs.billId)}
-                        className="hover:underline cursor-pointer font-bold text-blue-700"
-                      >
-                        {bs.billNo}
-                      </button>
-                    </React.Fragment>
-                  ))}
+                <span className="text-blue-700 ml-1 font-bold">
+                  (Bill Number{' '}
+                  {orderBillSummary.billSummaries.map(bs => bs.billNo).join(', ')}
                   )
                 </span>
               )}
@@ -7730,19 +7615,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               )}
             </span>
             <span className="hidden sm:inline text-slate-300">|</span>
-            <button
-              type="button"
-              onClick={() => {
-                if (!canViewBills) {
-                  showToast('Permission Denied: You do not have permission to view bills.', 'error');
-                  return;
-                }
-                setBillModalArticleFilter(null);
-                setBillModalStatusFilter('all');
-                setIsOrderBillsModalOpen(true);
-              }}
-              className="font-bold hover:underline cursor-pointer text-left text-rose-600"
-            >
+            <span className="font-bold text-left text-rose-600">
               Bill Remaining:{' '}
               <span className="text-slate-900">
                 {orderBillSummary.netBalanceBillPairs < 0
@@ -7754,7 +7627,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   {orderBillSummary.billedPairs > 0 ? 'All Delivered Qty Billed' : 'Fully Billed'}
                 </span>
               )}
-            </button>
+            </span>
           </div>
         </div>
       </div>

@@ -45,7 +45,7 @@ interface PartyFullScreenLedgerModalProps {
 }
 
 const fmtAmt = (val: number, currency = 'Rs.') =>
-  `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-US')}`;
+  `${currency} ${Math.round(Math.abs(val)).toLocaleString('en-IN')}`;
 
 const fmtZeroOrAmt = (val: number, currency = 'Rs.') =>
   val > 0 ? fmtAmt(val, currency) : `${currency} 0`;
@@ -157,10 +157,26 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
         4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
       },
       didParseCell: data => {
+        if (data.section === 'head') {
+          if (data.column.index === 2) {
+            data.cell.styles.textColor = YOU_GAVE_RGB;
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 3) {
+            data.cell.styles.textColor = YOU_GOT_RGB;
+            data.cell.styles.fillColor = [240, 253, 244];
+          }
+        }
         if (data.section === 'body') {
           const rowItem = displayRows[data.row.index];
           if (data.column.index === 1 && rowItem?.isRealBill) {
             data.cell.styles.textColor = [6, 95, 70];
+          }
+          if (data.column.index === 2) {
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 3) {
+            data.cell.styles.fillColor = [240, 253, 244];
           }
           if (data.column.index === 4 && rowItem) {
             data.cell.styles.textColor = getLedgerRowBalanceRgb({
@@ -168,14 +184,23 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
               got: rowItem.credit,
               balance: rowItem.balance
             });
+            const rb = Math.abs(rowItem.balance) < 0.005 ? 0 : rowItem.balance;
+            data.cell.styles.fillColor = rb > 0 ? [254, 242, 242] : rb < 0 ? [240, 253, 244] : [248, 250, 252];
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 2) data.cell.styles.textColor = YOU_GAVE_RGB;
-          if (data.column.index === 3) data.cell.styles.textColor = YOU_GOT_RGB;
+          if (data.column.index === 2) {
+            data.cell.styles.textColor = YOU_GAVE_RGB;
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+          if (data.column.index === 3) {
+            data.cell.styles.textColor = YOU_GOT_RGB;
+            data.cell.styles.fillColor = [240, 253, 244];
+          }
           if (data.column.index === 4) {
             const cb = Math.abs(currentBalance) < 0.005 ? 0 : currentBalance;
-            data.cell.styles.textColor = cb > 0 ? YOU_GOT_RGB : cb < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
+            data.cell.styles.textColor = cb > 0 ? [220, 38, 38] : cb < 0 ? [22, 163, 74] : SETTLED_RGB;
+            data.cell.styles.fillColor = cb > 0 ? [254, 242, 242] : cb < 0 ? [240, 253, 244] : [248, 250, 252];
           }
         }
       }
@@ -262,12 +287,12 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
 
       {/* Top Balance Strip Only (V30: No You Gave / You Got boxes at top) + Full-Width Scrollable Table */}
       <div className="flex-1 min-h-0 flex flex-col p-3 sm:p-5 bg-slate-50 gap-3 overflow-hidden">
-        <div className="rounded-2xl bg-white border border-blue-200 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className={`rounded-2xl border px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2 shrink-0 ${balColor.boxClass}`}>
           <div>
-            <div className="text-xs font-bold uppercase tracking-wide text-blue-700">
+            <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
               Total Balance
             </div>
-            <div className={`text-xl sm:text-2xl font-black font-mono tabular-nums mt-0.5 ${balColor.textClass}`}>
+            <div className={`text-xl sm:text-2xl font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${balColor.textClass}`}>
               {fmtAmt(currentBalance, currency)}
             </div>
           </div>
@@ -284,8 +309,8 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                 <tr className="bg-blue-700 text-white text-xs sm:text-sm font-black uppercase tracking-wide">
                   <th className="px-4 py-3.5 w-36">Date</th>
                   <th className="px-4 py-3.5">Detail / Description</th>
-                  <th className="px-4 py-3.5 text-right w-44">You Gave (Debit)</th>
-                  <th className="px-4 py-3.5 text-right w-44">You Got (Credit)</th>
+                  <th className="px-4 py-3.5 text-right w-44 bg-red-50/95 text-[#DC2626]">You Gave (Debit)</th>
+                  <th className="px-4 py-3.5 text-right w-44 bg-green-50/95 text-[#16A34A]">You Got (Credit)</th>
                   <th className="px-4 py-3.5 text-right w-52">Balance</th>
                 </tr>
               </thead>
@@ -333,15 +358,17 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                             </span>
                           )}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.debit > 0 ? 'text-[#16A34A]' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black whitespace-nowrap ${row.debit > 0 ? 'text-[#DC2626] bg-red-50/75' : 'text-slate-400'}`}>
                           {fmtZeroOrAmt(row.debit, currency)}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.credit > 0 ? 'text-[#DC2626]' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black whitespace-nowrap ${row.credit > 0 ? 'text-[#16A34A] bg-green-50/75' : 'text-slate-400'}`}>
                           {fmtZeroOrAmt(row.credit, currency)}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black whitespace-nowrap ${rowBalClass}`}>
-                          {fmtAmt(row.balance, currency)}{' '}
-                          <span className="text-xs font-bold">({rowColor.shortHint})</span>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono tabular-nums font-black text-xs sm:text-sm ${rowColor.badgeClass} ${rowBalClass}`}>
+                            {fmtAmt(row.balance, currency)}{' '}
+                            <span className="text-[11px] font-bold">({rowColor.shortHint})</span>
+                          </span>
                         </td>
                       </tr>
                     );
@@ -354,10 +381,10 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                   <td className="px-4 py-4 text-blue-800 text-xs sm:text-sm font-bold">
                     {chronologicalRows.length} Entries
                   </td>
-                  <td className="px-4 py-4 text-right font-mono tabular-nums text-[#16A34A]">
+                  <td className="px-4 py-4 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
                     {fmtAmt(totals.totalDebit, currency)}
                   </td>
-                  <td className="px-4 py-4 text-right font-mono tabular-nums text-[#DC2626]">
+                  <td className="px-4 py-4 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
                     {fmtAmt(totals.totalCredit, currency)}
                   </td>
                   <td className={`px-4 py-4 text-right font-mono tabular-nums whitespace-nowrap ${balColor.textClass}`}>
@@ -370,14 +397,14 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
         </div>
       </div>
 
-      {/* Bottom Fixed Action Buttons (YOU GAVE Rs. Green + YOU GOT Rs. Red) */}
+      {/* Bottom Fixed Action Buttons (YOU GAVE Rs. Red + YOU GOT Rs. Green) */}
       {(onYouGave || onYouGot) && (
         <div className="shrink-0 bg-white border-t border-slate-200 px-3 sm:px-5 py-3 grid grid-cols-2 gap-3 print:hidden">
           <button
             type="button"
             onClick={onYouGave}
             disabled={!onYouGave}
-            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
           >
             YOU GAVE {currency}
           </button>
@@ -385,7 +412,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
             type="button"
             onClick={onYouGot}
             disabled={!onYouGot}
-            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
           >
             YOU GOT {currency}
           </button>

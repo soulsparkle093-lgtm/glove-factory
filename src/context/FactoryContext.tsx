@@ -112,6 +112,7 @@ import {
   resolveCanonicalCompanyName,
   selectCanonicalCompanyName
 } from '../utils/companyMatching';
+import { normalizePartyName } from '../utils/partySimilarity';
 import {
   emailToDocKey,
   hashPasswordPBKDF2,
@@ -2396,7 +2397,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const isNormalizingCompaniesRef = useRef(false);
   const lastCompanyAutoSyncSigRef = useRef('');
   const cleanedCompaniesRef = useRef<Set<string>>(new Set());
-  const recoveredSalmanRef = useRef<Set<string>>(new Set());
 
   const unmarkDeletedArticle = async (articleName: string): Promise<void> => {
     const norm = (articleName || '').trim().toLowerCase();
@@ -3805,8 +3805,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => unsub();
   }, [activeCompanyId, currentUser?.id, currentUser?.role]);
 
-  // Idempotent duplicate-company merge, new-company + Auto Order creation, and recovery of deleted SALMAN BHAI SOUDIA records.
-  // Never deletes orders or bills and never alters party_transactions, billAmount, or Ledger balances.
+  // Idempotent duplicate-company merge, auto-order removal, bill unlinking, and orphan expbill stock cleanup.
+  // Never deletes manual orders or bills and never alters party_transactions, billAmount, or Ledger balances.
   useEffect(() => {
     if (!isFirebaseOnline || !db || !currentUser) return;
     const ready = snapshotReadyRef.current;
@@ -3815,88 +3815,37 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       !ready.orderCompanies ||
       !ready.exportBills ||
       !ready.deletedCompanies ||
-      !ready.parties ||
-      !ready.recycleBin
+      !ready.stockManagement ||
+      !ready.articleStock
     ) {
       return;
     }
     if (isNormalizingCompaniesRef.current) return;
 
-    const isSalmanTargetName = (name?: string | null) =>
-      areCompanyNamesEquivalent(name, 'SALMAN BHAI SOUDIA');
-
-    // 0. Automatically restore SALMAN BHAI SOUDIA if previously deleted into deleted_order_companies / deleted_order_ids / recycle_bin
-    const blockedSalmanNorms = deletedCompanyNorms.filter(
-      n => isSalmanTargetName(n) && !recoveredSalmanRef.current.has(`delcomp:${n}`)
+    const activeManualOrders = orders.filter(
+      o => !deletedOrderIdSet.has(o.id) && !o.isAutoOrder && !o.id?.startsWith('autoord-')
     );
-    if (blockedSalmanNorms.length > 0) {
-      blockedSalmanNorms.forEach(n => recoveredSalmanRef.current.add(`delcomp:${n}`));
-      void (async () => {
-        for (const n of blockedSalmanNorms) {
-          await deleteDoc(doc(db!, 'deleted_order_companies', encodeURIComponent(n.trim().toLowerCase()))).catch(() => {});
-        }
-        setDeletedCompanyNorms(prev => prev.filter(n => !blockedSalmanNorms.includes(n)));
-      })();
-      return;
-    }
-
-    const hiddenSalmanOrderIds = rawOrders
-      .filter(
-        o =>
-          isSameCompany(o, activeCompanyId) &&
-          deletedOrderIdSet.has(o.id) &&
-          isSalmanTargetName(o.customerName) &&
-          !recoveredSalmanRef.current.has(`delord:${o.id}`)
-      )
-      .map(o => o.id);
-    if (hiddenSalmanOrderIds.length > 0) {
-      hiddenSalmanOrderIds.forEach(id => recoveredSalmanRef.current.add(`delord:${id}`));
-      void unmarkOrdersDeleted(hiddenSalmanOrderIds);
-      return;
-    }
-
-    const salmanRecycleItems = recycleBin.filter(item => {
-      if (recoveredSalmanRef.current.has(`rb:${item.id}`)) return false;
-      if (item.itemType === 'order') {
-        return isSalmanTargetName(item.originalData?.customerName);
-      }
-      if (item.itemType === 'order_company') {
-        const compNm = item.originalData?.name || item.originalData?.normalizedName || '';
-        const hasRelOrder = Array.isArray(item.relatedRecords?.orders)
-          && item.relatedRecords.orders.some((o: any) => isSalmanTargetName(o?.customerName));
-        return isSalmanTargetName(compNm) || hasRelOrder;
-      }
-      return false;
-    });
-    if (salmanRecycleItems.length > 0) {
-      salmanRecycleItems.forEach(item => recoveredSalmanRef.current.add(`rb:${item.id}`));
-      void (async () => {
-        for (const item of salmanRecycleItems) {
-          await restoreFromRecycleBin(item.id).catch(err =>
-            console.error('Error auto-restoring SALMAN BHAI SOUDIA from Recycle Bin:', err)
-          );
-        }
-      })();
-      return;
-    }
-
-    const activeOrders = orders.filter(o => !deletedOrderIdSet.has(o.id));
-    const activeOrderIds = new Set(activeOrders.map(o => o.id));
+    const activeExistingAutoOrders = orders.filter(
+      o => !deletedOrderIdSet.has(o.id) && (o.isAutoOrder || o.id?.startsWith('autoord-'))
+    );
     const deletedNormSet = new Set(deletedCompanyNorms.map(n => n.trim().toLowerCase()));
 
+    // Build party lookup for qualifying Export Bill auto-order restoration
     const partyById = new Map<string, Party>();
     const exportPartyByNorm = new Map<string, Party>();
     parties.forEach(p => {
       partyById.set(p.id, p);
       if (p.ledgerScope !== 'local') {
-        const pNorm = (p.name || '').trim().toLowerCase();
-        if (pNorm && !exportPartyByNorm.has(pNorm)) {
-          exportPartyByNorm.set(pNorm, p);
-        }
+        const pn = normalizePartyName(p.name || '');
+        if (pn && !exportPartyByNorm.has(pn)) exportPartyByNorm.set(pn, p);
       }
     });
 
-    // Collect spellings from orderCompanies, activeOrders, and qualifying Export Bills (for new companies like SALMAN BHAI SOUDIA)
+    const qualifyingBills = exportBills.filter(b =>
+      isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)
+    );
+
+    // Collect spellings from existing orderCompanies, manual orders, existing auto orders, and qualifying bills
     const rawSpellingsMap = new Map<string, string>();
     orderCompanies.forEach(c => {
       const nm = (c.name || '').trim();
@@ -3904,33 +3853,28 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!nm || !norm) return;
       if (
         deletedNormSet.has(norm) &&
-        !isSalmanTargetName(nm) &&
-        !activeOrders.some(o => (o.customerName || '').trim().toLowerCase() === norm)
+        !activeManualOrders.some(o => (o.customerName || '').trim().toLowerCase() === norm)
       ) {
         return;
       }
       if (!rawSpellingsMap.has(norm)) rawSpellingsMap.set(norm, nm);
     });
-    activeOrders.forEach(o => {
+    [...activeManualOrders, ...activeExistingAutoOrders].forEach(o => {
       const nm = (o.customerName || '').trim();
       const norm = nm.toLowerCase();
       if (!nm || !norm || norm === 'unassigned') return;
       if (!rawSpellingsMap.has(norm)) rawSpellingsMap.set(norm, nm);
     });
-    exportBills.forEach(b => {
-      if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return;
+    qualifyingBills.forEach(b => {
       const nm = (b.companyName || '').trim();
       const norm = nm.toLowerCase();
       if (!nm || !norm || norm === 'unassigned') return;
-      if (deletedNormSet.has(norm) && !isSalmanTargetName(nm)) return;
       if (!rawSpellingsMap.has(norm)) rawSpellingsMap.set(norm, nm);
     });
 
     const allSpellings = Array.from(rawSpellingsMap.values());
-    if (allSpellings.length === 0) return;
 
-    // Group equivalent company spellings (e.g. "OSHAWA TRADER" & "OSHAWA TRADERS" -> 1 cluster;
-    // "SALMAN BHAI SOUDIA" -> its own distinct cluster)
+    // Group equivalent company spellings (e.g. "OSHAWA TRADER" & "OSHAWA TRADERS" -> 1 cluster)
     const clusters: string[][] = [];
     allSpellings.forEach(nm => {
       const found = clusters.find(cl => cl.some(existingNm => areCompanyNamesEquivalent(existingNm, nm)));
@@ -3941,40 +3885,129 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    const variantToCanonical = new Map<string, string>();
-    const canonicalCompanyNames: string[] = [];
-    const compDocsToDelete = new Set<string>();
-    const compDocsToUpsert: OrderCompany[] = [];
-    const orderCustomerUpdates: Array<{ id: string; customerName: string }> = [];
-    const now = new Date().toISOString();
-
-    clusters.forEach(clusterSpellings => {
+    // Determine canonical company name per cluster (existing manual orders win!)
+    const canonicalByClusterIndex: string[] = clusters.map(clusterSpellings => {
       const variantStats = clusterSpellings.map(nm => {
         const norm = nm.toLowerCase();
-        const matchingOrds = activeOrders.filter(o => (o.customerName || '').trim().toLowerCase() === norm);
-        const manualOrderCount = matchingOrds.filter(o => !o.isAutoOrder).length;
-        const totalPairs = matchingOrds.reduce((s, o) => s + (Number(o.totalPairs || o.totalQty) || 0), 0);
+        const manualOrds = activeManualOrders.filter(o => (o.customerName || '').trim().toLowerCase() === norm);
+        const autoOrds = activeExistingAutoOrders.filter(o => (o.customerName || '').trim().toLowerCase() === norm);
+        const allClusterOrds = [...manualOrds, ...autoOrds];
+        const totalPairs = allClusterOrds.reduce((s, o) => s + (Number(o.totalPairs || o.totalQty) || 0), 0);
         const hasCompanyDoc = orderCompanies.some(
           c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm
         );
         return {
           name: nm,
-          manualOrderCount,
-          orderCount: matchingOrds.length,
+          manualOrderCount: manualOrds.length,
+          orderCount: allClusterOrds.length,
           totalPairs,
           hasCompanyDoc
         };
       });
+      return selectCanonicalCompanyName(variantStats);
+    });
 
-      const canonicalName = selectCanonicalCompanyName(variantStats);
+    const resolveToClusterCanonical = (rawName: string): string => {
+      const trimmed = (rawName || '').trim();
+      if (!trimmed) return '';
+      const resolved = resolveCanonicalCompanyName(trimmed, canonicalByClusterIndex);
+      if (resolved) return resolved;
+      const idx = clusters.findIndex(cl => cl.some(s => areCompanyNamesEquivalent(s, trimmed)));
+      return idx >= 0 ? canonicalByClusterIndex[idx] : trimmed;
+    };
+
+    const compDocsToDelete = new Set<string>();
+    const compDocsToUpsert: OrderCompany[] = [];
+    const orderCustomerUpdates: Array<{ id: string; customerName: string }> = [];
+    const autoOrdersToUpsert: CustomerOrder[] = [];
+    const billLinkPatches: Array<{ billId: string; orderId: string; orderNo: string }> = [];
+    const now = new Date().toISOString();
+
+    const activeManualOrderById = new Map(activeManualOrders.map(o => [o.id, o]));
+    const existingAutoOrderById = new Map(activeExistingAutoOrders.map(o => [o.id, o]));
+    const existingAutoOrderBySourceBill = new Map<string, CustomerOrder>();
+    activeExistingAutoOrders.forEach(o => {
+      if (o.sourceBillId) existingAutoOrderBySourceBill.set(o.sourceBillId, o);
+    });
+    const activeBillById = new Map<string, ExportBill>();
+    exportBills.forEach(b => {
+      if (b && !b.isCancelled && b.entryKind !== 'random_entry' && b.billCategory !== 'material_receipt') {
+        activeBillById.set(b.id, b);
+      }
+    });
+
+    // Restore/sync 1 auto-order per qualifying Export bill (skip bills already linked to manual orders like OT-1/OT-2)
+    qualifyingBills.forEach(b => {
+      const linkedManualById = b.orderId ? activeManualOrderById.get(b.orderId) : undefined;
+      const linkedManualByNo =
+        !linkedManualById && b.orderNo && !/^auto\s*-\s*/i.test(b.orderNo.trim())
+          ? activeManualOrders.find(
+              o =>
+                areCompanyNamesEquivalent(o.customerName, b.companyName) &&
+                (o.orderNo || '').trim().toLowerCase() === (b.orderNo || '').trim().toLowerCase()
+            )
+          : undefined;
+      if (linkedManualById || linkedManualByNo) return;
+
+      const canonicalName = resolveToClusterCanonical(b.companyName || '');
+      if (!canonicalName) return;
+      const desiredAuto = buildAutoOrderFromExportBill({ bill: b, canonicalCompanyName: canonicalName });
+      const existingAuto = existingAutoOrderById.get(desiredAuto.id) || existingAutoOrderBySourceBill.get(b.id);
+
+      if (!existingAuto) {
+        if (!deletedOrderIdSet.has(desiredAuto.id)) {
+          autoOrdersToUpsert.push(desiredAuto);
+        }
+      } else {
+        const itemsChanged =
+          (existingAuto.items || []).length !== desiredAuto.items.length ||
+          (existingAuto.items || []).some((it, idx) => {
+            const target = desiredAuto.items[idx];
+            return (
+              !target ||
+              (it.title || it.article || '') !== target.title ||
+              Number(it.totalPairs || it.qty || 0) !== Number(target.totalPairs || 0)
+            );
+          });
+        const needsAutoUpdate =
+          existingAuto.customerName !== canonicalName ||
+          existingAuto.orderNo !== desiredAuto.orderNo ||
+          Number(existingAuto.totalPairs || 0) !== desiredAuto.totalPairs ||
+          (existingAuto.orderDate || '') !== desiredAuto.orderDate ||
+          existingAuto.status !== 'Completed' ||
+          itemsChanged;
+        if (needsAutoUpdate) {
+          autoOrdersToUpsert.push({
+            ...desiredAuto,
+            id: existingAuto.id,
+            createdAt: existingAuto.createdAt || desiredAuto.createdAt
+          });
+        }
+      }
+
+      const targetAutoId = existingAuto?.id || desiredAuto.id;
+      const targetAutoNo = existingAuto?.orderNo || desiredAuto.orderNo;
+      if (!deletedOrderIdSet.has(targetAutoId) && (b.orderId !== targetAutoId || b.orderNo !== targetAutoNo)) {
+        billLinkPatches.push({ billId: b.id, orderId: targetAutoId, orderNo: targetAutoNo });
+      }
+    });
+
+    // Move orders with duplicate variant spellings to canonicalName & consolidate OrderCompany docs
+    const autoOrderUpsertById = new Map(autoOrdersToUpsert.map(ao => [ao.id, ao]));
+    const allOrdersAfterAuto = [
+      ...activeManualOrders,
+      ...activeExistingAutoOrders.map(o => autoOrderUpsertById.get(o.id) || o),
+      ...autoOrdersToUpsert.filter(ao => !existingAutoOrderById.has(ao.id))
+    ];
+
+    clusters.forEach((clusterSpellings, cIdx) => {
+      const canonicalName = canonicalByClusterIndex[cIdx];
       const canonicalNorm = canonicalName.toLowerCase();
-      canonicalCompanyNames.push(canonicalName);
-
       const clusterNorms = new Set(clusterSpellings.map(s => s.toLowerCase()));
-      clusterSpellings.forEach(s => variantToCanonical.set(s.toLowerCase(), canonicalName));
 
-      // Move any active orders with duplicate variant spelling to canonicalName (never delete orders)
-      activeOrders.forEach(o => {
+      // Move any manual/existing orders with duplicate variant spelling to canonicalName
+      [...activeManualOrders, ...activeExistingAutoOrders].forEach(o => {
+        if (autoOrderUpsertById.has(o.id)) return;
         const oNm = (o.customerName || '').trim();
         const oNorm = oNm.toLowerCase();
         if (clusterNorms.has(oNorm) && oNm !== canonicalName) {
@@ -3982,10 +4015,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
 
-      // Ensure canonical OrderCompany doc exists & consolidate duplicate company metadata docs
+      const clusterOrdersCount = allOrdersAfterAuto.filter(o =>
+        clusterNorms.has((o.customerName || '').trim().toLowerCase()) ||
+        areCompanyNamesEquivalent(o.customerName, canonicalName)
+      ).length;
+
       const clusterCompDocs = orderCompanies.filter(c =>
         clusterNorms.has((c.normalizedName || c.name || '').trim().toLowerCase())
       );
+
       if (clusterCompDocs.length > 0) {
         const canonicalDoc =
           clusterCompDocs.find(c => (c.normalizedName || c.name || '').trim().toLowerCase() === canonicalNorm) ||
@@ -4026,23 +4064,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             compDocsToDelete.add(c.id);
           }
         });
-      } else {
-        // Brand-new company (e.g. SALMAN BHAI SOUDIA): create its OrderCompany doc first
-        const partyMatch =
-          exportPartyByNorm.get(canonicalNorm) ||
-          Array.from(exportPartyByNorm.values()).find(p => areCompanyNamesEquivalent(p.name, canonicalName));
-        const hasAnyLocalOrder = activeOrders.some(
-          o => clusterNorms.has((o.customerName || '').trim().toLowerCase()) && o.ledgerScope === 'local'
+      } else if (clusterOrdersCount > 0) {
+        const hasAnyLocalOrder = allOrdersAfterAuto.some(
+          o => areCompanyNamesEquivalent(o.customerName, canonicalName) && o.ledgerScope === 'local'
         );
         compDocsToUpsert.push({
           id: `comp-${canonicalNorm}`,
           name: canonicalName,
           normalizedName: canonicalNorm,
-          contactPerson: partyMatch?.name || canonicalName,
-          phone: partyMatch?.phone || '',
-          address: partyMatch?.address || '',
+          contactPerson: canonicalName,
+          phone: '',
+          address: '',
           notes: '',
-          ledgerScope: hasAnyLocalOrder && !partyMatch ? 'local' : 'export',
+          ledgerScope: hasAnyLocalOrder ? 'local' : 'export',
           status: 'active',
           isCompleted: false,
           createdAt: now,
@@ -4051,66 +4085,61 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    const newAutoOrders: CustomerOrder[] = [];
-    const billOrderLinkPatches: Array<{ billId: string; orderId: string; orderNo: string }> = [];
-    const existingOrdersSnapshot = [...activeOrders];
-
-    exportBills.forEach(b => {
-      if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return;
-      const hasValidLinkedOrder = Boolean(b.orderId && activeOrderIds.has(b.orderId));
-      if (hasValidLinkedOrder) return;
-
-      const rawBillComp = (b.companyName || '').trim();
-      const rawBillNorm = rawBillComp.toLowerCase();
-      if (!rawBillComp || rawBillNorm === 'unassigned') return;
-      if (deletedNormSet.has(rawBillNorm) && !isSalmanTargetName(rawBillComp)) return;
-
-      const canonicalComp =
-        variantToCanonical.get(rawBillNorm) ||
-        resolveCanonicalCompanyName(rawBillComp, canonicalCompanyNames) ||
-        rawBillComp;
-
-      const billOrderNoNorm = (b.orderNo || '').trim().toLowerCase();
-      const matchedExistingOrder =
-        billOrderNoNorm
-          ? existingOrdersSnapshot.find(
-              o =>
-                areCompanyNamesEquivalent(o.customerName, canonicalComp) &&
-                (o.orderNo || '').trim().toLowerCase() === billOrderNoNorm
-            )
-          : undefined;
-
-      if (matchedExistingOrder) {
-        billOrderLinkPatches.push({
-          billId: b.id,
-          orderId: matchedExistingOrder.id,
-          orderNo: matchedExistingOrder.orderNo
-        });
-        return;
-      }
-
-      const autoOrder = buildAutoOrderFromExportBill({
-        bill: b,
-        canonicalCompanyName: canonicalComp
-      });
-      if (!activeOrderIds.has(autoOrder.id)) {
-        newAutoOrders.push(autoOrder);
-        activeOrderIds.add(autoOrder.id);
-        existingOrdersSnapshot.push(autoOrder);
-      }
-      billOrderLinkPatches.push({
-        billId: b.id,
-        orderId: autoOrder.id,
-        orderNo: autoOrder.orderNo
-      });
+    // Keep Req 43: detect orphaned expbill-* docs in deliveryHistory whose bill is missing/cancelled/item removed
+    const orphanExpDeliveryIds: string[] = [];
+    const affectedStockArtSet = new Set<string>();
+    const isOrphanExpId = (delId?: string): boolean => {
+      if (!delId || !delId.startsWith('expbill-')) return false;
+      const m = delId.match(/^expbill-(.+)-(\d+)$/);
+      if (!m) return true;
+      const [, bId, idxStr] = m;
+      const idx = Number(idxStr);
+      const b = activeBillById.get(bId);
+      const itm = b?.items?.[idx];
+      const hasValidQty = Boolean(itm && Math.abs(Number(itm.qty) || 0) > 0 && itm.article && !isNonStockLedgerEntryName(itm.article));
+      return !b || !hasValidQty;
+    };
+    const orphanExpDeliveryIdSet = new Set<string>();
+    deliveryHistory.forEach(d => {
+      if (!d || !d.id || !isOrphanExpId(d.id)) return;
+      orphanExpDeliveryIdSet.add(d.id);
+      if (d.article && !isNonStockLedgerEntryName(d.article)) affectedStockArtSet.add(d.article.trim());
     });
+    articleStock.forEach(a => {
+      let hasOrphan = false;
+      (a.deliveryHistory || []).forEach(h => {
+        if (h.deliveryId && isOrphanExpId(h.deliveryId)) {
+          orphanExpDeliveryIdSet.add(h.deliveryId);
+          hasOrphan = true;
+        }
+      });
+      if (hasOrphan && a.articleName && !isNonStockLedgerEntryName(a.articleName)) {
+        affectedStockArtSet.add(a.articleName.trim());
+      }
+    });
+    stockManagement.forEach(s => {
+      let hasOrphan = false;
+      (s.deliveryIds || []).forEach(did => {
+        if (isOrphanExpId(did)) {
+          orphanExpDeliveryIdSet.add(did);
+          hasOrphan = true;
+        }
+      });
+      const art = (s.article || s.articleName || '').trim();
+      if (hasOrphan && art && !isNonStockLedgerEntryName(art)) {
+        affectedStockArtSet.add(art);
+      }
+    });
+    orphanExpDeliveryIds.push(...Array.from(orphanExpDeliveryIdSet));
 
     if (
       orderCustomerUpdates.length === 0 &&
       compDocsToUpsert.length === 0 &&
       compDocsToDelete.size === 0 &&
-      newAutoOrders.length === 0 &&
-      billOrderLinkPatches.length === 0
+      autoOrdersToUpsert.length === 0 &&
+      billLinkPatches.length === 0 &&
+      orphanExpDeliveryIds.length === 0 &&
+      affectedStockArtSet.size === 0
     ) {
       return;
     }
@@ -4119,8 +4148,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderCustomerUpdates.map(u => `${u.id}:${u.customerName}`).sort().join(','),
       compDocsToUpsert.map(c => `${c.id}:${c.name}`).sort().join(','),
       Array.from(compDocsToDelete).sort().join(','),
-      newAutoOrders.map(o => `${o.id}:${o.customerName}`).sort().join(','),
-      billOrderLinkPatches.map(p => `${p.billId}->${p.orderId}`).sort().join(',')
+      autoOrdersToUpsert.map(o => `${o.id}:${o.customerName}:${o.orderNo}:${o.totalPairs}`).sort().join(','),
+      billLinkPatches.map(p => `${p.billId}:${p.orderId}:${p.orderNo}`).sort().join(','),
+      orphanExpDeliveryIds.slice().sort().join(','),
+      Array.from(affectedStockArtSet).sort().join(',')
     ].join('|');
 
     if (sig === lastCompanyAutoSyncSigRef.current) return;
@@ -4144,10 +4175,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         compDocsToDelete.forEach(cId => {
           ops.push(batch => batch.delete(doc(db!, 'order_companies', cId)));
         });
-        newAutoOrders.forEach(ao => {
+        autoOrdersToUpsert.forEach(ao => {
           ops.push(batch => batch.set(doc(db!, 'customer_orders', ao.id), stripUndefined(ao), { merge: true }));
         });
-        billOrderLinkPatches.forEach(p => {
+        billLinkPatches.forEach(p => {
           ops.push(batch =>
             batch.update(doc(db!, 'export_bills', p.billId), {
               orderId: p.orderId,
@@ -4156,6 +4187,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             })
           );
         });
+        orphanExpDeliveryIds.forEach(dId => {
+          ops.push(batch => batch.delete(doc(db!, 'stock_delivery_history', dId)));
+        });
 
         for (let i = 0; i < ops.length; i += 400) {
           const batch = writeBatch(db!);
@@ -4163,16 +4197,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           await batch.commit();
         }
 
-        if (orderCustomerUpdates.length > 0 || newAutoOrders.length > 0) {
-          const custPatchMap = new Map(orderCustomerUpdates.map(u => [u.id, u.customerName]));
-          setOrders(prev => {
-            const updatedPrev = prev.map(o =>
-              custPatchMap.has(o.id) ? { ...o, customerName: custPatchMap.get(o.id)!, updatedAt: now } : o
-            );
-            const existingIds = new Set(updatedPrev.map(o => o.id));
-            const toPrepend = newAutoOrders.filter(ao => !existingIds.has(ao.id));
-            return [...toPrepend, ...updatedPrev];
-          });
+        const existingIdsNow = new Set(orders.map(o => o.id));
+        const nextOrdersForResync = [
+          ...orders.map(o => {
+            const ao = autoOrderUpsertById.get(o.id);
+            if (ao) return ao;
+            const patch = orderCustomerUpdates.find(u => u.id === o.id);
+            return patch ? { ...o, customerName: patch.customerName, updatedAt: now } : o;
+          }),
+          ...autoOrdersToUpsert.filter(ao => !existingIdsNow.has(ao.id))
+        ];
+        if (orderCustomerUpdates.length > 0 || autoOrdersToUpsert.length > 0) {
+          setOrders(nextOrdersForResync);
         }
         if (compDocsToUpsert.length > 0 || compDocsToDelete.size > 0) {
           setOrderCompanies(prev => {
@@ -4187,24 +4223,39 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             return filtered;
           });
         }
-        if (billOrderLinkPatches.length > 0) {
-          const linkMap = new Map(billOrderLinkPatches.map(p => [p.billId, p]));
-          setExportBills(prev =>
-            prev.map(b =>
-              linkMap.has(b.id)
-                ? { ...b, orderId: linkMap.get(b.id)!.orderId, orderNo: linkMap.get(b.id)!.orderNo, updatedAt: now }
-                : b
-            )
-          );
+        const linkPatchMap = new Map(billLinkPatches.map(p => [p.billId, p]));
+        const nextBillsForResync = exportBills.map(b => {
+          const patch = linkPatchMap.get(b.id);
+          return patch ? { ...b, orderId: patch.orderId, orderNo: patch.orderNo, updatedAt: now } : b;
+        });
+        if (billLinkPatches.length > 0) {
+          setExportBills(nextBillsForResync);
+        }
+        const orphanSet = new Set(orphanExpDeliveryIds);
+        const nextDeliveriesForResync = orphanExpDeliveryIds.length > 0
+          ? deliveryHistory.filter(d => !orphanSet.has(d.id))
+          : deliveryHistory;
+        if (orphanExpDeliveryIds.length > 0) {
+          setDeliveryHistory(nextDeliveriesForResync);
+          await markDeliveriesDeleted(orphanExpDeliveryIds);
+        }
+        if (affectedStockArtSet.size > 0) {
+          await resyncStockFromHistory(Array.from(affectedStockArtSet), {
+            silent: true,
+            skipUnmarkDeleted: true,
+            exportBillsOverride: nextBillsForResync,
+            deliveryHistoryOverride: nextDeliveriesForResync,
+            ordersOverride: nextOrdersForResync
+          });
         }
       } catch (err) {
-        console.error('Error normalizing companies and creating auto orders:', err);
+        console.error('Error restoring auto orders and normalizing companies:', err);
         lastCompanyAutoSyncSigRef.current = '';
       } finally {
         isNormalizingCompaniesRef.current = false;
       }
     })();
-  }, [activeCompanyId, currentUser, snapshotsReadyTick, orders, orderCompanies, exportBills, deletedCompanyNorms, parties, deletedOrderIdSet, recycleBin]);
+  }, [activeCompanyId, currentUser, snapshotsReadyTick, orders, orderCompanies, exportBills, deliveryHistory, articleStock, stockManagement, deletedCompanyNorms, deletedOrderIdSet]);
 
   // Idempotent one-time backfill: ensure any existing Cutting RECEIVE entry that shows in
   // Order Detail / Cutting History but is missing in Stock Management is synced cleanly once.
@@ -7197,103 +7248,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let billOrderNo = params.orderNo || '';
     const billDateResolved = params.date || now.slice(0, 10);
 
-    const draftBillForAutoCheck: ExportBill = {
-      id: billId,
-      billNo: params.billNo.trim(),
-      date: billDateResolved,
-      partyId: cleanPartyId,
-      companyName: cleanCompanyName,
-      orderId: billOrderId,
-      orderNo: billOrderNo,
-      entryMode: params.entryMode || 'manual',
-      entryType: effEntryType,
-      entryKind: params.entryKind || 'bill',
-      billCategory: effBillCategory,
-      ledgerScope: effScope,
-      items: cleanItems,
-      totalPairs: pairs,
-      billAmount: amount,
-      paidAmount: initialPaidAmt,
-      status: 'unpaid',
-      createdAt: now
-    };
-
+    // Req 44 FINAL: Link to an EXISTING manual order when provided/matched; otherwise auto-create ONE auto-order
+    // inside the existing canonical company (matching OSHAWA TRADER -> OSHAWA TRADERS, ABDULLAH SPORT -> ABDULLAH SPORTS).
     let createdAutoOrder: CustomerOrder | null = null;
     let createdAutoCompany: OrderCompany | null = null;
-    if (!billOrderId && effScope !== 'local' && effBillCategory !== 'material_receipt') {
-      const partyByIdMap = new Map<string, Party>();
-      const expPartyByNormMap = new Map<string, Party>();
-      parties.forEach(p => {
-        partyByIdMap.set(p.id, p);
-        if (p.ledgerScope !== 'local') {
-          const pn = (p.name || '').trim().toLowerCase();
-          if (pn && !expPartyByNormMap.has(pn)) expPartyByNormMap.set(pn, p);
-        }
-      });
-
-      if (isQualifyingExportAutoOrderBill(draftBillForAutoCheck, partyByIdMap, expPartyByNormMap)) {
-        const deletedCompSet = new Set(deletedCompanyNorms.map(n => n.trim().toLowerCase()));
-        const activeOrds = orders.filter(o => !deletedOrderIdSet.has(o.id));
-        const existingCompanyNames = Array.from(
-          new Set([
-            ...orderCompanies
-              .filter(c => {
-                const cNorm = (c.normalizedName || c.name || '').trim().toLowerCase();
-                return !deletedCompSet.has(cNorm) || activeOrds.some(o => (o.customerName || '').trim().toLowerCase() === cNorm);
-              })
-              .map(c => (c.name || '').trim()),
-            ...activeOrds.map(o => (o.customerName || '').trim())
-          ].filter(Boolean))
-        );
-        const matchedCanonicalComp = resolveCanonicalCompanyName(cleanCompanyName, existingCompanyNames);
-        const targetCompanyName = matchedCanonicalComp || cleanCompanyName;
-        if (targetCompanyName && targetCompanyName.toLowerCase() !== 'unassigned') {
-          const targetCompNorm = targetCompanyName.toLowerCase();
-          const hasCompDoc = orderCompanies.some(
-            c =>
-              !deletedCompSet.has((c.normalizedName || c.name || '').trim().toLowerCase()) &&
-              areCompanyNamesEquivalent(c.name, targetCompanyName)
-          );
-          if (!hasCompDoc) {
-            const pMatch =
-              (cleanPartyId ? partyByIdMap.get(cleanPartyId) : undefined) ||
-              expPartyByNormMap.get(targetCompNorm);
-            createdAutoCompany = {
-              id: `comp-${targetCompNorm}`,
-              name: targetCompanyName,
-              normalizedName: targetCompNorm,
-              contactPerson: pMatch?.name || targetCompanyName,
-              phone: pMatch?.phone || '',
-              address: pMatch?.address || '',
-              notes: '',
-              ledgerScope: 'export',
-              status: 'active',
-              isCompleted: false,
-              createdAt: now,
-              updatedAt: now
-            };
-          }
-
-          const typedOrdNoNorm = billOrderNo.trim().toLowerCase();
-          const existingOrdMatch = typedOrdNoNorm
-            ? activeOrds.find(
-                o =>
-                  areCompanyNamesEquivalent(o.customerName, targetCompanyName) &&
-                  (o.orderNo || '').trim().toLowerCase() === typedOrdNoNorm
-              )
-            : undefined;
-          if (existingOrdMatch) {
-            billOrderId = existingOrdMatch.id;
-            billOrderNo = existingOrdMatch.orderNo;
-          } else {
-            createdAutoOrder = buildAutoOrderFromExportBill({
-              bill: draftBillForAutoCheck,
-              canonicalCompanyName: targetCompanyName
-            });
-            billOrderId = createdAutoOrder.id;
-            billOrderNo = createdAutoOrder.orderNo;
-          }
-        }
+    if (!billOrderId && billOrderNo.trim() && effScope !== 'local' && effBillCategory !== 'material_receipt') {
+      const typedOrdNoNorm = billOrderNo.trim().toLowerCase();
+      const activeManualOrds = orders.filter(
+        o => !deletedOrderIdSet.has(o.id) && !o.isAutoOrder && !o.id?.startsWith('autoord-')
+      );
+      const existingOrdMatch = activeManualOrds.find(
+        o =>
+          areCompanyNamesEquivalent(o.customerName, cleanCompanyName) &&
+          (o.orderNo || '').trim().toLowerCase() === typedOrdNoNorm
+      );
+      if (existingOrdMatch) {
+        billOrderId = existingOrdMatch.id;
+        billOrderNo = existingOrdMatch.orderNo;
       }
     }
 
@@ -7365,6 +7336,49 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       createdAt: now,
       updatedAt: now
     };
+
+    if (!billOrderId && effScope !== 'local' && effBillCategory !== 'material_receipt') {
+      const partyByIdMap = new Map(parties.map(p => [p.id, p]));
+      const expPartyByNormMap = new Map<string, Party>();
+      parties.forEach(p => {
+        if (p.ledgerScope !== 'local') {
+          const pn = normalizePartyName(p.name || '');
+          if (pn && !expPartyByNormMap.has(pn)) expPartyByNormMap.set(pn, p);
+        }
+      });
+      if (isQualifyingExportAutoOrderBill(bill, partyByIdMap, expPartyByNormMap)) {
+        const candidateNames = [
+          ...orderCompanies.map(c => c.name || ''),
+          ...orders.filter(o => !deletedOrderIdSet.has(o.id)).map(o => o.customerName || '')
+        ].filter(Boolean);
+        const canonicalCompanyName =
+          resolveCanonicalCompanyName(cleanCompanyName, candidateNames) || cleanCompanyName;
+        const autoOrd = buildAutoOrderFromExportBill({ bill, canonicalCompanyName });
+        createdAutoOrder = autoOrd;
+        bill.orderId = autoOrd.id;
+        bill.orderNo = autoOrd.orderNo;
+        const canonicalNorm = canonicalCompanyName.trim().toLowerCase();
+        const existingCompMatch = orderCompanies.find(c =>
+          areCompanyNamesEquivalent(c.name || c.normalizedName, canonicalCompanyName)
+        );
+        if (!existingCompMatch && canonicalNorm && canonicalNorm !== 'unassigned') {
+          createdAutoCompany = {
+            id: `comp-${canonicalNorm}`,
+            name: canonicalCompanyName,
+            normalizedName: canonicalNorm,
+            contactPerson: canonicalCompanyName,
+            phone: '',
+            address: '',
+            notes: '',
+            ledgerScope: 'export',
+            status: 'active',
+            isCompleted: false,
+            createdAt: now,
+            updatedAt: now
+          };
+        }
+      }
+    }
 
     const newTxs: PartyTransaction[] = [];
     if (hasParty) {
@@ -7515,10 +7529,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const oldReplacedBal = oldReplacedParty ? computePartyBalanceFromLedger(oldReplacedParty, nextAllTxs) : undefined;
 
     const nextBillsList = upsertById(exportBills, bill, true);
-    let updatedOrder: CustomerOrder | null = createdAutoOrder;
+    let updatedOrder: CustomerOrder | null = null;
     const effectiveOrderIdForBill = bill.orderId || params.orderId || '';
-    if (!createdAutoOrder && effectiveOrderIdForBill && effBillCategory !== 'material_receipt') {
-      const linkedOrd = orders.find(o => o.id === effectiveOrderIdForBill);
+    if (effectiveOrderIdForBill && effBillCategory !== 'material_receipt') {
+      const linkedOrd = orders.find(o => o.id === effectiveOrderIdForBill && !o.isAutoOrder && !o.id?.startsWith('autoord-'));
       if (linkedOrd) {
         const remainingOrdBills = nextBillsList.filter(
           b => b.orderId === linkedOrd.id && !b.isCancelled && b.billCategory !== 'material_receipt'
@@ -7652,12 +7666,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             updatedAt: now
           });
         }
-        if (createdAutoCompany) {
-          tx.set(doc(db!, 'order_companies', createdAutoCompany.id), stripUndefined(createdAutoCompany), { merge: true });
-        }
-        if (createdAutoOrder) {
-          tx.set(doc(db!, 'customer_orders', createdAutoOrder.id), stripUndefined(createdAutoOrder), { merge: true });
-        } else if (updatedOrder) {
+        if (updatedOrder) {
           tx.set(
             doc(db!, 'customer_orders', updatedOrder.id),
             stripUndefined({
@@ -7669,6 +7678,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }),
             { merge: true }
           );
+        }
+        if (createdAutoOrder) {
+          tx.set(doc(db!, 'customer_orders', createdAutoOrder.id), stripUndefined(createdAutoOrder), { merge: true });
+        }
+        if (createdAutoCompany) {
+          tx.set(doc(db!, 'order_companies', createdAutoCompany.id), stripUndefined(createdAutoCompany), { merge: true });
         }
         tx.set(
           doc(db!, 'advance_entries', advEntryId),
@@ -7705,12 +7720,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
       }
-      if (createdAutoCompany) {
-        batch.set(doc(db, 'order_companies', createdAutoCompany.id), stripUndefined(createdAutoCompany), { merge: true });
-      }
-      if (createdAutoOrder) {
-        batch.set(doc(db, 'customer_orders', createdAutoOrder.id), stripUndefined(createdAutoOrder), { merge: true });
-      } else if (updatedOrder) {
+      if (updatedOrder) {
         batch.set(doc(db, 'customer_orders', updatedOrder.id), stripUndefined({
           items: updatedOrder.items,
           totalDelivered: updatedOrder.totalDelivered,
@@ -7718,6 +7728,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           remaining: updatedOrder.remaining,
           updatedAt: now
         }), { merge: true });
+      }
+      if (createdAutoOrder) {
+        batch.set(doc(db, 'customer_orders', createdAutoOrder.id), stripUndefined(createdAutoOrder), { merge: true });
+      }
+      if (createdAutoCompany) {
+        batch.set(doc(db, 'order_companies', createdAutoCompany.id), stripUndefined(createdAutoCompany), { merge: true });
       }
       await batch.commit();
     }
@@ -7737,23 +7753,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
       );
     }
-    if (createdAutoCompany) {
-      const autoCompNorm = (createdAutoCompany.normalizedName || createdAutoCompany.name || '').trim().toLowerCase();
-      if (autoCompNorm && db && deletedCompanyNormsRef.current.has(autoCompNorm)) {
-        await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(autoCompNorm))).catch(() => {});
-      }
-      if (autoCompNorm) {
-        setDeletedCompanyNorms(prev => prev.filter(n => n !== autoCompNorm));
-      }
-      setOrderCompanies(prev => upsertById(prev, createdAutoCompany!));
-    }
+    const baseOrdersNext = updatedOrder
+      ? orders.map(o => (o.id === updatedOrder!.id ? updatedOrder! : o))
+      : orders;
     const nextOrdersList = createdAutoOrder
-      ? upsertById(orders, createdAutoOrder, true)
-      : updatedOrder
-        ? orders.map(o => (o.id === updatedOrder!.id ? updatedOrder! : o))
-        : orders;
-    if (createdAutoOrder || updatedOrder) {
+      ? upsertById(baseOrdersNext, createdAutoOrder, true)
+      : baseOrdersNext;
+    if (updatedOrder || createdAutoOrder) {
       setOrders(nextOrdersList);
+    }
+    if (createdAutoCompany) {
+      setOrderCompanies(prev =>
+        prev.some(c => c.id === createdAutoCompany!.id) ? prev : [...prev, createdAutoCompany!]
+      );
     }
     if (createdAdvEntry) {
       setAdvanceEntries(prev => [createdAdvEntry!, ...prev]);
@@ -8304,32 +8316,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextOrdersToUpdate = new Map<string, CustomerOrder>();
     const recomputeOrderFromBills = (ordId: string, billsList: ExportBill[], delList: DeliveryHistoryEntry[]) => {
       const ord = orders.find(o => o.id === ordId);
-      if (!ord) return;
-      if (ord.isAutoOrder) {
-        const srcBill = billsList.find(b => b.id === (ord.sourceBillId || billId)) || updatedBill;
-        if (srcBill && !srcBill.isCancelled && srcBill.billCategory !== 'material_receipt') {
-          const existingCompNames = Array.from(
-            new Set([
-              ...orderCompanies.map(c => (c.name || '').trim()),
-              ...orders.map(o => (o.customerName || '').trim())
-            ].filter(Boolean))
-          );
-          const resolvedCompName =
-            resolveCanonicalCompanyName(srcBill.companyName, existingCompNames) ||
-            (srcBill.companyName || '').trim() ||
-            ord.customerName;
-          const rebuilt = buildAutoOrderFromExportBill({
-            bill: srcBill,
-            canonicalCompanyName: resolvedCompName
-          });
-          nextOrdersToUpdate.set(ordId, {
-            ...rebuilt,
-            id: ord.id,
-            createdAt: ord.createdAt
-          });
-          return;
-        }
-      }
+      if (!ord || ord.isAutoOrder || ord.id?.startsWith('autoord-')) return;
       const ordBills = billsList.filter(b => b.orderId === ordId && !b.isCancelled && b.billCategory !== 'material_receipt');
       const ordTotalDel = getOrderDeliveryBreakdown({
         order: ord,
@@ -8421,18 +8408,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
       }
-      nextOrdersToUpdate.forEach((ord, oId) => {
-        if (ord.isAutoOrder) {
-          batch.set(doc(db!, 'customer_orders', oId), stripUndefined(ord), { merge: true });
-        } else {
-          batch.set(doc(db!, 'customer_orders', oId), stripUndefined({
-            items: ord.items,
-            totalDelivered: ord.totalDelivered,
-            dispatchedPairs: ord.dispatchedPairs,
-            remaining: ord.remaining,
-            updatedAt: now
-          }), { merge: true });
+      const autoOrdForUpdatedBill =
+        orders.find(o => o.id === `autoord-${billId}` || (o.isAutoOrder && o.sourceBillId === billId)) ||
+        (oldOrderId ? orders.find(o => o.id === oldOrderId && o.isAutoOrder) : undefined);
+      if (autoOrdForUpdatedBill && (!nextOrderId || nextOrderId === autoOrdForUpdatedBill.id)) {
+        const partyByIdMap = new Map(parties.map(p => [p.id, p]));
+        const expPartyByNormMap = new Map<string, Party>();
+        parties.forEach(p => {
+          if (p.ledgerScope !== 'local') {
+            const pn = normalizePartyName(p.name || '');
+            if (pn && !expPartyByNormMap.has(pn)) expPartyByNormMap.set(pn, p);
+          }
+        });
+        if (isQualifyingExportAutoOrderBill(updatedBill, partyByIdMap, expPartyByNormMap)) {
+          const candNames = [
+            ...orderCompanies.map(c => c.name || ''),
+            ...orders.filter(o => !deletedOrderIdSet.has(o.id)).map(o => o.customerName || '')
+          ].filter(Boolean);
+          const canonicalCompanyName =
+            resolveCanonicalCompanyName(updatedBill.companyName, candNames) || updatedBill.companyName;
+          const syncedAuto = buildAutoOrderFromExportBill({ bill: updatedBill, canonicalCompanyName });
+          nextOrdersToUpdate.set(autoOrdForUpdatedBill.id, {
+            ...syncedAuto,
+            id: autoOrdForUpdatedBill.id,
+            createdAt: autoOrdForUpdatedBill.createdAt || syncedAuto.createdAt
+          });
         }
+      }
+      nextOrdersToUpdate.forEach((ord, oId) => {
+        batch.set(doc(db!, 'customer_orders', oId), stripUndefined(
+          ord.isAutoOrder
+            ? ord
+            : {
+                items: ord.items,
+                totalDelivered: ord.totalDelivered,
+                dispatchedPairs: ord.dispatchedPairs,
+                remaining: ord.remaining,
+                updatedAt: now
+              }
+        ), { merge: true });
       });
       await batch.commit();
     }
@@ -8489,12 +8503,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ].filter(a => a && !isNonStockLedgerEntryName(a))
       )
     );
+    const activeExpIdsToUnmark: string[] = [];
+    const staleExpIdsToDelete: string[] = [];
+    const prevItemsLen = (existing.items || []).length;
+    const nextItemsLen = (cleanItems || []).length;
+    (cleanItems || []).forEach((it, idx) => {
+      const expId = `expbill-${billId}-${idx}`;
+      const isValidStockItem = Boolean(
+        nextBillCategory !== 'material_receipt' &&
+        !updatedBill.isCancelled &&
+        it.article &&
+        !isNonStockLedgerEntryName(it.article) &&
+        Math.abs(Number(it.qty) || 0) > 0
+      );
+      if (isValidStockItem) {
+        if (deletedDeliveryIdsRef.current.has(expId)) activeExpIdsToUnmark.push(expId);
+      } else {
+        staleExpIdsToDelete.push(expId);
+      }
+    });
+    for (let idx = nextItemsLen; idx < prevItemsLen; idx++) {
+      staleExpIdsToDelete.push(`expbill-${billId}-${idx}`);
+    }
+    if (activeExpIdsToUnmark.length > 0) {
+      await unmarkDeliveriesDeleted(activeExpIdsToUnmark);
+    }
+    if (staleExpIdsToDelete.length > 0 && db) {
+      const staleDelBatch = writeBatch(db);
+      staleExpIdsToDelete.forEach(sId => staleDelBatch.delete(doc(db!, 'stock_delivery_history', sId)));
+      await staleDelBatch.commit().catch(() => {});
+    }
+    const cleanedDeliveryList = staleExpIdsToDelete.length > 0
+      ? nextDeliveryList.filter(d => !staleExpIdsToDelete.includes(d.id))
+      : nextDeliveryList;
     if ((existing.billCategory !== 'material_receipt' || nextBillCategory !== 'material_receipt') && affectedStockArticles.length > 0) {
       await resyncStockFromHistory(affectedStockArticles, {
         silent: true,
         skipUnmarkDeleted: true,
         exportBillsOverride: nextBillsList,
-        deliveryHistoryOverride: nextDeliveryList,
+        deliveryHistoryOverride: cleanedDeliveryList,
         ordersOverride: nextOrdersForResync
       });
     }
@@ -8544,11 +8591,24 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (art && !isNonStockLedgerEntryName(art)) affectedArtSet.add(art);
       }
     });
+    deliveryHistory.forEach(d => {
+      if (d && d.id && d.id.startsWith(expPrefix)) {
+        expDelIdsSet.add(d.id);
+        const art = (d.article || '').trim();
+        if (art && !isNonStockLedgerEntryName(art)) affectedArtSet.add(art);
+      }
+    });
     const expDelIdsToPurge = Array.from(expDelIdsSet);
     const affectedArticles = Array.from(affectedArtSet);
 
     let updatedOrder: CustomerOrder | null = null;
     let deletedAutoOrderId: string | null = null;
+    const fallbackAutoOrd = orders.find(
+      o => o.id === `autoord-${billId}` || (o.isAutoOrder && o.sourceBillId === billId)
+    );
+    if (fallbackAutoOrd) {
+      deletedAutoOrderId = fallbackAutoOrd.id;
+    }
     if (existing.orderId) {
       const linkedOrd = orders.find(o => o.id === existing.orderId);
       if (linkedOrd) {
@@ -8684,6 +8744,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         batch.set(doc(db, 'advance_entries', reversalEntry.id), stripUndefined({ ...reversalEntry, serverTimestamp: serverTimestamp() }));
         batch.set(doc(db, 'audit_logs', reversalAudit.id), stripUndefined({ ...reversalAudit, serverTimestamp: serverTimestamp() }));
       }
+      expDelIdsToPurge.forEach(dId => {
+        batch.delete(doc(db!, 'stock_delivery_history', dId));
+      });
       await batch.commit();
     }
 
@@ -22159,9 +22222,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
-    // 2. Customer Orders (all items + cuttingArticleSizes)
+    // 2. Customer Orders (manual orders only — never pollute stock with auto-orders)
     (orders || []).forEach(order => {
-      if (deletedOrderIdSet.has(order.id)) return;
+      if (deletedOrderIdSet.has(order.id) || order.isAutoOrder || order.id?.startsWith('autoord-')) return;
       const ordDate = order.orderDate || order.createdAt || '';
       (order.items || []).forEach(item => {
         const art = item.title || item.gloveType || item.article;
@@ -23190,22 +23253,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
+    // Only include orderCompanies that have manual orders (so merged/empty bill-only companies never inflate By Company)
     orderCompanies.forEach(c => {
       const name = (c.name || '').trim();
       const norm = (c.normalizedName || name).trim().toLowerCase();
       if (!name || !norm) return;
       const hasOrders = activeOrders.some(o => areCompanyNamesEquivalent(o.customerName, name));
-      if (c.ledgerScope === 'local' && !hasOrders) return;
-      if (deletedCompanyNormsRef.current.has(norm) && !hasOrders && !areCompanyNamesEquivalent(name, 'SALMAN BHAI SOUDIA')) return;
-      if (!rawSpellings.has(norm)) rawSpellings.set(norm, name);
-    });
-
-    exportBills.forEach(b => {
-      if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return;
-      const name = (b.companyName || '').trim();
-      const norm = name.toLowerCase();
-      if (!name || !norm || norm === 'unassigned') return;
-      if (deletedCompanyNormsRef.current.has(norm) && !areCompanyNamesEquivalent(name, 'SALMAN BHAI SOUDIA')) return;
+      if (!hasOrders) return;
+      if (deletedCompanyNormsRef.current.has(norm) && !hasOrders) return;
       if (!rawSpellings.has(norm)) rawSpellings.set(norm, name);
     });
 
@@ -23273,14 +23328,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         .filter(o => areCompanyNamesEquivalent(o.customerName, displayName))
         .sort((a, b) => safeStringCompare(b.orderDate || b.createdAt, a.orderDate || a.createdAt));
 
-      // Exclude bills already attached to any order (including Auto Orders) so no duplicate Export Ledger Deliveries list renders below orders
-      const companyExportBills = exportBills
-        .filter(b => {
-          if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return false;
-          if (!areCompanyNamesEquivalent(b.companyName, displayName)) return false;
-          return !allOrders.some(o => doesBillBelongToOrder(b, o));
-        })
-        .sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
+      // Keep Req 42: do not expose export ledger bill lists inside Customer Orders
+      const companyExportBills: ExportBill[] = [];
 
       const activeOrdersForComp = allOrders.filter(o => !isOrderInactiveStatus(o.status));
       const completedOrders = allOrders.filter(o => isOrderInactiveStatus(o.status));

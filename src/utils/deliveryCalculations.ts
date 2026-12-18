@@ -272,14 +272,28 @@ export function computeUnlinkedExportBillOutEntries(params: {
     }
   };
 
-  // Pass 1: Explicit links (linkedDeliveryIds or matching non-empty billNo)
+  const normalizeBillNoKey = (raw?: string | null): string =>
+    (raw || '')
+      .toLowerCase()
+      .replace(/\b(bill|inv|invoice|no|exp|export)\b\.?/gi, '')
+      .replace(/[^a-z0-9]/g, '')
+      .replace(/^0+/, '') || '';
+
+  // Pass 1: Explicit links (linkedDeliveryIds or normalized billNo match — prevents "bill #18" vs "18" double-counting)
   pendingLines.forEach(line => {
     const linkedIds = new Set(line.bill.linkedDeliveryIds || []);
     const bBillNoLow = normalizeTextKey(line.bill.billNo);
-    const hasExplicitLink = (d: DeliveryHistoryEntry) =>
-      linkedIds.has(d.id) || (Boolean(bBillNoLow) && normalizeTextKey(d.billNo) === bBillNoLow);
+    const bBillNoClean = normalizeBillNoKey(line.bill.billNo);
+    const hasExplicitLink = (d: DeliveryHistoryEntry) => {
+      if (linkedIds.has(d.id)) return true;
+      if (!bBillNoLow && !bBillNoClean) return false;
+      const dBillNoLow = normalizeTextKey(d.billNo);
+      if (bBillNoLow && dBillNoLow === bBillNoLow) return true;
+      const dBillNoClean = normalizeBillNoKey(d.billNo);
+      return Boolean(bBillNoClean && dBillNoClean && dBillNoClean === bBillNoClean);
+    };
 
-    if (linkedIds.size === 0 && !bBillNoLow) return;
+    if (linkedIds.size === 0 && !bBillNoLow && !bBillNoClean) return;
 
     consumeFromDeliveries(line, d => {
       if (normalizeTextKey(d.article) !== line.artNorm) return false;

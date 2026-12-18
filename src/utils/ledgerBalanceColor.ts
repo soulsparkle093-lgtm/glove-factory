@@ -75,13 +75,13 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
   };
 };
 
-export const YOU_GAVE_TEXT_CLASS = 'text-[#16A34A]';
-export const YOU_GOT_TEXT_CLASS = 'text-[#DC2626]';
-export const YOU_GAVE_BTN_CLASS = 'bg-[#16A34A] hover:bg-green-700 text-white';
-export const YOU_GOT_BTN_CLASS = 'bg-[#DC2626] hover:bg-red-700 text-white';
+export const YOU_GAVE_TEXT_CLASS = 'text-[#DC2626]';
+export const YOU_GOT_TEXT_CLASS = 'text-[#16A34A]';
+export const YOU_GAVE_BTN_CLASS = 'bg-[#DC2626] hover:bg-red-700 text-white';
+export const YOU_GOT_BTN_CLASS = 'bg-[#16A34A] hover:bg-green-700 text-white';
 
-export const YOU_GAVE_RGB: [number, number, number] = [22, 163, 74];
-export const YOU_GOT_RGB: [number, number, number] = [220, 38, 38];
+export const YOU_GAVE_RGB: [number, number, number] = [220, 38, 38];
+export const YOU_GOT_RGB: [number, number, number] = [22, 163, 74];
 export const SETTLED_RGB: [number, number, number] = [100, 116, 139];
 
 export type HighAimsBillDirection = 'got' | 'gave';
@@ -95,21 +95,21 @@ export interface HighAimsDirectionSpec {
 
 /**
  * Single Source of Truth for Bill Header Status:
- * - You Gave (Green #16A34A) => "High Aims Gave"
- * - You Got (Red #DC2626)    => "High Aims Got"
+ * - You Gave (Red #DC2626)   => "High Aims Gave"
+ * - You Got (Green #16A34A)  => "High Aims Got"
  */
 export const getHighAimsDirectionSpec = (isGave: boolean): HighAimsDirectionSpec =>
   isGave
     ? {
         direction: 'gave',
         label: 'High Aims Gave',
-        textClass: 'text-[#16A34A]',
+        textClass: 'text-[#DC2626]',
         rgb: YOU_GAVE_RGB
       }
     : {
         direction: 'got',
         label: 'High Aims Got',
-        textClass: 'text-[#DC2626]',
+        textClass: 'text-[#16A34A]',
         rgb: YOU_GOT_RGB
       };
 
@@ -142,8 +142,8 @@ export const getLedgerRowBalanceRgb = (params: {
   balance?: number;
 }): [number, number, number] => {
   const bal = Number(params.balance) || 0;
-  if (bal > 0.005) return YOU_GOT_RGB;
-  if (bal < -0.005) return YOU_GAVE_RGB;
+  if (bal > 0.005) return [220, 38, 38];
+  if (bal < -0.005) return [22, 163, 74];
   return SETTLED_RGB;
 };
 

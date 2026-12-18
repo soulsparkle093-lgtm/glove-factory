@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import {
   ArrowLeft,
   Calendar,
@@ -26,20 +25,13 @@ import { FactorySettings } from '../../data/initialFactoryData';
 import { formatCurrency, toPlainDateYMD } from '../../utils/factoryFormatters';
 import {
   formatDDMMYYYY,
-  formatKhataDateTime,
   getExportSellerName
 } from '../../utils/exportLedgerPdf';
 import {
   formatLedgerEntryDisplay,
   getBalanceColor,
-  getLedgerRowBalanceClass,
-  getLedgerRowBalanceRgb,
   sanitizeLedgerText,
-  SETTLED_RGB,
-  YOU_GAVE_RGB,
-  YOU_GAVE_TEXT_CLASS,
-  YOU_GOT_RGB,
-  YOU_GOT_TEXT_CLASS
+  SETTLED_RGB
 } from '../../utils/ledgerBalanceColor';
 import { formatGloveItemName } from '../../utils/formHelpers';
 import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
@@ -101,8 +93,81 @@ const toSortKey = (dateStr?: string, timestampStr?: string): string => {
   return `${ymd}T${timePart}`;
 };
 
+const TX_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const TX_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// Consistent report palette (Req 41):
+// You Gave = RED, You Got = GREEN
+// Balance > 0 (You Will Get) = RED, Balance < 0 (You Will Give) = GREEN, 0 = GREY
+const REPORT_GAVE_TEXT = 'text-[#DC2626]';
+const REPORT_GOT_TEXT = 'text-[#16A34A]';
+const REPORT_GAVE_RGB: [number, number, number] = [220, 38, 38];
+const REPORT_GOT_RGB: [number, number, number] = [22, 163, 74];
+const REPORT_GAVE_BG_RGB: [number, number, number] = [254, 242, 242];
+const REPORT_GOT_BG_RGB: [number, number, number] = [240, 253, 244];
+const REPORT_GOT_BORDER_RGB: [number, number, number] = [187, 247, 208];
+const REPORT_GAVE_BORDER_RGB: [number, number, number] = [254, 202, 202];
+const REPORT_SETTLED_BG_RGB: [number, number, number] = [241, 245, 249];
+const REPORT_SETTLED_BORDER_RGB: [number, number, number] = [203, 213, 225];
+const REPORT_SETTLED_TEXT_RGB: [number, number, number] = [71, 85, 105];
+
+const formatAllTxDateTime = (dateStr?: string, timestampStr?: unknown): string => {
+  const baseYmd =
+    (dateStr && dateStr !== '-' ? toPlainDateYMD(dateStr) : '') ||
+    (timestampStr ? toPlainDateYMD(timestampStr) : '');
+  if (!baseYmd) return '-';
+
+  const parts = baseYmd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => Number.isNaN(n))) return formatDDMMYYYY(baseYmd);
+
+  const [y, m, d] = parts;
+  const utcDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const weekday = TX_WEEKDAYS[utcDate.getUTCDay()];
+  const month = TX_MONTHS[utcDate.getUTCMonth()];
+  const yy = String(y).slice(-2);
+  const dd = String(d).padStart(2, '0');
+  const datePart = `${weekday}, ${dd} ${month} ${yy}`;
+
+  let parsedTs: Date | null = null;
+  if (typeof timestampStr === 'string' && timestampStr.includes('T')) {
+    const dt = new Date(timestampStr);
+    if (!Number.isNaN(dt.getTime())) parsedTs = dt;
+  } else if (timestampStr instanceof Date && !Number.isNaN(timestampStr.getTime())) {
+    parsedTs = timestampStr;
+  } else if (timestampStr && typeof timestampStr === 'object') {
+    const obj = timestampStr as { toDate?: () => Date; toMillis?: () => number; seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      try {
+        const dt = obj.toDate();
+        if (!Number.isNaN(dt.getTime())) parsedTs = dt;
+      } catch {
+        // ignore
+      }
+    } else if (typeof obj.toMillis === 'function') {
+      try {
+        const dt = new Date(obj.toMillis());
+        if (!Number.isNaN(dt.getTime())) parsedTs = dt;
+      } catch {
+        // ignore
+      }
+    } else if (typeof obj.seconds === 'number') {
+      const dt = new Date(obj.seconds * 1000);
+      if (!Number.isNaN(dt.getTime())) parsedTs = dt;
+    }
+  }
+
+  if (!parsedTs) return datePart;
+  const timePart = parsedTs.toLocaleTimeString('en-US', {
+    timeZone: 'Asia/Karachi',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+  return `${datePart} - ${timePart}`;
+};
+
 const fmtRs = (val: number, currency = 'Rs.') =>
-  `${currency} ${Math.abs(Number(val) || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  formatCurrency(Math.abs(Number(val) || 0), currency);
 
 export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
   isOpen,
@@ -527,118 +592,321 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
   const buildPdfDoc = () => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageWidth = doc.internal.pageSize.getWidth();
-    const chronological = [...filteredRows].reverse();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const marginX = 10;
+    const contentW = pageWidth - marginX * 2;
+    const colGaveW = 36;
+    const colGotW = 36;
+    const colLeftW = contentW - colGaveW - colGotW;
+    const colGaveX = marginX + colLeftW;
+    const colGotX = colGaveX + colGaveW;
+    const bottomSafeY = pageHeight - 16;
 
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(15, 23, 42);
-    doc.setLineWidth(0.45);
-    doc.rect(10, 10, pageWidth - 20, 17, 'S');
+    const drawColumnStrip = (stripY: number) => {
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.25);
+      doc.rect(marginX, stripY, contentW, 7.5, 'FD');
+      doc.setFillColor(...REPORT_GAVE_BG_RGB);
+      doc.rect(colGaveX, stripY, colGaveW, 7.5, 'F');
+      doc.setFillColor(...REPORT_GOT_BG_RGB);
+      doc.rect(colGotX, stripY, colGotW, 7.5, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text('ENTRY / DETAIL', marginX + 2.5, stripY + 5);
+      doc.setTextColor(...REPORT_GAVE_RGB);
+      doc.text('YOU GAVE', colGaveX + colGaveW - 2.5, stripY + 5, { align: 'right' });
+      doc.setTextColor(...REPORT_GOT_RGB);
+      doc.text('YOU GOT', colGotX + colGotW - 2.5, stripY + 5, { align: 'right' });
+      return stripY + 7.5;
+    };
+
+    // Header
+    doc.setFillColor(29, 78, 216);
+    doc.roundedRect(marginX, 10, contentW, 18, 2, 2, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.setTextColor(0, 0, 0);
-    doc.text(sellerName, 14, 20.5);
-    doc.setFontSize(10.5);
-    doc.setTextColor(30, 64, 175);
-    doc.text(pdfStatementTitle, pageWidth - 14, 20.5, { align: 'right' });
-
-    doc.setFontSize(9);
-    doc.setTextColor(0, 0, 0);
-    doc.text(`Ledger: ${scopeSubtitle} | Category: ${categoryFilter.toUpperCase()}`, 12, 33);
-    if (startDate || endDate) {
-      doc.text(
-        `Range: ${startDate ? formatDDMMYYYY(startDate) : 'Start'} to ${endDate ? formatDDMMYYYY(endDate) : 'Today'}`,
-        pageWidth / 2,
-        33,
-        { align: 'center' }
-      );
-    }
-    doc.text(`Generated: ${formatDDMMYYYY(new Date().toISOString())}`, pageWidth - 12, 33, { align: 'right' });
-
-    doc.setDrawColor(203, 213, 225);
-    doc.setFillColor(248, 250, 252);
-    doc.roundedRect(10, 36.5, pageWidth - 20, 17, 2, 2, 'FD');
-
+    doc.setFontSize(13.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text(sellerName, marginX + 4, 18.5);
+    doc.setFontSize(10);
+    doc.text(pdfStatementTitle, pageWidth - marginX - 4, 18.5, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
-    doc.setTextColor(71, 85, 105);
-    doc.text('ENTRIES', 15, 42.5);
-    doc.text('YOU GAVE', 52, 42.5);
-    doc.text('YOU GOT', 100, 42.5);
-    doc.text('TOTAL BALANCE', pageWidth - 14, 42.5, { align: 'right' });
-
-    doc.setFontSize(10.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text(String(filteredRows.length), 15, 49.5);
-    doc.setTextColor(...YOU_GAVE_RGB);
-    doc.text(fmtRs(totals.youGave, currency), 52, 49.5);
-    doc.setTextColor(...YOU_GOT_RGB);
-    doc.text(fmtRs(totals.youGot, currency), 100, 49.5);
-    const balRgb = totalBalanceSummary > 0 ? YOU_GOT_RGB : totalBalanceSummary < 0 ? YOU_GAVE_RGB : SETTLED_RGB;
-    doc.setTextColor(...balRgb);
+    doc.setTextColor(219, 234, 254);
+    const rangeLabel =
+      startDate || endDate
+        ? `Range: ${startDate ? formatDDMMYYYY(startDate) : 'Start'} to ${endDate ? formatDDMMYYYY(endDate) : 'Today'}`
+        : 'All Dates';
     doc.text(
-      `${fmtRs(totalBalanceSummary, currency)} (${totalBalanceSummary > 0 ? 'You Will Get' : totalBalanceSummary < 0 ? 'You Will Give' : 'Settled'})`,
-      pageWidth - 14,
-      49.5,
+      `${scopeSubtitle}  |  Category: ${categoryFilter.toUpperCase()}  |  ${rangeLabel}`,
+      marginX + 4,
+      24.5
+    );
+    doc.text(
+      `Generated: ${formatDDMMYYYY(new Date().toISOString())}`,
+      pageWidth - marginX - 4,
+      24.5,
       { align: 'right' }
     );
 
-    const bodyRows = chronological.map(r => {
-      const disp = formatLedgerEntryDisplay({
-        isRealBill: r.isRealBill,
-        billNo: r.billNo,
-        detail: r.detail,
-        fallback: 'Entry'
-      });
-      const detailCell = disp.billNoLabel
-        ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
-        : disp.detailText;
-      return [
-        formatDDMMYYYY(r.date),
-        `${r.partyName}\n(${r.categoryLabel})`,
-        detailCell,
-        r.youGave > 0 ? fmtRs(r.youGave, currency) : '-',
-        r.youGot > 0 ? fmtRs(r.youGot, currency) : '-',
-        fmtRs(r.partyBalanceAfter, currency)
-      ];
-    });
+    // 4-Box Summary Row (matches screen KPI boxes)
+    const gap = 2.5;
+    const boxW = (contentW - gap * 3) / 4;
+    const boxY = 31.5;
+    const boxH = 16.5;
 
-    autoTable(doc, {
-      startY: 57,
-      head: [['DATE', 'PARTY NAME', 'DETAIL', 'YOU GAVE', 'YOU GOT', 'BALANCE']],
-      body: bodyRows,
-      foot: [[
-        'TOTAL',
-        `${filteredRows.length} Entries`,
-        '',
-        fmtRs(totals.youGave, currency),
-        fmtRs(totals.youGot, currency),
-        fmtRs(totalBalanceSummary, currency)
-      ]],
-      theme: 'grid',
-      margin: { left: 10, right: 10 },
-      styles: { fontSize: 8, cellPadding: 2.2, textColor: [15, 23, 42] },
-      headStyles: { fillColor: [29, 78, 216], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 },
-      footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold' },
-      columnStyles: {
-        0: { cellWidth: 22 },
-        1: { cellWidth: 42 },
-        2: { cellWidth: 'auto' },
-        3: { cellWidth: 28, halign: 'right', textColor: YOU_GAVE_RGB, fontStyle: 'bold' },
-        4: { cellWidth: 28, halign: 'right', textColor: YOU_GOT_RGB, fontStyle: 'bold' },
-        5: { cellWidth: 30, halign: 'right', fontStyle: 'bold' }
-      },
-      didParseCell: data => {
-        if (data.section === 'body' && data.column.index === 5) {
-          const item = chronological[data.row.index];
-          if (item) {
-            data.cell.styles.textColor = getLedgerRowBalanceRgb({
-              gave: item.youGave,
-              got: item.youGot,
-              balance: item.partyBalanceAfter
-            });
-          }
-        }
+    const balRgb = totalBalanceSummary > 0 ? REPORT_GAVE_RGB : totalBalanceSummary < 0 ? REPORT_GOT_RGB : SETTLED_RGB;
+    const balDirLabel =
+      totalBalanceSummary > 0 ? 'YOU WILL GET' : totalBalanceSummary < 0 ? 'YOU WILL GIVE' : 'SETTLED';
+
+    const drawKpi = (
+      x: number,
+      fillRgb: [number, number, number],
+      borderRgb: [number, number, number],
+      label: string,
+      value: string,
+      valRgb: [number, number, number],
+      sub?: string,
+      subRgb?: [number, number, number]
+    ) => {
+      doc.setFillColor(...fillRgb);
+      doc.setDrawColor(...borderRgb);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(x, boxY, boxW, boxH, 1.5, 1.5, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(label, x + 2.5, boxY + 4.8);
+      doc.setFontSize(9.5);
+      doc.setTextColor(...valRgb);
+      doc.text(value, x + 2.5, boxY + 10.6);
+      if (sub) {
+        doc.setFontSize(6.2);
+        doc.setTextColor(...(subRgb || [100, 116, 139]));
+        doc.text(sub, x + 2.5, boxY + 14.3);
       }
-    });
+    };
+
+    const balBgRgb: [number, number, number] =
+      totalBalanceSummary > 0.005
+        ? REPORT_GAVE_BG_RGB
+        : totalBalanceSummary < -0.005
+          ? REPORT_GOT_BG_RGB
+          : REPORT_SETTLED_BG_RGB;
+    const balBorderRgb: [number, number, number] =
+      totalBalanceSummary > 0.005
+        ? REPORT_GAVE_BORDER_RGB
+        : totalBalanceSummary < -0.005
+          ? REPORT_GOT_BORDER_RGB
+          : REPORT_SETTLED_BORDER_RGB;
+
+    drawKpi(
+      marginX,
+      balBgRgb,
+      balBorderRgb,
+      'TOTAL BALANCE',
+      fmtRs(totalBalanceSummary, currency),
+      balRgb,
+      balDirLabel,
+      balRgb
+    );
+    drawKpi(
+      marginX + (boxW + gap),
+      [255, 255, 255],
+      [203, 213, 225],
+      'ENTRIES',
+      String(filteredRows.length.toLocaleString('en-IN')),
+      [15, 23, 42],
+      rangeLabel
+    );
+    drawKpi(
+      marginX + (boxW + gap) * 2,
+      REPORT_GAVE_BG_RGB,
+      REPORT_GAVE_BORDER_RGB,
+      'YOU GAVE',
+      fmtRs(totals.youGave, currency),
+      REPORT_GAVE_RGB
+    );
+    drawKpi(
+      marginX + (boxW + gap) * 3,
+      REPORT_GOT_BG_RGB,
+      REPORT_GOT_BORDER_RGB,
+      'YOU GOT',
+      fmtRs(totals.youGot, currency),
+      REPORT_GOT_RGB
+    );
+
+    let y = drawColumnStrip(boxY + boxH + 4);
+
+    if (filteredRows.length === 0) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(148, 163, 184);
+      doc.text('No transactions match the selected filters.', pageWidth / 2, y + 14, { align: 'center' });
+      y += 22;
+    } else {
+      filteredRows.forEach(r => {
+        const disp = formatLedgerEntryDisplay({
+          isRealBill: r.isRealBill,
+          billNo: r.billNo,
+          detail: r.detail,
+          fallback: 'Entry'
+        });
+        const detailLine = disp.billNoLabel
+          ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
+          : disp.detailText;
+        const dateTimeLabel = formatAllTxDateTime(r.date, r.createdAt);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        const detailLines: string[] = detailLine
+          ? (doc.splitTextToSize(detailLine, colLeftW - 5) as string[]).slice(0, 2)
+          : [];
+        const partyLines: string[] = (doc.splitTextToSize(r.partyName || '-', colLeftW - 5) as string[]).slice(0, 2);
+
+        const rowH = Math.max(
+          20,
+          6.5 + partyLines.length * 4 + (detailLines.length > 0 ? detailLines.length * 3.3 + 0.8 : 0) + 6.5
+        );
+
+        if (y + rowH > bottomSafeY) {
+          doc.addPage();
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.5);
+          doc.setTextColor(30, 64, 175);
+          doc.text(`${sellerName} - ${pdfStatementTitle}`, marginX, 11);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text(`Page ${doc.getNumberOfPages()}`, pageWidth - marginX, 11, { align: 'right' });
+          y = drawColumnStrip(14);
+        }
+
+        // Row background & subtle divider
+        doc.setFillColor(255, 255, 255);
+        doc.rect(marginX, y, contentW, rowH, 'F');
+        // Light red middle box for YOU GAVE column, light green box for YOU GOT column
+        doc.setFillColor(...REPORT_GAVE_BG_RGB);
+        doc.rect(colGaveX, y, colGaveW, rowH, 'F');
+        doc.setFillColor(...REPORT_GOT_BG_RGB);
+        doc.rect(colGotX, y, colGotW, rowH, 'F');
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.2);
+        doc.line(marginX, y + rowH, pageWidth - marginX, y + rowH);
+
+        // Left content
+        let cy = y + 4.3;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.6);
+        doc.setTextColor(100, 116, 139);
+        doc.text(dateTimeLabel, marginX + 2.5, cy);
+        cy += 4.3;
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.2);
+        doc.setTextColor(15, 23, 42);
+        partyLines.forEach(line => {
+          doc.text(line, marginX + 2.5, cy);
+          cy += 3.9;
+        });
+
+        if (detailLines.length > 0) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7.2);
+          doc.setTextColor(71, 85, 105);
+          detailLines.forEach(line => {
+            doc.text(line, marginX + 2.5, cy);
+            cy += 3.2;
+          });
+          cy += 0.6;
+        }
+
+        // Balance pill: > 0 (You Will Get) => Red, < 0 (You Will Give) => Green, 0 => Grey
+        const rowBalClean = Math.abs(r.partyBalanceAfter) < 0.005 ? 0 : r.partyBalanceAfter;
+        const pBg =
+          rowBalClean > 0
+            ? REPORT_GAVE_BG_RGB
+            : rowBalClean < 0
+              ? REPORT_GOT_BG_RGB
+              : REPORT_SETTLED_BG_RGB;
+        const pBorder =
+          rowBalClean > 0
+            ? REPORT_GAVE_BORDER_RGB
+            : rowBalClean < 0
+              ? REPORT_GOT_BORDER_RGB
+              : REPORT_SETTLED_BORDER_RGB;
+        const pText =
+          rowBalClean > 0
+            ? REPORT_GAVE_RGB
+            : rowBalClean < 0
+              ? REPORT_GOT_RGB
+              : REPORT_SETTLED_TEXT_RGB;
+        const balText = `Bal. ${fmtRs(rowBalClean, currency)}`;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        const pillW = doc.getTextWidth(balText) + 4;
+        const pillH = 4.4;
+        const pillY = Math.min(cy - 1.2, y + rowH - pillH - 1.6);
+        doc.setFillColor(...pBg);
+        doc.setDrawColor(...pBorder);
+        doc.setLineWidth(0.2);
+        doc.roundedRect(marginX + 2.5, pillY, pillW, pillH, 1, 1, 'FD');
+        doc.setTextColor(...pText);
+        doc.text(balText, marginX + 4.5, pillY + 3.1);
+
+        // Middle: YOU GAVE (Red) — blank when 0
+        const amtMidY = y + rowH / 2 + 1.2;
+        if (r.youGave > 0) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.6);
+          doc.setTextColor(...REPORT_GAVE_RGB);
+          doc.text(fmtRs(r.youGave, currency), colGaveX + colGaveW - 2.5, amtMidY, { align: 'right' });
+        }
+
+        // Right: YOU GOT (Green) — blank when 0
+        if (r.youGot > 0) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.6);
+          doc.setTextColor(...REPORT_GOT_RGB);
+          doc.text(fmtRs(r.youGot, currency), colGotX + colGotW - 2.5, amtMidY, { align: 'right' });
+        }
+
+        y += rowH;
+      });
+    }
+
+    // Final Totals Footer
+    const totalBoxH = 16;
+    if (y + totalBoxH > bottomSafeY) {
+      doc.addPage();
+      y = 14;
+    }
+    doc.setFillColor(239, 246, 255);
+    doc.setDrawColor(147, 197, 253);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(marginX, y + 3, contentW, totalBoxH, 1.5, 1.5, 'FD');
+
+    const ty = y + 3;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(30, 58, 138);
+    doc.text(`TOTAL (${filteredRows.length} ENTRIES)`, marginX + 3.5, ty + 5.6);
+    doc.setFontSize(8.8);
+    doc.setTextColor(...balRgb);
+    doc.text(`Balance: ${fmtRs(totalBalanceSummary, currency)} (${balDirLabel})`, marginX + 3.5, ty + 11.8);
+
+    doc.setFontSize(6.8);
+    doc.setTextColor(...REPORT_GAVE_RGB);
+    doc.text('YOU GAVE TOTAL', colGaveX + colGaveW - 2.5, ty + 5.6, { align: 'right' });
+    doc.setFontSize(9.2);
+    doc.text(fmtRs(totals.youGave, currency), colGaveX + colGaveW - 2.5, ty + 11.8, { align: 'right' });
+
+    doc.setFontSize(6.8);
+    doc.setTextColor(...REPORT_GOT_RGB);
+    doc.text('YOU GOT TOTAL', colGotX + colGotW - 2.5, ty + 5.6, { align: 'right' });
+    doc.setFontSize(9.2);
+    doc.text(fmtRs(totals.youGot, currency), colGotX + colGotW - 2.5, ty + 11.8, { align: 'right' });
 
     return {
       doc,
@@ -753,11 +1021,11 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
       {/* 2. Summary Card */}
       <div className="bg-slate-50 border-b border-slate-200 px-3 sm:px-5 py-3 shrink-0">
         <div className="max-w-6xl mx-auto grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
-          <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 shadow-2xs">
-            <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+          <div className={`rounded-xl border px-3 py-2 shadow-2xs ${netBalColor.boxClass}`}>
+            <div className={`text-[10px] font-black uppercase tracking-wider ${netBalColor.textClass}`}>
               TOTAL BALANCE
             </div>
-            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 ${netBalColor.textClass}`}>
+            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${netBalColor.textClass}`}>
               {formatCurrency(Math.abs(totalBalanceSummary), currency)}
             </div>
             <div className={`text-[10px] font-black uppercase ${netBalColor.textClass}`}>
@@ -770,27 +1038,27 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
               ENTRIES
             </div>
             <div className="text-[15px] sm:text-[17px] font-black font-mono tabular-nums text-slate-900 mt-0.5">
-              {filteredRows.length.toLocaleString()}
+              {filteredRows.length.toLocaleString('en-IN')}
             </div>
             <div className="text-[10px] font-bold text-slate-400">
               {startDate || endDate ? 'Filtered Range' : 'All Dates'}
             </div>
           </div>
 
-          <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3 py-2">
-            <div className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+          <div className="rounded-xl bg-red-50/80 border border-red-200 px-3 py-2">
+            <div className={`text-[10px] font-black uppercase tracking-wider ${REPORT_GAVE_TEXT}`}>
               YOU GAVE
             </div>
-            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 ${YOU_GAVE_TEXT_CLASS}`}>
+            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${REPORT_GAVE_TEXT}`}>
               {formatCurrency(totals.youGave, currency)}
             </div>
           </div>
 
-          <div className="rounded-xl bg-rose-50/70 border border-rose-200 px-3 py-2">
-            <div className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+          <div className="rounded-xl bg-green-50/80 border border-green-200 px-3 py-2">
+            <div className={`text-[10px] font-black uppercase tracking-wider ${REPORT_GOT_TEXT}`}>
               YOU GOT
             </div>
-            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 ${YOU_GOT_TEXT_CLASS}`}>
+            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${REPORT_GOT_TEXT}`}>
               {formatCurrency(totals.youGot, currency)}
             </div>
           </div>
@@ -891,109 +1159,155 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         </div>
       )}
 
-      {/* 4. 6-Column Statement Table: DATE | PARTY NAME | DETAIL | YOU GAVE | YOU GOT | BALANCE */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-white">
-        <div className="max-w-6xl mx-auto w-full min-h-full border-x border-slate-100">
-          <table className="w-full min-w-[680px] text-left border-collapse text-[11.5px] sm:text-[12.5px]">
-            <thead className="sticky top-0 z-10 bg-blue-50 border-b border-blue-200 text-blue-900 font-black uppercase tracking-wide text-[10.5px]">
-              <tr>
-                <th className="px-2.5 sm:px-3.5 py-2.5 whitespace-nowrap">DATE</th>
-                <th className="px-2.5 sm:px-3.5 py-2.5 whitespace-nowrap">PARTY NAME</th>
-                <th className="px-2.5 sm:px-3.5 py-2.5">DETAIL</th>
-                <th className="px-2 sm:px-3.5 py-2.5 text-right text-[#16A34A] whitespace-nowrap">YOU GAVE</th>
-                <th className="px-2 sm:px-3.5 py-2.5 text-right text-[#DC2626] whitespace-nowrap">YOU GOT</th>
-                <th className="px-2.5 sm:px-3.5 py-2.5 text-right whitespace-nowrap">BALANCE</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filteredRows.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-4 py-14 text-center text-slate-400 text-sm">
-                    No transactions match the selected filters.
-                  </td>
-                </tr>
-              ) : (
-                filteredRows.map(row => {
-                  const disp = formatLedgerEntryDisplay({
-                    isRealBill: row.isRealBill,
-                    billNo: row.billNo,
-                    detail: row.detail,
-                    fallback: 'Entry'
-                  });
-                  const rowBalClass = getLedgerRowBalanceClass({
-                    gave: row.youGave,
-                    got: row.youGot,
-                    balance: row.partyBalanceAfter
-                  });
-                  const dateTimeStr = row.createdAt ? formatKhataDateTime(row.date, row.createdAt) : '';
-                  const timeOnly = dateTimeStr.includes('•') ? dateTimeStr.split('•')[1]?.trim() : '';
+      {/* 4. Mobile-First Stacked Entry List (NO horizontal scroll) */}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain bg-white">
+        <div className="max-w-4xl mx-auto w-full min-h-full sm:border-x sm:border-slate-100">
+          {/* Sticky Column Label Strip */}
+          <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_94px_94px] sm:grid-cols-[minmax(0,1fr)_132px_132px] items-stretch bg-slate-50 border-b border-slate-200 text-[10px] sm:text-[11px] font-black uppercase tracking-wide">
+            <div className="px-3 sm:px-4 py-2 text-slate-500 flex items-center">
+              ENTRIES ({filteredRows.length})
+            </div>
+            <div className="px-1.5 sm:px-3 py-2 text-right bg-red-50/90 text-[#DC2626] flex items-center justify-end whitespace-nowrap">
+              YOU GAVE
+            </div>
+            <div className="px-1.5 sm:px-3.5 py-2 text-right bg-green-50/90 text-[#16A34A] flex items-center justify-end whitespace-nowrap">
+              YOU GOT
+            </div>
+          </div>
 
-                  return (
-                    <tr
-                      key={row.id}
-                      onClick={() => {
-                        if (onSelectEntry && !isReportView) {
-                          onSelectEntry(row.navTarget);
-                        }
-                      }}
-                      className={`bg-white transition ${
-                        onSelectEntry && !isReportView ? 'hover:bg-blue-50/60 cursor-pointer' : ''
-                      }`}
-                    >
-                      <td className="px-2.5 sm:px-3.5 py-2.5 font-mono text-[11px] text-slate-600 align-top whitespace-nowrap">
-                        <div className="font-bold text-slate-800">{formatDDMMYYYY(row.date)}</div>
-                        {timeOnly && <div className="text-[10px] text-slate-400">{timeOnly}</div>}
-                      </td>
-                      <td className="px-2.5 sm:px-3.5 py-2.5 align-top">
-                        <div className="font-black text-slate-900 leading-snug">{row.partyName}</div>
-                        <div className="text-[10.5px] font-bold text-slate-500 mt-0.5">{row.categoryLabel}</div>
-                      </td>
-                      <td className="px-2.5 sm:px-3.5 py-2.5 align-top text-slate-700 break-words max-w-[260px]">
+          {filteredRows.length === 0 ? (
+            <div className="px-4 py-16 text-center text-slate-400 text-sm">
+              No transactions match the selected filters.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {filteredRows.map(row => {
+                const disp = formatLedgerEntryDisplay({
+                  isRealBill: row.isRealBill,
+                  billNo: row.billNo,
+                  detail: row.detail,
+                  fallback: 'Entry'
+                });
+                const detailLine = disp.billNoLabel
+                  ? [disp.billNoLabel, disp.detailText].filter(Boolean).join(' - ')
+                  : disp.detailText;
+                const dateTimeLabel = formatAllTxDateTime(row.date, row.createdAt);
+
+                return (
+                  <div
+                    key={row.id}
+                    onClick={() => {
+                      if (onSelectEntry && !isReportView) {
+                        onSelectEntry(row.navTarget);
+                      }
+                    }}
+                    className={`grid grid-cols-[minmax(0,1fr)_94px_94px] sm:grid-cols-[minmax(0,1fr)_132px_132px] items-stretch bg-white transition ${
+                      onSelectEntry && !isReportView ? 'hover:bg-blue-50/40 active:bg-blue-50/70 cursor-pointer' : ''
+                    }`}
+                  >
+                    {/* Left: Date/Time, Party Name, Detail, Green Balance Pill */}
+                    <div className="px-3 sm:px-4 py-2.5 min-w-0 flex flex-col justify-center gap-0.5">
+                      <div className="text-[10px] sm:text-[11px] font-medium text-slate-500 leading-tight truncate">
+                        {dateTimeLabel}
+                      </div>
+                      <div className="text-[13px] sm:text-[15px] font-black text-slate-900 leading-snug break-words">
+                        {row.partyName}
+                      </div>
+                      <div className="text-[10.5px] sm:text-[11.5px] text-slate-600 leading-snug break-words flex items-center gap-1 flex-wrap">
                         {disp.billNoLabel ? (
-                          <div className="inline-flex flex-wrap items-center gap-1">
-                            <span className="font-black text-blue-700">{disp.billNoLabel}</span>
-                            {row.hasAttachments && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
-                            {disp.detailText && <span className="text-slate-700">- {disp.detailText}</span>}
-                          </div>
+                          <>
+                            <span className="font-bold text-slate-700">{disp.billNoLabel}</span>
+                            {disp.detailText && <span>- {disp.detailText}</span>}
+                          </>
                         ) : (
-                          <span className="inline-flex items-center gap-1">
-                            <span className="font-semibold text-slate-800">{disp.detailText}</span>
-                            {row.hasAttachments && <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
-                          </span>
+                          <span>{detailLine}</span>
                         )}
-                      </td>
-                      <td className={`px-2 sm:px-3.5 py-2.5 text-right font-mono font-extrabold tabular-nums align-top whitespace-nowrap ${row.youGave > 0 ? YOU_GAVE_TEXT_CLASS : 'text-slate-300'}`}>
-                        {row.youGave > 0 ? formatCurrency(row.youGave, currency) : '-'}
-                      </td>
-                      <td className={`px-2 sm:px-3.5 py-2.5 text-right font-mono font-extrabold tabular-nums align-top whitespace-nowrap ${row.youGot > 0 ? YOU_GOT_TEXT_CLASS : 'text-slate-300'}`}>
-                        {row.youGot > 0 ? formatCurrency(row.youGot, currency) : '-'}
-                      </td>
-                      <td className={`px-2.5 sm:px-3.5 py-2.5 text-right font-mono font-black tabular-nums align-top whitespace-nowrap ${rowBalClass}`}>
-                        {formatCurrency(Math.abs(row.partyBalanceAfter), currency)}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-            <tfoot className="sticky bottom-0 z-10 bg-blue-50 border-t-2 border-blue-200 font-black text-[11.5px] sm:text-[12.5px] text-slate-900">
-              <tr>
-                <td className="px-2.5 sm:px-3.5 py-2.5">TOTAL</td>
-                <td className="px-2.5 sm:px-3.5 py-2.5 text-blue-800" colSpan={2}>
-                  {filteredRows.length} Entries
-                </td>
-                <td className={`px-2 sm:px-3.5 py-2.5 text-right font-mono tabular-nums whitespace-nowrap ${YOU_GAVE_TEXT_CLASS}`}>
-                  {formatCurrency(totals.youGave, currency)}
-                </td>
-                <td className={`px-2 sm:px-3.5 py-2.5 text-right font-mono tabular-nums whitespace-nowrap ${YOU_GOT_TEXT_CLASS}`}>
-                  {formatCurrency(totals.youGot, currency)}
-                </td>
-                <td className={`px-2.5 sm:px-3.5 py-2.5 text-right font-mono tabular-nums whitespace-nowrap ${netBalColor.textClass}`}>
-                  {formatCurrency(Math.abs(totalBalanceSummary), currency)}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
+                        {row.hasAttachments && <Paperclip className="w-3 h-3 text-blue-600 shrink-0" />}
+                      </div>
+                      <div className="pt-0.5">
+                        <span className={`inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md font-bold text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap ${getBalanceColor(row.partyBalanceAfter).badgeClass}`}>
+                          Bal. {formatCurrency(Math.abs(row.partyBalanceAfter), currency)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Middle: YOU GAVE (Red with light red box) — blank when empty */}
+                    <div className="px-1.5 sm:px-3 py-2.5 bg-red-50/85 flex items-center justify-end text-right min-w-0">
+                      {row.youGave > 0 ? (
+                        <span className={`font-extrabold tabular-nums text-[10.5px] sm:text-[13.5px] leading-tight whitespace-nowrap ${REPORT_GAVE_TEXT}`}>
+                          {formatCurrency(row.youGave, currency)}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {/* Right: YOU GOT (Green with light green box) — blank when empty */}
+                    <div className="px-1.5 sm:px-3.5 py-2.5 bg-green-50/85 flex items-center justify-end text-right min-w-0">
+                      {row.youGot > 0 ? (
+                        <span className={`font-extrabold tabular-nums text-[10.5px] sm:text-[13.5px] leading-tight whitespace-nowrap ${REPORT_GOT_TEXT}`}>
+                          {formatCurrency(row.youGot, currency)}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 5. Pinned Bottom Totals & Full-Width PDF Button */}
+      <div className="shrink-0 bg-white border-t border-slate-200 shadow-[0_-4px_12px_rgba(15,23,42,0.06)] print:hidden">
+        <div className="max-w-4xl mx-auto px-3 sm:px-4 pt-2.5 pb-3 space-y-2.5">
+          {/* Totals Summary Row */}
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+            <div className="rounded-lg bg-red-50 border border-red-200/80 px-2 py-1.5 min-w-0">
+              <div className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wide truncate ${REPORT_GAVE_TEXT}`}>
+                You Gave
+              </div>
+              <div className={`font-mono font-black tabular-nums text-[11px] sm:text-[13.5px] whitespace-nowrap truncate ${REPORT_GAVE_TEXT}`}>
+                {formatCurrency(totals.youGave, currency)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-green-50 border border-green-200/80 px-2 py-1.5 min-w-0">
+              <div className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wide truncate ${REPORT_GOT_TEXT}`}>
+                You Got
+              </div>
+              <div className={`font-mono font-black tabular-nums text-[11px] sm:text-[13.5px] whitespace-nowrap truncate ${REPORT_GOT_TEXT}`}>
+                {formatCurrency(totals.youGot, currency)}
+              </div>
+            </div>
+            <div className={`rounded-lg border px-2 py-1.5 min-w-0 ${netBalColor.boxClass}`}>
+              <div className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wide truncate ${netBalColor.textClass}`}>
+                Balance
+              </div>
+              <div className={`font-mono font-black tabular-nums text-[11px] sm:text-[13.5px] whitespace-nowrap truncate ${netBalColor.textClass}`}>
+                {formatCurrency(Math.abs(totalBalanceSummary), currency)}
+              </div>
+            </div>
+          </div>
+
+          {/* Large Sticky PDF Button */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleOpenPdf}
+              className="flex-1 h-11 sm:h-12 rounded-xl bg-blue-700 hover:bg-blue-800 active:scale-[0.99] text-white font-black text-[14px] sm:text-[15px] tracking-wide shadow-sm flex items-center justify-center gap-2 cursor-pointer transition"
+            >
+              <FileText className="w-5 h-5" />
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSharePdf}
+              title="Share PDF"
+              aria-label="Share PDF"
+              className="h-11 sm:h-12 w-12 sm:w-auto sm:px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-black text-[13.5px] shadow-sm flex items-center justify-center gap-1.5 cursor-pointer transition shrink-0"
+            >
+              <Share2 className="w-4 h-4" />
+              <span className="hidden sm:inline">Share</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

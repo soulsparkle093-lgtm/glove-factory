@@ -757,7 +757,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   );
 
   const allCompaniesActiveOrdersSorted = useMemo(() => {
-    return [...orders]
+    return orders
       .filter(o => !isOrderInactiveStatus(o.status))
       .sort((a, b) => {
         const compCmp = String(a.customerName || '').localeCompare(String(b.customerName || ''), undefined, {
@@ -2140,11 +2140,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   {filteredCompanyOrders.length === 0 ? (
                     <div className="py-10 px-4 text-center text-slate-400 text-xs space-y-2">
                       <FileText className="w-8 h-8 text-slate-300 mx-auto" />
-                      <p>
-                        {(compStats?.exportDeliveriesCount ?? 0) > 0
-                          ? `No purchase orders yet for ${companyLabel} — Export Ledger deliveries are shown below.`
-                          : `No orders found for ${companyLabel}.`}
-                      </p>
+                      <p>{`No orders found for ${companyLabel}.`}</p>
                       <button
                         type="button"
                         onClick={() => onOpenCreateOrder(companyLabel)}
@@ -2331,179 +2327,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                     })
                   )}
                 </div>
-
-                {/* Export Ledger Deliveries Section (Auto-Synced Read-Only from Export Bills) */}
-                {(compStats?.exportBills?.length ?? 0) > 0 && (() => {
-                  const companyExportBills = compStats!.exportBills!;
-                  const qExp = orderSearch.trim().toLowerCase();
-                  const visibleExportBills = qExp
-                    ? companyExportBills.filter(
-                        b =>
-                          (b.billNo || '').toLowerCase().includes(qExp) ||
-                          (b.orderNo || '').toLowerCase().includes(qExp) ||
-                          (b.description || '').toLowerCase().includes(qExp) ||
-                          (b.items || []).some(it => (it.article || '').toLowerCase().includes(qExp))
-                      )
-                    : companyExportBills;
-
-                  return (
-                    <div className="rounded-2xl border border-indigo-200 bg-white overflow-hidden shadow-2xs">
-                      <div className="px-4 py-3 bg-indigo-50/80 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                            <Receipt className="w-4 h-4" />
-                          </span>
-                          <div>
-                            <h4 className="text-xs sm:text-sm font-black text-indigo-950">
-                              Export Ledger Deliveries ({visibleExportBills.length})
-                            </h4>
-                            <p className="text-[11px] text-indigo-700">
-                              Auto-synced from Export Bills &bull; {(compStats?.exportDeliveredPairs ?? 0).toLocaleString()} Pairs Exported
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      {visibleExportBills.length === 0 ? (
-                        <div className="p-6 text-center text-xs text-slate-400">
-                          No export bills match your search filter.
-                        </div>
-                      ) : (
-                        <>
-                          {/* Mobile Export Deliveries Cards */}
-                          <div className="md:hidden divide-y divide-slate-100">
-                            {visibleExportBills.map(b => {
-                              const gloveItems = (b.items || []).filter(
-                                it => !isNonStockLedgerEntryName(it.article) && (Number(it.qty) || 0) > 0
-                              );
-                              return (
-                                <div key={`mob-exp-del-${b.id}`} className="p-3.5 space-y-2">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <span className="font-mono font-black text-xs text-blue-700">
-                                        Bill No. {b.billNo}
-                                      </span>
-                                      {b.orderNo && (
-                                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-mono font-bold text-slate-700">
-                                          #{b.orderNo}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <span className="text-[11px] font-mono text-slate-500">
-                                      {formatDate(b.date)}
-                                    </span>
-                                  </div>
-                                  <div className="text-xs text-slate-800 space-y-0.5">
-                                    {gloveItems.length > 0 ? (
-                                      gloveItems.map((it, idx) => (
-                                        <div key={it.id || idx} className="flex items-center justify-between gap-2">
-                                          <span className="font-semibold truncate">
-                                            {it.article}{it.size && it.size !== 'Standard' ? ` (${it.size})` : ''}
-                                          </span>
-                                          <span className="font-mono font-bold text-slate-700 shrink-0">
-                                            {it.rowType === 'minus' ? '-' : ''}{(Number(it.qty) || 0).toLocaleString()} Pairs
-                                          </span>
-                                        </div>
-                                      ))
-                                    ) : (
-                                      <span className="text-slate-600">{b.description || 'Export Gloves'}</span>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 text-xs">
-                                    <div className="font-mono font-bold text-emerald-700">
-                                      {(Number(b.totalPairs) || 0).toLocaleString()} Pairs
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setSelectedExportBillId(b.id);
-                                        setActiveModule('export_ledger');
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold cursor-pointer"
-                                    >
-                                      <Eye className="w-3 h-3" />
-                                      <span>Open Bill</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          {/* Desktop Export Deliveries Table */}
-                          <DragScrollDiv className="hidden md:block overflow-x-auto">
-                            <table className="w-full text-left text-xs">
-                              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-600">
-                                <tr>
-                                  <th className="px-4 py-2.5 whitespace-nowrap">Date</th>
-                                  <th className="px-4 py-2.5 whitespace-nowrap">Bill No.</th>
-                                  <th className="px-4 py-2.5">Article / Items</th>
-                                  <th className="px-4 py-2.5 text-right whitespace-nowrap">Qty (Pairs)</th>
-                                  <th className="px-4 py-2.5 text-center whitespace-nowrap">Action</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100">
-                                {visibleExportBills.map(b => {
-                                  const gloveItems = (b.items || []).filter(
-                                    it => !isNonStockLedgerEntryName(it.article) && (Number(it.qty) || 0) > 0
-                                  );
-                                  return (
-                                    <tr key={`desk-exp-del-${b.id}`} className="hover:bg-indigo-50/30 transition">
-                                      <td className="px-4 py-2.5 font-mono text-slate-600 whitespace-nowrap">
-                                        {formatDate(b.date)}
-                                      </td>
-                                      <td className="px-4 py-2.5 font-mono font-black text-blue-700 whitespace-nowrap">
-                                        <span>Bill No. {b.billNo}</span>
-                                        {b.orderNo && (
-                                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">
-                                            #{b.orderNo}
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="px-4 py-2.5 text-slate-800">
-                                        {gloveItems.length > 0 ? (
-                                          <div className="space-y-0.5">
-                                            {gloveItems.map((it, idx) => (
-                                              <div key={it.id || idx} className="font-semibold">
-                                                {it.article}
-                                                {it.size && it.size !== 'Standard' ? ` (${it.size})` : ''}{' '}
-                                                <span className="font-mono text-slate-500">
-                                                  &times; {it.rowType === 'minus' ? '-' : ''}{(Number(it.qty) || 0).toLocaleString()}
-                                                </span>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        ) : (
-                                          <span className="font-semibold text-slate-600">{b.description || 'Export Gloves'}</span>
-                                        )}
-                                      </td>
-                                      <td className="px-4 py-2.5 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
-                                        {(Number(b.totalPairs) || 0).toLocaleString()} Pairs
-                                      </td>
-                                      <td className="px-4 py-2.5 text-center whitespace-nowrap">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setSelectedExportBillId(b.id);
-                                            setActiveModule('export_ledger');
-                                          }}
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold cursor-pointer"
-                                        >
-                                          <Eye className="w-3.5 h-3.5" />
-                                          <span>View</span>
-                                        </button>
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </DragScrollDiv>
-                        </>
-                      )}
-                    </div>
-                  );
-                })()}
 
                 <CompanyActiveOrdersPreviewModal
                   isOpen={isCompanyActivePreviewOpen}
