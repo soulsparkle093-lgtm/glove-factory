@@ -18,8 +18,10 @@ import { formatCurrency } from '../../utils/factoryFormatters';
 import {
   formatLedgerEntryDisplay,
   getBalanceColor,
+  getBalancePdfColors,
   getLedgerRowBalanceClass,
   getLedgerRowBalanceRgb,
+  LedgerBalanceScope,
   SETTLED_RGB,
   YOU_GAVE_RGB,
   YOU_GAVE_TEXT_CLASS,
@@ -156,7 +158,14 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
 
   if (!isOpen) return null;
 
-  const netBalColor = getBalanceColor(netBalance);
+  const effectiveScope: LedgerBalanceScope =
+    ledgerBadge.toLowerCase().includes('local')
+      ? 'local'
+      : ledgerBadge.toLowerCase().includes('advance')
+        ? 'advance'
+        : 'export';
+  const netBalColor = getBalanceColor(netBalance, effectiveScope);
+  const netBalPdf = getBalancePdfColors(netBalance, effectiveScope);
   const sellerName = getExportSellerName(companyName || 'HIGH AIMS ENTERPRISES');
 
   const buildPdfDoc = () => {
@@ -284,14 +293,14 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
             data.cell.styles.fillColor = [240, 253, 244];
           }
           if (data.column.index === 5 && rowItem) {
-            const rgb = getLedgerRowBalanceRgb({
+            const pdfColors = getBalancePdfColors(rowItem.partyBalanceAfter, effectiveScope);
+            data.cell.styles.textColor = getLedgerRowBalanceRgb({
               gave: rowItem.youGave,
               got: rowItem.youGot,
-              balance: rowItem.partyBalanceAfter
+              balance: rowItem.partyBalanceAfter,
+              scope: effectiveScope
             });
-            data.cell.styles.textColor = rgb;
-            const bal = Math.abs(rowItem.partyBalanceAfter) < 0.005 ? 0 : rowItem.partyBalanceAfter;
-            data.cell.styles.fillColor = bal > 0 ? [254, 242, 242] : bal < 0 ? [240, 253, 244] : [248, 250, 252];
+            data.cell.styles.fillColor = pdfColors.fillRgb;
           }
         }
         if (data.section === 'foot') {
@@ -304,9 +313,8 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
             data.cell.styles.fillColor = [240, 253, 244];
           }
           if (data.column.index === 5) {
-            const nb = Math.abs(netBalance) < 0.005 ? 0 : netBalance;
-            data.cell.styles.textColor = nb > 0 ? [220, 38, 38] : nb < 0 ? [22, 163, 74] : SETTLED_RGB;
-            data.cell.styles.fillColor = nb > 0 ? [254, 242, 242] : nb < 0 ? [240, 253, 244] : [248, 250, 252];
+            data.cell.styles.textColor = netBalPdf.textRgb;
+            data.cell.styles.fillColor = netBalPdf.fillRgb;
           }
         }
       }
@@ -553,7 +561,8 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                 const rowBalClass = getLedgerRowBalanceClass({
                   gave: item.youGave,
                   got: item.youGot,
-                  balance: item.partyBalanceAfter
+                  balance: item.partyBalanceAfter,
+                  scope: effectiveScope
                 });
                 return (
                   <div
@@ -610,7 +619,7 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                       )}
 
                       <div className="mt-1">
-                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono tabular-nums whitespace-nowrap ${getBalanceColor(item.partyBalanceAfter).badgeClass} ${rowBalClass}`}>
+                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono tabular-nums whitespace-nowrap ${getBalanceColor(item.partyBalanceAfter, effectiveScope).badgeClass} ${rowBalClass}`}>
                           Bal. {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
                         </span>
                       </div>
@@ -671,7 +680,8 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                   const rowBalClass = getLedgerRowBalanceClass({
                     gave: item.youGave,
                     got: item.youGot,
-                    balance: item.partyBalanceAfter
+                    balance: item.partyBalanceAfter,
+                    scope: effectiveScope
                   });
                   return (
                     <tr
@@ -732,7 +742,7 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
                         {item.youGot > 0 ? formatCurrency(item.youGot, currency) : '-'}
                       </td>
                       <td className="px-3.5 py-2 text-right whitespace-nowrap">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded font-mono font-bold text-xs tabular-nums ${getBalanceColor(item.partyBalanceAfter).badgeClass} ${rowBalClass}`}>
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded font-mono font-bold text-xs tabular-nums ${getBalanceColor(item.partyBalanceAfter, effectiveScope).badgeClass} ${rowBalClass}`}>
                           {formatCurrency(Math.abs(item.partyBalanceAfter), currency)}
                         </span>
                       </td>

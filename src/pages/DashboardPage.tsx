@@ -345,13 +345,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         type="button"
                         disabled={!perms.canViewLocalLedger && !perms.canViewBills}
                         onClick={() => setActiveModule('local_ledger')}
-                        className="text-left rounded-lg bg-red-50/80 hover:bg-red-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="text-left rounded-lg bg-green-50/80 hover:bg-green-100/80 px-2 py-1 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-[#DC2626]">
+                        <span className="flex items-center gap-1 text-[9px] font-bold uppercase text-[#16A34A]">
                           <Building2 className="w-2.5 h-2.5 shrink-0" />
                           <span>Local</span>
                         </span>
-                        <span className={`block text-[11px] font-black truncate whitespace-nowrap ${getBalanceColor(localReceivable).textClass}`}>
+                        <span className={`block text-[11px] font-black truncate whitespace-nowrap ${getBalanceColor(localReceivable, 'local').textClass}`}>
                           {perms.canViewLocalLedger || perms.canViewBills
                             ? formatCurrency(localReceivable, settings.currency)
                             : 'Restricted'}

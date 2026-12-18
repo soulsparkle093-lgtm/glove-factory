@@ -6,6 +6,7 @@ import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
 import { formatDDMMYYYY, getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
 import { formatJobHolderDateNoTime } from '../../utils/advanceLedger';
+import { getBalanceColor, getBalancePdfColors } from '../../utils/ledgerBalanceColor';
 
 export interface DigiKhataPartyRow {
   id: string;
@@ -174,9 +175,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
           if (data.column.index === 4) {
             const r = filteredRows[data.row.index];
             if (r) {
-              const b = Math.abs(Number(r.balance) || 0) < 0.005 ? 0 : Number(r.balance) || 0;
-              data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
-              data.cell.styles.fillColor = b > 0 ? [254, 242, 242] : b < 0 ? [240, 253, 244] : [248, 250, 252];
+              const pdfColors = getBalancePdfColors(Number(r.balance) || 0, r.scope);
+              data.cell.styles.textColor = pdfColors.textRgb;
+              data.cell.styles.fillColor = pdfColors.fillRgb;
             }
           }
         }
@@ -425,10 +426,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
             <div className="divide-y divide-slate-100">
               {filteredRows.map(row => {
                 const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
-                const isGet = cleanBal > 0;
-                const isGive = cleanBal < 0;
-                const balTextColor = isGet ? 'text-[#DC2626]' : isGive ? 'text-[#16A34A]' : 'text-slate-500';
-                const balHint = isGet ? 'You Will Get' : isGive ? 'You Will Give' : 'Settled';
+                const balSpec = getBalanceColor(cleanBal, row.scope);
+                const balTextColor = cleanBal === 0 ? 'text-slate-500' : balSpec.textClass;
+                const balHint = balSpec.shortHint;
                 const lastAct = row.lastActivity
                   ? formatJobHolderDateNoTime(row.lastActivity, row.lastActivity)
                   : '-';
@@ -533,10 +533,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                             <span className="text-slate-500">•••••</span>
                           ) : cleanBal === 0 ? (
                             <span className="text-slate-500 font-bold">0 (Settled)</span>
-                          ) : cleanBal > 0 ? (
-                            <span className="text-[#DC2626]">{fmtAmt(cleanBal, currency)}</span>
                           ) : (
-                            <span className="text-[#16A34A]">{fmtAmt(cleanBal, currency)}</span>
+                            <span className={getBalanceColor(cleanBal, row.scope).textClass}>{fmtAmt(cleanBal, currency)}</span>
                           )}
                         </td>
                         <td className="px-3 py-3 text-center">

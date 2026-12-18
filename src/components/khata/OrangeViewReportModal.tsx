@@ -5,6 +5,7 @@ import { ArrowLeft, Download, Printer, Share2 } from 'lucide-react';
 import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
 import { formatDDMMYYYY, getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
+import { getBalanceColor, getBalancePdfColors, LedgerBalanceScope } from '../../utils/ledgerBalanceColor';
 
 export interface OrangeReportInputRow {
   id: string;
@@ -24,6 +25,7 @@ interface OrangeViewReportModalProps {
   currency?: string;
   companyName?: string;
   initialIncludeZeroBalance?: boolean;
+  ledgerScope?: LedgerBalanceScope;
   onClose: () => void;
 }
 
@@ -37,6 +39,7 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
   currency = 'Rs.',
   companyName,
   initialIncludeZeroBalance = false,
+  ledgerScope,
   onClose
 }) => {
   const [includeZeroBalance, setIncludeZeroBalance] = useState<boolean>(initialIncludeZeroBalance);
@@ -129,6 +132,10 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
 
   const sellerName = getExportSellerName(companyName || 'HIGH AIMS ENTERPRISES');
   const reportTitle = title || 'Parties List Report';
+  const effectiveScope: LedgerBalanceScope =
+    ledgerScope || (reportTitle.toLowerCase().includes('local') ? 'local' : reportTitle.toLowerCase().includes('advance') ? 'advance' : 'export');
+  const netBalColor = getBalanceColor(computed.netBalance, effectiveScope);
+  const netBalPdf = getBalancePdfColors(computed.netBalance, effectiveScope);
   const isNetZero = Math.abs(computed.netBalance) < 0.005;
   const isNetGet = computed.netBalance > 0;
   const netDirLabel = isNetZero ? 'Settled' : isNetGet ? 'You Will Get' : 'You Will Give';
@@ -191,7 +198,7 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
     doc.setTextColor(29, 78, 216);
     doc.text('NET BALANCE', 13 + (boxW + gap) * 2, boxY + 6);
     doc.setFontSize(10.5);
-    doc.setTextColor(isNetZero ? 71 : isNetGet ? 185 : 21, isNetZero ? 85 : isNetGet ? 28 : 128, isNetZero ? 105 : isNetGet ? 28 : 61);
+    doc.setTextColor(...netBalPdf.textRgb);
     doc.text(`${fmtAmt(computed.netBalance, currency)} (${netDirLabel})`, 13 + (boxW + gap) * 2, boxY + 13);
 
     // Strict 5-Column Receipt Table: Party Name | Category | You Gave | You Got | Total Balance
@@ -233,19 +240,15 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
       didParseCell: data => {
         if (data.section === 'body' && data.column.index === 4) {
           const rowItem = computed.visibleRows[data.row.index];
-          if (rowItem?.direction === 'get') {
-            data.cell.styles.textColor = [220, 38, 38];
-          } else if (rowItem?.direction === 'give') {
-            data.cell.styles.textColor = [22, 163, 74];
-          } else {
-            data.cell.styles.textColor = [100, 116, 139];
+          if (rowItem) {
+            data.cell.styles.textColor = getBalancePdfColors(rowItem.net, effectiveScope).textRgb;
           }
         }
         if (data.section === 'foot') {
           if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
           if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
           if (data.column.index === 4) {
-            data.cell.styles.textColor = isNetZero ? [100, 116, 139] : isNetGet ? [220, 38, 38] : [22, 163, 74];
+            data.cell.styles.textColor = netBalPdf.textRgb;
           }
         }
       }
@@ -385,16 +388,12 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                 Net Balance
               </div>
               <div
-                className={`text-xl sm:text-2xl font-black font-mono tabular-nums mt-1 ${
-                  isNetZero ? 'text-slate-600' : isNetGet ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                }`}
+                className={`text-xl sm:text-2xl font-black font-mono tabular-nums mt-1 ${netBalColor.textClass}`}
               >
                 {fmtAmt(computed.netBalance, currency)}
               </div>
               <div
-                className={`text-xs font-black mt-0.5 ${
-                  isNetZero ? 'text-slate-500' : isNetGet ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                }`}
+                className={`text-xs font-black mt-0.5 ${netBalColor.textClass}`}
               >
                 {isNetZero ? 'Settled' : isNetGet ? 'You Will Get' : 'You Will Give'} · {computed.visibleRows.length} Parties
               </div>
@@ -439,21 +438,19 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                         <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
                           {r.direction === 'settled' ? (
                             <span className="font-bold text-slate-500">{currency} 0 (Settled)</span>
-                          ) : r.direction === 'get' ? (
-                            <div className="inline-flex flex-col items-end">
-                              <span className="font-black text-[#DC2626]">
-                                {fmtAmt(r.absBalance, currency)}
-                              </span>
-                              <span className="text-[11px] font-bold text-[#DC2626]">You Will Get</span>
-                            </div>
-                          ) : (
-                            <div className="inline-flex flex-col items-end">
-                              <span className="font-black text-[#16A34A]">
-                                {fmtAmt(r.absBalance, currency)}
-                              </span>
-                              <span className="text-[11px] font-bold text-[#16A34A]">You Will Give</span>
-                            </div>
-                          )}
+                          ) : (() => {
+                            const rowSpec = getBalanceColor(r.net, effectiveScope);
+                            return (
+                              <div className="inline-flex flex-col items-end">
+                                <span className={`font-black ${rowSpec.textClass}`}>
+                                  {fmtAmt(r.absBalance, currency)}
+                                </span>
+                                <span className={`text-[11px] font-bold ${rowSpec.textClass}`}>
+                                  {r.direction === 'get' ? 'You Will Get' : 'You Will Give'}
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     ))
@@ -472,9 +469,7 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                       {fmtAmt(computed.totalGet, currency)}
                     </td>
                     <td
-                      className={`px-4 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${
-                        isNetZero ? 'text-slate-600' : isNetGet ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                      }`}
+                      className={`px-4 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${netBalColor.textClass}`}
                     >
                       {fmtAmt(computed.netBalance, currency)} ({netDirLabel})
                     </td>

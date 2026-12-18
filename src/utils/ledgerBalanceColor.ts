@@ -15,27 +15,53 @@ export interface BalanceColorSpec {
   englishFull: 'You Will Get' | 'You Will Give' | 'Settled';
 }
 
+export type LedgerBalanceScope = 'export' | 'local' | 'advance';
+
 /**
  * Single Source of Truth for Ledger Balance Colors across ALL Ledger screens:
- * - balance > 0 (You Will Get)  => RED (#DC2626), text + light red background
- * - balance < 0 (You Will Give) => GREEN (#16A34A), text + light green background
- * - balance == 0 (Settled / Cleared) => GREY
+ * - GOT-side balance (cumulative GOT > cumulative GAVE)  => GREEN (#16A34A)
+ * - GAVE-side balance (cumulative GAVE > cumulative GOT) => RED (#DC2626)
+ * - Zero / Settled balance                               => GREY (#64748B)
+ *
+ * Sign conventions in this app:
+ * - Local Ledger:          balance = opening + GOT - GAVE  (balance > 0 => GOT side GREEN, < 0 => GAVE side RED)
+ * - Export/Advance Ledger: balance = opening + GAVE - GOT  (balance > 0 => GAVE side RED, < 0 => GOT side GREEN)
  */
-export const getBalanceColor = (balance: number): BalanceColorSpec => {
+const RED_BALANCE_SPEC = {
+  hex: '#DC2626',
+  textClass: 'text-[#DC2626]',
+  mutedTextClass: 'text-red-600',
+  bgClass: 'bg-red-50',
+  borderClass: 'border-red-200',
+  badgeClass: 'bg-red-50 text-[#DC2626] border border-red-200',
+  boxClass: 'bg-red-50/80 text-[#DC2626] border border-red-200',
+  pillClass: 'bg-red-100 text-[#DC2626] border border-red-200'
+};
+
+const GREEN_BALANCE_SPEC = {
+  hex: '#16A34A',
+  textClass: 'text-[#16A34A]',
+  mutedTextClass: 'text-green-600',
+  bgClass: 'bg-green-50',
+  borderClass: 'border-green-200',
+  badgeClass: 'bg-green-50 text-[#16A34A] border border-green-200',
+  boxClass: 'bg-green-50/80 text-[#16A34A] border border-green-200',
+  pillClass: 'bg-green-100 text-[#16A34A] border border-green-200'
+};
+
+export const getBalanceColor = (
+  balance: number,
+  scope: LedgerBalanceScope = 'export'
+): BalanceColorSpec => {
   const num = Number(balance) || 0;
   const clean = Math.abs(num) < 0.005 ? 0 : num;
+  const isLocal = scope === 'local';
 
   if (clean > 0) {
+    const palette = isLocal ? GREEN_BALANCE_SPEC : RED_BALANCE_SPEC;
     return {
       direction: 'get',
-      hex: '#DC2626',
-      textClass: 'text-[#DC2626]',
-      mutedTextClass: 'text-red-600',
-      bgClass: 'bg-red-50',
-      borderClass: 'border-red-200',
-      badgeClass: 'bg-red-50 text-[#DC2626] border border-red-200',
-      boxClass: 'bg-red-50/80 text-[#DC2626] border border-red-200',
-      pillClass: 'bg-red-100 text-[#DC2626] border border-red-200',
+      ...palette,
       shortHint: 'You Will Get',
       englishShort: 'You Will Get',
       englishFull: 'You Will Get'
@@ -43,16 +69,10 @@ export const getBalanceColor = (balance: number): BalanceColorSpec => {
   }
 
   if (clean < 0) {
+    const palette = isLocal ? RED_BALANCE_SPEC : GREEN_BALANCE_SPEC;
     return {
       direction: 'give',
-      hex: '#16A34A',
-      textClass: 'text-[#16A34A]',
-      mutedTextClass: 'text-green-600',
-      bgClass: 'bg-green-50',
-      borderClass: 'border-green-200',
-      badgeClass: 'bg-green-50 text-[#16A34A] border border-green-200',
-      boxClass: 'bg-green-50/80 text-[#16A34A] border border-green-200',
-      pillClass: 'bg-green-100 text-[#16A34A] border border-green-200',
+      ...palette,
       shortHint: 'You Will Give',
       englishShort: 'You Will Give',
       englishFull: 'You Will Give'
@@ -83,6 +103,37 @@ export const YOU_GOT_BTN_CLASS = 'bg-[#16A34A] hover:bg-green-700 text-white';
 export const YOU_GAVE_RGB: [number, number, number] = [220, 38, 38];
 export const YOU_GOT_RGB: [number, number, number] = [22, 163, 74];
 export const SETTLED_RGB: [number, number, number] = [100, 116, 139];
+
+export const getBalancePdfColors = (
+  balance: number,
+  scope: LedgerBalanceScope = 'export'
+): {
+  textRgb: [number, number, number];
+  fillRgb: [number, number, number];
+  borderRgb: [number, number, number];
+} => {
+  const num = Number(balance) || 0;
+  const clean = Math.abs(num) < 0.005 ? 0 : num;
+  if (clean === 0) {
+    return {
+      textRgb: SETTLED_RGB,
+      fillRgb: [248, 250, 252],
+      borderRgb: [203, 213, 225]
+    };
+  }
+  const isGotSide = scope === 'local' ? clean > 0 : clean < 0;
+  return isGotSide
+    ? {
+        textRgb: [22, 163, 74],
+        fillRgb: [240, 253, 244],
+        borderRgb: [187, 247, 208]
+      }
+    : {
+        textRgb: [220, 38, 38],
+        fillRgb: [254, 242, 242],
+        borderRgb: [254, 202, 202]
+      };
+};
 
 export type HighAimsBillDirection = 'got' | 'gave';
 
@@ -126,26 +177,24 @@ export const getExportBillHighAimsSpec = (bill: {
 
 /**
  * Row-level Balance column color:
- * - balance > 0 (You Will Get): RED (`text-[#DC2626]`)
- * - balance < 0 (You Will Give): GREEN (`text-[#16A34A]`)
- * - balance == 0 (Settled): SLATE (`text-slate-600`)
+ * - GOT-side balance:  GREEN (`text-[#16A34A]`)
+ * - GAVE-side balance: RED (`text-[#DC2626]`)
+ * - zero / settled:    SLATE (`text-slate-600`)
  */
 export const getLedgerRowBalanceClass = (params: {
   gave?: number;
   got?: number;
   balance?: number;
-}): string => getBalanceColor(Number(params.balance) || 0).textClass;
+  scope?: LedgerBalanceScope;
+}): string => getBalanceColor(Number(params.balance) || 0, params.scope || 'export').textClass;
 
 export const getLedgerRowBalanceRgb = (params: {
   gave?: number;
   got?: number;
   balance?: number;
-}): [number, number, number] => {
-  const bal = Number(params.balance) || 0;
-  if (bal > 0.005) return [220, 38, 38];
-  if (bal < -0.005) return [22, 163, 74];
-  return SETTLED_RGB;
-};
+  scope?: LedgerBalanceScope;
+}): [number, number, number] =>
+  getBalancePdfColors(Number(params.balance) || 0, params.scope || 'export').textRgb;
 
 /**
  * Display-only cleaner for ledger descriptions/details:

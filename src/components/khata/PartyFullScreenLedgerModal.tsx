@@ -7,8 +7,10 @@ import { getExportSellerName } from '../../utils/exportLedgerPdf';
 import { formatJobHolderDateNoTime } from '../../utils/advanceLedger';
 import {
   getBalanceColor,
+  getBalancePdfColors,
   getLedgerRowBalanceClass,
   getLedgerRowBalanceRgb,
+  LedgerBalanceScope,
   SETTLED_RGB,
   YOU_GAVE_RGB,
   YOU_GOT_RGB
@@ -39,6 +41,7 @@ interface PartyFullScreenLedgerModalProps {
   chronologicalRows: FullScreenLedgerRow[];
   currency?: string;
   companyName?: string;
+  ledgerScope?: LedgerBalanceScope;
   onYouGave?: () => void;
   onYouGot?: () => void;
   onClose: () => void;
@@ -58,6 +61,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
   chronologicalRows,
   currency = 'Rs.',
   companyName,
+  ledgerScope,
   onYouGave,
   onYouGot,
   onClose
@@ -86,7 +90,10 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
 
   if (!isOpen) return null;
 
-  const balColor = getBalanceColor(currentBalance);
+  const effectiveScope: LedgerBalanceScope =
+    ledgerScope || (categoryLabel.toLowerCase().includes('local') ? 'local' : categoryLabel.toLowerCase().includes('advance') ? 'advance' : 'export');
+  const balColor = getBalanceColor(currentBalance, effectiveScope);
+  const balPdf = getBalancePdfColors(currentBalance, effectiveScope);
   const sellerName = getExportSellerName(companyName || 'HIGH AIMS ENTERPRISES');
   const fullPartyHeading = categoryLabel
     ? `${partyName} — ${categoryLabel.toUpperCase()}`
@@ -124,7 +131,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
       body:
         displayRows.length > 0
           ? displayRows.map(r => {
-              const rowBalColor = getBalanceColor(r.balance);
+              const rowBalColor = getBalanceColor(r.balance, effectiveScope);
               const detailStr =
                 r.isRealBill && r.billNoLabel
                   ? [r.billNoLabel, r.detailText].filter(Boolean).join(' - ')
@@ -179,13 +186,14 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
             data.cell.styles.fillColor = [240, 253, 244];
           }
           if (data.column.index === 4 && rowItem) {
+            const rowPdf = getBalancePdfColors(rowItem.balance, effectiveScope);
             data.cell.styles.textColor = getLedgerRowBalanceRgb({
               gave: rowItem.debit,
               got: rowItem.credit,
-              balance: rowItem.balance
+              balance: rowItem.balance,
+              scope: effectiveScope
             });
-            const rb = Math.abs(rowItem.balance) < 0.005 ? 0 : rowItem.balance;
-            data.cell.styles.fillColor = rb > 0 ? [254, 242, 242] : rb < 0 ? [240, 253, 244] : [248, 250, 252];
+            data.cell.styles.fillColor = rowPdf.fillRgb;
           }
         }
         if (data.section === 'foot') {
@@ -198,9 +206,8 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
             data.cell.styles.fillColor = [240, 253, 244];
           }
           if (data.column.index === 4) {
-            const cb = Math.abs(currentBalance) < 0.005 ? 0 : currentBalance;
-            data.cell.styles.textColor = cb > 0 ? [220, 38, 38] : cb < 0 ? [22, 163, 74] : SETTLED_RGB;
-            data.cell.styles.fillColor = cb > 0 ? [254, 242, 242] : cb < 0 ? [240, 253, 244] : [248, 250, 252];
+            data.cell.styles.textColor = balPdf.textRgb;
+            data.cell.styles.fillColor = balPdf.fillRgb;
           }
         }
       }
@@ -323,11 +330,12 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                   </tr>
                 ) : (
                   displayRows.map(row => {
-                    const rowColor = getBalanceColor(row.balance);
+                    const rowColor = getBalanceColor(row.balance, effectiveScope);
                     const rowBalClass = getLedgerRowBalanceClass({
                       gave: row.debit,
                       got: row.credit,
-                      balance: row.balance
+                      balance: row.balance,
+                      scope: effectiveScope
                     });
                     return (
                       <tr key={row.id} className={`hover:bg-blue-50/40 ${row.isCancelled ? 'opacity-60 line-through' : ''}`}>

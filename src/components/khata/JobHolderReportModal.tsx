@@ -260,10 +260,10 @@ export const JobHolderReportModal: React.FC<JobHolderReportModalProps> = ({
                               <span className="font-bold text-slate-500">{currency} 0 (Settled)</span>
                             ) : (
                               <div className="inline-flex flex-col items-end">
-                                <span className={`font-black ${isGet ? 'text-green-600' : 'text-red-600'}`}>
+                                <span className={`font-black ${isGet ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                                   {fmtAmt(row.balance, currency)}
                                 </span>
-                                <span className={`text-[11px] font-bold ${isGet ? 'text-green-700' : 'text-red-700'}`}>
+                                <span className={`text-[11px] font-bold ${isGet ? 'text-[#DC2626]' : 'text-[#16A34A]'}`}>
                                   {isGet ? 'You Will Get' : 'You Will Give'}
                                 </span>
                               </div>

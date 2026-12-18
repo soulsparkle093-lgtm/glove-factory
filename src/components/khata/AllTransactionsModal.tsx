@@ -30,6 +30,7 @@ import {
 import {
   formatLedgerEntryDisplay,
   getBalanceColor,
+  getBalancePdfColors,
   sanitizeLedgerText,
   SETTLED_RGB
 } from '../../utils/ledgerBalanceColor';
@@ -550,7 +551,8 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
 
   if (!isOpen) return null;
 
-  const netBalColor = getBalanceColor(totalBalanceSummary);
+  const activeBalanceScope = ledgerScopeFilter === 'local' ? 'local' : ledgerScopeFilter === 'advance' ? 'advance' : 'export';
+  const netBalColor = getBalanceColor(totalBalanceSummary, activeBalanceScope);
   const sellerName = getExportSellerName(settings.factoryName || 'HIGH AIMS ENTERPRISES');
   const currency = settings.currency || 'Rs.';
 
@@ -656,7 +658,8 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     const boxY = 31.5;
     const boxH = 16.5;
 
-    const balRgb = totalBalanceSummary > 0 ? REPORT_GAVE_RGB : totalBalanceSummary < 0 ? REPORT_GOT_RGB : SETTLED_RGB;
+    const netBalPdf = getBalancePdfColors(totalBalanceSummary, activeBalanceScope);
+    const balRgb = netBalPdf.textRgb;
     const balDirLabel =
       totalBalanceSummary > 0 ? 'YOU WILL GET' : totalBalanceSummary < 0 ? 'YOU WILL GIVE' : 'SETTLED';
 
@@ -688,18 +691,8 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
       }
     };
 
-    const balBgRgb: [number, number, number] =
-      totalBalanceSummary > 0.005
-        ? REPORT_GAVE_BG_RGB
-        : totalBalanceSummary < -0.005
-          ? REPORT_GOT_BG_RGB
-          : REPORT_SETTLED_BG_RGB;
-    const balBorderRgb: [number, number, number] =
-      totalBalanceSummary > 0.005
-        ? REPORT_GAVE_BORDER_RGB
-        : totalBalanceSummary < -0.005
-          ? REPORT_GOT_BORDER_RGB
-          : REPORT_SETTLED_BORDER_RGB;
+    const balBgRgb: [number, number, number] = netBalPdf.fillRgb;
+    const balBorderRgb: [number, number, number] = netBalPdf.borderRgb;
 
     drawKpi(
       marginX,
@@ -822,26 +815,12 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
           cy += 0.6;
         }
 
-        // Balance pill: > 0 (You Will Get) => Red, < 0 (You Will Give) => Green, 0 => Grey
+        // Balance pill: GOT-side => Green, GAVE-side => Red, 0 => Grey
         const rowBalClean = Math.abs(r.partyBalanceAfter) < 0.005 ? 0 : r.partyBalanceAfter;
-        const pBg =
-          rowBalClean > 0
-            ? REPORT_GAVE_BG_RGB
-            : rowBalClean < 0
-              ? REPORT_GOT_BG_RGB
-              : REPORT_SETTLED_BG_RGB;
-        const pBorder =
-          rowBalClean > 0
-            ? REPORT_GAVE_BORDER_RGB
-            : rowBalClean < 0
-              ? REPORT_GOT_BORDER_RGB
-              : REPORT_SETTLED_BORDER_RGB;
-        const pText =
-          rowBalClean > 0
-            ? REPORT_GAVE_RGB
-            : rowBalClean < 0
-              ? REPORT_GOT_RGB
-              : REPORT_SETTLED_TEXT_RGB;
+        const rowBalPdf = getBalancePdfColors(rowBalClean, r.scope);
+        const pBg = rowBalPdf.fillRgb;
+        const pBorder = rowBalPdf.borderRgb;
+        const pText = rowBalPdf.textRgb;
         const balText = `Bal. ${fmtRs(rowBalClean, currency)}`;
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(6.8);
@@ -1225,7 +1204,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
                         {row.hasAttachments && <Paperclip className="w-3 h-3 text-blue-600 shrink-0" />}
                       </div>
                       <div className="pt-0.5">
-                        <span className={`inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md font-bold text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap ${getBalanceColor(row.partyBalanceAfter).badgeClass}`}>
+                        <span className={`inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md font-bold text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap ${getBalanceColor(row.partyBalanceAfter, row.scope).badgeClass}`}>
                           Bal. {formatCurrency(Math.abs(row.partyBalanceAfter), currency)}
                         </span>
                       </div>

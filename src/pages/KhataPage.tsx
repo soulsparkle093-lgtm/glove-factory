@@ -5086,18 +5086,18 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 <div className="pt-4 border-t border-slate-100 space-y-2">
                   <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-200/70 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold uppercase text-slate-500">Net Balance</span>
-                    <span className={`text-base font-black font-mono tabular-nums ${getBalanceColor(localNetBalance).textClass}`}>
+                    <span className={`text-base font-black font-mono tabular-nums ${getBalanceColor(localNetBalance, 'local').textClass}`}>
                       {formatCurrency(Math.abs(localNetBalance), settings.currency)}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="rounded-lg bg-rose-50/70 border border-rose-200/70 px-2.5 py-1.5">
-                      <span className="text-[#DC2626] font-bold block">You Will Get</span>
-                      <span className="font-mono font-black text-[#DC2626]">{formatCurrency(localReceivable, settings.currency)}</span>
-                    </div>
                     <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/70 px-2.5 py-1.5">
-                      <span className="text-[#16A34A] font-bold block">You Will Give</span>
-                      <span className="font-mono font-black text-[#16A34A]">{formatCurrency(localPayable, settings.currency)}</span>
+                      <span className="text-[#16A34A] font-bold block">You Will Get</span>
+                      <span className="font-mono font-black text-[#16A34A]">{formatCurrency(localReceivable, settings.currency)}</span>
+                    </div>
+                    <div className="rounded-lg bg-rose-50/70 border border-rose-200/70 px-2.5 py-1.5">
+                      <span className="text-[#DC2626] font-bold block">You Will Give</span>
+                      <span className="font-mono font-black text-[#DC2626]">{formatCurrency(localPayable, settings.currency)}</span>
                     </div>
                   </div>
                   <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1 pt-0.5">
@@ -5731,14 +5731,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   >
                     <div className="grid grid-cols-2 gap-3 flex-1 min-w-0">
                       <div className="min-w-0">
-                        <span className="text-[10px] font-extrabold uppercase text-[#DC2626] block">You Will Get</span>
-                        <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate block">
+                        <span className="text-[10px] font-extrabold uppercase text-[#16A34A] block">You Will Get</span>
+                        <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate block">
                           {formatCurrency(localCombinedSummary.totalWillGet, settings.currency)}
                         </span>
                       </div>
                       <div className="min-w-0 border-l border-slate-200 pl-3">
-                        <span className="text-[10px] font-extrabold uppercase text-[#16A34A] block">You Will Give</span>
-                        <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate block">
+                        <span className="text-[10px] font-extrabold uppercase text-[#DC2626] block">You Will Give</span>
+                        <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate block">
                           {formatCurrency(localCombinedSummary.totalWillGive, settings.currency)}
                         </span>
                       </div>
@@ -5803,7 +5803,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                           const { party } = row;
                           const isSelectedRow = selectedLocalParty?.id === party.id;
                           const balClean = Math.abs(row.balanceDue) < 0.005 ? 0 : row.balanceDue;
-                          const balSpec = getBalanceColor(balClean);
+                          const balSpec = getBalanceColor(balClean, 'local');
                           const openPartyDetail = () => {
                             setSelectedLocalPartyId(party.id);
                             setLocalPartySubTab('entries');
@@ -5912,7 +5912,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                     return true;
                   });
                   const localBal = getLiveBal(selectedLocalParty);
-                  const balColor = getBalanceColor(localBal);
+                  const balColor = getBalanceColor(localBal, 'local');
                   const localTotals = selectedLocalLedgerRows.reduce(
                     (acc, r) => {
                       if (!r.isCancelled) {
@@ -6234,7 +6234,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     const rowBalClass = getLedgerRowBalanceClass({
                                       gave: row.youGave,
                                       got: row.youGot,
-                                      balance: row.balance
+                                      balance: row.balance,
+                                      scope: 'local'
                                     });
                                     return (
                                       <div
@@ -6283,7 +6284,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                             </div>
                                           )}
                                           <div className="mt-1">
-                                            <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums whitespace-nowrap ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                            <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums whitespace-nowrap ${getBalanceColor(row.balance, 'local').badgeClass} ${rowBalClass}`}>
                                               Bal. {formatCurrency(Math.abs(row.balance), settings.currency)}
                                             </span>
                                           </div>
@@ -6641,7 +6642,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                         const rowBalClass = getLedgerRowBalanceClass({
                                           gave: row.youGave,
                                           got: row.youGot,
-                                          balance: row.balance
+                                          balance: row.balance,
+                                          scope: 'local'
                                         });
                                         const rowHasAttachment = Boolean(
                                           (row.linkedBill?.attachments && row.linkedBill.attachments.length > 0) ||
@@ -6703,7 +6705,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                               {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
                                             </td>
                                             <td className="px-2 sm:px-3.5 py-2 text-right align-top whitespace-nowrap">
-                                              <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[10.5px] sm:text-xs tabular-nums ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                              <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[10.5px] sm:text-xs tabular-nums ${getBalanceColor(row.balance, 'local').badgeClass} ${rowBalClass}`}>
                                                 {formatCurrency(Math.abs(row.balance), settings.currency)}
                                               </span>
                                             </td>
@@ -6975,7 +6977,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                     const rowBalClass = getLedgerRowBalanceClass({
                                       gave: row.youGave,
                                       got: row.youGot,
-                                      balance: row.balance
+                                      balance: row.balance,
+                                      scope: 'local'
                                     });
                                     const rowHasAttachment = Boolean(
                                       (row.linkedBill?.attachments && row.linkedBill.attachments.length > 0) ||
@@ -7037,7 +7040,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                           {row.youGot > 0 ? formatCurrency(row.youGot, settings.currency) : '-'}
                                         </td>
                                         <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                                          <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[11px] tabular-nums ${getBalanceColor(row.balance).badgeClass} ${rowBalClass}`}>
+                                          <span className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono font-bold text-[11px] tabular-nums ${getBalanceColor(row.balance, 'local').badgeClass} ${rowBalClass}`}>
                                             {formatCurrency(Math.abs(row.balance), settings.currency)}
                                           </span>
                                         </td>
@@ -7388,7 +7391,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                 </div>
                                 <div className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
                                   <span className="text-[9px] font-bold uppercase text-slate-500 block">BALANCE</span>
-                                  <span className={`font-mono font-black ${getBalanceColor(isGive ? -bal : bal).textClass}`}>
+                                  <span className={`font-mono font-black ${getBalanceColor(isGive ? -bal : bal, 'local').textClass}`}>
                                     {formatCurrency(bal, settings.currency)}
                                   </span>
                                 </div>
@@ -7570,7 +7573,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                                   <td className="py-3.5 px-4 text-right font-mono tabular-nums text-emerald-700 font-bold whitespace-nowrap">
                                     {formatCurrency(paid, settings.currency)}
                                   </td>
-                                  <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap ${getBalanceColor(isGive ? -bal : bal).textClass}`}>
+                                  <td className={`py-3.5 px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap ${getBalanceColor(isGive ? -bal : bal, 'local').textClass}`}>
                                     {formatCurrency(bal, settings.currency)}
                                   </td>
                                   <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
@@ -17950,8 +17953,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 .sort((a, b) => toSortableDateTime(a.date, a.createdAt).localeCompare(toSortableDateTime(b.date, b.createdAt)));
               let bal = Number(p.openingBalance) || 0;
               const liveBalVal = Math.abs(getLiveBal(p)) < 0.005 ? 0 : getLiveBal(p);
-              const liveBalClr = getBalanceColor(liveBalVal);
-              const openBalClr = getBalanceColor(bal);
+              const balScope = isLocalScope ? 'local' : 'export';
+              const liveBalClr = getBalanceColor(liveBalVal, balScope);
+              const openBalClr = getBalanceColor(bal, balScope);
               return (
                 <div>
                   <div className="mb-4 flex justify-between font-bold">
@@ -17996,7 +18000,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                         bal += isDebit ? t.amount : -t.amount;
                         const col1Amt = isLocalScope ? (!isDebit ? t.amount : 0) : (isDebit ? t.amount : 0);
                         const col2Amt = isLocalScope ? (isDebit ? t.amount : 0) : (!isDebit ? t.amount : 0);
-                        const rowBalClr = getBalanceColor(bal);
+                        const rowBalClr = getBalanceColor(bal, balScope);
                         return (
                           <tr key={t.id}>
                             <td className="border border-slate-300 p-2">{formatDDMMYYYY(t.date)}</td>
@@ -18875,6 +18879,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         <OrangeViewReportModal
           isOpen={Boolean(orangeReportScope)}
           initialIncludeZeroBalance={orangeReportIncludeZero}
+          ledgerScope={orangeReportScope === 'local' ? 'local' : 'export'}
           title={
             orangeReportScope === 'local'
               ? `Local Ledger — ${
@@ -18991,6 +18996,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         <PartyFullScreenLedgerModal
           isOpen={true}
           partyName={selectedLocalParty.name}
+          ledgerScope="local"
           categoryLabel={
             allLocalCompanyRows.find(r => r.party.id === selectedLocalParty.id)?.categoryLabel || 'LOCAL LEDGER'
           }
@@ -19035,6 +19041,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         <PartyFullScreenLedgerModal
           isOpen={true}
           partyName={selectedExportParty.name}
+          ledgerScope="export"
           categoryLabel={
             allExportCompanyRows.find(r => r.party.id === selectedExportParty.id)?.categoryLabel || 'EXPORT LEDGER'
           }
@@ -19166,7 +19173,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           : [];
         const matchedRow = partyRows.find(r => r.rawTx?.id === viewedEntryDetail.id || r.id === viewedEntryDetail.id);
         const runningBal = matchedRow ? matchedRow.balance : (entryParty ? getLiveBal(entryParty) : 0);
-        const runColor = getBalanceColor(runningBal);
+        const runColor = getBalanceColor(runningBal, isLocalEntry ? 'local' : 'export');
         const hasAtt = Boolean(viewedEntryDetail.attachments && viewedEntryDetail.attachments.length > 0);
         const canQuickMove = viewedEntryDetail.referenceType !== 'receive_bill' || viewedEntryDetail.entryKind === 'random_entry';
         const detailText = sanitizeLedgerText(
@@ -19431,18 +19438,26 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 .
               </p>
               <div className="grid grid-cols-2 gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3">
-                <div>
-                  <span className="text-[10px] font-bold uppercase text-slate-500 block">Old Balance</span>
-                  <span className={`font-mono font-black text-sm ${getBalanceColor(pendingTxDirectionConfirm.oldBal).textClass}`}>
-                    {formatCurrency(Math.abs(pendingTxDirectionConfirm.oldBal), settings.currency)}
-                  </span>
-                </div>
-                <div className="border-l border-slate-200 pl-3">
-                  <span className="text-[10px] font-bold uppercase text-slate-500 block">New Balance</span>
-                  <span className={`font-mono font-black text-sm ${getBalanceColor(pendingTxDirectionConfirm.newBal).textClass}`}>
-                    {formatCurrency(Math.abs(pendingTxDirectionConfirm.newBal), settings.currency)}
-                  </span>
-                </div>
+                {(() => {
+                  const pObj = parties.find(x => x.id === pendingTxDirectionConfirm.tx.partyId);
+                  const txScope = pendingTxDirectionConfirm.tx.ledgerScope === 'local' || pObj?.ledgerScope === 'local' ? 'local' : 'export';
+                  return (
+                    <>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Old Balance</span>
+                        <span className={`font-mono font-black text-sm ${getBalanceColor(pendingTxDirectionConfirm.oldBal, txScope).textClass}`}>
+                          {formatCurrency(Math.abs(pendingTxDirectionConfirm.oldBal), settings.currency)}
+                        </span>
+                      </div>
+                      <div className="border-l border-slate-200 pl-3">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">New Balance</span>
+                        <span className={`font-mono font-black text-sm ${getBalanceColor(pendingTxDirectionConfirm.newBal, txScope).textClass}`}>
+                          {formatCurrency(Math.abs(pendingTxDirectionConfirm.newBal), settings.currency)}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
@@ -19569,13 +19584,13 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 <div className="grid grid-cols-2 gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs">
                   <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Current Balance</span>
-                    <span className={`font-mono font-black text-sm ${getBalanceColor(oldBal).textClass}`}>
+                    <span className={`font-mono font-black text-sm ${getBalanceColor(oldBal, isLocalTarget ? 'local' : 'export').textClass}`}>
                       {formatCurrency(Math.abs(oldBal), settings.currency)}
                     </span>
                   </div>
                   <div className="border-l border-slate-200 pl-3">
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">After Move</span>
-                    <span className={`font-mono font-black text-sm ${getBalanceColor(newBal).textClass}`}>
+                    <span className={`font-mono font-black text-sm ${getBalanceColor(newBal, isLocalTarget ? 'local' : 'export').textClass}`}>
                       {formatCurrency(Math.abs(newBal), settings.currency)}
                     </span>
                   </div>

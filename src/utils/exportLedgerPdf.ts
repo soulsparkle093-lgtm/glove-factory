@@ -9,8 +9,10 @@ import { toPlainDateYMD } from './factoryFormatters';
 import { openPdfInViewer, sharePdfDocument } from './pdfViewerBus';
 import {
   formatLedgerEntryDisplay,
+  getBalancePdfColors,
   getExportBillHighAimsSpec,
   getLedgerRowBalanceRgb,
+  LedgerBalanceScope,
   sanitizeLedgerText,
   SETTLED_RGB,
   stripHashes,
@@ -158,28 +160,28 @@ export const downloadExportPartyListPdf = (params: {
   const cleanNetTotal = totalWillGet - totalWillGive;
   const netDir = Math.abs(cleanNetTotal) < 0.005 ? 'Settled' : cleanNetTotal > 0 ? 'You Will Get' : 'You Will Give';
 
+  const listScope: LedgerBalanceScope = ledgerLabel.toLowerCase().includes('local') ? 'local' : ledgerLabel.toLowerCase().includes('advance') ? 'advance' : 'export';
+  const netPdf = getBalancePdfColors(cleanNetTotal, listScope);
   drawWhiteHeader(doc, sellerName, `${ledgerLabel.toUpperCase()} — ${tabLabel}`);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   let sx = 10;
   const giveText = `Total You Will Give: ${formatRs(totalWillGive, currency)}`;
-  doc.setTextColor(...YOU_GOT_RGB);
+  doc.setTextColor(...(listScope === 'local' ? YOU_GAVE_RGB : YOU_GOT_RGB));
   doc.text(giveText, sx, 34);
   sx += doc.getTextWidth(giveText);
   doc.setTextColor(71, 85, 105);
   doc.text('   |   ', sx, 34);
   sx += doc.getTextWidth('   |   ');
   const getText = `Total You Will Get: ${formatRs(totalWillGet, currency)}`;
-  doc.setTextColor(...YOU_GAVE_RGB);
+  doc.setTextColor(...(listScope === 'local' ? YOU_GOT_RGB : YOU_GAVE_RGB));
   doc.text(getText, sx, 34);
   sx += doc.getTextWidth(getText);
   doc.setTextColor(71, 85, 105);
   doc.text('   |   ', sx, 34);
   sx += doc.getTextWidth('   |   ');
-  const netRgb =
-    Math.abs(cleanNetTotal) < 0.005 ? SETTLED_RGB : cleanNetTotal > 0 ? YOU_GAVE_RGB : YOU_GOT_RGB;
-  doc.setTextColor(...netRgb);
+  doc.setTextColor(...netPdf.textRgb);
   doc.text(`Net: ${formatRs(cleanNetTotal, currency)} (${netDir})`, sx, 34);
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
@@ -271,9 +273,9 @@ export const downloadExportPartyListPdf = (params: {
         if (data.column.index === 4) {
           const r = filteredRows[data.row.index];
           if (r) {
-            const b = Math.abs(Number(r.balanceDue) || 0) < 0.005 ? 0 : Number(r.balanceDue) || 0;
-            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : SETTLED_RGB;
-            data.cell.styles.fillColor = b > 0 ? [254, 242, 242] : b < 0 ? [240, 253, 244] : [248, 250, 252];
+            const pdfColors = getBalancePdfColors(Number(r.balanceDue) || 0, listScope);
+            data.cell.styles.textColor = pdfColors.textRgb;
+            data.cell.styles.fillColor = pdfColors.fillRgb;
           }
         }
       }
@@ -287,10 +289,8 @@ export const downloadExportPartyListPdf = (params: {
           data.cell.styles.fillColor = [240, 253, 244];
         }
         if (data.column.index === 4) {
-          data.cell.styles.textColor =
-            Math.abs(cleanNetTotal) < 0.005 ? SETTLED_RGB : cleanNetTotal > 0 ? [220, 38, 38] : [22, 163, 74];
-          data.cell.styles.fillColor =
-            Math.abs(cleanNetTotal) < 0.005 ? [248, 250, 252] : cleanNetTotal > 0 ? [254, 242, 242] : [240, 253, 244];
+          data.cell.styles.textColor = netPdf.textRgb;
+          data.cell.styles.fillColor = netPdf.fillRgb;
         }
       }
     }
@@ -356,9 +356,15 @@ export const downloadExportPartyKhataPdf = (params: {
     39.5
   );
 
+  const partyScope: LedgerBalanceScope =
+    ledgerLabel.toLowerCase().includes('local') || party.ledgerScope === 'local'
+      ? 'local'
+      : ledgerLabel.toLowerCase().includes('advance')
+        ? 'advance'
+        : 'export';
+  const finalBalPdf = getBalancePdfColors(cleanFinalBal, partyScope);
   doc.setFontSize(10.5);
-  const headerBalRgb = cleanFinalBal === 0 ? SETTLED_RGB : cleanFinalBal > 0 ? YOU_GAVE_RGB : YOU_GOT_RGB;
-  doc.setTextColor(...headerBalRgb);
+  doc.setTextColor(...finalBalPdf.textRgb);
   doc.text(
     `Total Balance: ${formatRs(cleanFinalBal, currency)} (${balLabel})`,
     pageWidth - 10,
@@ -458,13 +464,14 @@ export const downloadExportPartyKhataPdf = (params: {
         if (data.column.index === 4 && rowItem) {
           const gaveAmt = Number(rowItem.youGave ?? rowItem.billAmount ?? 0);
           const gotAmt = Number(rowItem.youGot ?? rowItem.paymentReceived ?? 0);
+          const rowPdf = getBalancePdfColors(rowItem.balance, partyScope);
           data.cell.styles.textColor = getLedgerRowBalanceRgb({
             gave: gaveAmt,
             got: gotAmt,
-            balance: rowItem.balance
+            balance: rowItem.balance,
+            scope: partyScope
           });
-          const rb = Math.abs(rowItem.balance) < 0.005 ? 0 : rowItem.balance;
-          data.cell.styles.fillColor = rb > 0 ? [254, 242, 242] : rb < 0 ? [240, 253, 244] : [248, 250, 252];
+          data.cell.styles.fillColor = rowPdf.fillRgb;
         }
       }
       if (data.section === 'foot') {
@@ -477,10 +484,8 @@ export const downloadExportPartyKhataPdf = (params: {
           data.cell.styles.fillColor = [240, 253, 244];
         }
         if (data.column.index === 4) {
-          data.cell.styles.textColor =
-            cleanFinalBal === 0 ? SETTLED_RGB : cleanFinalBal > 0 ? [220, 38, 38] : [22, 163, 74];
-          data.cell.styles.fillColor =
-            cleanFinalBal === 0 ? [248, 250, 252] : cleanFinalBal > 0 ? [254, 242, 242] : [240, 253, 244];
+          data.cell.styles.textColor = finalBalPdf.textRgb;
+          data.cell.styles.fillColor = finalBalPdf.fillRgb;
         }
       }
     }
