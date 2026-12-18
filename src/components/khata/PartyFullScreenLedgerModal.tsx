@@ -152,8 +152,8 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
       styles: { fontSize: 9.5, cellPadding: 2.5, textColor: [0, 0, 0], lineColor: [71, 85, 105], fontStyle: 'bold' },
       columnStyles: {
         0: { cellWidth: 26 },
-        2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38], fontStyle: 'bold' },
-        3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74], fontStyle: 'bold' },
+        2: { halign: 'right', cellWidth: 31, textColor: YOU_GAVE_RGB, fontStyle: 'bold' },
+        3: { halign: 'right', cellWidth: 31, textColor: YOU_GOT_RGB, fontStyle: 'bold' },
         4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
       },
       didParseCell: data => {
@@ -333,10 +333,10 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                             </span>
                           )}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.debit > 0 ? 'text-red-600' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.debit > 0 ? 'text-[#16A34A]' : 'text-slate-400'}`}>
                           {fmtZeroOrAmt(row.debit, currency)}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.credit > 0 ? 'text-green-600' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-black ${row.credit > 0 ? 'text-[#DC2626]' : 'text-slate-400'}`}>
                           {fmtZeroOrAmt(row.credit, currency)}
                         </td>
                         <td className={`px-4 py-3 text-right font-mono tabular-nums font-black whitespace-nowrap ${rowBalClass}`}>
@@ -354,10 +354,10 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
                   <td className="px-4 py-4 text-blue-800 text-xs sm:text-sm font-bold">
                     {chronologicalRows.length} Entries
                   </td>
-                  <td className="px-4 py-4 text-right font-mono tabular-nums text-red-700">
+                  <td className="px-4 py-4 text-right font-mono tabular-nums text-[#16A34A]">
                     {fmtAmt(totals.totalDebit, currency)}
                   </td>
-                  <td className="px-4 py-4 text-right font-mono tabular-nums text-green-700">
+                  <td className="px-4 py-4 text-right font-mono tabular-nums text-[#DC2626]">
                     {fmtAmt(totals.totalCredit, currency)}
                   </td>
                   <td className={`px-4 py-4 text-right font-mono tabular-nums whitespace-nowrap ${balColor.textClass}`}>
@@ -370,14 +370,14 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
         </div>
       </div>
 
-      {/* Bottom Fixed Action Buttons (V30: YOU GAVE Rs. Red + YOU GOT Rs. Green) */}
+      {/* Bottom Fixed Action Buttons (YOU GAVE Rs. Green + YOU GOT Rs. Red) */}
       {(onYouGave || onYouGot) && (
         <div className="shrink-0 bg-white border-t border-slate-200 px-3 sm:px-5 py-3 grid grid-cols-2 gap-3 print:hidden">
           <button
             type="button"
             onClick={onYouGave}
             disabled={!onYouGave}
-            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
           >
             YOU GAVE {currency}
           </button>
@@ -385,7 +385,7 @@ export const PartyFullScreenLedgerModal: React.FC<PartyFullScreenLedgerModalProp
             type="button"
             onClick={onYouGot}
             disabled={!onYouGot}
-            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-sm sm:text-base font-black tracking-wide shadow-xs cursor-pointer transition disabled:opacity-50"
           >
             YOU GOT {currency}
           </button>

@@ -2696,7 +2696,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                         </div>
                       </div>
 
-                      {(comp.exportDeliveriesCount ?? 0) > 0 && (
+                      {!comp.isCompleted && (comp.exportDeliveriesCount ?? 0) > 0 && (
                         <div className="rounded-xl bg-indigo-50/80 border border-indigo-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
                           <span className="inline-flex items-center gap-1.5 font-bold text-indigo-900">
                             <Receipt className="w-3.5 h-3.5 text-indigo-600 shrink-0" />

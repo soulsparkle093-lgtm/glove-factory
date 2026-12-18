@@ -231,8 +231,8 @@ export const downloadExportPartyListPdf = (params: {
     },
     columnStyles: {
       1: { cellWidth: 28 },
-      2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
-      3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
+      2: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
+      3: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
       4: { halign: 'right', cellWidth: 46, fontStyle: 'bold' }
     },
     didParseCell: data => {
@@ -386,8 +386,8 @@ export const downloadExportPartyKhataPdf = (params: {
     },
     columnStyles: {
       0: { cellWidth: 25 },
-      2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
-      3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
+      2: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
+      3: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
       4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
     },
     didParseCell: data => {
@@ -564,7 +564,7 @@ export const buildExportBillPdfDoc = (params: {
             const isGiveEntry = bill.entryType === 'give';
             const baseGave = bill.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
             const isGaveSide = effBillAmt < 0 ? !baseGave : baseGave;
-            data.cell.styles.textColor = isGaveSide ? [220, 38, 38] : [22, 163, 74];
+            data.cell.styles.textColor = isGaveSide ? [22, 163, 74] : [220, 38, 38];
           }
         }
       }
@@ -877,7 +877,7 @@ export const downloadAllExportBillsPdf = (params: {
             const isGiveEntry = b.entryType === 'give';
             const baseGave = b.ledgerScope === 'local' ? isGiveEntry : !isGiveEntry;
             const isGaveSide = (Number(b.billAmount) || 0) < 0 ? !baseGave : baseGave;
-            data.cell.styles.textColor = isGaveSide ? [220, 38, 38] : [22, 163, 74];
+            data.cell.styles.textColor = isGaveSide ? [22, 163, 74] : [220, 38, 38];
           }
         }
       }
@@ -1014,7 +1014,7 @@ export const downloadExportPaymentsPdf = (params: {
       if (data.section === 'body' && (data.column.index === 4 || data.column.index === 6)) {
         const tx = transactions[data.row.index];
         if (tx) {
-          data.cell.styles.textColor = tx.type === 'debit' ? [220, 38, 38] : [22, 163, 74];
+          data.cell.styles.textColor = tx.type === 'debit' ? [22, 163, 74] : [220, 38, 38];
         }
       }
     }

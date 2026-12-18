@@ -78,6 +78,17 @@ interface CreateLocalPaperBillModalProps {
     description?: string;
     advanceLedgerAdjustment?: AdvanceLedgerAdjustmentInput;
   }) => Promise<void>;
+  onConvertToRandomEntry?: (payload: {
+    editingBillId: string;
+    partyId: string;
+    companyName: string;
+    billNo: string;
+    date: string;
+    entryType: 'give' | 'take';
+    amount: number;
+    description: string;
+    attachments: BillAttachment[];
+  }) => Promise<void>;
 }
 
 function formatSigned(val: number, currency: string): string {
@@ -94,8 +105,11 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
   defaultBillNo,
   editingBill,
   currency,
-  onSave
+  onSave,
+  onConvertToRandomEntry
 }) => {
+  const [paperMode, setPaperMode] = useState<'paper_bill' | 'random_entry'>('paper_bill');
+  const [randomAmountInput, setRandomAmountInput] = useState('');
   const [selectedPartyId, setSelectedPartyId] = useState('');
   const [entryType, setEntryType] = useState<'give' | 'take'>('take');
   const [billCategory, setBillCategory] = useState<BillCategory>('gloves_pairs');
@@ -253,6 +267,12 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
     }
     setAdvLedgerAdj(null);
     setOpenedOptional({});
+    setPaperMode(editingBill?.entryKind === 'random_entry' ? 'random_entry' : 'paper_bill');
+    setRandomAmountInput(
+      editingBill && Math.abs(Number(editingBill.billAmount) || 0) > 0
+        ? String(Math.abs(Number(editingBill.billAmount) || 0))
+        : ''
+    );
   }, [isOpen, editingBill, party, localParties, defaultBillNo]);
 
   useEffect(() => {
@@ -376,6 +396,39 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
+
+    if (paperMode === 'random_entry' && editingBill && onConvertToRandomEntry) {
+      const amt = Math.abs(Number(randomAmountInput) || 0);
+      const hasValidAtt = attachments.some(a => a && a.url);
+      if (amt <= 0 && !hasValidAtt) {
+        setErrorMsg('Enter a valid amount greater than 0 or attach a PDF / Picture.');
+        return;
+      }
+      setErrorMsg('');
+      try {
+        setIsSaving(true);
+        await onConvertToRandomEntry({
+          editingBillId: editingBill.id,
+          partyId: activeParty?.id || editingBill.partyId || '',
+          companyName: activeParty?.name || editingBill.companyName || 'Unassigned',
+          billNo: billNo.trim(),
+          date: toPlainDateYMD(billDate) || getTodayKarachiDate(),
+          entryType,
+          amount: amt,
+          description:
+            notes.trim() ||
+            (entryType === 'give' ? 'You Gave' : 'You Got'),
+          attachments
+        });
+        onClose();
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Could not convert Local Bill to Random Entry.');
+      } finally {
+        setIsSaving(false);
+      }
+      return;
+    }
+
     if (!billNo.trim()) {
       setErrorMsg('Bill No. is required.');
       return;
@@ -561,6 +614,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                   })
                 );
               } else if (data.totalAmount > 0) {
+                setRandomAmountInput(String(data.totalAmount));
                 setRows([
                   {
                     id: `pbi-ai-${Date.now()}`,
@@ -576,6 +630,140 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
             }}
           />
 
+          {editingBill && onConvertToRandomEntry && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 space-y-1.5">
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-600 px-1">
+                Entry Type Select Karen:
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaperMode('paper_bill')}
+                  className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                    paperMode === 'paper_bill'
+                      ? 'bg-blue-700 text-white border-blue-800 shadow-xs'
+                      : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-50'
+                  }`}
+                >
+                  Paper Bill (Full)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaperMode('random_entry');
+                    if (!randomAmountInput && Math.abs(calc.netTotal) > 0) {
+                      setRandomAmountInput(String(Math.abs(calc.netTotal)));
+                    }
+                  }}
+                  className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                    paperMode === 'random_entry'
+                      ? 'bg-[#16A34A] text-white border-emerald-700 shadow-xs'
+                      : 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  Random Entry (Sirf Ledger)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {paperMode === 'random_entry' && editingBill ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase text-slate-700">
+                  Ledger Side:
+                </span>
+                <div className="grid grid-cols-2 gap-2 flex-1 min-w-[200px]">
+                  <button
+                    type="button"
+                    onClick={() => setEntryType('give')}
+                    className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                      entryType === 'give'
+                        ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                        : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
+                    }`}
+                  >
+                    You Gave
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEntryType('take')}
+                    className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
+                      entryType === 'take'
+                        ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                        : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
+                    }`}
+                  >
+                    You Got
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Local Party *</label>
+                  <select
+                    value={selectedPartyId}
+                    onChange={e => setSelectedPartyId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-xs"
+                  >
+                    {localParties.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Amount ({currency}) *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={randomAmountInput}
+                    onChange={e => setRandomAmountInput(e.target.value)}
+                    onFocus={e => e.target.select()}
+                    placeholder="Amount"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-black text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Date *</label>
+                  <DateInputDMY
+                    required
+                    value={billDate}
+                    onChange={setBillDate}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Bill / Slip No. (Optional)</label>
+                  <input
+                    type="text"
+                    value={billNo}
+                    onChange={e => setBillNo(e.target.value)}
+                    placeholder="Optional reference"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Details / Description</label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={e => setNotes(e.target.value)}
+                  placeholder="e.g. Cash / Material / Adjustment"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                />
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Ledger Entry Side & Bill Type Selector */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -588,8 +776,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                   onClick={() => setEntryType('give')}
                   className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                     entryType === 'give'
-                      ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
-                      : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
+                      ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
+                      : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
                   }`}
                 >
                   You Gave
@@ -599,8 +787,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                   onClick={() => setEntryType('take')}
                   className={`px-3 py-2 rounded-lg text-xs font-black border-2 transition cursor-pointer ${
                     entryType === 'take'
-                      ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-xs'
-                      : 'bg-white text-[#16A34A] border-emerald-200 hover:bg-emerald-50'
+                      ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                      : 'bg-white text-[#DC2626] border-rose-200 hover:bg-rose-50'
                   }`}
                 >
                   You Got
@@ -1215,9 +1403,9 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                       }}
                       className={`w-32 px-2.5 py-1 rounded-lg border border-slate-300 font-mono font-black text-right ${
                         calc.preBalance < 0
-                          ? 'text-rose-700'
+                          ? 'text-[#16A34A]'
                           : calc.preBalance > 0
-                            ? 'text-emerald-700'
+                            ? 'text-[#DC2626]'
                             : 'text-slate-700'
                       }`}
                     />
@@ -1277,9 +1465,9 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                 <div
                   className={`px-3.5 py-2.5 border-t-2 ${
                     calc.balanceStatus === 'give'
-                      ? 'bg-rose-50 border-rose-300 text-rose-700'
+                      ? 'bg-emerald-50 border-emerald-300 text-[#16A34A]'
                       : calc.balanceStatus === 'get'
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                        ? 'bg-rose-50 border-rose-300 text-[#DC2626]'
                         : 'bg-slate-100 border-slate-300 text-slate-700'
                   }`}
                 >
@@ -1294,6 +1482,8 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
               </div>
             </div>
           </div>
+          </>
+          )}
 
           <BillAttachmentsField
             attachments={attachments}
@@ -1301,7 +1491,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
             disabled={isSaving}
           />
 
-          {!editingBill && (
+          {!editingBill && paperMode !== 'random_entry' && (
             <AdvanceAdjustmentSection
               selectedPartyName={activeParty?.name}
               billAmount={Math.max(0, calc.subTotal)}
@@ -1334,7 +1524,15 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
             className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
           >
             {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-            <span>{isSaving ? 'Saving...' : editingBill ? 'Update Local Bill' : 'Save Local Bill'}</span>
+            <span>
+              {isSaving
+                ? 'Saving...'
+                : paperMode === 'random_entry' && editingBill
+                  ? 'Save as Random Entry'
+                  : editingBill
+                    ? 'Update Local Bill'
+                    : 'Save Local Bill'}
+            </span>
           </button>
         </div>
       </form>

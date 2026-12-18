@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ArrowLeft, ChevronRight, Download, Eye, EyeOff, Printer, Search, Share2, SlidersHorizontal, Users } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, Eye, EyeOff, History, Printer, Search, Share2, SlidersHorizontal, Users } from 'lucide-react';
 import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
 import { formatDDMMYYYY, getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
@@ -24,6 +24,7 @@ interface AllPartiesDirectoryViewProps {
   currency?: string;
   companyName?: string;
   onOpenParty: (row: DigiKhataPartyRow) => void;
+  onOpenAllTransactions?: () => void;
   onBack: () => void;
 }
 
@@ -44,6 +45,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
   currency = 'Rs.',
   companyName,
   onOpenParty,
+  onOpenAllTransactions,
   onBack
 }) => {
   const [filterKind, setFilterKind] = useState<'all' | 'party' | 'banda'>('all');
@@ -135,8 +137,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
       footStyles: { fillColor: [239, 246, 255], textColor: [15, 23, 42], fontStyle: 'bold', lineColor: [30, 41, 59] },
       columnStyles: {
         1: { cellWidth: 28 },
-        2: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [220, 38, 38] },
-        3: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [22, 163, 74] },
+        2: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [22, 163, 74] },
+        3: { halign: 'right', cellWidth: 28, fontStyle: 'bold', textColor: [220, 38, 38] },
         4: { halign: 'right', cellWidth: 42, fontStyle: 'bold' }
       },
       didParseCell: data => {
@@ -144,15 +146,15 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
           const r = filteredRows[data.row.index];
           if (r) {
             const b = Math.abs(Number(r.balance) || 0) < 0.005 ? 0 : Number(r.balance) || 0;
-            data.cell.styles.textColor = b > 0 ? [22, 163, 74] : b < 0 ? [220, 38, 38] : [100, 116, 139];
+            data.cell.styles.textColor = b > 0 ? [220, 38, 38] : b < 0 ? [22, 163, 74] : [100, 116, 139];
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
-          if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 2) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 3) data.cell.styles.textColor = [220, 38, 38];
           if (data.column.index === 4) {
             const nb = Math.abs(totals.netBalance) < 0.005 ? 0 : totals.netBalance;
-            data.cell.styles.textColor = nb > 0 ? [22, 163, 74] : nb < 0 ? [220, 38, 38] : [100, 116, 139];
+            data.cell.styles.textColor = nb > 0 ? [220, 38, 38] : nb < 0 ? [22, 163, 74] : [100, 116, 139];
           }
         }
       }
@@ -243,6 +245,19 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
               <Download className="w-3.5 h-3.5" />
               <span>PDF</span>
             </button>
+            {onOpenAllTransactions && (
+              <button
+                type="button"
+                onClick={onOpenAllTransactions}
+                title="All Transactions"
+                aria-label="All Transactions"
+                className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[12px] font-black cursor-pointer transition whitespace-nowrap"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">All Transactions</span>
+                <span className="sm:hidden">All Tx</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSharePdf}
@@ -305,18 +320,30 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
-            <div className="rounded-xl bg-red-50/75 border border-red-200/80 px-3.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => onOpenAllTransactions?.()}
+              className={`rounded-xl bg-green-50/75 border border-green-200/80 px-3.5 py-2.5 text-left transition ${
+                onOpenAllTransactions ? 'hover:bg-green-100/70 cursor-pointer' : 'cursor-default'
+              }`}
+            >
               <div className="text-[12px] font-bold text-slate-600">You will give</div>
-              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#DC2626] truncate">
+              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#16A34A] truncate">
                 {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`}
               </div>
-            </div>
-            <div className="rounded-xl bg-green-50/75 border border-green-200/80 px-3.5 py-2.5">
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAllTransactions?.()}
+              className={`rounded-xl bg-red-50/75 border border-red-200/80 px-3.5 py-2.5 text-left transition ${
+                onOpenAllTransactions ? 'hover:bg-red-100/70 cursor-pointer' : 'cursor-default'
+              }`}
+            >
               <div className="text-[12px] font-bold text-slate-600">You will get</div>
-              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#16A34A] truncate">
+              <div className="mt-0.5 text-[16px] sm:text-[18px] font-black font-mono tabular-nums text-[#DC2626] truncate">
                 {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`}
               </div>
-            </div>
+            </button>
           </div>
         </div>
 
@@ -362,7 +389,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                 const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
                 const isGet = cleanBal > 0;
                 const isGive = cleanBal < 0;
-                const balTextColor = isGet ? 'text-[#16A34A]' : isGive ? 'text-[#DC2626]' : 'text-slate-500';
+                const balTextColor = isGet ? 'text-[#DC2626]' : isGive ? 'text-[#16A34A]' : 'text-slate-500';
                 const balHint = isGet ? 'You Will Get' : isGive ? 'You Will Give' : 'Settled';
                 const lastAct = row.lastActivity
                   ? formatJobHolderDateNoTime(row.lastActivity, row.lastActivity)
@@ -457,10 +484,10 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                         <td className="px-4 py-3.5 font-mono text-xs sm:text-sm font-semibold text-slate-600 whitespace-nowrap">
                           {lastAct}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-red-600 whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#16A34A] whitespace-nowrap">
                           {hideBalances ? '•••••' : giveAmt > 0 ? fmtAmt(giveAmt, currency) : <span className="text-slate-300">0</span>}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-green-600 whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#DC2626] whitespace-nowrap">
                           {hideBalances ? '•••••' : getAmt > 0 ? fmtAmt(getAmt, currency) : <span className="text-slate-300">0</span>}
                         </td>
                         <td className="px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums font-black text-[14px] whitespace-nowrap">
@@ -469,9 +496,9 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                           ) : cleanBal === 0 ? (
                             <span className="text-slate-500 font-bold">0 (Settled)</span>
                           ) : cleanBal > 0 ? (
-                            <span className="text-[#16A34A]">{fmtAmt(cleanBal, currency)}</span>
-                          ) : (
                             <span className="text-[#DC2626]">{fmtAmt(cleanBal, currency)}</span>
+                          ) : (
+                            <span className="text-[#16A34A]">{fmtAmt(cleanBal, currency)}</span>
                           )}
                         </td>
                         <td className="px-3 py-3 text-center">
@@ -494,10 +521,10 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                     {filterKind === 'all' ? 'All Accounts' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only'}
                   </td>
                   <td className="px-4 py-3.5"></td>
-                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-red-700 whitespace-nowrap">
+                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
                     {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-US')}`}
                   </td>
-                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-green-700 whitespace-nowrap">
+                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
                     {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-US')}`}
                   </td>
                   <td
@@ -505,8 +532,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                       Math.abs(totals.netBalance) < 0.005
                         ? 'text-slate-600'
                         : totals.netBalance > 0
-                          ? 'text-green-700'
-                          : 'text-red-700'
+                          ? 'text-[#DC2626]'
+                          : 'text-[#16A34A]'
                     }`}
                   >
                     {hideBalances ? '•••••' : `${fmtAmt(totals.netBalance, currency)} (${Math.abs(totals.netBalance) < 0.005 ? 'Settled' : totals.netBalance > 0 ? 'You Will Get' : 'You Will Give'})`}

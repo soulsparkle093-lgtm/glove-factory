@@ -844,6 +844,7 @@ export interface ReceiveBill {
   orderId?: string;
   orderNo?: string;
   entryMode?: 'automatic' | 'manual';
+  entryType?: 'give' | 'take';
   entryKind?: 'bill' | 'random_entry';
   items?: ExportBillItem[];
   adjustments?: ExportBillAdjustment[];

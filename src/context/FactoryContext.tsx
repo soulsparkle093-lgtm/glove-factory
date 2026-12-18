@@ -1081,6 +1081,7 @@ interface FactoryContextType {
     orderId?: string;
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
+    entryType?: 'give' | 'take';
     entryKind?: 'bill' | 'random_entry';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
     adjustments?: ExportBillAdjustment[];
@@ -1193,6 +1194,7 @@ interface FactoryContextType {
     }
   ) => Promise<AdvanceEntry>;
   deleteAdvanceEntry: (entryId: string, options?: { reason?: string }) => Promise<void>;
+  moveAdvanceEntryDirection: (entryId: string) => Promise<AdvanceEntry>;
   syncAdvanceLedgerFromServer: () => Promise<void>;
   getAdvanceBalanceForParty: (partyId: string) => number;
   updateReceiveBill: (
@@ -1208,6 +1210,7 @@ interface FactoryContextType {
       orderId?: string;
       orderNo?: string;
       entryMode?: 'automatic' | 'manual';
+      entryType?: 'give' | 'take';
       items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
       adjustments?: ExportBillAdjustment[];
       subTotal?: number;
@@ -1285,8 +1288,18 @@ interface FactoryContextType {
   }) => Promise<ExportBill>;
   updateExportTransaction: (
     txId: string,
-    updates: { amount: number; date: string; description: string; billNo?: string; attachments?: BillAttachment[] }
+    updates: {
+      amount: number;
+      date: string;
+      description: string;
+      billNo?: string;
+      attachments?: BillAttachment[];
+      type?: 'debit' | 'credit';
+    }
   ) => Promise<void>;
+  movePartyTransactionDirection: (txId: string) => Promise<PartyTransaction>;
+  moveExportBillDirection: (billId: string) => Promise<ExportBill>;
+  moveReceiveBillDirection: (receiveBillId: string) => Promise<ReceiveBill>;
   deleteExportTransaction: (txId: string) => Promise<void>;
   scanDuplicateRecords: () => DuplicateGroupPreview[];
   cleanupDuplicateRecords: (groups: DuplicateGroupPreview[]) => Promise<{ removedCount: number }>;
@@ -5080,6 +5093,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // Save permanently to Firestore collection "customer_orders"
     const companyNorm = orderData.customerName.trim().toLowerCase();
     let saveState: 'synced' | 'queued' = 'synced';
+    const matchedCompletedComp = (orderData.status || 'Pending') !== 'Completed' && companyNorm
+      ? orderCompanies.find(c => (c.normalizedName || c.name || '').trim().toLowerCase() === companyNorm && c.isCompleted === true)
+      : undefined;
+
     if (db) {
       const payload = stripUndefined(newOrder);
       if (isNavigatorOffline()) {
@@ -5090,10 +5107,26 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           data: serializeFirestorePayload({ ...payload, companyId: activeCompanyIdRef.current }),
           merge: true
         });
+        if (matchedCompletedComp) {
+          enqueueOfflineOp({
+            collection: 'order_companies',
+            docId: matchedCompletedComp.id,
+            type: 'set',
+            data: serializeFirestorePayload({ ...matchedCompletedComp, isCompleted: false, status: 'active', updatedAt: now, companyId: activeCompanyIdRef.current }),
+            merge: true
+          });
+        }
         saveState = 'queued';
       } else {
         try {
           await setDoc(doc(db, 'customer_orders', id), payload);
+          if (matchedCompletedComp) {
+            await setDoc(
+              doc(db, 'order_companies', matchedCompletedComp.id),
+              { ...matchedCompletedComp, isCompleted: false, status: 'active', updatedAt: now },
+              { merge: true }
+            ).catch(() => {});
+          }
           if (companyNorm && deletedCompanyNormsRef.current.has(companyNorm)) {
             await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(companyNorm))).catch(() => {});
           }
@@ -5118,6 +5151,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Local optimistic update
     setOrders(prev => [newOrder, ...prev.filter(o => o.id !== id)]);
+    if (matchedCompletedComp) {
+      setOrderCompanies(prev =>
+        prev.map(c =>
+          c.id === matchedCompletedComp.id
+            ? { ...c, isCompleted: false, status: 'active', updatedAt: now }
+            : c
+        )
+      );
+    }
     if (companyNorm) {
       setDeletedCompanyNorms(prev => prev.filter(n => n !== companyNorm));
     }
@@ -8058,11 +8100,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const effEntryType: 'give' | 'take' = params.entryType ?? (existing.entryType === 'give' ? 'give' : 'take');
     const effTxType: 'debit' | 'credit' =
       effScope === 'local'
-        ? (effEntryType === 'give' ? 'debit' : 'credit')
+        ? (effEntryType === 'give' ? 'credit' : 'debit')
         : (effEntryType === 'give' ? 'credit' : 'debit');
     const cleanBillNo = params.billNo !== undefined ? params.billNo.trim() : (existing.billNo || '').trim();
     const cleanCompanyName = (params.companyName || existing.companyName || 'Party').trim();
-    const cleanDesc = (params.description || '').trim() || existing.description || (effTxType === 'debit' ? 'You Gave' : 'You Got');
+    const effIsYouGave = effScope === 'local' ? effTxType === 'credit' : effTxType === 'debit';
+    const cleanDesc = (params.description || '').trim() || existing.description || (effIsYouGave ? 'You Gave' : 'You Got');
     const cleanDate = (params.date || existing.date || now.slice(0, 10)).slice(0, 10);
 
     const linkedTxs = partyTransactions.filter(
@@ -9161,6 +9204,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedPartyId = targetParty?.id || '';
     const payableNowAmount = Number(Math.max(0, amount - advLedgerCutAmt).toFixed(2));
 
+    const effRcvEntryType: 'give' | 'take' | undefined = params.entryType;
+    const effRcvTxType: 'credit' | 'debit' = effRcvEntryType
+      ? (params.ledgerScope === 'local'
+          ? (effRcvEntryType === 'give' ? 'credit' : 'debit')
+          : (effRcvEntryType === 'take' ? 'debit' : 'credit'))
+      : 'credit';
+
     const record: ReceiveBill = {
       id: rbId,
       billNo: cleanBillNo,
@@ -9173,6 +9223,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderId: params.orderId || undefined,
       orderNo: params.orderNo || undefined,
       entryMode: params.entryMode || (cleanItems ? 'automatic' : 'manual'),
+      ...(effRcvEntryType ? { entryType: effRcvEntryType } : {}),
       entryKind: params.entryKind || 'bill',
       items: cleanItems,
       ...(cleanAdjustments.length > 0 ? { adjustments: cleanAdjustments } : {}),
@@ -9220,7 +9271,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         id: txId,
         partyId: resolvedPartyId,
         partyName: cleanPartyName,
-        type: 'credit',
+        type: effRcvTxType,
         amount,
         date: effDate,
         description: descParts.join(' - '),
@@ -9228,6 +9279,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         referenceId: rbId,
         receiveBillId: rbId,
         ledgerScope: params.ledgerScope,
+        ...(effRcvEntryType ? { entryType: effRcvEntryType } : {}),
         billNo: cleanBillNo,
         orderNo: params.orderNo || undefined,
         totalPairs: qtyNum,
@@ -10366,6 +10418,82 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     showToast(`Advance entry deleted — balance & stock recalculated`);
   };
 
+  const moveAdvanceEntryDirection = async (entryId: string): Promise<AdvanceEntry> => {
+    assertOnlineForAdvance();
+    const docRef = doc(db!, 'advance_entries', entryId);
+    let existing = advanceEntries.find(e => e.id === entryId);
+    if (!existing) {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) existing = { ...(snap.data() as AdvanceEntry), id: snap.id };
+    }
+    if (!existing) throw new Error('Advance entry not found.');
+
+    const oldAmt = Number(existing.amount) || 0;
+    const wasYouGave = oldAmt >= 0;
+    const nextType: AdvanceEntryType =
+      existing.type === 'correction'
+        ? 'correction'
+        : wasYouGave
+          ? 'advance_recovered'
+          : 'advance_given';
+    const nextAmount = -oldAmt;
+    const now = new Date().toISOString();
+    const cid = activeCompanyIdRef.current;
+    const actorName = currentUser?.fullName || currentUser?.name || currentUser?.email || 'Admin';
+    const computerName = formatComputerLabel();
+    const auditId = uniqueId('aud');
+    const cleanBillNo = (existing.billNo || existing.refNo || '').trim() || undefined;
+    const entryHash = computeEntryHash({
+      id: entryId,
+      partyId: existing.partyId,
+      type: nextType,
+      amount: nextAmount,
+      date: existing.date,
+      refNo: cleanBillNo || '',
+      detail: existing.detail
+    });
+
+    const updatedEntry: AdvanceEntry = {
+      ...existing,
+      type: nextType,
+      amount: nextAmount,
+      entryHash,
+      updatedAt: now
+    };
+
+    const nextDirectionLabel = nextAmount >= 0 ? 'You Gave' : 'You Got';
+    const auditDoc: AuditLogEntry = {
+      id: auditId,
+      companyId: cid,
+      module: 'advance_ledger',
+      action: 'advance_entry_updated',
+      who: actorName,
+      computer: computerName,
+      partyId: existing.partyId,
+      partyName: existing.partyName,
+      entryId,
+      billNo: cleanBillNo,
+      amount: nextAmount,
+      entryHash,
+      detail: `Moved ${existing.detail || 'Advance Entry'} to ${nextDirectionLabel}`,
+      timestamp: now
+    };
+
+    await runTransaction(db!, async tx => {
+      tx.set(docRef, stripUndefined({ ...updatedEntry, serverTimestamp: serverTimestamp() }));
+      tx.set(
+        doc(db!, 'audit_logs', auditId),
+        stripUndefined({ ...auditDoc, serverTimestamp: serverTimestamp() })
+      );
+    });
+
+    setAdvanceEntries(prev => prev.map(e => (e.id === entryId ? updatedEntry : e)));
+    setAuditLogs(prev => [auditDoc, ...prev]);
+    setAdvanceLedgerSyncedAt(now);
+    showToast(`Entry moved to ${nextDirectionLabel}`);
+    return updatedEntry;
+  };
+
   const deleteReceiveBill = async (receiveBillId: string): Promise<void> => {
     assertCanDelete();
     const existing = receiveBills.find(r => r.id === receiveBillId);
@@ -10488,6 +10616,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderId?: string;
       orderNo?: string;
       entryMode?: 'automatic' | 'manual';
+      entryType?: 'give' | 'take';
       items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
       adjustments?: ExportBillAdjustment[];
       subTotal?: number;
@@ -10580,6 +10709,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       params.markPaid !== undefined
         ? (params.markPaid ? 'paid' : 'unpaid')
         : (existing.status || 'unpaid');
+    const effEntryType: 'give' | 'take' | undefined = params.entryType ?? existing.entryType;
+    const effMainTxType: 'credit' | 'debit' = effEntryType
+      ? (params.ledgerScope === 'local'
+          ? (effEntryType === 'give' ? 'credit' : 'debit')
+          : (effEntryType === 'take' ? 'debit' : 'credit'))
+      : 'credit';
 
     const updatedRecord: ReceiveBill = {
       ...existing,
@@ -10593,6 +10728,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       orderId: params.orderId || undefined,
       orderNo: params.orderNo || undefined,
       entryMode: params.entryMode || existing.entryMode || 'automatic',
+      ...(effEntryType ? { entryType: effEntryType } : {}),
       items: cleanItems,
       adjustments: cleanAdjustments,
       subTotal: itemsSubTotal,
@@ -10623,7 +10759,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const linkedTxs = partyTransactions.filter(
       t => t.receiveBillId === receiveBillId || t.referenceId === receiveBillId
     );
-    const linkedBillTx = linkedTxs.find(t => t.referenceType === 'receive_bill' || (t.referenceType !== 'cash_payment' && t.type === 'credit'));
+    const linkedBillTx =
+      linkedTxs.find(t => t.referenceType === 'receive_bill' && !t.billAdjustmentType) ||
+      linkedTxs.find(t => t.referenceType !== 'cash_payment' && !t.billAdjustmentType);
     const linkedPayTxs = linkedTxs.filter(t => t.id !== linkedBillTx?.id && t.referenceType === 'cash_payment');
 
     const txsToDelete: string[] = [];
@@ -10638,11 +10776,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ...t,
             partyId: nextPartyId,
             partyName: nextPartyName,
-            type: 'credit',
+            type: effMainTxType,
             amount,
             date: effDate,
             description: descParts.join(' - '),
             ledgerScope: params.ledgerScope,
+            ...(effEntryType ? { entryType: effEntryType } : {}),
             billNo: cleanBillNo,
             orderNo: params.orderNo || undefined,
             totalPairs: totalPairsNum,
@@ -10686,7 +10825,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           id: uniqueId('ptx-rcv'),
           partyId: nextPartyId,
           partyName: nextPartyName,
-          type: 'credit',
+          type: effMainTxType,
           amount,
           date: effDate,
           description: descParts.join(' - '),
@@ -10694,6 +10833,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           referenceId: receiveBillId,
           receiveBillId,
           ledgerScope: params.ledgerScope,
+          ...(effEntryType ? { entryType: effEntryType } : {}),
           billNo: cleanBillNo,
           orderNo: params.orderNo || undefined,
           totalPairs: totalPairsNum,
@@ -11350,13 +11490,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateExportTransaction = async (
     txId: string,
-    updates: { amount: number; date: string; description: string; billNo?: string; attachments?: BillAttachment[] }
+    updates: {
+      amount: number;
+      date: string;
+      description: string;
+      billNo?: string;
+      attachments?: BillAttachment[];
+      type?: 'debit' | 'credit';
+    }
   ): Promise<void> => {
     const existing = partyTransactions.find(t => t.id === txId);
     if (!existing) throw new Error('Transaction not found.');
     const newAmt = Number(updates.amount) || 0;
     if (newAmt <= 0) throw new Error('Amount must be greater than 0.');
     const oldAmt = Number(existing.amount) || 0;
+    const oldType = existing.type;
+    const nextType: 'debit' | 'credit' = updates.type || existing.type;
     const amtDiff = newAmt - oldAmt;
     const now = new Date().toISOString();
     const nextBillNo =
@@ -11366,10 +11515,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? updates.attachments.filter(a => a && a.url)
         : existing.attachments;
 
+    const targetParty = parties.find(p => p.id === existing.partyId);
+    const effScope: 'local' | 'export' =
+      existing.ledgerScope === 'local' || targetParty?.ledgerScope === 'local' ? 'local' : 'export';
+    const nextEntryType: 'give' | 'take' | undefined =
+      updates.type !== undefined
+        ? effScope === 'local'
+          ? (nextType === 'credit' ? 'give' : 'take')
+          : (nextType === 'debit' ? 'take' : 'give')
+        : existing.entryType;
+
     const nextAllTxs = partyTransactions.map(t =>
       t.id === txId
         ? {
             ...t,
+            type: nextType,
+            ...(nextEntryType ? { entryType: nextEntryType } : {}),
             amount: newAmt,
             date: updates.date || t.date,
             billNo: nextBillNo,
@@ -11378,7 +11539,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         : t
     );
-    const targetParty = parties.find(p => p.id === existing.partyId);
     const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
 
     let updatedBill: ExportBill | null = null;
@@ -11414,6 +11574,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
         }
       }
+    } else if (linkedBillId) {
+      const matchedBill = exportBills.find(b => b.id === linkedBillId);
+      if (matchedBill && (oldType === 'credit' || nextType === 'credit')) {
+        const creditDelta =
+          (nextType === 'credit' ? newAmt : 0) - (oldType === 'credit' ? oldAmt : 0);
+        if (creditDelta !== 0) {
+          const nextPaid = Math.max(0, (Number(matchedBill.paidAmount) || 0) + creditDelta);
+          updatedBill = {
+            ...matchedBill,
+            paidAmount: nextPaid,
+            status: nextPaid >= matchedBill.billAmount ? 'paid' : 'unpaid',
+            updatedAt: now
+          };
+        }
+      }
     } else if (existing.type === 'credit' && linkedBillId) {
       const matchedBill = exportBills.find(b => b.id === linkedBillId);
       if (matchedBill) {
@@ -11430,10 +11605,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (db) {
       const batch = writeBatch(db);
       const txUpdatePayload: Record<string, any> = {
+        type: nextType,
         amount: newAmt,
         date: updates.date || existing.date,
         description: updates.description.trim() || existing.description
       };
+      if (nextEntryType) txUpdatePayload.entryType = nextEntryType;
       if (updates.billNo !== undefined) {
         txUpdatePayload.billNo = updates.billNo.trim() || '';
       } else if (nextBillNo) {
@@ -11492,6 +11669,238 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setReceiveBills(prev => prev.map(r => (r.id === updatedAdjustmentReceiveBill!.id ? updatedAdjustmentReceiveBill! : r)));
     }
     showToast('Khata entry updated');
+  };
+
+  const movePartyTransactionDirection = async (txId: string): Promise<PartyTransaction> => {
+    const existing = partyTransactions.find(t => t.id === txId);
+    if (!existing) throw new Error('Transaction not found.');
+    const now = new Date().toISOString();
+    const targetParty = parties.find(p => p.id === existing.partyId);
+    const effScope: 'local' | 'export' =
+      existing.ledgerScope === 'local' || targetParty?.ledgerScope === 'local' ? 'local' : 'export';
+    const nextType: 'debit' | 'credit' = existing.type === 'debit' ? 'credit' : 'debit';
+    const nextIsYouGave = effScope === 'local' ? nextType === 'credit' : nextType === 'debit';
+    const nextEntryType: 'give' | 'take' =
+      effScope === 'local'
+        ? (nextIsYouGave ? 'give' : 'take')
+        : (nextIsYouGave ? 'take' : 'give');
+
+    const updatedTx: PartyTransaction = {
+      ...existing,
+      type: nextType,
+      entryType: nextEntryType
+    };
+
+    const nextAllTxs = partyTransactions.map(t => (t.id === txId ? updatedTx : t));
+    const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
+
+    let updatedBill: ExportBill | null = null;
+    const linkedBillId = existing.exportBillId || existing.referenceId;
+    if (!existing.billAdjustmentType && linkedBillId && existing.referenceType === 'cash_payment') {
+      const matchedBill = exportBills.find(b => b.id === linkedBillId);
+      if (matchedBill) {
+        const amt = Number(existing.amount) || 0;
+        const creditDelta = nextType === 'credit' ? amt : -amt;
+        const nextPaid = Math.max(0, (Number(matchedBill.paidAmount) || 0) + creditDelta);
+        updatedBill = {
+          ...matchedBill,
+          paidAmount: nextPaid,
+          status: nextPaid >= matchedBill.billAmount ? 'paid' : 'unpaid',
+          updatedAt: now
+        };
+      }
+    }
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'party_transactions', txId), {
+        type: nextType,
+        entryType: nextEntryType
+      });
+      if (targetParty && computedBal !== undefined) {
+        const pSnap = await getDoc(doc(db, 'parties', existing.partyId));
+        if (pSnap.exists()) {
+          batch.update(doc(db, 'parties', existing.partyId), {
+            currentBalance: computedBal,
+            updatedAt: now
+          });
+        }
+      }
+      if (updatedBill) {
+        batch.update(doc(db, 'export_bills', updatedBill.id), {
+          paidAmount: updatedBill.paidAmount,
+          status: updatedBill.status,
+          updatedAt: now
+        });
+      }
+      await batch.commit();
+    }
+
+    setPartyTransactions(nextAllTxs);
+    if (targetParty && computedBal !== undefined) {
+      setParties(prev =>
+        prev.map(p => (p.id === existing.partyId ? { ...p, currentBalance: computedBal, updatedAt: now } : p))
+      );
+    }
+    if (updatedBill) {
+      setExportBills(prev => prev.map(b => (b.id === updatedBill!.id ? updatedBill! : b)));
+    }
+    showToast(`Entry moved to ${nextIsYouGave ? 'You Gave' : 'You Got'}`);
+    return updatedTx;
+  };
+
+  const moveExportBillDirection = async (billId: string): Promise<ExportBill> => {
+    const existing = exportBills.find(b => b.id === billId);
+    if (!existing) throw new Error('Bill not found.');
+    const now = new Date().toISOString();
+    const effScope: 'export' | 'local' = existing.ledgerScope === 'local' ? 'local' : 'export';
+    const curType: 'give' | 'take' = existing.entryType || (effScope === 'local' ? 'give' : 'take');
+    const nextEntryType: 'give' | 'take' = curType === 'give' ? 'take' : 'give';
+    const rawAmt = Number(existing.billAmount) || 0;
+    const nextTxType: 'credit' | 'debit' =
+      rawAmt < 0
+        ? (nextEntryType === 'give' ? 'debit' : 'credit')
+        : (nextEntryType === 'give' ? 'credit' : 'debit');
+    const nextIsYouGave = effScope === 'local' ? nextTxType === 'credit' : nextTxType === 'debit';
+
+    const updatedBill: ExportBill = {
+      ...existing,
+      entryType: nextEntryType,
+      updatedAt: now
+    };
+
+    const linkedMainTxIds = new Set(
+      partyTransactions
+        .filter(
+          t =>
+            (t.exportBillId === billId || t.referenceId === billId) &&
+            t.referenceType === 'export_bill' &&
+            !t.billAdjustmentType
+        )
+        .map(t => t.id)
+    );
+
+    const nextAllTxs = partyTransactions.map(t =>
+      linkedMainTxIds.has(t.id)
+        ? { ...t, type: nextTxType, entryType: nextEntryType }
+        : t
+    );
+
+    const targetParty = existing.partyId ? parties.find(p => p.id === existing.partyId) : undefined;
+    const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'export_bills', billId), {
+        entryType: nextEntryType,
+        updatedAt: now
+      });
+      linkedMainTxIds.forEach(tId => {
+        batch.update(doc(db!, 'party_transactions', tId), {
+          type: nextTxType,
+          entryType: nextEntryType
+        });
+      });
+      if (targetParty && computedBal !== undefined) {
+        const pSnap = await getDoc(doc(db, 'parties', targetParty.id));
+        if (pSnap.exists()) {
+          batch.update(doc(db, 'parties', targetParty.id), {
+            currentBalance: computedBal,
+            updatedAt: now
+          });
+        }
+      }
+      await batch.commit();
+    }
+
+    setExportBills(prev => prev.map(b => (b.id === billId ? updatedBill : b)));
+    if (linkedMainTxIds.size > 0) setPartyTransactions(nextAllTxs);
+    if (targetParty && computedBal !== undefined) {
+      setParties(prev =>
+        prev.map(p => (p.id === targetParty.id ? { ...p, currentBalance: computedBal, updatedAt: now } : p))
+      );
+    }
+    showToast(`Entry moved to ${nextIsYouGave ? 'You Gave' : 'You Got'}`);
+    return updatedBill;
+  };
+
+  const moveReceiveBillDirection = async (receiveBillId: string): Promise<ReceiveBill> => {
+    const existing = receiveBills.find(r => r.id === receiveBillId);
+    if (!existing) throw new Error('Receive bill not found.');
+    const now = new Date().toISOString();
+    const effScope: 'export' | 'local' = existing.ledgerScope === 'local' ? 'local' : 'export';
+    const curIsYouGave = existing.entryType
+      ? effScope === 'local'
+        ? existing.entryType === 'give'
+        : existing.entryType === 'take'
+      : effScope === 'local';
+    const nextIsYouGave = !curIsYouGave;
+    const nextEntryType: 'give' | 'take' = effScope === 'local'
+      ? (nextIsYouGave ? 'give' : 'take')
+      : (nextIsYouGave ? 'take' : 'give');
+    const nextTxType: 'credit' | 'debit' = effScope === 'local'
+      ? (nextIsYouGave ? 'credit' : 'debit')
+      : (nextIsYouGave ? 'debit' : 'credit');
+
+    const updatedRb: ReceiveBill = {
+      ...existing,
+      entryType: nextEntryType,
+      updatedAt: now
+    };
+
+    const linkedMainTxIds = new Set(
+      partyTransactions
+        .filter(
+          t =>
+            (t.receiveBillId === receiveBillId || t.referenceId === receiveBillId) &&
+            t.referenceType !== 'cash_payment' &&
+            !t.billAdjustmentType
+        )
+        .map(t => t.id)
+    );
+
+    const nextAllTxs = partyTransactions.map(t =>
+      linkedMainTxIds.has(t.id)
+        ? { ...t, type: nextTxType, entryType: nextEntryType }
+        : t
+    );
+
+    const targetParty = existing.partyId ? parties.find(p => p.id === existing.partyId) : undefined;
+    const computedBal = targetParty ? computePartyBalanceFromLedger(targetParty, nextAllTxs) : undefined;
+
+    if (db) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'receive_bills', receiveBillId), {
+        entryType: nextEntryType,
+        updatedAt: now
+      });
+      linkedMainTxIds.forEach(tId => {
+        batch.update(doc(db!, 'party_transactions', tId), {
+          type: nextTxType,
+          entryType: nextEntryType
+        });
+      });
+      if (targetParty && computedBal !== undefined) {
+        const pSnap = await getDoc(doc(db, 'parties', targetParty.id));
+        if (pSnap.exists()) {
+          batch.update(doc(db, 'parties', targetParty.id), {
+            currentBalance: computedBal,
+            updatedAt: now
+          });
+        }
+      }
+      await batch.commit();
+    }
+
+    setReceiveBills(prev => prev.map(r => (r.id === receiveBillId ? updatedRb : r)));
+    if (linkedMainTxIds.size > 0) setPartyTransactions(nextAllTxs);
+    if (targetParty && computedBal !== undefined) {
+      setParties(prev =>
+        prev.map(p => (p.id === targetParty.id ? { ...p, currentBalance: computedBal, updatedAt: now } : p))
+      );
+    }
+    showToast(`Entry moved to ${nextIsYouGave ? 'You Gave' : 'You Got'}`);
+    return updatedRb;
   };
 
   const deleteExportTransaction = async (txId: string): Promise<void> => {
@@ -22223,7 +22632,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const latestExportBillDate = companyExportBills[0]?.date || companyExportBills[0]?.createdAt || '';
       const lastOrderDate =
         safeStringCompare(latestExportBillDate, latestOrderDate) > 0 ? latestExportBillDate : latestOrderDate;
-      const isCompleted = comp.isCompleted === true || (allOrders.length > 0 && activeOrders.length === 0);
+      const isCompleted = activeOrders.length > 0 ? false : (comp.isCompleted === true || (allOrders.length > 0 && activeOrders.length === 0));
 
       return {
         company: comp,
@@ -28946,6 +29355,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         cancelExportBill,
         moveExportBillToOrder,
         updateExportTransaction,
+        movePartyTransactionDirection,
+        moveExportBillDirection,
+        moveReceiveBillDirection,
         deleteExportTransaction,
         scanDuplicateRecords,
         cleanupDuplicateRecords,
@@ -29028,6 +29440,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addAdvanceEntry,
         updateAdvanceEntry,
         deleteAdvanceEntry,
+        moveAdvanceEntryDirection,
         syncAdvanceLedgerFromServer,
         getAdvanceBalanceForParty,
         getOrderDerivedMetrics: computeOrderDerivedMetrics,

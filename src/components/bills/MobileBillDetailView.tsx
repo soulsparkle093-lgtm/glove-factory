@@ -17,6 +17,7 @@ import {
 import { BillAttachment, ExportBillAdjustment } from '../../types/factory';
 import { formatCurrency } from '../../utils/factoryFormatters';
 import { formatGloveItemName } from '../../utils/formHelpers';
+import { stripHashes } from '../../utils/ledgerBalanceColor';
 import { BillAttachmentsViewer } from './BillAttachmentsViewer';
 
 export interface MobileBillTableItem {
@@ -74,6 +75,8 @@ interface MobileBillDetailViewProps {
   directionLabel?: 'High Aims Got' | 'High Aims Gave';
   directionTone?: 'got' | 'gave';
   preserveRawArticle?: boolean;
+  isRandomEntry?: boolean;
+  randomDetailText?: string;
   extraSummaryNode?: React.ReactNode;
   onBack: () => void;
   onPdf: () => void;
@@ -81,6 +84,7 @@ interface MobileBillDetailViewProps {
   onPreview?: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
+  onMoveDirection?: () => void;
   moreActions?: MobileBillMoreAction[];
 }
 
@@ -133,6 +137,8 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
   directionLabel,
   directionTone,
   preserveRawArticle = false,
+  isRandomEntry = false,
+  randomDetailText,
   extraSummaryNode,
   onBack,
   onPdf,
@@ -140,6 +146,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
   onPreview,
   onEdit,
   onDelete,
+  onMoveDirection,
   moreActions = []
 }) => {
   const [isFavorite, setIsFavorite] = useState<boolean>(() => Boolean(readFavoriteBillKeys()[billKey]));
@@ -258,6 +265,17 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onMoveDirection && (
+            <button
+              type="button"
+              onClick={onMoveDirection}
+              title="Move You Got / You Gave"
+              aria-label="Move You Got / You Gave"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
+            >
+              <ArrowRightLeft className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onPdf}
@@ -358,7 +376,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
               <div className="shrink-0 self-center px-1 text-center">
                 <span
                   className={`text-[11px] font-black tracking-tight whitespace-nowrap ${
-                    directionTone === 'gave' ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                    directionTone === 'gave' ? 'text-[#16A34A]' : 'text-[#DC2626]'
                   }`}
                 >
                   {directionLabel}
@@ -453,119 +471,162 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
           )}
         </div>
 
-        {/* 4. Mobile Auto-Fit & Zoomable 4-Column Table (ITEM | QTY | RATE | AMOUNT) */}
+        {/* 4. Random Entry Clean Card OR Mobile Auto-Fit Zoomable Table */}
         <div className="p-2.5 sm:p-3 space-y-3">
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-              Items ({items.length}) &bull; Pinch or double-tap to zoom
-            </span>
-            {Math.abs(zoomScale - 1) > 0.04 && (
-              <button
-                type="button"
-                onClick={() => setZoomScale(1)}
-                className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-black cursor-pointer shrink-0"
-              >
-                Reset Zoom ({Math.round(zoomScale * 100)}%)
-              </button>
-            )}
-          </div>
+          {isRandomEntry ? (
+            <div className="rounded-xl border border-emerald-200 bg-white overflow-hidden shadow-2xs">
+              <div className="bg-emerald-50 border-b border-emerald-200 px-3 py-2 flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-black uppercase tracking-wide text-emerald-900">
+                  Random Entry (Sirf Party Ledger)
+                </span>
+                {billNo && (
+                  <span className="font-mono text-[11px] font-black text-blue-700">
+                    Bill No. {stripHashes(billNo)}
+                  </span>
+                )}
+              </div>
+              <div className="p-3 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <span className="text-[10.5px] font-bold uppercase text-slate-500 shrink-0">Detail</span>
+                  <span className="font-bold text-slate-900 text-right break-words">
+                    {randomDetailText || detailsNote || 'Ledger Entry'}
+                  </span>
+                </div>
+                {billNo && (
+                  <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                    <span className="text-[10.5px] font-bold uppercase text-slate-500 shrink-0">Bill / Slip No.</span>
+                    <span className="font-mono font-black text-slate-800">{stripHashes(billNo)}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                  <span className="text-[11px] font-black uppercase text-slate-700 shrink-0">Amount</span>
+                  <span
+                    className={`font-mono font-black text-base tabular-nums ${
+                      isCancelled ? 'text-rose-700 line-through' : 'text-blue-700'
+                    }`}
+                  >
+                    {totalAmount < 0
+                      ? `-${formatCurrency(Math.abs(totalAmount), currency)}`
+                      : formatCurrency(totalAmount, currency)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                  Items ({items.length}) &bull; Pinch or double-tap to zoom
+                </span>
+                {Math.abs(zoomScale - 1) > 0.04 && (
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale(1)}
+                    className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-black cursor-pointer shrink-0"
+                  >
+                    Reset Zoom ({Math.round(zoomScale * 100)}%)
+                  </button>
+                )}
+              </div>
 
-          <div
-            className={`rounded-xl border border-slate-200 bg-white shadow-2xs ${
-              zoomScale > 1.03 ? 'overflow-x-auto no-scrollbar touch-pan-x touch-pan-y' : 'overflow-x-hidden'
-            }`}
-          >
-            <div
-              ref={zoomTargetRef}
-              onTouchStart={handleTableTouchStart}
-              onTouchMove={handleTableTouchMove}
-              onTouchEnd={handleTableTouchEnd}
-              className="w-full"
-            >
-              <table className="w-full table-fixed text-left text-[11px] sm:text-[12px] border-collapse">
-                <thead className="bg-blue-50 border-b border-blue-200 text-blue-900 font-black uppercase text-[9.5px] sm:text-[10.5px]">
-                  <tr>
-                    <th className="py-2 px-2 w-[39%]">ITEM</th>
-                    <th className="py-2 px-1 text-right whitespace-nowrap w-[14%]">QTY</th>
-                    <th className="py-2 px-1 text-right whitespace-nowrap w-[19%]">RATE</th>
-                    <th className="py-2 px-2 text-right whitespace-nowrap w-[28%]">AMOUNT</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {items.length > 0 ? (
-                    items.map((it, idx) => (
-                      <tr
-                        key={it.id || idx}
-                        className={
-                          isCancelled
-                            ? 'opacity-60 line-through'
-                            : it.isMinus
-                              ? 'bg-rose-50/70'
-                              : 'bg-white'
-                        }
-                      >
-                        <td className="py-2 px-2 font-bold text-slate-900 break-words leading-snug align-top">
-                          {preserveRawArticle ? it.article : formatGloveItemName(it.article)}
-                          {it.subLabel && (
-                            <span className="block text-[9.5px] font-mono font-normal text-slate-500 mt-0.5 break-words">
-                              {it.subLabel}
-                            </span>
-                          )}
+              <div
+                className={`rounded-xl border border-slate-200 bg-white shadow-2xs ${
+                  zoomScale > 1.03 ? 'overflow-x-auto no-scrollbar touch-pan-x touch-pan-y' : 'overflow-x-hidden'
+                }`}
+              >
+                <div
+                  ref={zoomTargetRef}
+                  onTouchStart={handleTableTouchStart}
+                  onTouchMove={handleTableTouchMove}
+                  onTouchEnd={handleTableTouchEnd}
+                  className="w-full"
+                >
+                  <table className="w-full table-fixed text-left text-[11px] sm:text-[12px] border-collapse">
+                    <thead className="bg-blue-50 border-b border-blue-200 text-blue-900 font-black uppercase text-[9.5px] sm:text-[10.5px]">
+                      <tr>
+                        <th className="py-2 px-2 w-[39%]">ITEM</th>
+                        <th className="py-2 px-1 text-right whitespace-nowrap w-[14%]">QTY</th>
+                        <th className="py-2 px-1 text-right whitespace-nowrap w-[19%]">RATE</th>
+                        <th className="py-2 px-2 text-right whitespace-nowrap w-[28%]">AMOUNT</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {items.length > 0 ? (
+                        items.map((it, idx) => (
+                          <tr
+                            key={it.id || idx}
+                            className={
+                              isCancelled
+                                ? 'opacity-60 line-through'
+                                : it.isMinus
+                                  ? 'bg-rose-50/70'
+                                  : 'bg-white'
+                            }
+                          >
+                            <td className="py-2 px-2 font-bold text-slate-900 break-words leading-snug align-top">
+                              {preserveRawArticle ? it.article : formatGloveItemName(it.article)}
+                              {it.subLabel && (
+                                <span className="block text-[9.5px] font-mono font-normal text-slate-500 mt-0.5 break-words">
+                                  {it.subLabel}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-1 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
+                              {Number(it.qty || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
+                              {it.rate > 0 ? formatCurrency(it.rate, currency) : '-'}
+                            </td>
+                            <td className={`py-2 px-2 text-right font-mono tabular-nums font-black whitespace-nowrap text-[10.5px] sm:text-[12px] align-top ${it.isMinus ? 'text-rose-700' : 'text-slate-900'}`}>
+                              {it.isMinus
+                                ? `- ${formatCurrency(Math.abs(Number(it.amount) || 0), currency)}`
+                                : formatCurrency(Number(it.amount) || 0, currency)}
+                            </td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr className="bg-white">
+                          <td className="py-2.5 px-2 font-bold text-slate-500 break-words leading-snug align-top">
+                            {attachments && attachments.length > 0
+                              ? 'Attachment-only Bill (PDF / Picture attached)'
+                              : detailsNote || 'Bill Entry'}
+                          </td>
+                          <td className="py-2.5 px-1 text-right font-mono tabular-nums text-slate-400 align-top">-</td>
+                          <td className="py-2.5 px-1 text-right font-mono tabular-nums text-slate-400 align-top">-</td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums font-black text-slate-900 whitespace-nowrap align-top">
+                            {totalAmount < 0
+                              ? `-${formatCurrency(Math.abs(totalAmount), currency)}`
+                              : formatCurrency(totalAmount, currency)}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                    <tfoot className={`border-t-2 font-black ${isCancelled ? 'bg-rose-50 border-rose-200' : 'bg-blue-50 border-blue-200'}`}>
+                      <tr>
+                        <td className="py-2 px-2 text-slate-900 break-words text-[10.5px] sm:text-[12px]">
+                          {adjustments && adjustments.length > 0 ? 'Total Gloves' : 'Total'}
                         </td>
-                        <td className="py-2 px-1 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
-                          {Number(it.qty || 0).toLocaleString()}
+                        <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap text-[10.5px] sm:text-[12px]">
+                          {isCancelled ? '0' : Number(totalQty || 0).toLocaleString()}
                         </td>
-                        <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
-                          {it.rate > 0 ? formatCurrency(it.rate, currency) : '-'}
-                        </td>
-                        <td className={`py-2 px-2 text-right font-mono tabular-nums font-black whitespace-nowrap text-[10.5px] sm:text-[12px] align-top ${it.isMinus ? 'text-rose-700' : 'text-slate-900'}`}>
-                          {it.isMinus
-                            ? `- ${formatCurrency(Math.abs(Number(it.amount) || 0), currency)}`
-                            : formatCurrency(Number(it.amount) || 0, currency)}
+                        <td className="py-2 px-1 whitespace-nowrap" />
+                        <td className={`py-2 px-2 text-right font-mono tabular-nums text-[11px] sm:text-[13px] whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
+                          {isCancelled
+                            ? formatCurrency(0, currency)
+                            : (() => {
+                                const gAmt = adjustments && adjustments.length > 0 ? (glovesAmount ?? totalAmount) : totalAmount;
+                                return gAmt < 0
+                                  ? `-${formatCurrency(Math.abs(gAmt), currency)}`
+                                  : formatCurrency(gAmt, currency);
+                              })()}
                         </td>
                       </tr>
-                    ))
-                  ) : (
-                    <tr className="bg-white">
-                      <td className="py-2.5 px-2 font-bold text-slate-500 break-words leading-snug align-top">
-                        {attachments && attachments.length > 0
-                          ? 'Attachment-only Bill (PDF / Picture attached)'
-                          : detailsNote || 'Bill Entry'}
-                      </td>
-                      <td className="py-2.5 px-1 text-right font-mono tabular-nums text-slate-400 align-top">-</td>
-                      <td className="py-2.5 px-1 text-right font-mono tabular-nums text-slate-400 align-top">-</td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-black text-slate-900 whitespace-nowrap align-top">
-                        {totalAmount < 0
-                          ? `-${formatCurrency(Math.abs(totalAmount), currency)}`
-                          : formatCurrency(totalAmount, currency)}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-                <tfoot className={`border-t-2 font-black ${isCancelled ? 'bg-rose-50 border-rose-200' : 'bg-blue-50 border-blue-200'}`}>
-                  <tr>
-                    <td className="py-2 px-2 text-slate-900 break-words text-[10.5px] sm:text-[12px]">
-                      {adjustments && adjustments.length > 0 ? 'Total Gloves' : 'Total'}
-                    </td>
-                    <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap text-[10.5px] sm:text-[12px]">
-                      {isCancelled ? '0' : Number(totalQty || 0).toLocaleString()}
-                    </td>
-                    <td className="py-2 px-1 whitespace-nowrap" />
-                    <td className={`py-2 px-2 text-right font-mono tabular-nums text-[11px] sm:text-[13px] whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
-                      {isCancelled
-                        ? formatCurrency(0, currency)
-                        : (() => {
-                            const gAmt = adjustments && adjustments.length > 0 ? (glovesAmount ?? totalAmount) : totalAmount;
-                            return gAmt < 0
-                              ? `-${formatCurrency(Math.abs(gAmt), currency)}`
-                              : formatCurrency(gAmt, currency);
-                          })()}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
 
           {adjustments && adjustments.length > 0 && (
             <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">

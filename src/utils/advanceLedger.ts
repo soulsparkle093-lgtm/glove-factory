@@ -699,8 +699,8 @@ const buildAdvancePartyListPdfDoc = (params: {
     },
     columnStyles: {
       1: { cellWidth: 28 },
-      2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
-      3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
+      2: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74] },
+      3: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38] },
       4: { halign: 'right', fontStyle: 'bold', cellWidth: 46 }
     },
     didParseCell: data => {
@@ -874,8 +874,8 @@ export const downloadAdvancePartyKhataPdf = (params: {
     },
     columnStyles: {
       0: { cellWidth: 25 },
-      2: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
-      3: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
+      2: { halign: 'right', cellWidth: 31, textColor: [22, 163, 74] },
+      3: { halign: 'right', cellWidth: 31, textColor: [220, 38, 38] },
       4: { halign: 'right', cellWidth: 38, fontStyle: 'bold' }
     },
     didParseCell: data => {
@@ -1018,12 +1018,12 @@ export const downloadAdvanceBillsListPdf = (params: {
         const rowEntry = entries[data.row.index];
         if (rowEntry) {
           const amt = Number(rowEntry.amount) || 0;
-          data.cell.styles.textColor = amt >= 0 ? [220, 38, 38] : [22, 163, 74];
+          data.cell.styles.textColor = amt >= 0 ? [22, 163, 74] : [220, 38, 38];
         }
       }
       if (data.section === 'foot') {
-        if (data.column.index === 3) data.cell.styles.textColor = [220, 38, 38];
-        if (data.column.index === 4) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+        if (data.column.index === 4) data.cell.styles.textColor = [220, 38, 38];
         if (data.column.index === 5) {
           const net = totalGiven - totalRecovered;
           data.cell.styles.textColor = Math.abs(net) < 0.005 ? [100, 116, 139] : net > 0 ? [220, 38, 38] : [22, 163, 74];
@@ -1166,13 +1166,13 @@ export const buildAdvanceSingleBillPdfDoc = (params: {
         if (data.section === 'body' && data.column.index === 4) {
           if (hasItems) {
             const item = (entry.items || [])[data.row.index];
-            data.cell.styles.textColor = item?.rowType === 'minus' ? [220, 38, 38] : amt >= 0 ? [220, 38, 38] : [22, 163, 74];
+            data.cell.styles.textColor = item?.rowType === 'minus' ? [220, 38, 38] : amt >= 0 ? [22, 163, 74] : [220, 38, 38];
           } else {
-            data.cell.styles.textColor = amt >= 0 ? [220, 38, 38] : [22, 163, 74];
+            data.cell.styles.textColor = amt >= 0 ? [22, 163, 74] : [220, 38, 38];
           }
         }
         if (data.section === 'foot' && data.column.index === 4) {
-          data.cell.styles.textColor = amt >= 0 ? [220, 38, 38] : [22, 163, 74];
+          data.cell.styles.textColor = amt >= 0 ? [22, 163, 74] : [220, 38, 38];
         }
       }
     });

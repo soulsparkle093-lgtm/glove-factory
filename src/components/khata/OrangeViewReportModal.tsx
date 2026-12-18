@@ -164,21 +164,21 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
     const boxW = (pageWidth - 20 - gap * 2) / 3;
 
     // Box 1: Total You Will Give
-    doc.setFillColor(254, 242, 242);
-    doc.setDrawColor(220, 38, 38);
+    doc.setFillColor(240, 253, 244);
+    doc.setDrawColor(22, 163, 74);
     doc.roundedRect(10, boxY, boxW, 17, 1.5, 1.5, 'FD');
     doc.setFontSize(8);
-    doc.setTextColor(185, 28, 28);
+    doc.setTextColor(21, 128, 61);
     doc.text('TOTAL YOU WILL GIVE', 13, boxY + 6);
     doc.setFontSize(11);
     doc.text(fmtAmt(computed.totalGive, currency), 13, boxY + 13);
 
     // Box 2: Total You Will Get
-    doc.setFillColor(240, 253, 244);
-    doc.setDrawColor(22, 163, 74);
+    doc.setFillColor(254, 242, 242);
+    doc.setDrawColor(220, 38, 38);
     doc.roundedRect(10 + boxW + gap, boxY, boxW, 17, 1.5, 1.5, 'FD');
     doc.setFontSize(8);
-    doc.setTextColor(21, 128, 61);
+    doc.setTextColor(185, 28, 28);
     doc.text('TOTAL YOU WILL GET', 13 + boxW + gap, boxY + 6);
     doc.setFontSize(11);
     doc.text(fmtAmt(computed.totalGet, currency), 13 + boxW + gap, boxY + 13);
@@ -191,7 +191,7 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
     doc.setTextColor(29, 78, 216);
     doc.text('NET BALANCE', 13 + (boxW + gap) * 2, boxY + 6);
     doc.setFontSize(10.5);
-    doc.setTextColor(isNetZero ? 71 : isNetGet ? 21 : 185, isNetZero ? 85 : isNetGet ? 128 : 28, isNetZero ? 105 : isNetGet ? 61 : 28);
+    doc.setTextColor(isNetZero ? 71 : isNetGet ? 185 : 21, isNetZero ? 85 : isNetGet ? 28 : 128, isNetZero ? 105 : isNetGet ? 28 : 61);
     doc.text(`${fmtAmt(computed.netBalance, currency)} (${netDirLabel})`, 13 + (boxW + gap) * 2, boxY + 13);
 
     // Strict 5-Column Receipt Table: Party Name | Category | You Gave | You Got | Total Balance
@@ -226,26 +226,26 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
       styles: { fontSize: 9.5, cellPadding: 2.5, textColor: [0, 0, 0], lineColor: [71, 85, 105], fontStyle: 'bold' },
       columnStyles: {
         1: { cellWidth: 28 },
-        2: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38], fontStyle: 'bold' },
-        3: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74], fontStyle: 'bold' },
+        2: { halign: 'right', cellWidth: 32, textColor: [22, 163, 74], fontStyle: 'bold' },
+        3: { halign: 'right', cellWidth: 32, textColor: [220, 38, 38], fontStyle: 'bold' },
         4: { halign: 'right', fontStyle: 'bold', cellWidth: 46 }
       },
       didParseCell: data => {
         if (data.section === 'body' && data.column.index === 4) {
           const rowItem = computed.visibleRows[data.row.index];
           if (rowItem?.direction === 'get') {
-            data.cell.styles.textColor = [22, 163, 74];
-          } else if (rowItem?.direction === 'give') {
             data.cell.styles.textColor = [220, 38, 38];
+          } else if (rowItem?.direction === 'give') {
+            data.cell.styles.textColor = [22, 163, 74];
           } else {
             data.cell.styles.textColor = [100, 116, 139];
           }
         }
         if (data.section === 'foot') {
-          if (data.column.index === 2) data.cell.styles.textColor = [220, 38, 38];
-          if (data.column.index === 3) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 2) data.cell.styles.textColor = [22, 163, 74];
+          if (data.column.index === 3) data.cell.styles.textColor = [220, 38, 38];
           if (data.column.index === 4) {
-            data.cell.styles.textColor = isNetZero ? [100, 116, 139] : isNetGet ? [22, 163, 74] : [220, 38, 38];
+            data.cell.styles.textColor = isNetZero ? [100, 116, 139] : isNetGet ? [220, 38, 38] : [22, 163, 74];
           }
         }
       }
@@ -356,26 +356,26 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
         <div className="p-3 sm:p-5 flex-1 min-h-0 flex flex-col gap-4 bg-slate-50 overflow-hidden">
           {/* 3 Summary Boxes: Total You Will Give | Total You Will Get | Net Balance */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
-            <div className="rounded-2xl bg-white border border-red-200 p-4 shadow-2xs">
-              <div className="text-xs font-black uppercase tracking-wide text-red-700">
+            <div className="rounded-2xl bg-white border border-green-200 p-4 shadow-2xs">
+              <div className="text-xs font-black uppercase tracking-wide text-green-700">
                 Total You Will Give
               </div>
-              <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-red-600 mt-1">
+              <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-[#16A34A] mt-1">
                 {fmtAmt(computed.totalGive, currency)}
               </div>
-              <div className="text-xs font-semibold text-red-600/80 mt-0.5">
+              <div className="text-xs font-semibold text-green-600/80 mt-0.5">
                 {computed.giveCount} Parties Payable
               </div>
             </div>
 
-            <div className="rounded-2xl bg-white border border-green-200 p-4 shadow-2xs">
-              <div className="text-xs font-black uppercase tracking-wide text-green-700">
+            <div className="rounded-2xl bg-white border border-red-200 p-4 shadow-2xs">
+              <div className="text-xs font-black uppercase tracking-wide text-red-700">
                 Total You Will Get
               </div>
-              <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-green-600 mt-1">
+              <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-[#DC2626] mt-1">
                 {fmtAmt(computed.totalGet, currency)}
               </div>
-              <div className="text-xs font-semibold text-green-600/80 mt-0.5">
+              <div className="text-xs font-semibold text-red-600/80 mt-0.5">
                 {computed.getCount} Parties Receivable
               </div>
             </div>
@@ -386,14 +386,14 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
               </div>
               <div
                 className={`text-xl sm:text-2xl font-black font-mono tabular-nums mt-1 ${
-                  isNetZero ? 'text-slate-600' : isNetGet ? 'text-green-600' : 'text-red-600'
+                  isNetZero ? 'text-slate-600' : isNetGet ? 'text-[#DC2626]' : 'text-[#16A34A]'
                 }`}
               >
                 {fmtAmt(computed.netBalance, currency)}
               </div>
               <div
                 className={`text-xs font-black mt-0.5 ${
-                  isNetZero ? 'text-slate-500' : isNetGet ? 'text-green-600' : 'text-red-600'
+                  isNetZero ? 'text-slate-500' : isNetGet ? 'text-[#DC2626]' : 'text-[#16A34A]'
                 }`}
               >
                 {isNetZero ? 'Settled' : isNetGet ? 'You Will Get' : 'You Will Give'} · {computed.visibleRows.length} Parties
@@ -430,10 +430,10 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                         <td className="px-4 py-3 text-xs sm:text-sm font-semibold text-blue-700">
                           {r.category}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGave > 0 ? 'text-red-600' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGave > 0 ? 'text-[#16A34A]' : 'text-slate-400'}`}>
                           {fmtAmt(r.youGave, currency)}
                         </td>
-                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGot > 0 ? 'text-green-600' : 'text-slate-400'}`}>
+                        <td className={`px-4 py-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${r.youGot > 0 ? 'text-[#DC2626]' : 'text-slate-400'}`}>
                           {fmtAmt(r.youGot, currency)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
@@ -441,17 +441,17 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                             <span className="font-bold text-slate-500">{currency} 0 (Settled)</span>
                           ) : r.direction === 'get' ? (
                             <div className="inline-flex flex-col items-end">
-                              <span className="font-black text-[#16A34A]">
-                                {fmtAmt(r.absBalance, currency)}
-                              </span>
-                              <span className="text-[11px] font-bold text-[#16A34A]">You Will Get</span>
-                            </div>
-                          ) : (
-                            <div className="inline-flex flex-col items-end">
                               <span className="font-black text-[#DC2626]">
                                 {fmtAmt(r.absBalance, currency)}
                               </span>
-                              <span className="text-[11px] font-bold text-[#DC2626]">You Will Give</span>
+                              <span className="text-[11px] font-bold text-[#DC2626]">You Will Get</span>
+                            </div>
+                          ) : (
+                            <div className="inline-flex flex-col items-end">
+                              <span className="font-black text-[#16A34A]">
+                                {fmtAmt(r.absBalance, currency)}
+                              </span>
+                              <span className="text-[11px] font-bold text-[#16A34A]">You Will Give</span>
                             </div>
                           )}
                         </td>
@@ -465,15 +465,15 @@ export const OrangeViewReportModal: React.FC<OrangeViewReportModalProps> = ({
                     <td className="px-4 py-3.5 text-xs sm:text-sm text-blue-800">
                       {computed.visibleRows.length} Parties
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
                       {fmtAmt(computed.totalGive, currency)}
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
+                    <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
                       {fmtAmt(computed.totalGet, currency)}
                     </td>
                     <td
                       className={`px-4 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${
-                        isNetZero ? 'text-slate-600' : isNetGet ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                        isNetZero ? 'text-slate-600' : isNetGet ? 'text-[#DC2626]' : 'text-[#16A34A]'
                       }`}
                     >
                       {fmtAmt(computed.netBalance, currency)} ({netDirLabel})

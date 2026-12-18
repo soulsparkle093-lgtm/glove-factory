@@ -7,9 +7,9 @@ import {
   readBillAttachmentFiles
 } from '../../utils/billAttachments';
 import {
-  AiExtractContextHint,
+  ExtractBillContextHint,
   ExtractedBillData,
-  extractBillFromImageFile
+  extractBillFromFile
 } from '../../utils/aiBillExtract';
 
 interface BillAttachmentsFieldProps {
@@ -17,7 +17,7 @@ interface BillAttachmentsFieldProps {
   onChange: (next: BillAttachment[]) => void;
   disabled?: boolean;
   label?: string;
-  aiContextHint?: AiExtractContextHint;
+  aiContextHint?: ExtractBillContextHint;
   onAiExtracted?: (data: ExtractedBillData, addedAttachments: BillAttachment[]) => void;
 }
 
@@ -68,19 +68,23 @@ export const BillAttachmentsField: React.FC<BillAttachmentsFieldProps> = ({
         text: 'AI bill ki picture parh raha hai — details khud fill ho rahi hain...'
       });
       try {
-        const extracted = await extractBillFromImageFile(firstImage, aiContextHint);
+        const res = await extractBillFromFile(firstImage, [], aiContextHint);
+        const extracted = res.extracted;
         const hasUsefulData =
-          Boolean(extracted.billNo) ||
-          Boolean(extracted.partyName) ||
-          Boolean(extracted.billDate) ||
-          extracted.totalAmount > 0 ||
-          extracted.items.length > 0;
-        if (hasUsefulData) {
+          Boolean(extracted) &&
+          (Boolean(extracted?.billNo) ||
+            Boolean(extracted?.partyName) ||
+            Boolean(extracted?.billDate) ||
+            (extracted?.totalAmount || 0) > 0 ||
+            (extracted?.items?.length || 0) > 0);
+        if (extracted && hasUsefulData) {
           onAiExtracted(extracted, addedList);
           setStatusNotice({
             tone: 'ok',
             text: 'Picture scan ho gayi! Details check karen, zaroorat ho to theek kar ke Save dabaaen.'
           });
+        } else if (res.error) {
+          setStatusNotice({ tone: 'error', text: res.error });
         } else {
           setStatusNotice({
             tone: 'info',

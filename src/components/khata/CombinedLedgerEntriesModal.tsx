@@ -257,8 +257,8 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
       columnStyles: {
         0: { cellWidth: 22 },
         1: { cellWidth: 34 },
-        3: { halign: 'right', cellWidth: 27, textColor: [220, 38, 38] },
-        4: { halign: 'right', cellWidth: 27, textColor: [22, 163, 74] },
+        3: { halign: 'right', cellWidth: 27, textColor: YOU_GAVE_RGB },
+        4: { halign: 'right', cellWidth: 27, textColor: YOU_GOT_RGB },
         5: { halign: 'right', cellWidth: 31 }
       },
       didParseCell: data => {
@@ -389,15 +389,15 @@ export const CombinedLedgerEntriesModal: React.FC<CombinedLedgerEntriesModalProp
 
         {/* Summary Cards: Total Balance (once!) + You Will Give / You Will Get */}
         <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-xl border border-red-200 bg-white px-2.5 sm:px-3 py-2 min-w-0">
+          <div className="rounded-xl border border-green-200 bg-white px-2.5 sm:px-3 py-2 min-w-0">
             <span className="text-[10.5px] font-bold text-slate-500 block uppercase">You will give</span>
-            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#DC2626] block truncate mt-0.5">
+            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#16A34A] block truncate mt-0.5">
               {formatCurrency(totalWillGive, currency)}
             </span>
           </div>
-          <div className="rounded-xl border border-green-200 bg-white px-2.5 sm:px-3 py-2 min-w-0">
+          <div className="rounded-xl border border-red-200 bg-white px-2.5 sm:px-3 py-2 min-w-0">
             <span className="text-[10.5px] font-bold text-slate-500 block uppercase">You will get</span>
-            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#16A34A] block truncate mt-0.5">
+            <span className="text-[14px] sm:text-[16px] font-black font-mono tabular-nums text-[#DC2626] block truncate mt-0.5">
               {formatCurrency(totalWillGet, currency)}
             </span>
           </div>
