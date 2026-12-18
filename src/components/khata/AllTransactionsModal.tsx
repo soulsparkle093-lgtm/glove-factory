@@ -18,11 +18,11 @@ import {
   AdvanceParty,
   CustomPartyCategory,
   ExportBill,
-  FactorySettings,
   Party,
   PartyTransaction,
   ReceiveBill
 } from '../../types/factory';
+import { FactorySettings } from '../../data/initialFactoryData';
 import { formatCurrency, toPlainDateYMD } from '../../utils/factoryFormatters';
 import {
   formatDDMMYYYY,
@@ -69,6 +69,7 @@ interface AllTransactionsModalProps {
   customPartyCategories?: CustomPartyCategory[];
   settings: FactorySettings;
   initialCategory?: AllTxCategoryFilter;
+  ledgerScopeFilter?: 'local' | 'export' | 'advance' | 'all';
   onSelectEntry?: (target: AllTxNavigationTarget) => void;
 }
 
@@ -116,6 +117,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
   customPartyCategories = [],
   settings,
   initialCategory = 'all',
+  ledgerScopeFilter = 'all',
   onSelectEntry
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -174,6 +176,9 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     parties.forEach(party => {
       const scope: 'local' | 'export' = party.ledgerScope === 'local' ? 'local' : 'export';
       if (scope === 'export' && !isExportUnlocked) return;
+      if (ledgerScopeFilter === 'local' && scope !== 'local') return;
+      if (ledgerScopeFilter === 'export' && scope !== 'export') return;
+      if (ledgerScopeFilter === 'advance') return;
 
       const customCat =
         party.customCategory && party.customCategory !== '__all_only__'
@@ -294,8 +299,9 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
 
     // 2. Advance Ledger entries
     const dedupedAdvEntries = Array.from(new Map(advanceEntries.map(e => [e.id, e])).values());
-    advanceParties.forEach(advParty => {
-      const pEntries = dedupedAdvEntries
+    if (ledgerScopeFilter !== 'local' && ledgerScopeFilter !== 'export') {
+      advanceParties.forEach(advParty => {
+        const pEntries = dedupedAdvEntries
         .filter(e => e.partyId === advParty.id)
         .map(entry => ({ entry, sk: toSortKey(entry.date, entry.createdAt) }))
         .sort((a, b) => a.sk.localeCompare(b.sk));
@@ -339,12 +345,14 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
           }
         });
       });
-    });
+      });
+    }
 
     return results.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
   }, [
     isOpen,
     isExportUnlocked,
+    ledgerScopeFilter,
     parties,
     partyTransactions,
     advanceParties,
@@ -401,10 +409,12 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
       let net = 0;
       const dedupedTxs = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
 
-      if (categoryFilter !== 'advance') {
+      if (categoryFilter !== 'advance' && ledgerScopeFilter !== 'advance') {
         parties.forEach(p => {
           const scope: 'local' | 'export' = p.ledgerScope === 'local' ? 'local' : 'export';
           if (scope === 'export' && !isExportUnlocked) return;
+          if (ledgerScopeFilter === 'local' && scope !== 'local') return;
+          if (ledgerScopeFilter === 'export' && scope !== 'export') return;
           const customCat =
             p.customCategory && p.customCategory !== '__all_only__'
               ? customCatMap.get(p.customCategory)
@@ -432,7 +442,10 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         });
       }
 
-      if (categoryFilter === 'all' || categoryFilter === 'advance') {
+      if (
+        (ledgerScopeFilter === 'all' || ledgerScopeFilter === 'advance') &&
+        (categoryFilter === 'all' || categoryFilter === 'advance')
+      ) {
         const dedupedAdv = Array.from(new Map(advanceEntries.map(e => [e.id, e])).values());
         advanceParties.forEach(ap => {
           const opening = Number(ap.openingBalance) || 0;
@@ -460,6 +473,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     startDate,
     endDate,
     categoryFilter,
+    ledgerScopeFilter,
     isExportUnlocked,
     parties,
     partyTransactions,
@@ -474,6 +488,41 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
   const netBalColor = getBalanceColor(totalBalanceSummary);
   const sellerName = getExportSellerName(settings.factoryName || 'HIGH AIMS ENTERPRISES');
   const currency = settings.currency || 'Rs.';
+
+  const scopeHeading =
+    ledgerScopeFilter === 'local'
+      ? 'Local - All Transactions'
+      : ledgerScopeFilter === 'export'
+        ? 'Export - All Transactions'
+        : ledgerScopeFilter === 'advance'
+          ? 'Advance - All Transactions'
+          : 'ALL TRANSACTIONS';
+  const scopeSubtitle =
+    ledgerScopeFilter === 'local'
+      ? 'Local Ledger Only'
+      : ledgerScopeFilter === 'export'
+        ? 'Export Ledger Only'
+        : ledgerScopeFilter === 'advance'
+          ? 'Advance Ledger Only'
+          : isExportUnlocked
+            ? 'Local + Export + Advance'
+            : 'Local + Advance';
+  const pdfStatementTitle =
+    ledgerScopeFilter === 'local'
+      ? 'LOCAL - ALL TRANSACTIONS'
+      : ledgerScopeFilter === 'export'
+        ? 'EXPORT - ALL TRANSACTIONS'
+        : ledgerScopeFilter === 'advance'
+          ? 'ADVANCE - ALL TRANSACTIONS'
+          : 'ALL TRANSACTIONS STATEMENT';
+  const pdfFilePrefix =
+    ledgerScopeFilter === 'local'
+      ? 'Local_All_Transactions'
+      : ledgerScopeFilter === 'export'
+        ? 'Export_All_Transactions'
+        : ledgerScopeFilter === 'advance'
+          ? 'Advance_All_Transactions'
+          : 'All_Transactions';
 
   const buildPdfDoc = () => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -490,11 +539,11 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     doc.text(sellerName, 14, 20.5);
     doc.setFontSize(10.5);
     doc.setTextColor(30, 64, 175);
-    doc.text('ALL TRANSACTIONS STATEMENT', pageWidth - 14, 20.5, { align: 'right' });
+    doc.text(pdfStatementTitle, pageWidth - 14, 20.5, { align: 'right' });
 
     doc.setFontSize(9);
     doc.setTextColor(0, 0, 0);
-    doc.text(`Category: ${categoryFilter.toUpperCase()}`, 12, 33);
+    doc.text(`Ledger: ${scopeSubtitle} | Category: ${categoryFilter.toUpperCase()}`, 12, 33);
     if (startDate || endDate) {
       doc.text(
         `Range: ${startDate ? formatDDMMYYYY(startDate) : 'Start'} to ${endDate ? formatDDMMYYYY(endDate) : 'Today'}`,
@@ -503,7 +552,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         { align: 'center' }
       );
     }
-    doc.text(`Generated: ${formatDDMMYYYY(new Date())}`, pageWidth - 12, 33, { align: 'right' });
+    doc.text(`Generated: ${formatDDMMYYYY(new Date().toISOString())}`, pageWidth - 12, 33, { align: 'right' });
 
     doc.setDrawColor(203, 213, 225);
     doc.setFillColor(248, 250, 252);
@@ -593,14 +642,14 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
 
     return {
       doc,
-      fileName: `All_Transactions_${new Date().toISOString().slice(0, 10)}.pdf`,
-      docTitle: `${sellerName} — All Transactions`
+      fileName: `${pdfFilePrefix}_${new Date().toISOString().slice(0, 10)}.pdf`,
+      docTitle: `${sellerName} — ${scopeHeading}`
     };
   };
 
   const handleOpenPdf = () => {
     const { doc, fileName, docTitle } = buildPdfDoc();
-    openPdfInViewer(doc, fileName, docTitle);
+    openPdfInViewer(doc, fileName, { title: docTitle });
   };
 
   const handleSharePdf = async () => {
@@ -626,11 +675,11 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
             <div className="flex items-center gap-2">
               <History className="w-4 h-4 text-blue-200 shrink-0 hidden sm:block" />
               <h2 className="text-[15px] sm:text-[17px] font-black tracking-tight uppercase truncate">
-                {isReportView ? 'ALL TRANSACTIONS REPORT' : 'ALL TRANSACTIONS'}
+                {isReportView ? `${scopeHeading} Report` : scopeHeading}
               </h2>
             </div>
             <p className="text-[11px] font-semibold text-blue-100 truncate">
-              {sellerName} • {isExportUnlocked ? 'Local + Export + Advance' : 'Local + Advance'}
+              {sellerName} • {scopeSubtitle}
             </p>
           </div>
         </div>
@@ -692,11 +741,11 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-lg font-black uppercase text-slate-900">{sellerName}</h1>
-            <p className="text-xs font-bold text-slate-600">ALL TRANSACTIONS REPORT</p>
+            <p className="text-xs font-bold text-slate-600">{scopeHeading} Report</p>
           </div>
           <div className="text-right text-xs font-mono text-slate-600">
             <div>Category: {categoryFilter.toUpperCase()}</div>
-            <div>Generated: {formatDDMMYYYY(new Date())}</div>
+            <div>Generated: {formatDDMMYYYY(new Date().toISOString())}</div>
           </div>
         </div>
       </div>
@@ -809,33 +858,35 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              {(
-                [
-                  { key: 'all', label: 'All' },
-                  { key: 'customers', label: 'Customers' },
-                  { key: 'suppliers', label: 'Suppliers' },
-                  { key: 'banks', label: 'Banks' },
-                  { key: 'advance', label: 'Advance' }
-                ] as const
-              ).map(chip => {
-                const active = categoryFilter === chip.key;
-                return (
-                  <button
-                    key={chip.key}
-                    type="button"
-                    onClick={() => setCategoryFilter(chip.key)}
-                    className={`px-3 py-1.5 rounded-lg text-[12px] font-black border transition cursor-pointer whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700'
-                    }`}
-                  >
-                    {chip.label}
-                  </button>
-                );
-              })}
-            </div>
+            {ledgerScopeFilter !== 'advance' && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {(
+                  [
+                    { key: 'all', label: 'All' },
+                    { key: 'customers', label: 'Customers' },
+                    { key: 'suppliers', label: 'Suppliers' },
+                    { key: 'banks', label: 'Banks' },
+                    ...(ledgerScopeFilter === 'all' ? ([{ key: 'advance', label: 'Advance' }] as const) : [])
+                  ] as const
+                ).map(chip => {
+                  const active = categoryFilter === chip.key;
+                  return (
+                    <button
+                      key={chip.key}
+                      type="button"
+                      onClick={() => setCategoryFilter(chip.key)}
+                      className={`px-3 py-1.5 rounded-lg text-[12px] font-black border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -506,7 +506,7 @@ export const buildExportBillPdfDoc = (params: {
           return [
             idx + 1,
             it.size && it.size.toLowerCase() !== 'standard' ? `${articleName} (${it.size})` : articleName,
-            (Number(it.qty) || 0).toLocaleString(),
+            (Number(it.qty) || 0) > 0 ? (Number(it.qty) || 0).toLocaleString() : '-',
             formatRs(Number(it.rate) || 0, currency),
             it.rowType === 'minus' ? `- ${formatRs(Number(it.amount) || 0, currency)}` : formatRs(Number(it.amount) || 0, currency)
           ];
@@ -519,7 +519,7 @@ export const buildExportBillPdfDoc = (params: {
               isMaterialReceipt
                 ? (bill.description || 'Material Receipt')
                 : formatGloveItemName(bill.description || 'Bill Entry'),
-              (Number(bill.totalPairs) || 0).toLocaleString(),
+              (Number(bill.totalPairs) || 0) > 0 ? (Number(bill.totalPairs) || 0).toLocaleString() : '-',
               '-',
               formatRsSigned(effBillAmt, currency)
             ]
@@ -843,7 +843,7 @@ export const downloadAllExportBillsPdf = (params: {
         stripHashes(b.billNo),
         b.companyName,
         b.isCancelled ? `${desc} [DELIVERY CANCELLED]` : desc,
-        (b.isCancelled ? 0 : (Number(b.totalPairs) || 0)).toLocaleString(),
+        b.isCancelled ? '0' : ((Number(b.totalPairs) || 0) > 0 ? (Number(b.totalPairs) || 0).toLocaleString() : '-'),
         formatRs(b.isCancelled ? 0 : (Number(b.billAmount) || 0), currency),
         b.isCancelled ? 'DELIVERY CANCELLED' : (b.status || 'Unpaid')
       ];

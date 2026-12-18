@@ -2615,26 +2615,26 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {filteredCompanies.map(comp => (
                     <div
                       key={comp.normalizedName}
                       onClick={() => handleSelectCompany(comp.name)}
-                      className={`rounded-2xl border p-4 sm:p-5 transition cursor-pointer flex flex-col justify-between gap-4 shadow-2xs hover:shadow-md ${
+                      className={`rounded-2xl border p-3.5 sm:p-4 transition cursor-pointer flex flex-col justify-between gap-2.5 shadow-2xs hover:shadow-md ${
                         comp.isCompleted
                           ? 'bg-slate-50/90 border-slate-200 hover:border-slate-300'
                           : 'bg-white border-slate-200 hover:border-blue-400'
                       }`}
                     >
                       {/* Top Row: Company Name + Active/Done Badge */}
-                      <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start justify-between gap-2.5">
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="text-base sm:text-lg font-black text-slate-900 truncate">
+                            <h3 className="text-base font-black text-slate-900 truncate">
                               {comp.name}
                             </h3>
                             <span
-                              className={`shrink-0 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                 comp.isCompleted
                                   ? 'bg-slate-200 text-slate-700'
                                   : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
@@ -2644,23 +2644,23 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             </span>
                           </div>
                           {(comp.company.contactPerson || comp.company.phone || comp.company.address) && (
-                            <p className="text-[11px] text-slate-500 truncate mt-1">
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">
                               {[comp.company.contactPerson, comp.company.phone, comp.company.address]
                                 .filter(Boolean)
                                 .join(' · ')}
                             </p>
                           )}
                         </div>
-                        <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
+                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                       </div>
 
                       {/* 4 Active-Only Stat Boxes: ACTIVE ORDERS | TOTAL PAIRS | STOCK COMPLETE | PENDING PAIRS */}
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-2 min-w-0">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-1.5 min-w-0">
                           <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 block truncate">
                             ACTIVE ORDERS
                           </span>
-                          <div className="text-sm sm:text-base font-black font-mono text-slate-900 mt-0.5 leading-tight">
+                          <div className="text-sm font-black font-mono text-slate-900 mt-0.5 leading-tight">
                             {comp.activeOrders.length}
                           </div>
                           <div
@@ -2670,46 +2670,31 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                             {comp.activeOrderNosText}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-2.5 py-2 min-w-0">
+                        <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 min-w-0">
                           <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-blue-700 block truncate">
                             TOTAL PAIRS
                           </span>
-                          <div className="text-sm sm:text-base font-black font-mono text-blue-800 mt-0.5 truncate">
+                          <div className="text-sm font-black font-mono text-blue-800 mt-0.5 truncate">
                             {comp.activeOrderedPairs.toLocaleString()}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-2.5 py-2 min-w-0">
+                        <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-2.5 py-1.5 min-w-0">
                           <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-emerald-700 block truncate">
                             STOCK COMPLETE
                           </span>
-                          <div className="text-sm sm:text-base font-black font-mono text-emerald-800 mt-0.5 truncate">
+                          <div className="text-sm font-black font-mono text-emerald-800 mt-0.5 truncate">
                             {comp.activeStockBanGaya.toLocaleString()}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-2.5 py-2 min-w-0">
+                        <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-2.5 py-1.5 min-w-0">
                           <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-amber-800 block truncate">
                             PENDING PAIRS
                           </span>
-                          <div className="text-sm sm:text-base font-black font-mono text-amber-800 mt-0.5 truncate">
+                          <div className="text-sm font-black font-mono text-amber-800 mt-0.5 truncate">
                             {comp.activeStockRehtaHai.toLocaleString()}
                           </div>
                         </div>
                       </div>
-
-                      {!comp.isCompleted && (comp.exportDeliveriesCount ?? 0) > 0 && (
-                        <div className="rounded-xl bg-indigo-50/80 border border-indigo-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-                          <span className="inline-flex items-center gap-1.5 font-bold text-indigo-900">
-                            <Receipt className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                            <span>
-                              Export Bills: {comp.exportDeliveriesCount}
-                            </span>
-                          </span>
-                          <span className="font-mono font-black text-indigo-800">
-                            {(comp.exportDeliveredPairs ?? 0).toLocaleString()} Pairs &bull;{' '}
-                            {formatCurrency(comp.exportDeliveredAmount ?? 0, settings.currency)}
-                          </span>
-                        </div>
-                      )}
 
                       {/* Bottom Row: 4 Action Buttons [ Edit ] [ Delete ] [ Complete ] [ New Order ] */}
                       <div

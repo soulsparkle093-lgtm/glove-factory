@@ -172,7 +172,7 @@ export function computeUnlinkedExportBillOutEntries(params: {
 
   const activeDeliveries = (deliveryHistory || []).filter(d => {
     if (!d || deletedDelSet.has(d.id) || (d as any).isDeleted) return false;
-    if (d.article && d.article.includes(',')) return false;
+    if (d.article && (d.article.includes(',') || isNonStockLedgerEntryName(d.article))) return false;
     if (d.orderId && deletedOrdSet.has(d.orderId)) return false;
     if (d.customerOrderId && deletedOrdSet.has(d.customerOrderId)) return false;
     if (isReturnInwardEntry(d)) return false;
@@ -202,7 +202,7 @@ export function computeUnlinkedExportBillOutEntries(params: {
   const returnEntries: UnlinkedExportBillOutEntry[] = [];
 
   (exportBills || []).forEach(b => {
-    if (!b || b.isCancelled || b.entryKind === 'random_entry') return;
+    if (!b || b.isCancelled || b.entryKind === 'random_entry' || b.billCategory === 'material_receipt') return;
     if (b.orderId && deletedOrdSet.has(b.orderId)) return;
     const dateStr = toPlainDateYMD(b.date || b.createdAt) || getTodayKarachiDate();
     const scope: 'export' | 'local' = b.ledgerScope === 'local' ? 'local' : 'export';
@@ -318,7 +318,7 @@ export function computeUnlinkedExportBillOutEntries(params: {
 
   const advanceBillEntries: UnlinkedExportBillOutEntry[] = [];
   (advanceEntries || []).forEach(ae => {
-    if (!ae || !Array.isArray(ae.items) || ae.items.length === 0) return;
+    if (!ae || ae.entryKind === 'random_entry' || !Array.isArray(ae.items) || ae.items.length === 0) return;
     const dateStr = toPlainDateYMD(ae.date || ae.createdAt) || getTodayKarachiDate();
     ae.items.forEach((itm, idx) => {
       const art = (itm.article || '').trim();

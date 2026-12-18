@@ -46,7 +46,8 @@ import {
   Unlink,
   WifiOff,
   X,
-  Paperclip
+  Paperclip,
+  Image as ImageIcon
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import {
@@ -86,6 +87,7 @@ import {
   YOU_GOT_BTN_CLASS,
   YOU_GOT_TEXT_CLASS
 } from '../../utils/ledgerBalanceColor';
+import { AllPicsModal, collectScopedAttachments, ScopedPicItem } from './AllPicsModal';
 import { BILL_ADJUSTMENT_CATEGORIES } from '../../utils/billAdjustments';
 import { formatGloveItemName } from '../../utils/formHelpers';
 import { CombineDataModal } from './CombineDataModal';
@@ -232,6 +234,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [advBillFilterPartyId, setAdvBillFilterPartyId] = useState<string>('all');
   const [advBillFilterStatus, setAdvBillFilterStatus] = useState<'all' | 'paid' | 'unpaid'>('all');
   const [selectedAdvBillDetail, setSelectedAdvBillDetail] = useState<AdvanceEntry | null>(null);
+  const [advAllPicsModal, setAdvAllPicsModal] = useState<{ partyId?: string | null } | null>(null);
   const [khataSearch, setKhataSearch] = useState('');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [isOrangeReportOpen, setIsOrangeReportOpen] = useState(false);
@@ -599,6 +602,29 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const selectedParty = useMemo(
     () => (selectedPartyId ? advanceParties.find(p => p.id === selectedPartyId) || null : null),
     [selectedPartyId, advanceParties]
+  );
+
+  const allAdvancePicsCount = useMemo(
+    () =>
+      collectScopedAttachments({
+        scope: 'advance',
+        advanceParties,
+        advanceEntries
+      }).length,
+    [advanceParties, advanceEntries]
+  );
+
+  const selectedPartyPicsCount = useMemo(
+    () =>
+      selectedParty
+        ? collectScopedAttachments({
+            scope: 'advance',
+            partyId: selectedParty.id,
+            advanceParties,
+            advanceEntries
+          }).length
+        : 0,
+    [selectedParty, advanceParties, advanceEntries]
   );
 
   const selectedPartyStats = useMemo(() => {
@@ -994,7 +1020,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             rowType: 'plus',
             article: billToEdit.detail || '',
             size: 'Standard',
-            qty: absAmt > 0 ? '1' : '',
+            qty: '',
             rate: absAmt > 0 ? String(absAmt) : ''
           }
         ]);
@@ -1068,7 +1094,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     advBillItems.forEach((row, idx) => {
       const qty = Math.max(0, Number(row.qty) || 0);
       const rate = Math.max(0, Number(row.rate) || 0);
-      const lineTotal = Number((qty * rate).toFixed(2));
+      const lineTotal = Number((qty > 0 ? qty * rate : rate).toFixed(2));
       const isMinus = row.rowType === 'minus';
       if (isMinus) {
         minusPairs += qty;
@@ -1077,7 +1103,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         plusPairs += qty;
         totalPlusAmount += lineTotal;
       }
-      if (row.article.trim() && qty > 0) {
+      if (row.article.trim() && (qty > 0 || rate > 0)) {
         validItems.push({
           id: row.id || `adv-it-${idx}-${Date.now()}`,
           article: formatGloveItemName(row.article.trim()),
@@ -1200,10 +1226,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       const qty = Number(row.qty) || 0;
       const rate = Number(row.rate) || 0;
       const touched = Boolean(row.article.trim() || qty > 0 || rate > 0);
-      return touched && (!row.article.trim() || qty <= 0 || rate <= 0);
+      return touched && (!row.article.trim() || rate <= 0);
     });
     if (hasPartialItemRow) {
-      showToast('Please complete or delete the partially filled item row (Article, Qty & Rate required).', 'error');
+      showToast('Please complete or delete the partially filled item row (Article & Rate required).', 'error');
       return;
     }
     const hasPartialAdj = advBillAdjustments.some(adj => {
@@ -1220,7 +1246,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       return;
     }
     const itemSummary = advBillCalculations.validItems
-      .map(it => `${it.rowType === 'minus' ? '-' : ''}${it.article}${it.size !== 'Standard' ? ` (${it.size})` : ''} x${it.qty}`)
+      .map(it => `${it.rowType === 'minus' ? '-' : ''}${it.article}${it.size !== 'Standard' ? ` (${it.size})` : ''}${it.qty > 0 ? ` x${it.qty}` : ''}`)
       .join(', ');
     const detailStr = advBillDetails.trim() || itemSummary;
     const validAdvRows = advBillAdvanceRows
@@ -1846,6 +1872,18 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={() =>
+                  setAdvAllPicsModal({
+                    partyId: advBillFilterPartyId !== 'all' ? advBillFilterPartyId : null
+                  })
+                }
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-black cursor-pointer whitespace-nowrap"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>ALL PICS ({allAdvancePicsCount})</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   downloadAdvanceBillsListPdf({
                     entries: filteredAdvanceBills,
@@ -2064,10 +2102,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </DragScrollDiv>
         </div>
       ) : (
-      <div className="flex flex-col gap-3 items-stretch w-full min-w-0">
-        {/* FIRST SCREEN (Both Mobile & Desktop): ADVANCE PARTIES NAMES LIST ONLY */}
+      <div className="flex flex-col lg:flex-row gap-3 items-stretch w-full min-w-0">
+        {/* FIRST SCREEN (Full-screen on Mobile, Left Split List on Desktop): ADVANCE PARTIES NAMES LIST */}
         <div className={`bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 print:hidden ${
-          selectedParty && selectedPartyStats && !isListFullScreen ? 'hidden' : 'flex flex-1'
+          selectedParty && selectedPartyStats && !isListFullScreen ? 'hidden lg:flex lg:w-[340px] xl:w-[380px] lg:flex-none shrink-0' : 'flex flex-1'
         } ${
           isListFullScreen
             ? 'h-[calc(100dvh-7.25rem)] md:h-[calc(100dvh-2rem)] lg:h-[calc(100dvh-2.5rem)]'
@@ -2370,6 +2408,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               <div className="divide-y divide-slate-100">
                 {filteredPartyRows.map(row => {
                   const isSelectedRow = selectedParty?.id === row.party.id;
+                  const balClean = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
+                  const balSpec = getBalanceColor(balClean);
                   const openPartyDetail = () => {
                     setSelectedPartyId(row.party.id);
                     setAdvPartySubTab('entries');
@@ -2383,19 +2423,19 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     <div
                       key={row.party.id}
                       onClick={openPartyDetail}
-                      className={`px-4 py-3.5 transition cursor-pointer flex items-center justify-between gap-3 ${
+                      className={`px-3 sm:px-4 py-3 transition cursor-pointer flex items-center justify-between gap-2 ${
                         isSelectedRow
-                          ? 'bg-blue-50/90 ring-1 ring-inset ring-blue-300'
+                          ? 'bg-blue-100/80 border-l-4 border-l-blue-700 ring-1 ring-inset ring-blue-300'
                           : 'bg-white hover:bg-blue-50/40 active:bg-blue-50'
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <div className="w-11 h-11 rounded-full border bg-blue-50 text-blue-700 border-blue-200 flex items-center justify-center text-[14px] font-black shrink-0">
+                      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                        <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full border bg-blue-50 text-blue-700 border-blue-200 flex items-center justify-center text-[13px] sm:text-[14px] font-black shrink-0">
                           {getMonogram(row.party.name)}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-bold text-[15.5px] sm:text-[16px] text-slate-900 truncate leading-snug">
+                            <span className="font-bold text-[14.5px] sm:text-[15.5px] text-slate-900 truncate leading-snug">
                               {row.party.name}
                             </span>
                             {row.party.linkedTargetName && (
@@ -2412,6 +2452,14 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="text-right shrink-0">
+                          <div className={`text-[13.5px] sm:text-[15px] font-black font-mono tabular-nums leading-tight whitespace-nowrap ${balSpec.textClass}`}>
+                            {formatCurrency(Math.abs(balClean), settings.currency)}
+                          </div>
+                          <div className={`text-[10.5px] font-bold leading-tight whitespace-nowrap mt-0.5 ${balSpec.textClass}`}>
+                            {balClean > 0 ? 'You Will Get' : balClean < 0 ? 'You Will Give' : 'Settled'}
+                          </div>
+                        </div>
                         <div className="shrink-0" onClick={e => e.stopPropagation()}>
                           <button
                             type="button"
@@ -2592,12 +2640,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </button>
                 </div>
 
-                {/* Sub-Tabs: Entries (M) | BILLS (N) | + Create Bill */}
-                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-1.5 shrink-0">
+                {/* Sub-Tabs: Entries (M) | ALL BILLS (N) | ALL PICS (P) | + Create Bill */}
+                <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1 overflow-x-auto shrink-0">
                   <button
                     type="button"
                     onClick={() => setAdvPartySubTab('entries')}
-                    className={`py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                    className={`flex-1 min-w-fit px-2 py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer whitespace-nowrap ${
                       advPartySubTab === 'entries'
                         ? 'bg-blue-700 text-white shadow-2xs'
                         : 'bg-white text-slate-600 border border-slate-200'
@@ -2608,7 +2656,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setAdvPartySubTab('bills')}
-                    className={`py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                    className={`flex-1 min-w-fit px-2 py-1.5 rounded-lg text-[11px] font-black transition cursor-pointer whitespace-nowrap ${
                       advPartySubTab === 'bills'
                         ? 'bg-blue-700 text-white shadow-2xs'
                         : 'bg-white text-blue-700 border border-blue-200'
@@ -2618,9 +2666,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setAdvAllPicsModal({ partyId: selectedParty.id })}
+                    className="min-w-fit px-2 py-1.5 rounded-lg text-[11px] font-black bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <ImageIcon className="w-3 h-3" />
+                    <span>ALL PICS ({selectedPartyPicsCount})</span>
+                  </button>
+                  <button
+                    type="button"
                     disabled={!isOnline}
                     onClick={() => openAdvBillModal(selectedParty.id)}
-                    className="py-1.5 rounded-lg text-[11px] font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                    className="py-1.5 px-2.5 rounded-lg text-[11px] font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
                   >
                     <Plus className="w-3 h-3 stroke-[2.75]" />
                     <span>Create Bill</span>
@@ -3017,13 +3073,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     </div>
                   </div>
 
-                  {/* 4. Sub-Tabs: Entries (M) | ALL BILLS (N) | + Create Bill */}
+                  {/* 4. Sub-Tabs: Entries (M) | ALL BILLS (N) | ALL PICS (P) | + Create Bill */}
                   <div className="bg-slate-50 border-b border-slate-200 px-3 py-1.5 shrink-0">
-                    <div className="max-w-5xl mx-auto w-full grid grid-cols-3 gap-2">
+                    <div className="max-w-5xl mx-auto w-full flex items-center gap-1.5 overflow-x-auto">
                       <button
                         type="button"
                         onClick={() => setAdvPartySubTab('entries')}
-                        className={`py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                        className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap ${
                           advPartySubTab === 'entries'
                             ? 'bg-blue-700 text-white shadow-2xs'
                             : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
@@ -3034,7 +3090,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setAdvPartySubTab('bills')}
-                        className={`py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                        className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap ${
                           advPartySubTab === 'bills'
                             ? 'bg-blue-700 text-white shadow-2xs'
                             : 'bg-white text-blue-700 border border-blue-200 hover:bg-blue-50'
@@ -3044,9 +3100,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        onClick={() => setAdvAllPicsModal({ partyId: selectedParty.id })}
+                        className="py-1.5 px-2.5 rounded-lg text-xs font-black bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>ALL PICS ({selectedPartyPicsCount})</span>
+                      </button>
+                      <button
+                        type="button"
                         disabled={!isOnline}
                         onClick={() => openAdvBillModal(selectedParty.id)}
-                        className="py-1.5 rounded-lg text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                        className="py-1.5 px-3 rounded-lg text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
                       >
                         <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
                         <span>+ Create Bill</span>
@@ -3361,7 +3425,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
               ) : (
               /* DESKTOP (lg+): Split-Panel Advance Party Detail */
-              <div className="hidden lg:flex lg:flex-col w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden h-[calc(100dvh-5.5rem)]">
+              <div className="hidden lg:flex lg:flex-col w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden h-[calc(100dvh-5.5rem)] lg:h-[calc(100dvh-9.5rem)]">
                 {/* Top Fixed Party Header: [ < ] + Party Name | [ View Report ] [ PDF ] [ Expand ] [ X ] */}
                 <div className="px-3 py-2.5 bg-blue-700 text-white flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -3439,12 +3503,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 </div>
 
                 {/* Top Balance Only */}
-                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                  <div className="text-[12px] font-bold uppercase tracking-wide text-slate-600">
-                    Total Balance
+                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-baseline gap-x-3 gap-y-1 shrink-0">
+                  <div className="text-[12px] font-extrabold uppercase tracking-wide text-slate-600 shrink-0">
+                    TOTAL BALANCE
                   </div>
                   <div className="flex items-baseline gap-2 min-w-0">
-                    <span className={`text-[16px] sm:text-[18px] font-black font-mono tabular-nums ${partyColor.textClass}`}>
+                    <span className={`text-[17px] sm:text-[19px] font-black font-mono tabular-nums ${partyColor.textClass}`}>
                       {formatCurrency(Math.abs(selectedPartyStats.balance), settings.currency)}
                     </span>
                     <span className={`text-[11px] font-extrabold uppercase ${partyColor.textClass}`}>
@@ -3514,6 +3578,14 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         }`}
                       >
                         ALL BILLS ({selectedPartyAdvanceEntries.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdvAllPicsModal({ partyId: selectedParty.id })}
+                        className="px-2.5 py-1 rounded-md text-[11px] font-black text-indigo-700 hover:bg-white inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                      >
+                        <ImageIcon className="w-3 h-3" />
+                        <span>ALL PICS ({selectedPartyPicsCount})</span>
                       </button>
                     </div>
                     <button
@@ -4637,7 +4709,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         const hasQty = it.qty > 0;
                         const hasRate = it.rate > 0;
                         const hasAmt = it.amount > 0;
-                        const resolvedQty = hasQty ? String(it.qty) : !hasRate && hasAmt ? '1' : '';
+                        const resolvedQty = hasQty ? String(it.qty) : '';
                         const resolvedRate = hasRate
                           ? String(it.rate)
                           : !hasQty && hasAmt
@@ -4662,7 +4734,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         rowType: 'plus',
                         article: data.notes || 'Bill Item',
                         size: 'Standard',
-                        qty: '1',
+                        qty: '',
                         rate: String(data.totalAmount)
                       }
                     ]);
@@ -4943,7 +5015,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         <th className="py-2 px-2.5 w-24">Type</th>
                         <th className="py-2 px-2.5">Article *</th>
                         <th className="py-2 px-2.5 w-24">Size</th>
-                        <th className="py-2 px-2.5 w-24">Qty *</th>
+                        <th className="py-2 px-2.5 w-24">Qty</th>
                         <th className="py-2 px-2.5 w-24">Rate *</th>
                         <th className="py-2 px-2.5 w-28 text-right">Amount</th>
                         <th className="py-2 px-2 w-10 text-center">Del</th>
@@ -4952,7 +5024,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {advBillItems.map((row, idx) => {
                         const isMinus = row.rowType === 'minus';
-                        const rowAmt = Number(((Number(row.qty) || 0) * (Number(row.rate) || 0)).toFixed(2));
+                        const rowQtyNum = Number(row.qty) || 0;
+                        const rowRateNum = Number(row.rate) || 0;
+                        const rowAmt = Number((rowQtyNum > 0 ? rowQtyNum * rowRateNum : rowRateNum).toFixed(2));
                         return (
                           <tr key={row.id} className={isMinus ? 'bg-rose-50/75' : 'bg-emerald-50/35'}>
                             <td className="py-2 px-2.5">
@@ -5410,7 +5484,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         const hasQty = it.qty > 0;
                         const hasRate = it.rate > 0;
                         const hasAmt = it.amount > 0;
-                        const resolvedQty = hasQty ? String(it.qty) : !hasRate && hasAmt ? '1' : '';
+                        const resolvedQty = hasQty ? String(it.qty) : '';
                         const resolvedRate = hasRate
                           ? String(it.rate)
                           : !hasQty && hasAmt
@@ -5435,7 +5509,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         rowType: 'plus',
                         article: data.notes || 'Bill Item',
                         size: 'Standard',
-                        qty: '1',
+                        qty: '',
                         rate: String(data.totalAmount)
                       }
                     ]);
@@ -6441,7 +6515,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                         )}
                                       </td>
                                       <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
-                                        {isMinus ? `- ${(Number(it.qty) || 0).toLocaleString()}` : (Number(it.qty) || 0).toLocaleString()}
+                                        {(Number(it.qty) || 0) > 0
+                                          ? (isMinus ? `- ${(Number(it.qty) || 0).toLocaleString()}` : (Number(it.qty) || 0).toLocaleString())
+                                          : '-'}
                                       </td>
                                       <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-600 whitespace-nowrap">
                                         {formatCurrency(Number(it.rate) || 0, settings.currency)}
@@ -6472,9 +6548,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                               <tr className="bg-blue-50 border-t-2 border-blue-200 font-black text-slate-900">
                                 <td colSpan={2} className="px-3 py-2.5 whitespace-nowrap">TOTAL</td>
                                 <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                                  {Array.isArray(billEntry.items) && billEntry.items.length > 0
-                                    ? billEntry.items.reduce((s, it) => s + (it.rowType === 'minus' ? -(Number(it.qty) || 0) : Number(it.qty) || 0), 0).toLocaleString()
-                                    : 0}
+                                  {(() => {
+                                    const sumQty = Array.isArray(billEntry.items) && billEntry.items.length > 0
+                                      ? billEntry.items.reduce((s, it) => s + (it.rowType === 'minus' ? -(Number(it.qty) || 0) : Number(it.qty) || 0), 0)
+                                      : 0;
+                                    return sumQty !== 0 ? sumQty.toLocaleString() : '-';
+                                  })()}
                                 </td>
                                 <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">-</td>
                                 <td className={`px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap ${amt >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
@@ -6779,6 +6858,26 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Advance All Pics Gallery Modal (Req 30) */}
+      <AllPicsModal
+        isOpen={Boolean(advAllPicsModal)}
+        onClose={() => setAdvAllPicsModal(null)}
+        scope="advance"
+        partyId={advAllPicsModal?.partyId}
+        advanceParties={advanceParties}
+        advanceEntries={advanceEntries}
+        onOpenItem={(item: ScopedPicItem) => {
+          setAdvAllPicsModal(null);
+          if (item.partyId) {
+            setSelectedPartyId(item.partyId);
+            setAdvanceMainTab('party');
+          }
+          if (item.advanceEntry) {
+            setSelectedAdvBillDetail(item.advanceEntry);
+          }
+        }}
+      />
     </div>
   );
 };

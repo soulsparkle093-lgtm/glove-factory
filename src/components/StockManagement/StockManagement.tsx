@@ -558,6 +558,7 @@ export const StockManagement: React.FC = () => {
 
     (stitchingOrders || []).forEach(so => {
       if ((so as any).isDeleted || so.status === 'Cancelled') return;
+      if (isNonStockLedgerEntryName(so.article)) return;
       const artKey = norm(so.article);
       if (!artKey) return;
       const issued = Number(so.qty) || 0;
@@ -575,6 +576,7 @@ export const StockManagement: React.FC = () => {
       if (!derived) return;
       const byArt = new Map<string, { ordered: number; cuttingReceived: number }>();
       derived.sizeRows.forEach(sr => {
+        if (isNonStockLedgerEntryName(sr.article)) return;
         const k = norm(sr.article);
         if (!k) return;
         const prev = byArt.get(k) || { ordered: 0, cuttingReceived: 0 };
@@ -671,8 +673,8 @@ export const StockManagement: React.FC = () => {
       if (c.isDeleted || deletedCuttingSet.has(c.id)) return;
       cuttingRefIds.add(c.id);
       const art = (c.articleTitle || c.article || '').trim();
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const key = norm(art);
-      if (!key) return;
       const qty = Math.abs(Number(c.pairs ?? (c as any).totalQty ?? (c as any).quantity ?? 0));
       if (qty <= 0) return;
       if (c.type === 'RECEIVE') {
@@ -686,8 +688,8 @@ export const StockManagement: React.FC = () => {
       if (t.isDeleted || deletedCuttingSet.has(t.id) || cuttingRefIds.has(t.id)) return;
       cuttingRefIds.add(t.id);
       const art = (t.articleTitle || t.article || '').trim();
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const key = norm(art);
-      if (!key) return;
       const qty = Math.abs(Number(t.totalQty ?? t.qty ?? 0));
       if (qty <= 0) return;
       if (t.type === 'RECEIVE') {
@@ -702,9 +704,11 @@ export const StockManagement: React.FC = () => {
       if (s.id.startsWith('stk-')) return;
       if ((s.notes || '').toLowerCase().includes('cutting')) return;
       const art = (s.productName || (s as any).article || '').trim();
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const key = norm(art);
-      if (!key) return;
-      histInByArt.set(key, (histInByArt.get(key) || 0) + Math.abs(Number(s.qty) || 0));
+      const qty = Math.abs(Number(s.qty) || 0);
+      if (qty <= 0) return;
+      histInByArt.set(key, (histInByArt.get(key) || 0) + qty);
     });
 
     const deletedDeliverySet = new Set(deletedDeliveryIdsList);
@@ -715,6 +719,7 @@ export const StockManagement: React.FC = () => {
       if (!art || isNonStockLedgerEntryName(art)) return;
       const key = norm(art);
       const absQty = Math.abs(Number(d.quantity) || 0);
+      if (absQty <= 0) return;
       const signedQty = isReturnInwardEntry(d) ? -absQty : absQty;
       histOutByArt.set(key, (histOutByArt.get(key) || 0) + signedQty);
     });
@@ -734,8 +739,8 @@ export const StockManagement: React.FC = () => {
     (orders || []).forEach(ord => {
       (ord.items || []).forEach(itm => {
         const art = (itm.title || itm.gloveType || itm.article || '').trim();
+        if (!art || isNonStockLedgerEntryName(art)) return;
         const key = norm(art);
-        if (!key) return;
         if (!orderDisplayNameByArt.has(key)) orderDisplayNameByArt.set(key, art);
       });
     });
@@ -2478,6 +2483,8 @@ export const StockManagement: React.FC = () => {
 
     (deliveryHistory || []).forEach(d => {
       if (isNonStockLedgerEntryName(d.article)) return;
+      const absQty = Math.abs(Number(d.quantity) || 0);
+      if (absQty <= 0) return;
       const date = d.date || (d as any).deliveryDate || '';
       const customer = d.customerName || (d as any).partyName || 'Customer';
       const isReturn = isReturnInwardEntry(d);
@@ -2506,7 +2513,6 @@ export const StockManagement: React.FC = () => {
       }
 
       const g = groupMap.get(groupId)!;
-      const absQty = Math.abs(Number(d.quantity) || 0);
       g.totalPairs += absQty;
       g.items.push({
         id: d.id,

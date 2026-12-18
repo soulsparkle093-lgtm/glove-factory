@@ -572,7 +572,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                               )}
                             </td>
                             <td className="py-2 px-1 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
-                              {Number(it.qty || 0).toLocaleString()}
+                              {Number(it.qty || 0) > 0 ? Number(it.qty).toLocaleString() : '-'}
                             </td>
                             <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap text-[10.5px] sm:text-[12px] align-top">
                               {it.rate > 0 ? formatCurrency(it.rate, currency) : '-'}
@@ -607,7 +607,7 @@ export const MobileBillDetailView: React.FC<MobileBillDetailViewProps> = ({
                           {adjustments && adjustments.length > 0 ? 'Total Gloves' : 'Total'}
                         </td>
                         <td className="py-2 px-1 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap text-[10.5px] sm:text-[12px]">
-                          {isCancelled ? '0' : Number(totalQty || 0).toLocaleString()}
+                          {isCancelled ? '0' : Number(totalQty || 0) > 0 ? Number(totalQty).toLocaleString() : '-'}
                         </td>
                         <td className="py-2 px-1 whitespace-nowrap" />
                         <td className={`py-2 px-2 text-right font-mono tabular-nums text-[11px] sm:text-[13px] whitespace-nowrap ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>

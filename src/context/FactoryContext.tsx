@@ -6533,11 +6533,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const cleanCompanyName = (params.companyName || '').trim() || (hasParty ? 'Party' : 'Unassigned');
     const cleanItems = Array.isArray(params.items)
       ? params.items
-          .filter(it => it && it.article.trim() && Number(it.qty) > 0)
+          .filter(it => it && it.article.trim() && (Number(it.qty) > 0 || Number(it.rate) > 0 || Number(it.amount) > 0))
           .map(it => {
-            const q = Number(it.qty) || 0;
-            const r = Number(it.rate) || 0;
-            const gross = it.grossTotal !== undefined ? Number(it.grossTotal) : q * r;
+            const q = Math.max(0, Number(it.qty) || 0);
+            const r = Math.max(0, Number(it.rate) || 0);
+            const gross = it.grossTotal !== undefined ? Number(it.grossTotal) : (q > 0 ? q * r : r);
             const disc = Math.max(0, Number(it.discount) || 0);
             const rowAmt = it.amount !== undefined ? Number(it.amount) : Math.max(0, gross - disc);
             return {
@@ -6667,6 +6667,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       candidateDels.forEach(d => avail.set(d.id, Number(d.quantity) || 0));
       if (cleanItems && cleanItems.length > 0) {
         cleanItems.forEach(bi => {
+          if (bi.qty <= 0 || isNonStockLedgerEntryName(bi.article)) return;
           let need = bi.qty;
           const bArt = normA(bi.article);
           const bSz = normS(bi.size);
@@ -7230,11 +7231,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const now = new Date().toISOString();
     const cleanItems = Array.isArray(updates.items)
       ? updates.items
-          .filter(it => it && it.article.trim() && Number(it.qty) > 0)
+          .filter(it => it && it.article.trim() && (Number(it.qty) > 0 || Number(it.rate) > 0 || Number(it.amount) > 0))
           .map(it => {
-            const q = Number(it.qty) || 0;
-            const r = Number(it.rate) || 0;
-            const gross = it.grossTotal !== undefined ? Number(it.grossTotal) : q * r;
+            const q = Math.max(0, Number(it.qty) || 0);
+            const r = Math.max(0, Number(it.rate) || 0);
+            const gross = it.grossTotal !== undefined ? Number(it.grossTotal) : (q > 0 ? q * r : r);
             const disc = Math.max(0, Number(it.discount) || 0);
             const rowAmt = it.amount !== undefined ? Number(it.amount) : Math.max(0, gross - disc);
             return {
@@ -9081,6 +9082,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderNo?: string;
     entryMode?: 'automatic' | 'manual';
     entryKind?: 'bill' | 'random_entry';
+    entryType?: 'give' | 'take';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
     adjustments?: ExportBillAdjustment[];
     subTotal?: number;
@@ -9101,17 +9103,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }): Promise<ReceiveBill> => {
     const cleanItems = Array.isArray(params.items) && params.items.length > 0
       ? params.items
-          .filter(it => it && it.article.trim() && Number(it.qty) > 0)
+          .filter(it => it && it.article.trim() && (Number(it.qty) > 0 || Number(it.rate) > 0 || Number(it.amount) > 0))
           .map(it => {
-            const q = Number(it.qty) || 0;
-            const r = Number(it.rate) || 0;
+            const q = Math.max(0, Number(it.qty) || 0);
+            const r = Math.max(0, Number(it.rate) || 0);
             return {
               id: it.id || `rbi-${Math.random().toString(36).slice(2, 7)}`,
               article: it.article.trim(),
               size: cleanSize(it.size || 'Standard'),
               qty: q,
               rate: r,
-              amount: Number(it.amount) || q * r
+              amount: Number(it.amount) || (q > 0 ? q * r : r)
             };
           })
       : undefined;
@@ -9126,8 +9128,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             sign: a.sign === 'minus' ? 'minus' : 'plus'
           }))
       : [];
-    const totalPairsNum = cleanItems && cleanItems.length > 0
+    const rcvSumQty = cleanItems && cleanItems.length > 0
       ? cleanItems.reduce((s, it) => s + it.qty, 0)
+      : 0;
+    const totalPairsNum = cleanItems && cleanItems.length > 0
+      ? (rcvSumQty > 0 ? rcvSumQty : undefined)
       : (params.totalPairs && Number(params.totalPairs) > 0
           ? Number(params.totalPairs)
           : (params.qty && Number(params.qty) > 0 ? Number(params.qty) : undefined));
@@ -10650,17 +10655,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const now = new Date().toISOString();
     const cleanItems = Array.isArray(params.items) && params.items.length > 0
       ? params.items
-          .filter(it => it && it.article.trim() && Number(it.qty) > 0)
+          .filter(it => it && it.article.trim() && (Number(it.qty) > 0 || Number(it.rate) > 0 || Number(it.amount) > 0))
           .map(it => {
-            const q = Number(it.qty) || 0;
-            const r = Number(it.rate) || 0;
+            const q = Math.max(0, Number(it.qty) || 0);
+            const r = Math.max(0, Number(it.rate) || 0);
             return {
               id: it.id || `rbi-${Math.random().toString(36).slice(2, 7)}`,
               article: it.article.trim(),
               size: (it.size || 'Standard').trim() || 'Standard',
               qty: q,
               rate: r,
-              amount: Number(it.amount) || q * r
+              amount: Number(it.amount) || (q > 0 ? q * r : r)
             };
           })
       : undefined;
@@ -10675,8 +10680,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             sign: a.sign === 'minus' ? 'minus' : 'plus'
           }))
       : [];
-    const totalPairsNum = cleanItems && cleanItems.length > 0
+    const rcvUpdSumQty = cleanItems && cleanItems.length > 0
       ? cleanItems.reduce((s, it) => s + it.qty, 0)
+      : 0;
+    const totalPairsNum = cleanItems && cleanItems.length > 0
+      ? (rcvUpdSumQty > 0 ? rcvUpdSumQty : undefined)
       : (params.totalPairs && Number(params.totalPairs) > 0
           ? Number(params.totalPairs)
           : (params.qty && Number(params.qty) > 0 ? Number(params.qty) : undefined));
@@ -20066,7 +20074,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     cuttingEntries.forEach(e => {
       if (e.isDeleted || deletedCuttingIdsRef.current.has(e.id) || e.isExtraTransferCredit || (e as any).hideInStock) return;
       const art = (e.articleTitle || e.article || '').trim();
-      if (!art) return;
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const norm = art.toLowerCase();
       if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
       activeCuttingMap.set(e.id, {
@@ -20086,7 +20094,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     cuttingTransactions.forEach(tx => {
       if (tx.isDeleted || deletedCuttingIdsRef.current.has(tx.id) || tx.isExtraTransferCredit || (tx as any).hideInStock || activeCuttingMap.has(tx.id)) return;
       const art = (tx.articleTitle || tx.article || '').trim();
-      if (!art) return;
+      if (!art || isNonStockLedgerEntryName(art)) return;
       const norm = art.toLowerCase();
       if (hasFilter ? !targetNorms.has(norm) : deletedProductNames.has(norm)) return;
       activeCuttingMap.set(tx.id, {
@@ -20172,7 +20180,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     activeCuttingMap.forEach(entry => {
       if (entry.type !== 'RECEIVE' && entry.type !== 'RETURN') return;
-      if (isNonStockLedgerEntryName(entry.article)) return;
+      if (entry.pairs <= 0 || isNonStockLedgerEntryName(entry.article)) return;
       const artRec = ensureArticleAgg(entry.article);
       const sizeRec = ensureSizeAgg(entry.article, entry.size);
       if (entry.type === 'RECEIVE') {
@@ -20405,17 +20413,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
       existingStockSnap.docs.forEach(d => {
         const data = d.data();
-        const artNorm = String(data.article || data.articleName || '').trim().toLowerCase();
+        const rawArt = String(data.article || data.articleName || '').trim();
+        const artNorm = rawArt.toLowerCase();
         const matchesScope = hasFilter ? targetNorms.has(artNorm) : (touchedNorms.has(artNorm) || !deletedProductNames.has(artNorm));
-        if (matchesScope && !rebuiltStockIdSet.has(d.id)) {
+        if (isNonStockLedgerEntryName(rawArt) || (matchesScope && !rebuiltStockIdSet.has(d.id))) {
           ops.push(b => b.delete(doc(db!, 'stock_management', d.id)));
         }
       });
       existingArticleStockSnap.docs.forEach(d => {
         const data = d.data();
-        const artNorm = String(data.articleName || '').trim().toLowerCase();
+        const rawArt = String(data.articleName || '').trim();
+        const artNorm = rawArt.toLowerCase();
         const matchesScope = hasFilter ? targetNorms.has(artNorm) : (touchedNorms.has(artNorm) || !deletedProductNames.has(artNorm));
-        if (matchesScope && !rebuiltArticleIdSet.has(d.id)) {
+        if (isNonStockLedgerEntryName(rawArt) || (matchesScope && !rebuiltArticleIdSet.has(d.id))) {
           ops.push(b => b.delete(doc(db!, 'article_stock', d.id)));
         }
       });
@@ -20452,11 +20462,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     setStockManagement(prev => {
-      const kept = prev.filter(s => !touchedNorms.has((s.article || s.articleName || '').trim().toLowerCase()));
+      const kept = prev.filter(s => {
+        const nm = (s.article || s.articleName || '').trim();
+        return !isNonStockLedgerEntryName(nm) && !touchedNorms.has(nm.toLowerCase());
+      });
       return [...kept, ...rebuiltStockItems];
     });
     setArticleStock(prev => {
-      const kept = prev.filter(a => !touchedNorms.has((a.articleName || '').trim().toLowerCase()));
+      const kept = prev.filter(a => {
+        const nm = (a.articleName || '').trim();
+        return !isNonStockLedgerEntryName(nm) && !touchedNorms.has(nm.toLowerCase());
+      });
       return [...kept, ...rebuiltArticleStock];
     });
     setOrders(prev => prev.map(ord => {
@@ -21252,6 +21268,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (deletedDeliveryIdSet.has(entry.id)) return;
       if (entry.orderId && deletedOrderIdSet.has(entry.orderId)) return;
       if (entry.customerOrderId && deletedOrderIdSet.has(entry.customerOrderId)) return;
+      if (Math.abs(Number(entry.quantity) || 0) <= 0) return;
       const art = (entry.article || '').trim().toLowerCase();
       if (art === target) {
         if (!seenIds.has(entry.id)) {
@@ -21596,8 +21613,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 6. Stock Ledger & Stock Out Deliveries
     (stockLedger || []).forEach(l => {
+      if ((l as any).isDeleted) return;
       if (l.orderId && deletedOrderIdSet.has(l.orderId)) return;
       if (l.referenceId && deletedCuttingIdSet.has(l.referenceId)) return;
+      if (Math.abs(Number(l.qty ?? (l as any).quantity) || 0) <= 0) return;
       const linkedOrd = l.orderId ? orders.find(o => o.id === l.orderId) : undefined;
       recordArticle(l.productName, undefined, undefined, {
         date: l.date || l.createdAt,
@@ -21610,6 +21629,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (deletedDeliveryIdSet.has(d.id)) return;
       if (d.orderId && deletedOrderIdSet.has(d.orderId)) return;
       if (d.customerOrderId && deletedOrderIdSet.has(d.customerOrderId)) return;
+      if (Math.abs(Number(d.quantity) || 0) <= 0) return;
       const linkedOrd = (d.orderId || d.customerOrderId)
         ? orders.find(o => o.id === (d.orderId || d.customerOrderId))
         : undefined;
@@ -21621,9 +21641,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
 
-    // 7. Export, Local, and Advance Bills introducing new/existing glove articles
+    // 7. Export, Local, and Advance Bills introducing new/existing glove articles (exclude Material Receipt & Random Entry)
     (exportBills || []).forEach(b => {
-      if (b.isCancelled) return;
+      if (b.isCancelled || b.billCategory === 'material_receipt' || b.entryKind === 'random_entry') return;
       if (b.orderId && deletedOrderIdSet.has(b.orderId)) return;
       const linkedOrd = b.orderId ? orders.find(o => o.id === b.orderId) : undefined;
       (b.items || []).forEach((itm, idx) => {
@@ -21642,7 +21662,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     });
     (advanceEntries || []).forEach(ae => {
-      if (!ae || !Array.isArray(ae.items) || ae.items.length === 0) return;
+      if (!ae || ae.entryKind === 'random_entry' || !Array.isArray(ae.items) || ae.items.length === 0) return;
       ae.items.forEach((itm, idx) => {
         const art = (itm.article || '').trim();
         if (!art || isNonStockLedgerEntryName(art)) return;
@@ -21754,7 +21774,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const getArticleSizeBreakdown = (articleName: string): ArticleSizeStockSummary[] => {
-    if (!articleName) return [];
+    if (!articleName || isNonStockLedgerEntryName(articleName)) return [];
     const targetArtNorm = articleName.trim().toLowerCase();
     const inHistory = getStockInHistory(articleName);
     const outHistory = getStockOutHistory(articleName);
@@ -21821,18 +21841,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
     (exportBills || []).forEach(b => {
-      if (b.isCancelled) return;
+      if (b.isCancelled || b.billCategory === 'material_receipt' || b.entryKind === 'random_entry') return;
       (b.items || []).forEach(itm => {
-        if (isNonStockLedgerEntryName(itm.article)) return;
+        if (isNonStockLedgerEntryName(itm.article) || (Number(itm.qty) || 0) <= 0) return;
         if ((itm.article || '').trim().toLowerCase() === targetArtNorm) {
           splitCanonicalSizes(itm.size || 'Standard').forEach(sz => ensureSize(sz));
         }
       });
     });
     (advanceEntries || []).forEach(ae => {
-      if (!ae || !Array.isArray(ae.items)) return;
+      if (!ae || ae.entryKind === 'random_entry' || !Array.isArray(ae.items)) return;
       ae.items.forEach(itm => {
-        if (isNonStockLedgerEntryName(itm.article)) return;
+        if (isNonStockLedgerEntryName(itm.article) || (Number(itm.qty) || 0) <= 0) return;
         if ((itm.article || '').trim().toLowerCase() === targetArtNorm) {
           splitCanonicalSizes(itm.size || 'Standard').forEach(sz => ensureSize(sz));
         }

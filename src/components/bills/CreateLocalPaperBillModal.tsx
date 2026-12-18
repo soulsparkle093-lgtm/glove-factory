@@ -193,7 +193,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                 id: `pbi-${Date.now()}`,
                 rowType: 'plus',
                 description: Math.abs(editingBill.billAmount || 0) >= 0.005 ? (editingBill.description || '') : '',
-                qty: Math.abs(editingBill.billAmount || 0) >= 0.005 ? (editingBill.totalPairs > 0 ? String(editingBill.totalPairs) : '1') : '',
+                qty: Math.abs(editingBill.billAmount || 0) >= 0.005 ? (editingBill.totalPairs > 0 ? String(editingBill.totalPairs) : '') : '',
                 unit: 'Pairs',
                 rate: Math.abs(editingBill.billAmount || 0) >= 0.005 ? String(editingBill.billAmount) : '',
                 discount: ''
@@ -294,7 +294,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
     const computedRows = rows.map(r => {
       const q = Math.max(0, Number(r.qty) || 0);
       const rt = Math.max(0, Number(r.rate) || 0);
-      const gross = Number((q * rt).toFixed(2));
+      const gross = Number((q > 0 ? q * rt : rt).toFixed(2));
       const disc = Math.max(0, Number(r.discount) || 0);
       const total = Math.max(0, Number((gross - disc).toFixed(2)));
       if (r.rowType === 'minus') {
@@ -436,10 +436,10 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
     const hasValidAttachments = attachments.some(a => a && a.url);
     const hasPartialItemRow = calc.computedRows.some(r => {
       const touched = Boolean(r.description.trim() || r.qtyNum > 0 || r.rateNum > 0 || r.disc > 0);
-      return touched && (!r.description.trim() || r.qtyNum <= 0 || r.rateNum <= 0);
+      return touched && (!r.description.trim() || r.rateNum <= 0);
     });
     if (hasPartialItemRow) {
-      setErrorMsg('Please complete or delete the partially filled item row (Description, Qty, and Rate required).');
+      setErrorMsg('Please complete or delete the partially filled item row (Description and Rate required).');
       return;
     }
     const hasPartialAdvRow = advanceRows.some(ar => {
@@ -450,7 +450,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
       setErrorMsg('Please complete or remove the partially filled Advance row.');
       return;
     }
-    const validRows = calc.computedRows.filter(r => r.description.trim() && r.qtyNum > 0 && r.rateNum > 0);
+    const validRows = calc.computedRows.filter(r => r.description.trim() && (r.qtyNum > 0 || r.rateNum > 0));
     if (validRows.length === 0 && !hasValidAttachments) {
       setErrorMsg('Please enter at least one item row OR attach a bill PDF/picture.');
       return;
@@ -594,7 +594,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                     const hasQty = it.qty > 0;
                     const hasRate = it.rate > 0;
                     const hasAmt = it.amount > 0;
-                    const resolvedQty = hasQty ? String(it.qty) : !hasRate && hasAmt ? '1' : '';
+                    const resolvedQty = hasQty ? String(it.qty) : '';
                     const resolvedRate = hasRate
                       ? String(it.rate)
                       : !hasQty && hasAmt
@@ -620,7 +620,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                     id: `pbi-ai-${Date.now()}`,
                     rowType: 'plus',
                     description: data.notes || 'Bill Item',
-                    qty: '1',
+                    qty: '',
                     unit: billCategory === 'material_receipt' ? 'PCS' : 'Pairs',
                     rate: String(data.totalAmount),
                     discount: ''
@@ -927,7 +927,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
                   <tr>
                     <th className="py-2 px-2.5 w-20">Type</th>
                     <th className="py-2 px-2.5">Product Description *</th>
-                    <th className="py-2 px-2.5 w-24">Qty *</th>
+                    <th className="py-2 px-2.5 w-24">Qty</th>
                     <th className="py-2 px-2.5 w-24">Unit</th>
                     <th className="py-2 px-2.5 w-24">Rate *</th>
                     <th className="py-2 px-2.5 w-24 text-right">Gross Total</th>
