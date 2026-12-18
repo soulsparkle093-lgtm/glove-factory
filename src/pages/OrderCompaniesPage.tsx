@@ -24,6 +24,7 @@ import { useFactory } from '../context/FactoryContext';
 import { CompanyOrderStats, OrderCompany } from '../types/factory';
 import { formatDate } from '../utils/factoryFormatters';
 import { findSimilarParties, buildMasterPartyOptions, normalizePartyName, PartyLikeOption } from '../utils/partySimilarity';
+import { areCompanyNamesEquivalent } from '../utils/companyMatching';
 import { SearchablePartyDropdown, SelectedPartyResult } from '../components/common/SearchablePartyDropdown';
 
 interface OrderCompaniesPageProps {
@@ -219,7 +220,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
       setIsSavingAdd(true);
       try {
         const existingStats = allCompanyStats.find(
-          c => normalizePartyName(c.name) === normalizePartyName(matched.name)
+          c => areCompanyNamesEquivalent(c.name, matched.name)
         );
         const canonicalName = existingStats?.name || matched.name.trim();
         await upsertOrderCompany({
@@ -875,7 +876,7 @@ export const OrderCompaniesPage: React.FC<OrderCompaniesPageProps> = ({
                       onSelectParty={res => {
                         setAddSelectedOption(res);
                         const existingComp = allCompanyStats.find(
-                          c => normalizePartyName(c.name) === normalizePartyName(res.name)
+                          c => areCompanyNamesEquivalent(c.name, res.name)
                         )?.company;
                         setAddForm({
                           name: res.name,

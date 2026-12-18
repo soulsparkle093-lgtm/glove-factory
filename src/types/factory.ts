@@ -148,6 +148,8 @@ export interface CustomerOrder {
   remaining?: number;
   totalAmount?: number;
   status: OrderStatus;
+  isAutoOrder?: boolean;
+  sourceBillId?: string;
   forceClosedAt?: string;
   forceClosedBy?: string;
   forceCloseReason?: string;

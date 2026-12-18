@@ -38,7 +38,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate, getOrderStatusBadge, isOrderClosedStatus, safeStringCompare, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
+import { formatDate, getOrderStatusBadge, isOrderClosedStatus, safeStringCompare, getTodayKarachiDate, toPlainDateYMD } from '../utils/factoryFormatters';
 import { db, collection, doc, onSnapshot, updateDoc } from '../firebase';
 import { CustomerOrder, ExportBill, OrderItem, SizeMatrix } from '../types/factory';
 import { OrderHistoryDetailReport } from '../components/orders/OrderHistoryDetailReport';
@@ -69,7 +69,6 @@ import { buildSameEntryMessage, useSubmitLock } from '../utils/formHelpers';
 import { computeOrderBillSummary, doesBillBelongToOrder } from '../utils/orderBillCalculations';
 import { MoveBillToOrderModal } from '../components/bills/MoveBillToOrderModal';
 import { DateInputDMY } from '../components/common/DateInputDMY';
-import { LocalBillSummaryBox, computeBillSummaryData } from '../components/bills/LocalBillSummaryBox';
 import {
   getOrderDeliveryBreakdown,
   verifyOrderSyncConsistency,
@@ -245,7 +244,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     updateReturnInward,
     deleteReturnInward,
     updateCustomerOrder,
-    updateOrderItemManualRate,
     updateOrderSizeRow,
     deleteOrderSizeRow,
     updateCustomerOrderNo,
@@ -267,9 +265,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     deleteCutting,
     exportBills = [],
     cancelExportBill,
-    updateLocalBillSummaryAdjustments,
     parties = [],
-    partyTransactions = [],
     setSelectedExportBillId,
     requestBillUnlock,
     setActiveModule,
@@ -397,9 +393,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [newCuttingSize, setNewCuttingSize] = useState('');
   const [isSavingArticleSize, setIsSavingArticleSize] = useState(false);
 
-  // Manual Unit Rate inputs for Section C -> 1. Order Created (BLANK by default; manual entry only)
-  const [manualRateInputs, setManualRateInputs] = useState<Record<string, string>>({});
-
   // PDF Export Selection modal state
   const [isPdfSelectModalOpen, setIsPdfSelectModalOpen] = useState(false);
   const [selectedPdfSections, setSelectedPdfSections] = useState<OrderPdfSectionKey[]>([]);
@@ -510,7 +503,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
   const [sellExtraSize, setSellExtraSize] = useState('');
   const [sellExtraCustomer, setSellExtraCustomer] = useState('');
   const [sellExtraQty, setSellExtraQty] = useState('');
-  const [sellExtraPrice, setSellExtraPrice] = useState('');
   const [sellExtraDate, setSellExtraDate] = useState(getTodayKarachiDate);
   const [sellExtraError, setSellExtraError] = useState('');
   const [isSellingExtra, setIsSellingExtra] = useState(false);
@@ -730,24 +722,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       ),
     [orders, orderId, sourceOrderScope, parties, exportBills]
   );
-
-  // Sync manualRateInputs strictly from user-saved `manualUnitRate` (NEVER from legacy auto `rate` or defaults)
-  useEffect(() => {
-    if (!order) {
-      setManualRateInputs({});
-      return;
-    }
-    const next: Record<string, string> = {};
-    (order.items || []).forEach((itm, idx) => {
-      const key = itm.id || `row-${idx}`;
-      if (typeof itm.manualUnitRate === 'number' && Number.isFinite(itm.manualUnitRate)) {
-        next[key] = String(itm.manualUnitRate);
-      } else {
-        next[key] = '';
-      }
-    });
-    setManualRateInputs(next);
-  }, [order?.id, order?.items]);
 
   // Real-time onSnapshot listener for sub-collection customer_orders/{orderId}/order_history
   useEffect(() => {
@@ -2274,7 +2248,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     setSellExtraSize(first.size);
     setSellExtraCustomer('');
     setSellExtraQty(String(first.available));
-    setSellExtraPrice('');
     setSellExtraDate(getTodayKarachiDate());
     setSellExtraError('');
     setIsSellExtraOpen(true);
@@ -2308,11 +2281,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       setSellExtraError('Cannot sell more than available extra cutting');
       return;
     }
-    const priceNum = Number(sellExtraPrice) || 0;
-    if (priceNum < 0) {
-      setSellExtraError('Enter a valid price.');
-      return;
-    }
 
     await runSaveWithLock(async () => {
       setIsSellingExtra(true);
@@ -2323,7 +2291,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
           size: matchedRow.size,
           customerName: sellExtraCustomer.trim(),
           qty: qtyNum,
-          price: priceNum,
+          price: 0,
           date: toPlainDateYMD(sellExtraDate) || getTodayKarachiDate()
         });
         setIsSellExtraOpen(false);
@@ -3822,35 +3790,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     showToast(`Delivery recorded: ${qty.toLocaleString()} pairs with Gate Pass ${gp}.`);
   };
 
-  // Manual Unit Rate handlers for Section C -> 1. Order Created
-  const handleManualRateInputChange = (rowKey: string, value: string) => {
-    setManualRateInputs(prev => ({ ...prev, [rowKey]: value }));
-  };
-
-  const handleCommitManualRate = async (itm: OrderItem, idx: number, rawValue: string) => {
-    const trimmed = rawValue.trim();
-    if (!trimmed) {
-      if (itm.manualUnitRate !== null && itm.manualUnitRate !== undefined) {
-        try {
-          await updateOrderItemManualRate(order.id, { id: itm.id, index: idx }, null);
-        } catch (err) {
-          console.error('Error clearing manual rate:', err);
-        }
-      }
-      return;
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || parsed < 0) return;
-    if (itm.manualUnitRate === parsed) return;
-    try {
-      await updateOrderItemManualRate(order.id, { id: itm.id, index: idx }, parsed);
-      showToast('Unit rate updated.');
-    } catch (err) {
-      console.error('Error saving manual unit rate:', err);
-      showToast('Could not save unit rate.', 'error');
-    }
-  };
-
   // PDF Export handlers (works dynamically for ALL orders)
   const handleTogglePdfSection = (sectionKey: OrderPdfSectionKey) => {
     setSelectedPdfSections(prev =>
@@ -4003,7 +3942,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
     const orderCreatedRows: OrderPdfOrderCreatedRow[] = validOrderItems.map((itm, idx) => {
       const rawIdx = (order.items || []).indexOf(itm);
       const resolvedIdx = rawIdx >= 0 ? rawIdx : idx;
-      const rowKey = itm.id || `row-${resolvedIdx}`;
       const orig = Number(itm.originalQty) || Number(itm.totalPairs) || Number(itm.qty) || 0;
       const sz = itm.sizes || { small: 0, medium: 0, large: 0, xl: 0, xxl: 0 };
       const sizeMatrix =
@@ -4013,9 +3951,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
               .filter(([, q]) => Number(q) > 0)
               .map(([k, q]) => `${k.toUpperCase()}:${q}`)
               .join(', ') || itm.size || 'Standard';
-      const draftStr = (manualRateInputs[rowKey] ?? '').trim();
-      const parsedManual = draftStr !== '' ? Number(draftStr) : null;
-      const validRate = parsedManual !== null && Number.isFinite(parsedManual) && parsedManual >= 0 ? parsedManual : null;
 
       return {
         index: idx + 1,
@@ -4023,9 +3958,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
         customer: order.customerName,
         article: itm.title || itm.gloveType || itm.article || '-',
         sizeMatrix,
-        unitRate: validRate,
+        unitRate: null,
         originalQty: orig,
-        totalValue: validRate !== null ? orig * validRate : null
+        totalValue: null
       };
     });
 
@@ -5210,9 +5145,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         const billRowKey = `${normalizeArt(itemArticle)}___${normalizeSize(sr.size)}`;
                         const billRow = orderBillSummary.sizeRows.find(b => b.key === billRowKey);
                         const billedQty = billRow?.billedQty || 0;
-                        const billedAmt = billRow?.billedAmount || 0;
                         const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, deliveredForSize - billedQty);
-                        const pendingBillAmt = billRow?.pendingAmount || 0;
                         const extraStockRow = orderExtraCuttingStockRows.find(
                           er => normalizeArt(er.article) === normalizeArt(itemArticle) && normalizeSize(er.size) === normalizeSize(sr.size)
                         );
@@ -5504,9 +5437,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             const billRowKey = `${normalizeArt(itemArticle)}___${normalizeSize(sr.size)}`;
                             const billRow = orderBillSummary.sizeRows.find(b => b.key === billRowKey);
                             const billedQty = billRow?.billedQty || 0;
-                            const billedAmt = billRow?.billedAmount || 0;
                             const pendingBillQty = billRow?.pendingBillQty ?? Math.max(0, deliveredForSize - billedQty);
-                            const pendingBillAmt = billRow?.pendingAmount || 0;
                             const extraStockRow = orderExtraCuttingStockRows.find(
                               er => normalizeArt(er.article) === normalizeArt(itemArticle) && normalizeSize(er.size) === normalizeSize(sr.size)
                             );
@@ -5771,9 +5702,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                               b => normalizeArt(b.article) === normalizeArt(itemArticle)
                             );
                             const artBilledQty = artBillRows.reduce((s, r) => s + r.billedQty, 0);
-                            const artBilledAmt = artBillRows.reduce((s, r) => s + r.billedAmount, 0);
                             const artPendingBillQty = articleTotalDelivered - artBilledQty;
-                            const artPendingBillAmt = Math.round(artPendingBillQty * orderBillSummary.avgRate);
                             return (
                               <tr className="bg-white text-black">
                                 <td className="py-2.5 px-4 font-bold uppercase text-black border-t border-b border-[#D0D0D0]">
@@ -10232,28 +10161,13 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-black text-slate-800 mb-1">Price / Rate (Rs.)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={sellExtraPrice}
-                          onFocus={e => e.target.select()}
-                          onChange={e => setSellExtraPrice(e.target.value)}
-                          placeholder="Rate"
-                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono font-bold"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-black text-slate-800 mb-1">Sale Date</label>
-                        <DateInputDMY
-                          value={sellExtraDate}
-                          onChange={val => setSellExtraDate(val)}
-                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
-                        />
-                      </div>
+                    <div>
+                      <label className="block font-black text-slate-800 mb-1">Sale Date</label>
+                      <DateInputDMY
+                        value={sellExtraDate}
+                        onChange={val => setSellExtraDate(val)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                      />
                     </div>
                     {sellExtraError && (
                       <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-black text-rose-700">
@@ -11508,8 +11422,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
                     {displayedBills.map(bill => {
                       const isCancelled = Boolean(bill.isCancelled);
-                      const paid = bill.status === 'paid' ? bill.billAmount : Number(bill.paidAmount) || 0;
-                      const isPaid = !isCancelled && paid >= bill.billAmount && bill.billAmount > 0;
                       const latestMove = bill.moveHistory && bill.moveHistory.length > 0
                         ? bill.moveHistory[bill.moveHistory.length - 1]
                         : null;
@@ -11534,14 +11446,8 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   DELIVERY CANCELLED - GOODS NOT DELIVERED
                                 </span>
                               ) : (
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                    isPaid
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                      : 'bg-rose-50 text-rose-700 border-rose-200'
-                                  }`}
-                                >
-                                  {isPaid ? 'Paid' : 'Unpaid'}
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-200">
+                                  Active
                                 </span>
                               )}
                               <span className="text-[11px] font-mono text-slate-500">{formatDate(bill.date)}</span>
@@ -11553,7 +11459,9 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                                   &bull; Billed: 0 Pairs
                                 </span>
                               ) : (
-                                <span className="text-slate-500"> &bull; Admin code required to view rate &amp; amount</span>
+                                <span className="ml-2 text-emerald-700 font-black font-mono">
+                                  &bull; {Number(bill.totalPairs || 0).toLocaleString()} Pairs
+                                </span>
                               )}
                             </div>
                             {isCancelled && (
@@ -11656,9 +11564,6 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       {selectedOrderBillDetail && (() => {
         const b = exportBills.find(x => x.id === selectedOrderBillDetail.id) || selectedOrderBillDetail;
         const isCancelled = Boolean(b.isCancelled);
-        const paid = b.status === 'paid' ? b.billAmount : Number(b.paidAmount) || 0;
-        const due = Math.max(0, (Number(b.billAmount) || 0) - paid);
-        const isPaid = !isCancelled && paid >= b.billAmount && b.billAmount > 0;
         return (
           <div
             onClick={e => {
@@ -11726,7 +11631,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                   <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Pairs</span>
                     <span className="text-sm font-black font-mono text-slate-900">{Number(b.totalPairs || 0).toLocaleString()} Pairs</span>
@@ -11737,29 +11642,14 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                     )}
                   </div>
                   <div>
-                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Bill Amount</span>
-                    <span className={`text-sm font-black font-mono ${isCancelled ? 'text-rose-700' : 'text-blue-700'}`}>
-                      Rs. {Number(b.billAmount || 0).toLocaleString()}
-                    </span>
-                    {isCancelled && Number(b.originalBillAmount || 0) > 0 && (
-                      <span className="block text-[10px] font-mono line-through text-rose-500">
-                        Rs. {Number(b.originalBillAmount).toLocaleString()}
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold uppercase text-slate-500 block">Paid</span>
-                    <span className="text-sm font-black font-mono text-emerald-700">Rs. {paid.toLocaleString()}</span>
-                  </div>
-                  <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">Status</span>
                     {isCancelled ? (
                       <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-600 text-white">
                         Cancelled
                       </span>
                     ) : (
-                      <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                        {isPaid ? 'Paid' : `Due: Rs. ${due.toLocaleString()}`}
+                      <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-100 text-emerald-800">
+                        Delivered / Billed
                       </span>
                     )}
                   </div>
@@ -11772,9 +11662,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                         <tr>
                           <th className="py-2 px-3">Article</th>
                           <th className="py-2 px-3">Size</th>
-                          <th className="py-2 px-3 text-right">Qty</th>
-                          <th className="py-2 px-3 text-right">Rate</th>
-                          <th className="py-2 px-3 text-right">Amount</th>
+                          <th className="py-2 px-3 text-right">Qty (Pairs)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -11783,59 +11671,12 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                             <td className="py-2 px-3 font-bold text-slate-900">{it.article}</td>
                             <td className="py-2 px-3 font-mono text-slate-600">{it.size || 'Standard'}</td>
                             <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">{Number(it.qty || 0).toLocaleString()}</td>
-                            <td className="py-2 px-3 text-right font-mono text-slate-700">Rs. {Number(it.rate || 0).toLocaleString()}</td>
-                            <td className="py-2 px-3 text-right font-mono font-black text-slate-900">Rs. {Number(it.amount || 0).toLocaleString()}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                 )}
-
-                {b.ledgerScope === 'local' && (() => {
-                  const ordParty = parties.find(p => p.id === b.partyId) || null;
-                  const ordSubTotal =
-                    b.subTotal !== undefined
-                      ? Number(b.subTotal) || 0
-                      : b.items && b.items.length > 0
-                        ? b.items.reduce(
-                            (s, it) => s + (it.rowType === 'minus' ? -(Number(it.amount) || 0) : (Number(it.amount) || 0)),
-                            0
-                          )
-                        : (Number(b.billAmount) || 0);
-                  const ordSummary = computeBillSummaryData({
-                    mode: b.entryType === 'give' ? 'receive' : 'sale',
-                    billId: b.id,
-                    billDate: b.date,
-                    billCreatedAt: b.createdAt,
-                    subTotal: ordSubTotal,
-                    othersAmount: b.othersAmount,
-                    specialDiscount: b.specialDiscount,
-                    advanceAmount: b.advanceAmount,
-                    expenseAmount: b.expenseAmount,
-                    cashExpenseAmount: b.cashExpenseAmount,
-                    billPaidAmount: b.paidAmount,
-                    isPaidStatus: b.status === 'paid',
-                    isCancelled,
-                    party: ordParty,
-                    partyTransactions,
-                    preBalanceOverride: b.preBalanceSnapshot
-                  });
-                  return (
-                    <LocalBillSummaryBox
-                      currency={settings.currency}
-                      summary={ordSummary}
-                      advanceNote={b.advanceNote}
-                      expenseNote={b.expenseNote}
-                      cashExpenseNote={b.cashExpenseNote}
-                      isCancelled={isCancelled}
-                      onSaveAdjustments={async payload => {
-                        const updated = await updateLocalBillSummaryAdjustments(b.id, payload);
-                        setSelectedOrderBillDetail(updated);
-                      }}
-                    />
-                  );
-                })()}
 
                 {b.description && (
                   <div className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3.5 py-2 border border-slate-200">
@@ -12305,7 +12146,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
                 Cancel delivery for this bill (goods not delivered)?
               </p>
               <p className="text-slate-600">
-                This bill will remain in records marked <strong>DELIVERY CANCELLED - GOODS NOT DELIVERED</strong> (Billed: 0 Pairs, Rs. 0) and its delivered quantity will be cancelled from the customer order.
+                This bill will remain in records marked <strong>DELIVERY CANCELLED - GOODS NOT DELIVERED</strong> (Billed: 0 Pairs) and its delivered quantity will be cancelled from the customer order.
               </p>
               <div>
                 <label className="block text-[11px] font-black uppercase text-slate-600 mb-1">Reason (Optional)</label>
@@ -12360,6 +12201,7 @@ export const OrderDetailPage: React.FC<OrderDetailPageProps> = ({
       <MoveBillToOrderModal
         isOpen={Boolean(moveBillTarget)}
         bill={moveBillTarget}
+        hideAmount={true}
         onClose={() => setMoveBillTarget(null)}
         onMoved={() => {
           setSelectedOrderBillDetail(null);

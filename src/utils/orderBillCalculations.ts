@@ -1,4 +1,5 @@
 import { CustomerOrder, ExportBill, OrderItem } from '../types/factory';
+import { areCompanyNamesEquivalent } from './companyMatching';
 
 /**
  * Strict bill-to-order matcher:
@@ -15,10 +16,7 @@ export function doesBillBelongToOrder(bill: ExportBill, order: CustomerOrder): b
   const ordNoNorm = (order.orderNo || '').trim().toLowerCase();
   const billNoNorm = (bill.orderNo || '').trim().toLowerCase();
   if (!ordNoNorm || billNoNorm !== ordNoNorm) return false;
-  const ordCustNorm = (order.customerName || '').trim().toLowerCase();
-  const billCustNorm = (bill.companyName || '').trim().toLowerCase();
-  if (!ordCustNorm || !billCustNorm) return false;
-  return billCustNorm === ordCustNorm;
+  return areCompanyNamesEquivalent(bill.companyName, order.customerName);
 }
 
 export interface OrderBillCatalogRow {

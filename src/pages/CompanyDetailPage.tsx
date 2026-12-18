@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useFactory } from '../context/FactoryContext';
 import { CustomerOrder, CompanyOrderStats } from '../types/factory';
-import { formatCurrency, formatDate, getOrderStatusBadge } from '../utils/factoryFormatters';
+import { formatDate, getOrderStatusBadge } from '../utils/factoryFormatters';
 import { getOrderDeliveryBreakdown, normalizeSizeKey, normalizeTextKey } from '../utils/deliveryCalculations';
 import { isNonStockLedgerEntryName } from '../utils/stockFilters';
 import { CompanyActiveOrdersPreviewModal } from '../components/orders/CompanyActiveOrdersPreviewModal';
@@ -160,6 +160,12 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge.bg}`}>
                   {badge.label}
                 </span>
+
+                {order.isAutoOrder && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase tracking-wider">
+                    Auto Order
+                  </span>
+                )}
 
                 {isCompletedSection ? (
                   <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-slate-200 text-slate-700 uppercase tracking-wider">
@@ -649,10 +655,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                     Export Ledger Deliveries ({companyStats.exportBills!.length})
                   </h2>
                   <p className="text-xs text-indigo-700">
-                    {(companyStats.exportDeliveredPairs ?? 0).toLocaleString()} Pairs Exported &bull;{' '}
-                    <span className="font-mono font-bold">
-                      {formatCurrency(companyStats.exportDeliveredAmount ?? 0, settings.currency)}
-                    </span>
+                    {(companyStats.exportDeliveredPairs ?? 0).toLocaleString()} Pairs Exported
                   </p>
                 </div>
               </div>
@@ -665,7 +668,6 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                     <th className="px-4 py-2.5">Bill No.</th>
                     <th className="px-4 py-2.5">Article / Items</th>
                     <th className="px-4 py-2.5 text-right">Qty (Pairs)</th>
-                    <th className="px-4 py-2.5 text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -697,9 +699,6 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
                           {(Number(b.totalPairs) || 0).toLocaleString()} Pairs
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono font-black text-slate-900 whitespace-nowrap">
-                          {formatCurrency(b.billAmount, settings.currency)}
                         </td>
                       </tr>
                     );

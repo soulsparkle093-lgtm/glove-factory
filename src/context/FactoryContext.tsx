@@ -106,6 +106,13 @@ import {
 import { doesBillBelongToOrder } from '../utils/orderBillCalculations';
 import { isNonStockLedgerEntryName } from '../utils/stockFilters';
 import {
+  areCompanyNamesEquivalent,
+  buildAutoOrderFromExportBill,
+  isQualifyingExportAutoOrderBill,
+  resolveCanonicalCompanyName,
+  selectCanonicalCompanyName
+} from '../utils/companyMatching';
+import {
   emailToDocKey,
   hashPasswordPBKDF2,
   normalizeEmail,
@@ -2376,13 +2383,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     stockManagement: false,
     articleStock: false,
     orders: false,
-    extraTransfers: false
+    extraTransfers: false,
+    orderCompanies: false,
+    exportBills: false,
+    deletedCompanies: false,
+    parties: false
   });
   const [snapshotsReadyTick, setSnapshotsReadyTick] = useState(0);
   const backfilledCuttingIdsRef = useRef<Set<string>>(new Set());
   const isBackfillingCuttingStockRef = useRef(false);
   const isCleaningOrphanExtraRef = useRef(false);
+  const isNormalizingCompaniesRef = useRef(false);
+  const lastCompanyAutoSyncSigRef = useRef('');
   const cleanedCompaniesRef = useRef<Set<string>>(new Set());
+  const recoveredSalmanRef = useRef<Set<string>>(new Set());
 
   const unmarkDeletedArticle = async (articleName: string): Promise<void> => {
     const norm = (articleName || '').trim().toLowerCase();
@@ -2846,6 +2860,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unsubs.push(onSnapshot(rawCollection(db, 'parties'), snap => {
         const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Party)));
         setRawParties(list);
+        if (!snapshotReadyRef.current.parties) {
+          snapshotReadyRef.current.parties = true;
+          setSnapshotsReadyTick(t => t + 1);
+        }
       }, err => console.error('Firestore onSnapshot error (parties):', err)));
 
       // 2b. party_transactions
@@ -3171,6 +3189,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unsubs.push(onSnapshot(rawCollection(db, 'order_companies'), snap => {
         const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as OrderCompany));
         setRawOrderCompanies(list);
+        if (!snapshotReadyRef.current.orderCompanies) {
+          snapshotReadyRef.current.orderCompanies = true;
+          setSnapshotsReadyTick(t => t + 1);
+        }
       }, err => console.error('Firestore onSnapshot error (order_companies):', err)));
 
       unsubs.push(onSnapshot(rawCollection(db, 'deleted_order_companies'), snap => {
@@ -3181,6 +3203,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return [{ id: d.id, value: norm, companyId: getDocCompanyId(data) }];
         });
         setRawDeletedCompanies(items);
+        if (!snapshotReadyRef.current.deletedCompanies) {
+          snapshotReadyRef.current.deletedCompanies = true;
+          setSnapshotsReadyTick(t => t + 1);
+        }
       }, err => console.error('Firestore onSnapshot error (deleted_order_companies):', err)));
 
       // 12. purchases, raw_materials, expenses, cashbook
@@ -3255,6 +3281,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ExportBill)));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
         setRawExportBills(list);
+        if (!snapshotReadyRef.current.exportBills) {
+          snapshotReadyRef.current.exportBills = true;
+          setSnapshotsReadyTick(t => t + 1);
+        }
       }, err => console.error('Firestore onSnapshot error (export_bills):', err)));
 
       unsubs.push(onSnapshot(rawCollection(db, 'receive_bills'), snap => {
@@ -3774,6 +3804,407 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
     return () => unsub();
   }, [activeCompanyId, currentUser?.id, currentUser?.role]);
+
+  // Idempotent duplicate-company merge, new-company + Auto Order creation, and recovery of deleted SALMAN BHAI SOUDIA records.
+  // Never deletes orders or bills and never alters party_transactions, billAmount, or Ledger balances.
+  useEffect(() => {
+    if (!isFirebaseOnline || !db || !currentUser) return;
+    const ready = snapshotReadyRef.current;
+    if (
+      !ready.orders ||
+      !ready.orderCompanies ||
+      !ready.exportBills ||
+      !ready.deletedCompanies ||
+      !ready.parties ||
+      !ready.recycleBin
+    ) {
+      return;
+    }
+    if (isNormalizingCompaniesRef.current) return;
+
+    const isSalmanTargetName = (name?: string | null) =>
+      areCompanyNamesEquivalent(name, 'SALMAN BHAI SOUDIA');
+
+    // 0. Automatically restore SALMAN BHAI SOUDIA if previously deleted into deleted_order_companies / deleted_order_ids / recycle_bin
+    const blockedSalmanNorms = deletedCompanyNorms.filter(
+      n => isSalmanTargetName(n) && !recoveredSalmanRef.current.has(`delcomp:${n}`)
+    );
+    if (blockedSalmanNorms.length > 0) {
+      blockedSalmanNorms.forEach(n => recoveredSalmanRef.current.add(`delcomp:${n}`));
+      void (async () => {
+        for (const n of blockedSalmanNorms) {
+          await deleteDoc(doc(db!, 'deleted_order_companies', encodeURIComponent(n.trim().toLowerCase()))).catch(() => {});
+        }
+        setDeletedCompanyNorms(prev => prev.filter(n => !blockedSalmanNorms.includes(n)));
+      })();
+      return;
+    }
+
+    const hiddenSalmanOrderIds = rawOrders
+      .filter(
+        o =>
+          isSameCompany(o, activeCompanyId) &&
+          deletedOrderIdSet.has(o.id) &&
+          isSalmanTargetName(o.customerName) &&
+          !recoveredSalmanRef.current.has(`delord:${o.id}`)
+      )
+      .map(o => o.id);
+    if (hiddenSalmanOrderIds.length > 0) {
+      hiddenSalmanOrderIds.forEach(id => recoveredSalmanRef.current.add(`delord:${id}`));
+      void unmarkOrdersDeleted(hiddenSalmanOrderIds);
+      return;
+    }
+
+    const salmanRecycleItems = recycleBin.filter(item => {
+      if (recoveredSalmanRef.current.has(`rb:${item.id}`)) return false;
+      if (item.itemType === 'order') {
+        return isSalmanTargetName(item.originalData?.customerName);
+      }
+      if (item.itemType === 'order_company') {
+        const compNm = item.originalData?.name || item.originalData?.normalizedName || '';
+        const hasRelOrder = Array.isArray(item.relatedRecords?.orders)
+          && item.relatedRecords.orders.some((o: any) => isSalmanTargetName(o?.customerName));
+        return isSalmanTargetName(compNm) || hasRelOrder;
+      }
+      return false;
+    });
+    if (salmanRecycleItems.length > 0) {
+      salmanRecycleItems.forEach(item => recoveredSalmanRef.current.add(`rb:${item.id}`));
+      void (async () => {
+        for (const item of salmanRecycleItems) {
+          await restoreFromRecycleBin(item.id).catch(err =>
+            console.error('Error auto-restoring SALMAN BHAI SOUDIA from Recycle Bin:', err)
+          );
+        }
+      })();
+      return;
+    }
+
+    const activeOrders = orders.filter(o => !deletedOrderIdSet.has(o.id));
+    const activeOrderIds = new Set(activeOrders.map(o => o.id));
+    const deletedNormSet = new Set(deletedCompanyNorms.map(n => n.trim().toLowerCase()));
+
+    const partyById = new Map<string, Party>();
+    const exportPartyByNorm = new Map<string, Party>();
+    parties.forEach(p => {
+      partyById.set(p.id, p);
+      if (p.ledgerScope !== 'local') {
+        const pNorm = (p.name || '').trim().toLowerCase();
+        if (pNorm && !exportPartyByNorm.has(pNorm)) {
+          exportPartyByNorm.set(pNorm, p);
+        }
+      }
+    });
+
+    // Collect spellings from orderCompanies, activeOrders, and qualifying Export Bills (for new companies like SALMAN BHAI SOUDIA)
+    const rawSpellingsMap = new Map<string, string>();
+    orderCompanies.forEach(c => {
+      const nm = (c.name || '').trim();
+      const norm = (c.normalizedName || nm).trim().toLowerCase();
+      if (!nm || !norm) return;
+      if (
+        deletedNormSet.has(norm) &&
+        !isSalmanTargetName(nm) &&
+        !activeOrders.some(o => (o.customerName || '').trim().toLowerCase() === norm)
+      ) {
+        return;
+      }
+      if (!rawSpellingsMap.has(norm)) rawSpellingsMap.set(norm, nm);
+    });
+    activeOrders.forEach(o => {
+      const nm = (o.customerName || '').trim();
+      const norm = nm.toLowerCase();
+      if (!nm || !norm || norm === 'unassigned') return;
+      if (!rawSpellingsMap.has(norm)) rawSpellingsMap.set(norm, nm);
+    });
+    exportBills.forEach(b => {
+      if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return;
+      const nm = (b.companyName || '').trim();
+      const norm = nm.toLowerCase();
+      if (!nm || !norm || norm === 'unassigned') return;
+      if (deletedNormSet.has(norm) && !isSalmanTargetName(nm)) return;
+      if (!rawSpellingsMap.has(norm)) rawSpellingsMap.set(norm, nm);
+    });
+
+    const allSpellings = Array.from(rawSpellingsMap.values());
+    if (allSpellings.length === 0) return;
+
+    // Group equivalent company spellings (e.g. "OSHAWA TRADER" & "OSHAWA TRADERS" -> 1 cluster;
+    // "SALMAN BHAI SOUDIA" -> its own distinct cluster)
+    const clusters: string[][] = [];
+    allSpellings.forEach(nm => {
+      const found = clusters.find(cl => cl.some(existingNm => areCompanyNamesEquivalent(existingNm, nm)));
+      if (found) {
+        found.push(nm);
+      } else {
+        clusters.push([nm]);
+      }
+    });
+
+    const variantToCanonical = new Map<string, string>();
+    const canonicalCompanyNames: string[] = [];
+    const compDocsToDelete = new Set<string>();
+    const compDocsToUpsert: OrderCompany[] = [];
+    const orderCustomerUpdates: Array<{ id: string; customerName: string }> = [];
+    const now = new Date().toISOString();
+
+    clusters.forEach(clusterSpellings => {
+      const variantStats = clusterSpellings.map(nm => {
+        const norm = nm.toLowerCase();
+        const matchingOrds = activeOrders.filter(o => (o.customerName || '').trim().toLowerCase() === norm);
+        const manualOrderCount = matchingOrds.filter(o => !o.isAutoOrder).length;
+        const totalPairs = matchingOrds.reduce((s, o) => s + (Number(o.totalPairs || o.totalQty) || 0), 0);
+        const hasCompanyDoc = orderCompanies.some(
+          c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm
+        );
+        return {
+          name: nm,
+          manualOrderCount,
+          orderCount: matchingOrds.length,
+          totalPairs,
+          hasCompanyDoc
+        };
+      });
+
+      const canonicalName = selectCanonicalCompanyName(variantStats);
+      const canonicalNorm = canonicalName.toLowerCase();
+      canonicalCompanyNames.push(canonicalName);
+
+      const clusterNorms = new Set(clusterSpellings.map(s => s.toLowerCase()));
+      clusterSpellings.forEach(s => variantToCanonical.set(s.toLowerCase(), canonicalName));
+
+      // Move any active orders with duplicate variant spelling to canonicalName (never delete orders)
+      activeOrders.forEach(o => {
+        const oNm = (o.customerName || '').trim();
+        const oNorm = oNm.toLowerCase();
+        if (clusterNorms.has(oNorm) && oNm !== canonicalName) {
+          orderCustomerUpdates.push({ id: o.id, customerName: canonicalName });
+        }
+      });
+
+      // Ensure canonical OrderCompany doc exists & consolidate duplicate company metadata docs
+      const clusterCompDocs = orderCompanies.filter(c =>
+        clusterNorms.has((c.normalizedName || c.name || '').trim().toLowerCase())
+      );
+      if (clusterCompDocs.length > 0) {
+        const canonicalDoc =
+          clusterCompDocs.find(c => (c.normalizedName || c.name || '').trim().toLowerCase() === canonicalNorm) ||
+          clusterCompDocs[0];
+        const mergedPhone = canonicalDoc.phone || clusterCompDocs.find(c => c.phone)?.phone || '';
+        const mergedAddress = canonicalDoc.address || clusterCompDocs.find(c => c.address)?.address || '';
+        const mergedNotes = canonicalDoc.notes || clusterCompDocs.find(c => c.notes)?.notes || '';
+        const mergedContact = canonicalDoc.contactPerson || clusterCompDocs.find(c => c.contactPerson)?.contactPerson || canonicalName;
+
+        const targetDocId =
+          (canonicalDoc.normalizedName || canonicalDoc.name || '').trim().toLowerCase() === canonicalNorm
+            ? canonicalDoc.id
+            : `comp-${canonicalNorm}`;
+
+        const needsUpdate =
+          canonicalDoc.id !== targetDocId ||
+          canonicalDoc.name !== canonicalName ||
+          (canonicalDoc.normalizedName || '').toLowerCase() !== canonicalNorm ||
+          (mergedPhone && canonicalDoc.phone !== mergedPhone) ||
+          (mergedAddress && canonicalDoc.address !== mergedAddress);
+
+        if (needsUpdate || clusterCompDocs.length > 1) {
+          compDocsToUpsert.push({
+            ...canonicalDoc,
+            id: targetDocId,
+            name: canonicalName,
+            normalizedName: canonicalNorm,
+            contactPerson: mergedContact,
+            phone: mergedPhone,
+            address: mergedAddress,
+            notes: mergedNotes,
+            updatedAt: now
+          });
+        }
+
+        clusterCompDocs.forEach(c => {
+          if (c.id !== targetDocId) {
+            compDocsToDelete.add(c.id);
+          }
+        });
+      } else {
+        // Brand-new company (e.g. SALMAN BHAI SOUDIA): create its OrderCompany doc first
+        const partyMatch =
+          exportPartyByNorm.get(canonicalNorm) ||
+          Array.from(exportPartyByNorm.values()).find(p => areCompanyNamesEquivalent(p.name, canonicalName));
+        const hasAnyLocalOrder = activeOrders.some(
+          o => clusterNorms.has((o.customerName || '').trim().toLowerCase()) && o.ledgerScope === 'local'
+        );
+        compDocsToUpsert.push({
+          id: `comp-${canonicalNorm}`,
+          name: canonicalName,
+          normalizedName: canonicalNorm,
+          contactPerson: partyMatch?.name || canonicalName,
+          phone: partyMatch?.phone || '',
+          address: partyMatch?.address || '',
+          notes: '',
+          ledgerScope: hasAnyLocalOrder && !partyMatch ? 'local' : 'export',
+          status: 'active',
+          isCompleted: false,
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+    });
+
+    const newAutoOrders: CustomerOrder[] = [];
+    const billOrderLinkPatches: Array<{ billId: string; orderId: string; orderNo: string }> = [];
+    const existingOrdersSnapshot = [...activeOrders];
+
+    exportBills.forEach(b => {
+      if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return;
+      const hasValidLinkedOrder = Boolean(b.orderId && activeOrderIds.has(b.orderId));
+      if (hasValidLinkedOrder) return;
+
+      const rawBillComp = (b.companyName || '').trim();
+      const rawBillNorm = rawBillComp.toLowerCase();
+      if (!rawBillComp || rawBillNorm === 'unassigned') return;
+      if (deletedNormSet.has(rawBillNorm) && !isSalmanTargetName(rawBillComp)) return;
+
+      const canonicalComp =
+        variantToCanonical.get(rawBillNorm) ||
+        resolveCanonicalCompanyName(rawBillComp, canonicalCompanyNames) ||
+        rawBillComp;
+
+      const billOrderNoNorm = (b.orderNo || '').trim().toLowerCase();
+      const matchedExistingOrder =
+        billOrderNoNorm
+          ? existingOrdersSnapshot.find(
+              o =>
+                areCompanyNamesEquivalent(o.customerName, canonicalComp) &&
+                (o.orderNo || '').trim().toLowerCase() === billOrderNoNorm
+            )
+          : undefined;
+
+      if (matchedExistingOrder) {
+        billOrderLinkPatches.push({
+          billId: b.id,
+          orderId: matchedExistingOrder.id,
+          orderNo: matchedExistingOrder.orderNo
+        });
+        return;
+      }
+
+      const autoOrder = buildAutoOrderFromExportBill({
+        bill: b,
+        canonicalCompanyName: canonicalComp
+      });
+      if (!activeOrderIds.has(autoOrder.id)) {
+        newAutoOrders.push(autoOrder);
+        activeOrderIds.add(autoOrder.id);
+        existingOrdersSnapshot.push(autoOrder);
+      }
+      billOrderLinkPatches.push({
+        billId: b.id,
+        orderId: autoOrder.id,
+        orderNo: autoOrder.orderNo
+      });
+    });
+
+    if (
+      orderCustomerUpdates.length === 0 &&
+      compDocsToUpsert.length === 0 &&
+      compDocsToDelete.size === 0 &&
+      newAutoOrders.length === 0 &&
+      billOrderLinkPatches.length === 0
+    ) {
+      return;
+    }
+
+    const sig = [
+      orderCustomerUpdates.map(u => `${u.id}:${u.customerName}`).sort().join(','),
+      compDocsToUpsert.map(c => `${c.id}:${c.name}`).sort().join(','),
+      Array.from(compDocsToDelete).sort().join(','),
+      newAutoOrders.map(o => `${o.id}:${o.customerName}`).sort().join(','),
+      billOrderLinkPatches.map(p => `${p.billId}->${p.orderId}`).sort().join(',')
+    ].join('|');
+
+    if (sig === lastCompanyAutoSyncSigRef.current) return;
+    lastCompanyAutoSyncSigRef.current = sig;
+    isNormalizingCompaniesRef.current = true;
+
+    void (async () => {
+      try {
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        orderCustomerUpdates.forEach(u => {
+          ops.push(batch =>
+            batch.update(doc(db!, 'customer_orders', u.id), {
+              customerName: u.customerName,
+              updatedAt: now
+            })
+          );
+        });
+        compDocsToUpsert.forEach(c => {
+          ops.push(batch => batch.set(doc(db!, 'order_companies', c.id), stripUndefined(c), { merge: true }));
+        });
+        compDocsToDelete.forEach(cId => {
+          ops.push(batch => batch.delete(doc(db!, 'order_companies', cId)));
+        });
+        newAutoOrders.forEach(ao => {
+          ops.push(batch => batch.set(doc(db!, 'customer_orders', ao.id), stripUndefined(ao), { merge: true }));
+        });
+        billOrderLinkPatches.forEach(p => {
+          ops.push(batch =>
+            batch.update(doc(db!, 'export_bills', p.billId), {
+              orderId: p.orderId,
+              orderNo: p.orderNo,
+              updatedAt: now
+            })
+          );
+        });
+
+        for (let i = 0; i < ops.length; i += 400) {
+          const batch = writeBatch(db!);
+          ops.slice(i, i + 400).forEach(fn => fn(batch));
+          await batch.commit();
+        }
+
+        if (orderCustomerUpdates.length > 0 || newAutoOrders.length > 0) {
+          const custPatchMap = new Map(orderCustomerUpdates.map(u => [u.id, u.customerName]));
+          setOrders(prev => {
+            const updatedPrev = prev.map(o =>
+              custPatchMap.has(o.id) ? { ...o, customerName: custPatchMap.get(o.id)!, updatedAt: now } : o
+            );
+            const existingIds = new Set(updatedPrev.map(o => o.id));
+            const toPrepend = newAutoOrders.filter(ao => !existingIds.has(ao.id));
+            return [...toPrepend, ...updatedPrev];
+          });
+        }
+        if (compDocsToUpsert.length > 0 || compDocsToDelete.size > 0) {
+          setOrderCompanies(prev => {
+            const upsertMap = new Map(compDocsToUpsert.map(c => [c.id, c]));
+            const filtered = prev
+              .filter(c => !compDocsToDelete.has(c.id))
+              .map(c => upsertMap.get(c.id) || c);
+            const presentIds = new Set(filtered.map(c => c.id));
+            compDocsToUpsert.forEach(c => {
+              if (!presentIds.has(c.id)) filtered.push(c);
+            });
+            return filtered;
+          });
+        }
+        if (billOrderLinkPatches.length > 0) {
+          const linkMap = new Map(billOrderLinkPatches.map(p => [p.billId, p]));
+          setExportBills(prev =>
+            prev.map(b =>
+              linkMap.has(b.id)
+                ? { ...b, orderId: linkMap.get(b.id)!.orderId, orderNo: linkMap.get(b.id)!.orderNo, updatedAt: now }
+                : b
+            )
+          );
+        }
+      } catch (err) {
+        console.error('Error normalizing companies and creating auto orders:', err);
+        lastCompanyAutoSyncSigRef.current = '';
+      } finally {
+        isNormalizingCompaniesRef.current = false;
+      }
+    })();
+  }, [activeCompanyId, currentUser, snapshotsReadyTick, orders, orderCompanies, exportBills, deletedCompanyNorms, parties, deletedOrderIdSet, recycleBin]);
 
   // Idempotent one-time backfill: ensure any existing Cutting RECEIVE entry that shows in
   // Order Detail / Cutting History but is missing in Stock Management is synced cleanly once.
@@ -4976,9 +5407,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }): Promise<CustomerOrder> => {
     const now = new Date().toISOString();
     const id = 'ord-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
-    const targetCompanyNorm = orderData.customerName.trim().toLowerCase();
+    const existingCompanyCandidates = Array.from(
+      new Set([
+        ...orderCompanies.map(c => (c.name || '').trim()),
+        ...orders.filter(o => !deletedOrderIdSet.has(o.id)).map(o => (o.customerName || '').trim())
+      ].filter(Boolean))
+    );
+    const canonicalCustomerName =
+      resolveCanonicalCompanyName(orderData.customerName, existingCompanyCandidates) ||
+      orderData.customerName.trim();
+    const targetCompanyNorm = canonicalCustomerName.toLowerCase();
     const companyOrders = orders.filter(
-      o => (o.customerName || '').trim().toLowerCase() === targetCompanyNorm
+      o => !deletedOrderIdSet.has(o.id) && areCompanyNamesEquivalent(o.customerName, canonicalCustomerName)
     );
     let maxCompanyNum = 0;
     companyOrders.forEach(o => {
@@ -5072,7 +5512,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       poId: orderData.poId || undefined,
       poNo: orderData.poNo || undefined,
       customerId: orderData.customerId || matchedCustomerParty?.id || '',
-      customerName: orderData.customerName.trim(),
+      customerName: canonicalCustomerName,
       customerPhone: orderData.customerPhone || '',
       ledgerScope: resolvedOrderScope,
       orderDate: orderData.orderDate,
@@ -5090,16 +5530,45 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAt: now
     };
 
-    // Save permanently to Firestore collection "customer_orders"
-    const companyNorm = orderData.customerName.trim().toLowerCase();
+    // Ensure a company record exists BEFORE / WITH the order when this is a brand-new company
+    const companyNorm = canonicalCustomerName.toLowerCase();
     let saveState: 'synced' | 'queued' = 'synced';
-    const matchedCompletedComp = (orderData.status || 'Pending') !== 'Completed' && companyNorm
-      ? orderCompanies.find(c => (c.normalizedName || c.name || '').trim().toLowerCase() === companyNorm && c.isCompleted === true)
+    const existingCompDoc = companyNorm
+      ? orderCompanies.find(c => areCompanyNamesEquivalent(c.name, canonicalCustomerName))
+      : undefined;
+    const createdCompanyDoc: OrderCompany | null =
+      !existingCompDoc && companyNorm && companyNorm !== 'unassigned'
+        ? {
+            id: `comp-${companyNorm}`,
+            name: canonicalCustomerName,
+            normalizedName: companyNorm,
+            contactPerson: matchedCustomerParty?.name || canonicalCustomerName,
+            phone: orderData.customerPhone || matchedCustomerParty?.phone || '',
+            address: matchedCustomerParty?.address || '',
+            notes: '',
+            ledgerScope: resolvedOrderScope,
+            status: 'active',
+            isCompleted: false,
+            createdAt: now,
+            updatedAt: now
+          }
+        : null;
+    const matchedCompletedComp = (orderData.status || 'Pending') !== 'Completed' && existingCompDoc?.isCompleted === true
+      ? existingCompDoc
       : undefined;
 
     if (db) {
       const payload = stripUndefined(newOrder);
       if (isNavigatorOffline()) {
+        if (createdCompanyDoc) {
+          enqueueOfflineOp({
+            collection: 'order_companies',
+            docId: createdCompanyDoc.id,
+            type: 'set',
+            data: serializeFirestorePayload({ ...createdCompanyDoc, companyId: activeCompanyIdRef.current }),
+            merge: true
+          });
+        }
         enqueueOfflineOp({
           collection: 'customer_orders',
           docId: id,
@@ -5119,6 +5588,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         saveState = 'queued';
       } else {
         try {
+          if (createdCompanyDoc) {
+            await setDoc(doc(db, 'order_companies', createdCompanyDoc.id), stripUndefined(createdCompanyDoc), { merge: true });
+          }
           await setDoc(doc(db, 'customer_orders', id), payload);
           if (matchedCompletedComp) {
             await setDoc(
@@ -5132,6 +5604,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
         } catch (e) {
           if (isLikelyNetworkError(e)) {
+            if (createdCompanyDoc) {
+              enqueueOfflineOp({
+                collection: 'order_companies',
+                docId: createdCompanyDoc.id,
+                type: 'set',
+                data: serializeFirestorePayload({ ...createdCompanyDoc, companyId: activeCompanyIdRef.current }),
+                merge: true
+              });
+            }
             enqueueOfflineOp({
               collection: 'customer_orders',
               docId: id,
@@ -5151,7 +5632,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Local optimistic update
     setOrders(prev => [newOrder, ...prev.filter(o => o.id !== id)]);
-    if (matchedCompletedComp) {
+    if (createdCompanyDoc) {
+      setOrderCompanies(prev => upsertById(prev, createdCompanyDoc));
+    } else if (matchedCompletedComp) {
       setOrderCompanies(prev =>
         prev.map(c =>
           c.id === matchedCompletedComp.id
@@ -6637,6 +7120,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error('Advance cut cannot exceed the Bill Amount.');
       }
     }
+    const payableNowAmount = Number(Math.max(0, amount - advLedgerCutAmt).toFixed(2));
 
     const advAmt = isLocalPaper ? Math.max(0, Number(params.advanceAmount) || 0) : 0;
     const expAmt = isLocalPaper ? Math.max(0, Number(params.expenseAmount) || 0) : 0;
@@ -6709,8 +7193,109 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : undefined;
     const totalAdvanceRowsAmt = cleanAdvanceRows ? cleanAdvanceRows.reduce((s, r) => s + r.amount, 0) : 0;
     const effectiveAdvanceAmt = Math.max(advAmt, totalAdvanceRowsAmt);
-    const payableNowAmount = Number(Math.max(0, amount - advLedgerCutAmt).toFixed(2));
+    let billOrderId = params.orderId || '';
+    let billOrderNo = params.orderNo || '';
     const billDateResolved = params.date || now.slice(0, 10);
+
+    const draftBillForAutoCheck: ExportBill = {
+      id: billId,
+      billNo: params.billNo.trim(),
+      date: billDateResolved,
+      partyId: cleanPartyId,
+      companyName: cleanCompanyName,
+      orderId: billOrderId,
+      orderNo: billOrderNo,
+      entryMode: params.entryMode || 'manual',
+      entryType: effEntryType,
+      entryKind: params.entryKind || 'bill',
+      billCategory: effBillCategory,
+      ledgerScope: effScope,
+      items: cleanItems,
+      totalPairs: pairs,
+      billAmount: amount,
+      paidAmount: initialPaidAmt,
+      status: 'unpaid',
+      createdAt: now
+    };
+
+    let createdAutoOrder: CustomerOrder | null = null;
+    let createdAutoCompany: OrderCompany | null = null;
+    if (!billOrderId && effScope !== 'local' && effBillCategory !== 'material_receipt') {
+      const partyByIdMap = new Map<string, Party>();
+      const expPartyByNormMap = new Map<string, Party>();
+      parties.forEach(p => {
+        partyByIdMap.set(p.id, p);
+        if (p.ledgerScope !== 'local') {
+          const pn = (p.name || '').trim().toLowerCase();
+          if (pn && !expPartyByNormMap.has(pn)) expPartyByNormMap.set(pn, p);
+        }
+      });
+
+      if (isQualifyingExportAutoOrderBill(draftBillForAutoCheck, partyByIdMap, expPartyByNormMap)) {
+        const deletedCompSet = new Set(deletedCompanyNorms.map(n => n.trim().toLowerCase()));
+        const activeOrds = orders.filter(o => !deletedOrderIdSet.has(o.id));
+        const existingCompanyNames = Array.from(
+          new Set([
+            ...orderCompanies
+              .filter(c => {
+                const cNorm = (c.normalizedName || c.name || '').trim().toLowerCase();
+                return !deletedCompSet.has(cNorm) || activeOrds.some(o => (o.customerName || '').trim().toLowerCase() === cNorm);
+              })
+              .map(c => (c.name || '').trim()),
+            ...activeOrds.map(o => (o.customerName || '').trim())
+          ].filter(Boolean))
+        );
+        const matchedCanonicalComp = resolveCanonicalCompanyName(cleanCompanyName, existingCompanyNames);
+        const targetCompanyName = matchedCanonicalComp || cleanCompanyName;
+        if (targetCompanyName && targetCompanyName.toLowerCase() !== 'unassigned') {
+          const targetCompNorm = targetCompanyName.toLowerCase();
+          const hasCompDoc = orderCompanies.some(
+            c =>
+              !deletedCompSet.has((c.normalizedName || c.name || '').trim().toLowerCase()) &&
+              areCompanyNamesEquivalent(c.name, targetCompanyName)
+          );
+          if (!hasCompDoc) {
+            const pMatch =
+              (cleanPartyId ? partyByIdMap.get(cleanPartyId) : undefined) ||
+              expPartyByNormMap.get(targetCompNorm);
+            createdAutoCompany = {
+              id: `comp-${targetCompNorm}`,
+              name: targetCompanyName,
+              normalizedName: targetCompNorm,
+              contactPerson: pMatch?.name || targetCompanyName,
+              phone: pMatch?.phone || '',
+              address: pMatch?.address || '',
+              notes: '',
+              ledgerScope: 'export',
+              status: 'active',
+              isCompleted: false,
+              createdAt: now,
+              updatedAt: now
+            };
+          }
+
+          const typedOrdNoNorm = billOrderNo.trim().toLowerCase();
+          const existingOrdMatch = typedOrdNoNorm
+            ? activeOrds.find(
+                o =>
+                  areCompanyNamesEquivalent(o.customerName, targetCompanyName) &&
+                  (o.orderNo || '').trim().toLowerCase() === typedOrdNoNorm
+              )
+            : undefined;
+          if (existingOrdMatch) {
+            billOrderId = existingOrdMatch.id;
+            billOrderNo = existingOrdMatch.orderNo;
+          } else {
+            createdAutoOrder = buildAutoOrderFromExportBill({
+              bill: draftBillForAutoCheck,
+              canonicalCompanyName: targetCompanyName
+            });
+            billOrderId = createdAutoOrder.id;
+            billOrderNo = createdAutoOrder.orderNo;
+          }
+        }
+      }
+    }
 
     const bill: ExportBill = {
       id: billId,
@@ -6718,8 +7303,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       date: billDateResolved,
       partyId: cleanPartyId,
       companyName: cleanCompanyName,
-      orderId: params.orderId || '',
-      orderNo: params.orderNo || '',
+      orderId: billOrderId,
+      orderNo: billOrderNo,
       entryMode: params.entryMode || 'manual',
       entryType: effEntryType,
       entryKind: params.entryKind || 'bill',
@@ -6930,9 +7515,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const oldReplacedBal = oldReplacedParty ? computePartyBalanceFromLedger(oldReplacedParty, nextAllTxs) : undefined;
 
     const nextBillsList = upsertById(exportBills, bill, true);
-    let updatedOrder: CustomerOrder | null = null;
-    if (params.orderId && effBillCategory !== 'material_receipt') {
-      const linkedOrd = orders.find(o => o.id === params.orderId);
+    let updatedOrder: CustomerOrder | null = createdAutoOrder;
+    const effectiveOrderIdForBill = bill.orderId || params.orderId || '';
+    if (!createdAutoOrder && effectiveOrderIdForBill && effBillCategory !== 'material_receipt') {
+      const linkedOrd = orders.find(o => o.id === effectiveOrderIdForBill);
       if (linkedOrd) {
         const remainingOrdBills = nextBillsList.filter(
           b => b.orderId === linkedOrd.id && !b.isCancelled && b.billCategory !== 'material_receipt'
@@ -7066,7 +7652,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             updatedAt: now
           });
         }
-        if (updatedOrder) {
+        if (createdAutoCompany) {
+          tx.set(doc(db!, 'order_companies', createdAutoCompany.id), stripUndefined(createdAutoCompany), { merge: true });
+        }
+        if (createdAutoOrder) {
+          tx.set(doc(db!, 'customer_orders', createdAutoOrder.id), stripUndefined(createdAutoOrder), { merge: true });
+        } else if (updatedOrder) {
           tx.set(
             doc(db!, 'customer_orders', updatedOrder.id),
             stripUndefined({
@@ -7114,7 +7705,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
       }
-      if (updatedOrder) {
+      if (createdAutoCompany) {
+        batch.set(doc(db, 'order_companies', createdAutoCompany.id), stripUndefined(createdAutoCompany), { merge: true });
+      }
+      if (createdAutoOrder) {
+        batch.set(doc(db, 'customer_orders', createdAutoOrder.id), stripUndefined(createdAutoOrder), { merge: true });
+      } else if (updatedOrder) {
         batch.set(doc(db, 'customer_orders', updatedOrder.id), stripUndefined({
           items: updatedOrder.items,
           totalDelivered: updatedOrder.totalDelivered,
@@ -7141,10 +7737,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
       );
     }
-    const nextOrdersList = updatedOrder
-      ? orders.map(o => (o.id === updatedOrder!.id ? updatedOrder! : o))
-      : orders;
-    if (updatedOrder) {
+    if (createdAutoCompany) {
+      const autoCompNorm = (createdAutoCompany.normalizedName || createdAutoCompany.name || '').trim().toLowerCase();
+      if (autoCompNorm && db && deletedCompanyNormsRef.current.has(autoCompNorm)) {
+        await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(autoCompNorm))).catch(() => {});
+      }
+      if (autoCompNorm) {
+        setDeletedCompanyNorms(prev => prev.filter(n => n !== autoCompNorm));
+      }
+      setOrderCompanies(prev => upsertById(prev, createdAutoCompany!));
+    }
+    const nextOrdersList = createdAutoOrder
+      ? upsertById(orders, createdAutoOrder, true)
+      : updatedOrder
+        ? orders.map(o => (o.id === updatedOrder!.id ? updatedOrder! : o))
+        : orders;
+    if (createdAutoOrder || updatedOrder) {
       setOrders(nextOrdersList);
     }
     if (createdAdvEntry) {
@@ -7692,11 +8300,36 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (p) nextBalances.set(pId, computePartyBalanceFromLedger(p, nextAllTxs));
     });
 
-    // Sync Order billedQty + totalDelivered for oldOrderId and nextOrderId
+    // Sync Order billedQty + totalDelivered for oldOrderId and nextOrderId (including Auto Orders)
     const nextOrdersToUpdate = new Map<string, CustomerOrder>();
     const recomputeOrderFromBills = (ordId: string, billsList: ExportBill[], delList: DeliveryHistoryEntry[]) => {
       const ord = orders.find(o => o.id === ordId);
       if (!ord) return;
+      if (ord.isAutoOrder) {
+        const srcBill = billsList.find(b => b.id === (ord.sourceBillId || billId)) || updatedBill;
+        if (srcBill && !srcBill.isCancelled && srcBill.billCategory !== 'material_receipt') {
+          const existingCompNames = Array.from(
+            new Set([
+              ...orderCompanies.map(c => (c.name || '').trim()),
+              ...orders.map(o => (o.customerName || '').trim())
+            ].filter(Boolean))
+          );
+          const resolvedCompName =
+            resolveCanonicalCompanyName(srcBill.companyName, existingCompNames) ||
+            (srcBill.companyName || '').trim() ||
+            ord.customerName;
+          const rebuilt = buildAutoOrderFromExportBill({
+            bill: srcBill,
+            canonicalCompanyName: resolvedCompName
+          });
+          nextOrdersToUpdate.set(ordId, {
+            ...rebuilt,
+            id: ord.id,
+            createdAt: ord.createdAt
+          });
+          return;
+        }
+      }
       const ordBills = billsList.filter(b => b.orderId === ordId && !b.isCancelled && b.billCategory !== 'material_receipt');
       const ordTotalDel = getOrderDeliveryBreakdown({
         order: ord,
@@ -7789,13 +8422,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
       nextOrdersToUpdate.forEach((ord, oId) => {
-        batch.set(doc(db!, 'customer_orders', oId), stripUndefined({
-          items: ord.items,
-          totalDelivered: ord.totalDelivered,
-          dispatchedPairs: ord.dispatchedPairs,
-          remaining: ord.remaining,
-          updatedAt: now
-        }), { merge: true });
+        if (ord.isAutoOrder) {
+          batch.set(doc(db!, 'customer_orders', oId), stripUndefined(ord), { merge: true });
+        } else {
+          batch.set(doc(db!, 'customer_orders', oId), stripUndefined({
+            items: ord.items,
+            totalDelivered: ord.totalDelivered,
+            dispatchedPairs: ord.dispatchedPairs,
+            remaining: ord.remaining,
+            updatedAt: now
+          }), { merge: true });
+        }
       });
       await batch.commit();
     }
@@ -7911,51 +8548,56 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const affectedArticles = Array.from(affectedArtSet);
 
     let updatedOrder: CustomerOrder | null = null;
+    let deletedAutoOrderId: string | null = null;
     if (existing.orderId) {
       const linkedOrd = orders.find(o => o.id === existing.orderId);
       if (linkedOrd) {
-        const remainingOrdBills = nextBillsList.filter(b => b.orderId === linkedOrd.id && !b.isCancelled);
-        const nextItems = (linkedOrd.items || []).map(itm => {
-          const itmName = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
-          const nextBilled = remainingOrdBills.reduce((s, b) => {
-            const itemSum = (b.items || [])
-              .filter(bi => (bi.article || '').trim().toLowerCase() === itmName)
-              .reduce((ss, bi) => ss + (Number(bi.qty) || 0), 0);
-            return s + itemSum;
-          }, 0);
-          const ordQty = Number(itm.originalQty || itm.totalPairs || itm.qty) || 0;
-          return {
-            ...itm,
-            billedQty: nextBilled,
-            pendingQty: Math.max(0, ordQty - nextBilled)
+        if (linkedOrd.isAutoOrder && linkedOrd.sourceBillId === billId) {
+          deletedAutoOrderId = linkedOrd.id;
+        } else {
+          const remainingOrdBills = nextBillsList.filter(b => b.orderId === linkedOrd.id && !b.isCancelled);
+          const nextItems = (linkedOrd.items || []).map(itm => {
+            const itmName = (itm.title || itm.gloveType || itm.article || '').trim().toLowerCase();
+            const nextBilled = remainingOrdBills.reduce((s, b) => {
+              const itemSum = (b.items || [])
+                .filter(bi => (bi.article || '').trim().toLowerCase() === itmName)
+                .reduce((ss, bi) => ss + (Number(bi.qty) || 0), 0);
+              return s + itemSum;
+            }, 0);
+            const ordQty = Number(itm.originalQty || itm.totalPairs || itm.qty) || 0;
+            return {
+              ...itm,
+              billedQty: nextBilled,
+              pendingQty: Math.max(0, ordQty - nextBilled)
+            };
+          });
+          const ordDelivered = getOrderDeliveryBreakdown({
+            order: linkedOrd,
+            deliveryHistory,
+            orderDispatchHistory,
+            deletedDeliveryIds: deletedDeliveryIdsRef.current,
+            exportBills: nextBillsList
+          }).netDeliveredPairs;
+          const totalOrdPairs = Number(linkedOrd.totalPairs || linkedOrd.totalQty) || 0;
+          const nextRemaining = Math.max(0, totalOrdPairs - ordDelivered);
+          const totG = nextItems.reduce((s, it) => s + (Number(it.cuttingGivenQty) || 0), 0);
+          const totR = nextItems.reduce((s, it) => s + (Number(it.stockReceivedQty) || 0), 0);
+          const nextStatus: CustomerOrder['status'] =
+            ordDelivered <= 0 && totG === 0 && totR === 0 && ['Partial-Billed', 'Completed'].includes(linkedOrd.status)
+              ? 'Pending'
+              : ordDelivered > 0 && ordDelivered < totalOrdPairs && linkedOrd.status === 'Completed'
+                ? 'Partial-Billed'
+                : linkedOrd.status;
+          updatedOrder = {
+            ...linkedOrd,
+            items: nextItems,
+            totalDelivered: ordDelivered,
+            dispatchedPairs: ordDelivered,
+            remaining: nextRemaining,
+            status: nextStatus,
+            updatedAt: now
           };
-        });
-        const ordDelivered = getOrderDeliveryBreakdown({
-          order: linkedOrd,
-          deliveryHistory,
-          orderDispatchHistory,
-          deletedDeliveryIds: deletedDeliveryIdsRef.current,
-          exportBills: nextBillsList
-        }).netDeliveredPairs;
-        const totalOrdPairs = Number(linkedOrd.totalPairs || linkedOrd.totalQty) || 0;
-        const nextRemaining = Math.max(0, totalOrdPairs - ordDelivered);
-        const totG = nextItems.reduce((s, it) => s + (Number(it.cuttingGivenQty) || 0), 0);
-        const totR = nextItems.reduce((s, it) => s + (Number(it.stockReceivedQty) || 0), 0);
-        const nextStatus: CustomerOrder['status'] =
-          ordDelivered <= 0 && totG === 0 && totR === 0 && ['Partial-Billed', 'Completed'].includes(linkedOrd.status)
-            ? 'Pending'
-            : ordDelivered > 0 && ordDelivered < totalOrdPairs && linkedOrd.status === 'Completed'
-              ? 'Partial-Billed'
-              : linkedOrd.status;
-        updatedOrder = {
-          ...linkedOrd,
-          items: nextItems,
-          totalDelivered: ordDelivered,
-          dispatchedPairs: ordDelivered,
-          remaining: nextRemaining,
-          status: nextStatus,
-          updatedAt: now
-        };
+        }
       }
     }
 
@@ -8026,7 +8668,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
       }
-      if (updatedOrder) {
+      if (deletedAutoOrderId) {
+        batch.delete(doc(db, 'customer_orders', deletedAutoOrderId));
+      } else if (updatedOrder) {
         batch.set(doc(db, 'customer_orders', updatedOrder.id), stripUndefined({
           items: updatedOrder.items,
           totalDelivered: updatedOrder.totalDelivered,
@@ -8050,10 +8694,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         p.id === existing.partyId ? { ...p, currentBalance: computedBal, updatedAt: now } : p
       ));
     }
-    const nextOrdersList = updatedOrder
-      ? orders.map(o => (o.id === updatedOrder!.id ? updatedOrder! : o))
-      : orders;
-    if (updatedOrder) {
+    const nextOrdersList = deletedAutoOrderId
+      ? orders.filter(o => o.id !== deletedAutoOrderId)
+      : updatedOrder
+        ? orders.map(o => (o.id === updatedOrder!.id ? updatedOrder! : o))
+        : orders;
+    if (deletedAutoOrderId || updatedOrder) {
       setOrders(nextOrdersList);
     }
     if (reversalEntry) setAdvanceEntries(prev => [reversalEntry!, ...prev]);
@@ -8528,6 +9174,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     affectedOrderIds.forEach(ordId => {
       const ord = orders.find(o => o.id === ordId);
       if (!ord) return;
+      if (ord.isAutoOrder && targets.some(t => t.id === ord.sourceBillId)) {
+        nextOrdersMap.set(ordId, {
+          ...ord,
+          totalPairs: 0,
+          originalTotalPairs: 0,
+          totalQty: 0,
+          totalDelivered: 0,
+          dispatchedPairs: 0,
+          remaining: 0,
+          status: 'Closed',
+          updatedAt: now
+        });
+        return;
+      }
       const remainingOrdBills = nextBillsList.filter(b => b.orderId === ordId && !b.isCancelled);
       const nextItems = (ord.items || []).map(itm => {
         const itmName = normArt(itm.title || itm.gloveType || itm.article || '');
@@ -8578,7 +9238,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       nextOrdersMap.forEach((ord, ordId) => {
         const reducedQty = orderDeliveryReduction.get(ordId) || 0;
         const payload: Record<string, any> = { items: ord.items, updatedAt: now };
-        if (reducedQty > 0) {
+        if (ord.isAutoOrder) {
+          payload.totalPairs = ord.totalPairs;
+          payload.originalTotalPairs = ord.originalTotalPairs;
+          payload.totalQty = ord.totalQty;
+          payload.totalDelivered = ord.totalDelivered;
+          payload.remaining = ord.remaining;
+          payload.dispatchedPairs = ord.totalDelivered;
+          payload.status = ord.status;
+        } else if (reducedQty > 0) {
           payload.totalDelivered = ord.totalDelivered;
           payload.remaining = ord.remaining;
           payload.dispatchedPairs = ord.totalDelivered;
@@ -22500,8 +23168,6 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const getCompanyStats = (): CompanyOrderStats[] => {
-    const nameMap = new Map<string, string>();
-
     const partyById = new Map<string, Party>();
     const exportPartyByNorm = new Map<string, Party>();
     parties.forEach(p => {
@@ -22514,106 +23180,117 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     });
 
-    const isExportDeliveryBill = (b: ExportBill): boolean => {
-      if (!b || b.isCancelled) return false;
-      if (b.ledgerScope === 'local') return false;
-      if (b.billCategory === 'material_receipt') return false;
-      if (b.entryKind === 'random_entry') return false;
-      const cleanName = (b.companyName || '').trim();
-      if (!cleanName || cleanName.toLowerCase() === 'unassigned') return false;
-      const linkedParty =
-        (b.partyId ? partyById.get(b.partyId) : undefined) ||
-        exportPartyByNorm.get(cleanName.toLowerCase());
-      if (linkedParty?.ledgerScope === 'local') return false;
-      const isSupplierOrBank = Boolean(
-        linkedParty &&
-          (linkedParty.type === 'supplier' ||
-            linkedParty.exportCategory === 'supplier' ||
-            linkedParty.exportCategory === 'bank')
-      );
-      if (isSupplierOrBank) return false;
-      if (!linkedParty && b.entryType === 'give') return false;
-      const hasGloveItems = (b.items || []).some(
-        it => !isNonStockLedgerEntryName(it.article) && Math.abs(Number(it.qty) || 0) > 0
-      );
-      const hasPairs = Math.abs(Number(b.totalPairs) || 0) > 0;
-      return hasGloveItems || hasPairs;
-    };
-
-    const orderNormsSet = new Set<string>();
-    orders.forEach(o => {
-      if (deletedOrderIdSet.has(o.id)) return;
+    const activeOrders = orders.filter(o => !deletedOrderIdSet.has(o.id));
+    const rawSpellings = new Map<string, string>();
+    activeOrders.forEach(o => {
       const name = (o.customerName || '').trim();
-      if (name) {
+      if (name && name.toLowerCase() !== 'unassigned') {
         const norm = name.toLowerCase();
-        orderNormsSet.add(norm);
-        nameMap.set(norm, name);
+        if (!rawSpellings.has(norm)) rawSpellings.set(norm, name);
       }
-    });
-
-    const exportBillsByNorm = new Map<string, ExportBill[]>();
-    exportBills.forEach(b => {
-      if (!isExportDeliveryBill(b)) return;
-      const name = (b.companyName || '').trim();
-      const norm = name.toLowerCase();
-      if (!nameMap.has(norm)) {
-        nameMap.set(norm, name);
-      }
-      const list = exportBillsByNorm.get(norm) || [];
-      list.push(b);
-      exportBillsByNorm.set(norm, list);
     });
 
     orderCompanies.forEach(c => {
       const name = (c.name || '').trim();
       const norm = (c.normalizedName || name).trim().toLowerCase();
       if (!name || !norm) return;
-      if (c.ledgerScope === 'local' && !orderNormsSet.has(norm) && !exportBillsByNorm.has(norm)) return;
-      if (deletedCompanyNormsRef.current.has(norm) && !orderNormsSet.has(norm) && !exportBillsByNorm.has(norm)) return;
-      if (!nameMap.has(norm)) nameMap.set(norm, name);
+      const hasOrders = activeOrders.some(o => areCompanyNamesEquivalent(o.customerName, name));
+      if (c.ledgerScope === 'local' && !hasOrders) return;
+      if (deletedCompanyNormsRef.current.has(norm) && !hasOrders && !areCompanyNamesEquivalent(name, 'SALMAN BHAI SOUDIA')) return;
+      if (!rawSpellings.has(norm)) rawSpellings.set(norm, name);
     });
 
-    const companyRecordsByNorm = new Map<string, OrderCompany>();
-    orderCompanies.forEach(c => {
-      const norm = (c.normalizedName || c.name || '').trim().toLowerCase();
-      if (norm) companyRecordsByNorm.set(norm, c);
+    exportBills.forEach(b => {
+      if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return;
+      const name = (b.companyName || '').trim();
+      const norm = name.toLowerCase();
+      if (!name || !norm || norm === 'unassigned') return;
+      if (deletedCompanyNormsRef.current.has(norm) && !areCompanyNamesEquivalent(name, 'SALMAN BHAI SOUDIA')) return;
+      if (!rawSpellings.has(norm)) rawSpellings.set(norm, name);
     });
 
-    const result: CompanyOrderStats[] = Array.from(nameMap.entries()).map(([norm, displayName]) => {
-      const existingComp = companyRecordsByNorm.get(norm);
-      const party = exportPartyByNorm.get(norm);
+    // Group equivalent company spellings (e.g. "OSHAWA TRADER" & "OSHAWA TRADERS") into ONE canonical card,
+    // while keeping genuinely distinct new buyers (e.g. "SALMAN BHAI SOUDIA") as their own company card.
+    const clusters: string[][] = [];
+    Array.from(rawSpellings.values()).forEach(nm => {
+      const existingCluster = clusters.find(cl => cl.some(item => areCompanyNamesEquivalent(item, nm)));
+      if (existingCluster) {
+        existingCluster.push(nm);
+      } else {
+        clusters.push([nm]);
+      }
+    });
 
-      const comp: OrderCompany = existingComp || {
-        id: `comp-${norm}`,
-        name: displayName,
-        normalizedName: norm,
-        contactPerson: party?.name || displayName,
-        phone: party?.phone || '',
-        address: party?.address || '',
-        notes: '',
-        ledgerScope: 'export',
-        status: 'active',
-        isCompleted: false,
-        createdAt: new Date().toISOString()
-      };
+    const result: CompanyOrderStats[] = clusters.map(clusterSpellings => {
+      const variantStats = clusterSpellings.map(nm => {
+        const norm = nm.toLowerCase();
+        const matchingOrds = activeOrders.filter(o => (o.customerName || '').trim().toLowerCase() === norm);
+        const manualOrderCount = matchingOrds.filter(o => !o.isAutoOrder).length;
+        const totalPairs = matchingOrds.reduce((s, o) => s + (Number(o.totalPairs || o.totalQty) || 0), 0);
+        const hasCompanyDoc = orderCompanies.some(
+          c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm
+        );
+        return {
+          name: nm,
+          manualOrderCount,
+          orderCount: matchingOrds.length,
+          totalPairs,
+          hasCompanyDoc
+        };
+      });
 
-      const allOrders = orders
-        .filter(o => !deletedOrderIdSet.has(o.id) && (o.customerName || '').trim().toLowerCase() === norm)
+      const displayName = selectCanonicalCompanyName(variantStats);
+      const norm = displayName.toLowerCase();
+      const clusterNormSet = new Set(clusterSpellings.map(s => s.toLowerCase()));
+
+      const matchingCompDocs = orderCompanies.filter(c =>
+        clusterNormSet.has((c.normalizedName || c.name || '').trim().toLowerCase())
+      );
+      const existingComp =
+        matchingCompDocs.find(c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm) ||
+        matchingCompDocs[0];
+      const party =
+        exportPartyByNorm.get(norm) ||
+        Array.from(exportPartyByNorm.values()).find(p => areCompanyNamesEquivalent(p.name, displayName));
+
+      const comp: OrderCompany = existingComp
+        ? { ...existingComp, name: existingComp.name || displayName, normalizedName: norm }
+        : {
+            id: `comp-${norm}`,
+            name: displayName,
+            normalizedName: norm,
+            contactPerson: party?.name || displayName,
+            phone: party?.phone || '',
+            address: party?.address || '',
+            notes: '',
+            ledgerScope: 'export',
+            status: 'active',
+            isCompleted: false,
+            createdAt: new Date().toISOString()
+          };
+
+      const allOrders = activeOrders
+        .filter(o => areCompanyNamesEquivalent(o.customerName, displayName))
         .sort((a, b) => safeStringCompare(b.orderDate || b.createdAt, a.orderDate || a.createdAt));
 
-      const companyExportBills = (exportBillsByNorm.get(norm) || [])
-        .slice()
+      // Exclude bills already attached to any order (including Auto Orders) so no duplicate Export Ledger Deliveries list renders below orders
+      const companyExportBills = exportBills
+        .filter(b => {
+          if (!isQualifyingExportAutoOrderBill(b, partyById, exportPartyByNorm)) return false;
+          if (!areCompanyNamesEquivalent(b.companyName, displayName)) return false;
+          return !allOrders.some(o => doesBillBelongToOrder(b, o));
+        })
         .sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
 
-      const activeOrders = allOrders.filter(o => !isOrderInactiveStatus(o.status));
+      const activeOrdersForComp = allOrders.filter(o => !isOrderInactiveStatus(o.status));
       const completedOrders = allOrders.filter(o => isOrderInactiveStatus(o.status));
 
       const getOrderTotalPairsOnce = (o: CustomerOrder): number => {
         return computeOrderDerivedMetrics(o)?.orderedQty ?? 0;
       };
 
-      const activeOrderedPairs = activeOrders.reduce((sum, o) => sum + getOrderTotalPairsOnce(o), 0);
-      const activeDeliveredPairs = activeOrders.reduce((sum, o) => {
+      const activeOrderedPairs = activeOrdersForComp.reduce((sum, o) => sum + getOrderTotalPairsOnce(o), 0);
+      const activeDeliveredPairs = activeOrdersForComp.reduce((sum, o) => {
         return (
           sum +
           getDeliveredQty({
@@ -22646,20 +23323,23 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       const exportDeliveriesCount = companyExportBills.length;
       const exportDeliveredPairs = companyExportBills.reduce((sum, b) => sum + (Number(b.totalPairs) || 0), 0);
-      const exportDeliveredAmount = companyExportBills.reduce((sum, b) => sum + (Number(b.billAmount) || 0), 0);
+      const exportDeliveredAmount = 0;
 
       const latestOrderDate = allOrders[0]?.orderDate || allOrders[0]?.createdAt || '';
       const latestExportBillDate = companyExportBills[0]?.date || companyExportBills[0]?.createdAt || '';
       const lastOrderDate =
         safeStringCompare(latestExportBillDate, latestOrderDate) > 0 ? latestExportBillDate : latestOrderDate;
-      const isCompleted = activeOrders.length > 0 ? false : (comp.isCompleted === true || (allOrders.length > 0 && activeOrders.length === 0));
+      const isCompleted =
+        activeOrdersForComp.length > 0
+          ? false
+          : comp.isCompleted === true || (allOrders.length > 0 && activeOrdersForComp.length === 0);
 
       return {
         company: comp,
         name: comp.name || displayName,
         normalizedName: norm,
         totalOrdersCount: allOrders.length,
-        activeOrdersCount: activeOrders.length,
+        activeOrdersCount: activeOrdersForComp.length,
         completedOrdersCount: completedOrders.length,
         activeOrderedPairs,
         activeDeliveredPairs,
@@ -22669,7 +23349,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalRemainingPairs,
         lastOrderDate,
         isCompleted,
-        activeOrders,
+        activeOrders: activeOrdersForComp,
         completedOrders,
         allOrders,
         exportBills: companyExportBills,
@@ -22687,17 +23367,21 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const upsertOrderCompany = async (company: Partial<OrderCompany> & { name: string }): Promise<void> => {
     const rawName = company.name.trim();
-    const norm = rawName.toLowerCase();
-    if (!norm) return;
+    const rawNorm = rawName.toLowerCase();
+    if (!rawNorm) return;
 
-    const existing = orderCompanies.find(c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm);
+    const existing =
+      orderCompanies.find(c => (c.normalizedName || c.name || '').trim().toLowerCase() === rawNorm) ||
+      orderCompanies.find(c => areCompanyNamesEquivalent(c.name, rawName));
+    const resolvedName = existing?.name?.trim() || rawName;
+    const norm = (existing?.normalizedName || resolvedName).trim().toLowerCase();
     const id = existing?.id || company.id || `comp-${norm}`;
 
     const updated: OrderCompany = {
       ...(existing || {}),
       ...company,
       id,
-      name: rawName,
+      name: resolvedName,
       normalizedName: norm,
       createdAt: existing?.createdAt || company.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -22709,14 +23393,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (deletedCompanyNormsRef.current.has(norm)) {
           await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(norm))).catch(() => {});
         }
+        if (deletedCompanyNormsRef.current.has(rawNorm)) {
+          await deleteDoc(doc(db, 'deleted_order_companies', encodeURIComponent(rawNorm))).catch(() => {});
+        }
       } catch (err) {
         console.error('Error saving order_company to Firestore:', err);
       }
     }
 
-    setDeletedCompanyNorms(prev => prev.filter(n => n !== norm));
+    setDeletedCompanyNorms(prev => prev.filter(n => n !== norm && n !== rawNorm));
     setOrderCompanies(prev => {
-      const idx = prev.findIndex(c => (c.normalizedName || c.name || '').trim().toLowerCase() === norm);
+      const idx = prev.findIndex(c => c.id === id || (c.normalizedName || c.name || '').trim().toLowerCase() === norm);
       let list = [...prev];
       if (idx >= 0) {
         list[idx] = updated;
@@ -22726,7 +23413,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return list;
     });
 
-    showToast(`Customer "${rawName}" saved.`);
+    showToast(`Customer "${resolvedName}" saved.`);
   };
 
   const updateCompanyAndSyncOrders = async (oldName: string, updates: Partial<OrderCompany>): Promise<void> => {

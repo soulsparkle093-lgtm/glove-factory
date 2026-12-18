@@ -1105,13 +1105,11 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       r.customer,
       r.article,
       r.sizeMatrix,
-      r.unitRate !== null ? `Rs. ${r.unitRate.toLocaleString()}` : '',
-      r.originalQty.toLocaleString(),
-      r.totalValue !== null ? `Rs. ${r.totalValue.toLocaleString()}` : ''
+      r.originalQty.toLocaleString()
     ]);
 
     if (createdBody.length === 0) {
-      createdBody.push(['-', `#${order.orderNo}`, order.customerName, 'No line items', '-', '', '0', '']);
+      createdBody.push(['-', `#${order.orderNo}`, order.customerName, 'No line items', '-', '0']);
     }
 
     const startPage = doc.getNumberOfPages();
@@ -1119,15 +1117,13 @@ export const generateOrderPdfDocument = (input: OrderPdfExportInput): GeneratedO
       startY: curY,
       margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
       theme: 'grid',
-      head: [['#', 'Order No', 'Customer', 'Article / Glove', 'Size Matrix', 'Unit Rate', 'Original Qty', 'Total Value']],
+      head: [['#', 'Order No', 'Customer', 'Article / Glove', 'Size Matrix', 'Original Qty']],
       body: createdBody,
       styles: { fontSize: 7.5, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
       headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
       columnStyles: {
         0: { halign: 'center', cellWidth: 8 },
-        5: { halign: 'right' },
-        6: { halign: 'right', fontStyle: 'bold' },
-        7: { halign: 'right', fontStyle: 'bold' }
+        5: { halign: 'right', fontStyle: 'bold' }
       }
     });
     const endPage = doc.getNumberOfPages();
@@ -1293,7 +1289,7 @@ export const generateOrderBillsPdfDocument = (input: {
   bills: ExportBill[];
   currency?: string;
 }): GeneratedOrderPdfResult => {
-  const { order, factoryName, bills, currency = 'Rs.' } = input;
+  const { order, factoryName, bills } = input;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -1304,56 +1300,41 @@ export const generateOrderBillsPdfDocument = (input: {
   const billRows = bills.map(b => {
     const isCancelled = Boolean(b.isCancelled);
     const totalPairs = isCancelled ? 0 : Number(b.totalPairs) || 0;
-    const amt = isCancelled ? 0 : Number(b.billAmount) || 0;
-    const paid = isCancelled ? 0 : b.status === 'paid' ? amt : Number(b.paidAmount) || 0;
-    const due = Math.max(0, amt - paid);
     return [
       b.billNo || '-',
       formatDate(b.date),
       b.companyName || order.customerName,
       totalPairs.toLocaleString(),
-      `${currency} ${amt.toLocaleString()}`,
-      `${currency} ${paid.toLocaleString()}`,
-      `${currency} ${due.toLocaleString()}`,
-      isCancelled ? 'CANCELLED' : due <= 0 && amt > 0 ? 'PAID' : 'UNPAID'
+      isCancelled ? 'CANCELLED' : 'BILLED'
     ];
   });
 
   if (billRows.length === 0) {
-    billRows.push(['-', '-', 'No bills created for this order yet', '0', `${currency} 0`, `${currency} 0`, `${currency} 0`, '-']);
+    billRows.push(['-', '-', 'No bills created for this order yet', '0', '-']);
   }
 
   const activeBills = bills.filter(b => !b.isCancelled);
   const sumPairs = activeBills.reduce((s, b) => s + (Number(b.totalPairs) || 0), 0);
-  const sumAmt = activeBills.reduce((s, b) => s + (Number(b.billAmount) || 0), 0);
-  const sumPaid = activeBills.reduce((s, b) => s + (b.status === 'paid' ? Number(b.billAmount) || 0 : Number(b.paidAmount) || 0), 0);
-  const sumDue = Math.max(0, sumAmt - sumPaid);
 
   billRows.push([
     'TOTAL',
     `${activeBills.length} Active`,
     order.customerName,
     sumPairs.toLocaleString(),
-    `${currency} ${sumAmt.toLocaleString()}`,
-    `${currency} ${sumPaid.toLocaleString()}`,
-    `${currency} ${sumDue.toLocaleString()}`,
-    sumDue <= 0 && sumAmt > 0 ? 'SETTLED' : 'OPEN'
+    `${activeBills.length} Active`
   ]);
 
   autoTable(doc, {
     startY: contentTopY,
     margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
     theme: 'grid',
-    head: [['Bill No', 'Date', 'Customer', 'Pairs', 'Bill Amount', 'Paid', 'Balance Due', 'Status']],
+    head: [['Bill No', 'Date', 'Customer', 'Pairs', 'Status']],
     body: billRows,
     styles: { fontSize: 7.8, cellPadding: 2, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
     headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 7.8 },
     columnStyles: {
       0: { fontStyle: 'bold' },
-      3: { halign: 'right' },
-      4: { halign: 'right', fontStyle: 'bold' },
-      5: { halign: 'right' },
-      6: { halign: 'right', fontStyle: 'bold' }
+      3: { halign: 'right', fontStyle: 'bold' }
     },
     didParseCell: data => {
       const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';
@@ -1768,22 +1749,20 @@ export const generateArticleCuttingPdfDocument = (
     curY = drawSubHeading(`Size-Wise Original Contract (${articleName})`, curY, 18);
     const contractBody: Array<Array<string | number>> = contractRows.map(r => [
       `Size ${r.size || '-'}`,
-      r.originalPairs.toLocaleString(),
-      r.rate !== null && Number.isFinite(r.rate) ? `Rs. ${r.rate.toLocaleString()}` : '-'
+      r.originalPairs.toLocaleString()
     ]);
-    contractBody.push(['TOTAL CONTRACT', summary.totalOriginal.toLocaleString(), '']);
+    contractBody.push(['TOTAL CONTRACT', summary.totalOriginal.toLocaleString()]);
 
     autoTable(doc, {
       startY: curY,
       margin: { top: contentTopY, bottom: marginBottom, left: marginX, right: marginX },
       theme: 'grid',
-      head: [['Size', 'Original Pairs', 'Rate']],
+      head: [['Size', 'Original Pairs']],
       body: contractBody,
       styles: { fontSize: 7.5, cellPadding: 1.5, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
       headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
       columnStyles: {
-        1: { halign: 'right', fontStyle: 'bold' },
-        2: { halign: 'right' }
+        1: { halign: 'right', fontStyle: 'bold' }
       },
       didParseCell: data => {
         const firstVal = Array.isArray(data.row.raw) ? String(data.row.raw[0] ?? '') : '';

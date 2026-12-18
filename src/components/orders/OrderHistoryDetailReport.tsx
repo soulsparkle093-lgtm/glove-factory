@@ -202,13 +202,6 @@ export const OrderHistoryDetailReport: React.FC<OrderHistoryDetailReportProps> =
     order?.status === 'Completed' ||
     (totals.totalOrder > 0 && totals.delivered >= totals.totalOrder && grandCuttingDone);
 
-  const formatBalanceBillAmount = (amountVal: number) => {
-    if (!amountVal) return '';
-    return amountVal < 0
-      ? ` • Extra Rs. ${Math.abs(amountVal).toLocaleString()}`
-      : ` • Rs. ${amountVal.toLocaleString()}`;
-  };
-
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <header className="border-b border-slate-200 px-4 py-4 sm:px-5">

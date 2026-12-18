@@ -7,6 +7,7 @@ import { SearchablePartyDropdown } from '../common/SearchablePartyDropdown';
 import { findDuplicateOrderNo, useSubmitLock } from '../../utils/formHelpers';
 import { addDaysToYMD, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
 import { DateInputDMY } from '../common/DateInputDMY';
+import { areCompanyNamesEquivalent } from '../../utils/companyMatching';
 
 interface CreateOrderModalProps {
   isOpen: boolean;
@@ -77,9 +78,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [isTransferringParty, setIsTransferringParty] = useState(false);
 
   const computeNextCompanyOrderNo = (companyName: string): string => {
-    const norm = companyName.trim().toLowerCase();
     const companyOrders = orders.filter(
-      o => (o.customerName || '').trim().toLowerCase() === norm
+      o => areCompanyNamesEquivalent(o.customerName, companyName)
     );
     let maxNum = 0;
     companyOrders.forEach(o => {
@@ -499,6 +499,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   ledgerFilter={orderScope}
                   defaultCreateScope={orderScope}
                   lockCreateScope={true}
+                  allowCreateNew={true}
                   value={customerName}
                   onChangeName={nextName => {
                     setCustomerName(nextName);
@@ -657,8 +658,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Title, Color & Rate Boxes */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Title & Color Boxes */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* A. Glove Item / Title Box: 100% BLANK by default */}
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -695,23 +696,6 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         value={row.color}
                         onChange={e => handleUpdateRow(idx, { color: e.target.value })}
                         className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
-                      />
-                    </div>
-
-                    {/* C. Rate Box: Optional */}
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Rate <span className="text-slate-400 font-normal">(Optional)</span>
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        placeholder="0"
-                        value={row.rate}
-                        onFocus={e => e.target.select()}
-                        onChange={e => handleUpdateRow(idx, { rate: e.target.value })}
-                        className="w-full px-3 py-2 text-xs sm:text-sm font-mono font-bold rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 bg-white"
                       />
                     </div>
                   </div>

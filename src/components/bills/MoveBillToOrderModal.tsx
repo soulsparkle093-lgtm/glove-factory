@@ -8,13 +8,15 @@ interface MoveBillToOrderModalProps {
   bill: ExportBill | null;
   onClose: () => void;
   onMoved?: (updatedBill: ExportBill) => void;
+  hideAmount?: boolean;
 }
 
 export const MoveBillToOrderModal: React.FC<MoveBillToOrderModalProps> = ({
   isOpen,
   bill,
   onClose,
-  onMoved
+  onMoved,
+  hideAmount = false
 }) => {
   const { orders, parties, moveExportBillToOrder, showToast } = useFactory();
   const [selectedCustomer, setSelectedCustomer] = useState('');
@@ -121,7 +123,8 @@ export const MoveBillToOrderModal: React.FC<MoveBillToOrderModalProps> = ({
                 Move Bill To Another Order
               </h3>
               <p className="text-[11px] font-bold text-indigo-700">
-                Bill {bill.billNo} • {Number(bill.totalPairs || 0).toLocaleString()} Pairs • Rs. {Number(bill.billAmount || 0).toLocaleString()}
+                Bill {bill.billNo} • {Number(bill.totalPairs || 0).toLocaleString()} Pairs
+                {hideAmount ? '' : ` • Rs. ${Number(bill.billAmount || 0).toLocaleString()}`}
               </p>
             </div>
           </div>

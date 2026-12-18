@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { useFactory } from '../context/FactoryContext';
-import { formatCurrency, formatDate, getOrderStatusBadge, isOrderClosedStatus, isOrderInactiveStatus, safeStringCompare } from '../utils/factoryFormatters';
+import { formatDate, getOrderStatusBadge, isOrderClosedStatus, isOrderInactiveStatus, safeStringCompare } from '../utils/factoryFormatters';
 import { CustomerOrder, CompanyOrderStats, OrderCompany, CuttingEntry } from '../types/factory';
 import { OrderDetailPage } from './OrderDetailPage';
 import { AdminDeleteCodeModal } from '../components/common/AdminDeleteCodeModal';
@@ -2193,6 +2193,11 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                 <span className={`font-mono font-black text-xs sm:text-sm ${isOrdClosed ? 'text-white' : 'text-blue-700'}`}>
                                   {ord.orderNo}
                                 </span>
+                                {ord.isAutoOrder && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-black uppercase tracking-wide">
+                                    Auto Order
+                                  </span>
+                                )}
                                 <span className={`text-[11px] font-mono ${isOrdClosed ? 'text-slate-300' : 'text-slate-500'}`}>
                                   {formatDate(ord.orderDate)}
                                 </span>
@@ -2353,10 +2358,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                               Export Ledger Deliveries ({visibleExportBills.length})
                             </h4>
                             <p className="text-[11px] text-indigo-700">
-                              Auto-synced from Export Bills &bull; {(compStats?.exportDeliveredPairs ?? 0).toLocaleString()} Pairs Exported &bull;{' '}
-                              <span className="font-mono font-bold">
-                                {formatCurrency(compStats?.exportDeliveredAmount ?? 0, settings.currency)}
-                              </span>
+                              Auto-synced from Export Bills &bull; {(compStats?.exportDeliveredPairs ?? 0).toLocaleString()} Pairs Exported
                             </p>
                           </div>
                         </div>
@@ -2409,10 +2411,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                   </div>
                                   <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 text-xs">
                                     <div className="font-mono font-bold text-emerald-700">
-                                      {(Number(b.totalPairs) || 0).toLocaleString()} Pairs &bull;{' '}
-                                      <span className="text-slate-900">
-                                        {formatCurrency(b.billAmount, settings.currency)}
-                                      </span>
+                                      {(Number(b.totalPairs) || 0).toLocaleString()} Pairs
                                     </div>
                                     <button
                                       type="button"
@@ -2440,7 +2439,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                   <th className="px-4 py-2.5 whitespace-nowrap">Bill No.</th>
                                   <th className="px-4 py-2.5">Article / Items</th>
                                   <th className="px-4 py-2.5 text-right whitespace-nowrap">Qty (Pairs)</th>
-                                  <th className="px-4 py-2.5 text-right whitespace-nowrap">Amount</th>
                                   <th className="px-4 py-2.5 text-center whitespace-nowrap">Action</th>
                                 </tr>
                               </thead>
@@ -2481,9 +2479,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                                       </td>
                                       <td className="px-4 py-2.5 text-right font-mono font-black text-emerald-700 whitespace-nowrap">
                                         {(Number(b.totalPairs) || 0).toLocaleString()} Pairs
-                                      </td>
-                                      <td className="px-4 py-2.5 text-right font-mono font-black text-slate-900 whitespace-nowrap">
-                                        {formatCurrency(b.billAmount, settings.currency)}
                                       </td>
                                       <td className="px-4 py-2.5 text-center whitespace-nowrap">
                                         <button

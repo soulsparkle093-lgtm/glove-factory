@@ -625,6 +625,41 @@ export function getOrderDeliveryBreakdown(params: {
     });
   });
 
+  if (order.isAutoOrder && unlinkedBillEntries.length === 0 && matchingStock.length === 0) {
+    orderExportBills
+      .filter(b => b && !b.isCancelled && (Number(b.totalPairs) || 0) > 0)
+      .forEach(b => {
+        const fbId = `expbill-${b.id}-fallback`;
+        if (seenIds.has(fbId) || deletedSet.has(fbId)) return;
+        seenIds.add(fbId);
+        const firstItem = order.items?.[0];
+        const firstSize = firstItem?.customSizes?.[0]?.size || 'Standard';
+        const normSz = normalizeSizeKey(firstSize);
+        const hasExplicitSize = normSz.length > 0 && normSz !== 'all';
+        const qty = Number(b.totalPairs) || 0;
+        entries.push({
+          id: fbId,
+          orderId,
+          date: b.date || order.orderDate || '',
+          gatePassNo: 'Direct Bill',
+          billNo: b.billNo || '-',
+          article: firstItem?.title || firstItem?.article || order.article || 'Gloves',
+          size: firstSize,
+          hasExplicitSize,
+          qty,
+          entryType: 'delivery',
+          customerName: b.companyName || order.customerName || '',
+          vehicleNo: '',
+          driverName: '',
+          biltyNo: '',
+          rate: 0,
+          amount: 0,
+          notes: b.description || `Auto Order from Bill #${b.billNo || ''}`,
+          source: 'export_bill_fallback'
+        });
+      });
+  }
+
   const outwardEntries = entries.filter(e => e.entryType === 'delivery');
   const returnInwardEntries = entries.filter(e => e.entryType === 'return_inward');
 
