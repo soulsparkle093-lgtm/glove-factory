@@ -288,11 +288,11 @@ export const JobHolderReportModal: React.FC<JobHolderReportModalProps> = ({
                     </td>
                     <td
                       className={`px-4 py-3.5 text-right font-mono tabular-nums whitespace-nowrap ${
-                        totalBalance === 0
+                        Math.abs(totalBalance) < 0.005
                           ? 'text-slate-600'
                           : totalBalance > 0
-                            ? 'text-green-700'
-                            : 'text-red-700'
+                            ? 'text-[#DC2626]'
+                            : 'text-[#16A34A]'
                       }`}
                     >
                       {fmtAmt(totalBalance, currency)}

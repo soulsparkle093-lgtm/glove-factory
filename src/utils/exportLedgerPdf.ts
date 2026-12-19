@@ -168,14 +168,14 @@ export const downloadExportPartyListPdf = (params: {
   doc.setFontSize(9.5);
   let sx = 10;
   const giveText = `Total You Will Give: ${formatRs(totalWillGive, currency)}`;
-  doc.setTextColor(...(listScope === 'local' ? YOU_GAVE_RGB : YOU_GOT_RGB));
+  doc.setTextColor(...YOU_GOT_RGB);
   doc.text(giveText, sx, 34);
   sx += doc.getTextWidth(giveText);
   doc.setTextColor(71, 85, 105);
   doc.text('   |   ', sx, 34);
   sx += doc.getTextWidth('   |   ');
   const getText = `Total You Will Get: ${formatRs(totalWillGet, currency)}`;
-  doc.setTextColor(...(listScope === 'local' ? YOU_GOT_RGB : YOU_GAVE_RGB));
+  doc.setTextColor(...YOU_GAVE_RGB);
   doc.text(getText, sx, 34);
   sx += doc.getTextWidth(getText);
   doc.setTextColor(71, 85, 105);

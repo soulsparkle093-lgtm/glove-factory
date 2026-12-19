@@ -522,10 +522,10 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                         <td className="px-4 py-3.5 font-mono text-xs sm:text-sm font-semibold text-slate-600 whitespace-nowrap">
                           {lastAct}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#DC2626] whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#16A34A] whitespace-nowrap">
                           {hideBalances ? '•••••' : giveAmt > 0 ? fmtAmt(giveAmt, currency) : <span className="text-slate-300">0</span>}
                         </td>
-                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#16A34A] whitespace-nowrap">
+                        <td className="px-4 py-3.5 text-right font-mono tabular-nums font-black text-sm sm:text-base text-[#DC2626] whitespace-nowrap">
                           {hideBalances ? '•••••' : getAmt > 0 ? fmtAmt(getAmt, currency) : <span className="text-slate-300">0</span>}
                         </td>
                         <td className="px-4 sm:px-6 py-3.5 text-right font-mono tabular-nums font-black text-[14px] whitespace-nowrap">
@@ -557,10 +557,10 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                     {filterKind === 'all' ? 'All Accounts' : filterKind === 'banda' ? 'Individuals Only' : 'Parties Only'}
                   </td>
                   <td className="px-4 py-3.5"></td>
-                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
+                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
                     {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGive).toLocaleString('en-IN')}`}
                   </td>
-                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
+                  <td className="px-4 py-3.5 text-right font-mono tabular-nums text-[#DC2626] whitespace-nowrap">
                     {hideBalances ? '•••••' : `${currency} ${Math.round(totals.totalGet).toLocaleString('en-IN')}`}
                   </td>
                   <td

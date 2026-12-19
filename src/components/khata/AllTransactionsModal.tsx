@@ -278,17 +278,17 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         .map(tx => ({ tx, sk: toSortKey(tx.date, tx.createdAt) }))
         .sort((a, b) => a.sk.localeCompare(b.sk));
 
-      let running = Number(party.openingBalance) || 0;
+      const rawOpening = Number(party.openingBalance) || 0;
+      let running = scope === 'local' ? -rawOpening : rawOpening;
 
       pTxs.forEach(({ tx, sk }, idx) => {
         const amt = Math.abs(Number(tx.amount) || 0);
         const isDebit = tx.type === 'debit';
-        running += isDebit ? amt : -amt;
-
         // Global Red/Green rule:
         // Export: debit => You Gave, credit => You Got
         // Local: credit => You Gave, debit => You Got
         const isYouGave = scope === 'local' ? !isDebit : isDebit;
+        running += isYouGave ? amt : -amt;
 
         const linkedBill =
           tx.entryKind !== 'random_entry' &&
@@ -500,10 +500,15 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
           }
           if (categoryFilter !== 'all' && bucket !== categoryFilter) return;
 
-          const opening = Number(p.openingBalance) || 0;
+          const rawOpening = Number(p.openingBalance) || 0;
+          const opening = scope === 'local' ? -rawOpening : rawOpening;
           const bal = dedupedTxs
             .filter(t => t.partyId === p.id)
-            .reduce((s, tx) => s + (tx.type === 'debit' ? Number(tx.amount) || 0 : -(Number(tx.amount) || 0)), opening);
+            .reduce((s, tx) => {
+              const amt = Number(tx.amount) || 0;
+              const isYouGave = scope === 'local' ? tx.type !== 'debit' : tx.type === 'debit';
+              return s + (isYouGave ? amt : -amt);
+            }, opening);
           net += bal;
         });
       }
@@ -525,15 +530,8 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
       return net;
     }
 
-    // With date/search filter: compute signed impact using each entry's actual direction
-    return filteredRows.reduce((s, r) => {
-      if (r.scope === 'local') {
-        // Local: You Got = +bal, You Gave = -bal
-        return s + r.youGot - r.youGave;
-      }
-      // Export & Advance: You Gave = +bal, You Got = -bal
-      return s + r.youGave - r.youGot;
-    }, 0);
+    // With date/search filter: unified canonical formula across Local, Export, and Advance (You Gave = +bal, You Got = -bal)
+    return filteredRows.reduce((s, r) => s + r.youGave - r.youGot, 0);
   }, [
     searchQuery,
     startDate,

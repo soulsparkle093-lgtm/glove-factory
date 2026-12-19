@@ -925,12 +925,18 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     const dedupedTx = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
     const map = new Map<string, number>();
     parties.forEach(p => {
-      const opening = Number(p.openingBalance) || 0;
+      const rawOpening = Number(p.openingBalance) || 0;
+      const isLocal = p.ledgerScope === 'local';
+      // Canonical signed balance across all ledgers: TOTAL_GAVE - TOTAL_GOT
+      // Export: opening + debit (gave) - credit (got)
+      // Local:  -opening + credit (gave) - debit (got)
+      const opening = isLocal ? -rawOpening : rawOpening;
       const bal = dedupedTx
         .filter(t => t.partyId === p.id)
         .reduce((acc, tx) => {
           const amt = Number(tx.amount) || 0;
-          return tx.type === 'debit' ? acc + amt : acc - amt;
+          const isYouGave = isLocal ? tx.type !== 'debit' : tx.type === 'debit';
+          return isYouGave ? acc + amt : acc - amt;
         }, opening);
       map.set(p.id, bal);
     });
@@ -1177,17 +1183,24 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     let totalGiven = 0;
     let totalRecovered = 0;
     let totalBalance = 0;
+    let totalWillGet = 0;
+    let totalWillGive = 0;
     advanceParties.forEach(p => {
       const st = getAdvanceStatsForParty(p.id, advanceEntries, p.createdAt, p.openingBalance);
       totalGiven += st.totalGiven;
       totalRecovered += st.totalRecovered;
       totalBalance += st.balance;
+      const cleanBal = Math.abs(st.balance) < 0.005 ? 0 : st.balance;
+      if (cleanBal > 0) totalWillGet += cleanBal;
+      else if (cleanBal < 0) totalWillGive += Math.abs(cleanBal);
     });
     return {
       totalParties: advanceParties.length,
       totalGiven: Number(totalGiven.toFixed(2)),
       totalRecovered: Number(totalRecovered.toFixed(2)),
-      totalBalance: Number(totalBalance.toFixed(2))
+      totalBalance: Number(totalBalance.toFixed(2)),
+      totalWillGet: Number(totalWillGet.toFixed(2)),
+      totalWillGive: Number(totalWillGive.toFixed(2))
     };
   }, [advanceParties, advanceEntries]);
 
@@ -1959,7 +1972,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       }))
     ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 
-    let running = opening;
+    // Canonical signed running balance: TOTAL_GAVE - TOTAL_GOT
+    let running = -opening;
     const rows: Array<{
       id: string;
       date: string;
@@ -2020,7 +2034,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       const t = ev.tx;
       const amt = Number(t.amount) || 0;
       const isDebit = t.type === 'debit';
-      running += isDebit ? amt : -amt;
+      // Local stores debit = You Got, credit = You Gave; canonical balance = GAVE - GOT
+      running += isDebit ? -amt : amt;
       const isReceiveBill = t.referenceType === 'receive_bill' && !t.billAdjustmentType && t.entryKind !== 'random_entry';
       const isMainBillTx = t.referenceType === 'export_bill';
       const linkedBill = !isReceiveBill ? findLinkedBillForTx(t, party, unifiedLocalBills, allUnifiedBills) : undefined;
@@ -3105,14 +3120,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     const isLocalTx = selectedKhataTx.ledgerScope === 'local' || txParty?.ledgerScope === 'local';
     if (txEditType !== selectedKhataTx.type) {
       const oldBal = txParty ? getLiveBal(txParty) : 0;
-      const oldSigned =
-        selectedKhataTx.type === 'debit'
-          ? Number(selectedKhataTx.amount) || 0
-          : -(Number(selectedKhataTx.amount) || 0);
-      const newSigned = txEditType === 'debit' ? amt : -amt;
-      const newBal = oldBal - oldSigned + newSigned;
       const oldIsGave = isLocalTx ? selectedKhataTx.type === 'credit' : selectedKhataTx.type === 'debit';
       const newIsGave = isLocalTx ? txEditType === 'credit' : txEditType === 'debit';
+      const oldSigned = oldIsGave ? Number(selectedKhataTx.amount) || 0 : -(Number(selectedKhataTx.amount) || 0);
+      const newSigned = newIsGave ? amt : -amt;
+      const newBal = oldBal - oldSigned + newSigned;
       setPendingTxDirectionConfirm({
         tx: selectedKhataTx,
         amount: amt,
@@ -5086,18 +5098,23 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 <div className="pt-4 border-t border-slate-100 space-y-2">
                   <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-200/70 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold uppercase text-slate-500">Net Balance</span>
-                    <span className={`text-base font-black font-mono tabular-nums ${getBalanceColor(localNetBalance, 'local').textClass}`}>
-                      {formatCurrency(Math.abs(localNetBalance), settings.currency)}
-                    </span>
+                    <div className="text-right">
+                      <span className={`text-base font-black font-mono tabular-nums block leading-tight ${getBalanceColor(localNetBalance, 'local').textClass}`}>
+                        {formatCurrency(Math.abs(localNetBalance), settings.currency)}
+                      </span>
+                      <span className={`text-[9.5px] font-black uppercase ${getBalanceColor(localNetBalance, 'local').textClass}`}>
+                        {getBalanceColor(localNetBalance, 'local').shortHint}
+                      </span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/70 px-2.5 py-1.5">
-                      <span className="text-[#16A34A] font-bold block">You Will Get</span>
-                      <span className="font-mono font-black text-[#16A34A]">{formatCurrency(localReceivable, settings.currency)}</span>
+                    <div className="rounded-lg bg-red-50/70 border border-red-200/70 px-2.5 py-1.5">
+                      <span className="text-[#DC2626] font-bold block">You Will Get</span>
+                      <span className="font-mono font-black text-[#DC2626]">{formatCurrency(localReceivable, settings.currency)}</span>
                     </div>
-                    <div className="rounded-lg bg-rose-50/70 border border-rose-200/70 px-2.5 py-1.5">
-                      <span className="text-[#DC2626] font-bold block">You Will Give</span>
-                      <span className="font-mono font-black text-[#DC2626]">{formatCurrency(localPayable, settings.currency)}</span>
+                    <div className="rounded-lg bg-green-50/70 border border-green-200/70 px-2.5 py-1.5">
+                      <span className="text-[#16A34A] font-bold block">You Will Give</span>
+                      <span className="font-mono font-black text-[#16A34A]">{formatCurrency(localPayable, settings.currency)}</span>
                     </div>
                   </div>
                   <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1 pt-0.5">
@@ -5167,20 +5184,25 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 </div>
 
                 <div className="pt-4 border-t border-slate-100 space-y-2">
-                  <div className="rounded-xl bg-blue-50/60 px-3.5 py-2.5 border border-blue-200/70 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase text-blue-800">Advance Balance</span>
-                    <span className="text-base font-black font-mono tabular-nums text-blue-800">
-                      {formatCurrency(Math.abs(advanceWorkspaceStats.totalBalance), settings.currency)}
-                    </span>
+                  <div className="rounded-xl bg-slate-50 px-3.5 py-2.5 border border-slate-200/70 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase text-slate-500">Net Balance</span>
+                    <div className="text-right">
+                      <span className={`text-base font-black font-mono tabular-nums block leading-tight ${getBalanceColor(advanceWorkspaceStats.totalBalance, 'advance').textClass}`}>
+                        {formatCurrency(Math.abs(advanceWorkspaceStats.totalBalance), settings.currency)}
+                      </span>
+                      <span className={`text-[9.5px] font-black uppercase ${getBalanceColor(advanceWorkspaceStats.totalBalance, 'advance').textClass}`}>
+                        {getBalanceColor(advanceWorkspaceStats.totalBalance, 'advance').shortHint}
+                      </span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-1.5">
-                      <span className="text-slate-500 font-bold block">Total Given</span>
-                      <span className="font-mono font-black text-slate-900">{formatCurrency(advanceWorkspaceStats.totalGiven, settings.currency)}</span>
+                    <div className="rounded-lg bg-red-50/70 border border-red-200/70 px-2.5 py-1.5">
+                      <span className="text-[#DC2626] font-bold block">You Will Get</span>
+                      <span className="font-mono font-black text-[#DC2626]">{formatCurrency(advanceWorkspaceStats.totalWillGet, settings.currency)}</span>
                     </div>
-                    <div className="rounded-lg bg-emerald-50/70 border border-emerald-200/70 px-2.5 py-1.5">
-                      <span className="text-emerald-700 font-bold block">Recovered</span>
-                      <span className="font-mono font-black text-emerald-800">{formatCurrency(advanceWorkspaceStats.totalRecovered, settings.currency)}</span>
+                    <div className="rounded-lg bg-green-50/70 border border-green-200/70 px-2.5 py-1.5">
+                      <span className="text-[#16A34A] font-bold block">You Will Give</span>
+                      <span className="font-mono font-black text-[#16A34A]">{formatCurrency(advanceWorkspaceStats.totalWillGive, settings.currency)}</span>
                     </div>
                   </div>
                   <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1 pt-0.5">
@@ -5731,14 +5753,14 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                   >
                     <div className="grid grid-cols-2 gap-3 flex-1 min-w-0">
                       <div className="min-w-0">
-                        <span className="text-[10px] font-extrabold uppercase text-[#16A34A] block">You Will Get</span>
-                        <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate block">
+                        <span className="text-[10px] font-extrabold uppercase text-[#DC2626] block">You Will Get</span>
+                        <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate block">
                           {formatCurrency(localCombinedSummary.totalWillGet, settings.currency)}
                         </span>
                       </div>
                       <div className="min-w-0 border-l border-slate-200 pl-3">
-                        <span className="text-[10px] font-extrabold uppercase text-[#DC2626] block">You Will Give</span>
-                        <span className="text-[13px] font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate block">
+                        <span className="text-[10px] font-extrabold uppercase text-[#16A34A] block">You Will Give</span>
+                        <span className="text-[13px] font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate block">
                           {formatCurrency(localCombinedSummary.totalWillGive, settings.currency)}
                         </span>
                       </div>
@@ -17951,7 +17973,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 .filter(t => t.partyId === p.id)
                 .slice()
                 .sort((a, b) => toSortableDateTime(a.date, a.createdAt).localeCompare(toSortableDateTime(b.date, b.createdAt)));
-              let bal = Number(p.openingBalance) || 0;
+              const rawOpening = Number(p.openingBalance) || 0;
+              let bal = isLocalScope ? -rawOpening : rawOpening;
               const liveBalVal = Math.abs(getLiveBal(p)) < 0.005 ? 0 : getLiveBal(p);
               const balScope = isLocalScope ? 'local' : 'export';
               const liveBalClr = getBalanceColor(liveBalVal, balScope);
@@ -17997,9 +18020,9 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                       )}
                       {txs.map(t => {
                         const isDebit = t.type === 'debit';
-                        bal += isDebit ? t.amount : -t.amount;
                         const col1Amt = isLocalScope ? (!isDebit ? t.amount : 0) : (isDebit ? t.amount : 0);
                         const col2Amt = isLocalScope ? (isDebit ? t.amount : 0) : (!isDebit ? t.amount : 0);
+                        bal += col1Amt - col2Amt;
                         const rowBalClr = getBalanceColor(bal, balScope);
                         return (
                           <tr key={t.id}>
@@ -18916,8 +18939,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 partyName: r.party.name,
                 category: r.categoryLabel,
                 lastActivity: r.lastActivityDate || r.lastActivityTs,
-                youGave: debits,
-                youGot: credits,
+                youGave: orangeReportScope === 'local' ? credits : debits,
+                youGot: orangeReportScope === 'local' ? debits : credits,
                 balance: r.balanceDue
               };
             });
@@ -19538,8 +19561,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
 
         const pObj = parties.find(x => x.id === partyId);
         const oldBal = pObj ? getLiveBal(pObj) : 0;
-        const currentIsDebit = isLocalTarget ? !currentIsGave : currentIsGave;
-        const oldSigned = currentIsDebit ? amt : -amt;
+        const oldSigned = currentIsGave ? amt : -amt;
         const newBal = oldBal - 2 * oldSigned;
         const fromLabel = currentIsGave ? 'You Gave' : 'You Got';
         const toLabel = currentIsGave ? 'You Got' : 'You Gave';

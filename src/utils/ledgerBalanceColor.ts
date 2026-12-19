@@ -18,14 +18,13 @@ export interface BalanceColorSpec {
 export type LedgerBalanceScope = 'export' | 'local' | 'advance';
 
 /**
- * Single Source of Truth for Ledger Balance Colors across ALL Ledger screens:
- * - GOT-side balance (cumulative GOT > cumulative GAVE)  => GREEN (#16A34A)
- * - GAVE-side balance (cumulative GAVE > cumulative GOT) => RED (#DC2626)
- * - Zero / Settled balance                               => GREY (#64748B)
+ * Single Source of Truth for Ledger Balance Colors across ALL Ledger screens
+ * (Export Ledger, Local Ledger, and Advance Ledger):
  *
- * Sign conventions in this app:
- * - Local Ledger:          balance = opening + GOT - GAVE  (balance > 0 => GOT side GREEN, < 0 => GAVE side RED)
- * - Export/Advance Ledger: balance = opening + GAVE - GOT  (balance > 0 => GAVE side RED, < 0 => GOT side GREEN)
+ * Canonical signed balance = TOTAL_GAVE - TOTAL_GOT
+ * - balance > 0 => Party owes me / I will receive => YOU WILL GET  => RED (#DC2626)
+ * - balance < 0 => I owe party / I will pay     => YOU WILL GIVE => GREEN (#16A34A)
+ * - balance = 0 => Zero / Settled               => SETTLED       => GREY (#64748B)
  */
 const RED_BALANCE_SPEC = {
   hex: '#DC2626',
@@ -51,17 +50,15 @@ const GREEN_BALANCE_SPEC = {
 
 export const getBalanceColor = (
   balance: number,
-  scope: LedgerBalanceScope = 'export'
+  _scope: LedgerBalanceScope = 'export'
 ): BalanceColorSpec => {
   const num = Number(balance) || 0;
   const clean = Math.abs(num) < 0.005 ? 0 : num;
-  const isLocal = scope === 'local';
 
   if (clean > 0) {
-    const palette = isLocal ? GREEN_BALANCE_SPEC : RED_BALANCE_SPEC;
     return {
       direction: 'get',
-      ...palette,
+      ...RED_BALANCE_SPEC,
       shortHint: 'You Will Get',
       englishShort: 'You Will Get',
       englishFull: 'You Will Get'
@@ -69,10 +66,9 @@ export const getBalanceColor = (
   }
 
   if (clean < 0) {
-    const palette = isLocal ? RED_BALANCE_SPEC : GREEN_BALANCE_SPEC;
     return {
       direction: 'give',
-      ...palette,
+      ...GREEN_BALANCE_SPEC,
       shortHint: 'You Will Give',
       englishShort: 'You Will Give',
       englishFull: 'You Will Give'
@@ -106,7 +102,7 @@ export const SETTLED_RGB: [number, number, number] = [100, 116, 139];
 
 export const getBalancePdfColors = (
   balance: number,
-  scope: LedgerBalanceScope = 'export'
+  _scope: LedgerBalanceScope = 'export'
 ): {
   textRgb: [number, number, number];
   fillRgb: [number, number, number];
@@ -121,8 +117,7 @@ export const getBalancePdfColors = (
       borderRgb: [203, 213, 225]
     };
   }
-  const isGotSide = scope === 'local' ? clean > 0 : clean < 0;
-  return isGotSide
+  return clean < 0
     ? {
         textRgb: [22, 163, 74],
         fillRgb: [240, 253, 244],
