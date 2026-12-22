@@ -212,6 +212,8 @@ export const BillAttachmentsViewer: React.FC<BillAttachmentsViewerProps> = ({
                   <img
                     src={activeSideAtt.url}
                     alt={activeSideAtt.name}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full max-h-[440px] object-contain rounded-lg"
                   />
                   <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-bold group-hover:bg-blue-700 transition">
@@ -245,7 +247,13 @@ export const BillAttachmentsViewer: React.FC<BillAttachmentsViewerProps> = ({
                         <FileText className="w-5 h-5" />
                       </div>
                     ) : (
-                      <img src={att.url} alt={att.name} className="w-10 h-10 rounded object-cover" />
+                      <img
+                        src={att.thumbUrl || att.url}
+                        alt={att.name}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-10 h-10 rounded object-cover"
+                      />
                     )}
                   </button>
                 );
@@ -300,23 +308,20 @@ export const BillAttachmentsViewer: React.FC<BillAttachmentsViewerProps> = ({
                   onClick={() => handleOpen(att)}
                   className="group flex flex-col gap-2 bg-white hover:bg-blue-50/60 border border-slate-200 hover:border-blue-300 rounded-xl p-2 shadow-2xs transition cursor-pointer min-w-0"
                 >
-                  {!isPdf && (
-                    <div className="relative w-full h-36 rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                      <img
-                        src={att.url}
-                        alt={att.name}
-                        className="w-full h-full object-contain"
-                      />
-                      <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold">
-                        <ZoomIn className="w-3 h-3" />
-                        <span>Zoom</span>
-                      </span>
-                    </div>
-                  )}
                   <div className="flex items-center gap-2.5 min-w-0">
-                    {isPdf && (
-                      <div className="w-11 h-11 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                    {isPdf ? (
+                      <div className="w-12 h-12 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
                         <FileText className="w-5 h-5" />
+                      </div>
+                    ) : (
+                      <div className="w-12 h-12 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0">
+                        <img
+                          src={att.thumbUrl || att.url}
+                          alt={att.name}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover"
+                        />
                       </div>
                     )}
 
@@ -360,7 +365,7 @@ export const BillAttachmentsViewer: React.FC<BillAttachmentsViewerProps> = ({
       {activeImage && (
         <div
           onClick={() => setActiveImage(null)}
-          className="fixed inset-0 z-[135] bg-slate-950/90 backdrop-blur-xs flex flex-col p-2 sm:p-5 select-none"
+          className="fixed inset-0 z-[135] bg-slate-950/92 flex flex-col p-2 sm:p-5 select-none"
         >
           <div
             onClick={e => e.stopPropagation()}

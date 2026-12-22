@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import {
   ArrowLeft,
@@ -22,7 +22,7 @@ import {
   ReceiveBill
 } from '../../types/factory';
 import { FactorySettings } from '../../data/initialFactoryData';
-import { formatCurrency, toPlainDateYMD } from '../../utils/factoryFormatters';
+import { formatCurrency, getTodayKarachiDate, toPlainDateYMD } from '../../utils/factoryFormatters';
 import {
   formatDDMMYYYY,
   getExportSellerName
@@ -36,7 +36,9 @@ import {
 } from '../../utils/ledgerBalanceColor';
 import { formatGloveItemName } from '../../utils/formHelpers';
 import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
+import { getAdvanceStatsForParty, hasExplicitOpeningEntry } from '../../utils/advanceLedger';
 import { DateInputDMY } from '../common/DateInputDMY';
+import { LazyLoadFooter, useLazyVisibleCount } from '../../hooks/useLazyVisibleCount';
 
 export type AllTxCategoryFilter = 'all' | 'customers' | 'suppliers' | 'banks' | 'advance';
 
@@ -75,23 +77,79 @@ interface UnifiedTxRow {
   partyName: string;
   date: string;
   ymd: string;
-  createdAt?: string;
-  sortKey: string;
+  createdAt?: unknown;
+  timeMs: number;
   isRealBill: boolean;
   billNo: string;
   detail: string;
   hasAttachments: boolean;
   youGave: number;
   youGot: number;
-  partyBalanceAfter: number;
+  combinedBalanceAfter: number;
   navTarget: AllTxNavigationTarget;
 }
 
-const toSortKey = (dateStr?: string, timestampStr?: string): string => {
-  const raw = dateStr && dateStr !== '-' ? dateStr : timestampStr || '1970-01-01';
-  const ymd = toPlainDateYMD(raw) || String(raw).slice(0, 10) || '1970-01-01';
-  const timePart = timestampStr && timestampStr.length >= 19 ? timestampStr.slice(11, 23) : '00:00:00.000';
-  return `${ymd}T${timePart}`;
+const parseCleanNum = (val: unknown): number => {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  const cleaned = String(val ?? '').replace(/,/g, '').trim();
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const parseTimestampMs = (timestampStr?: unknown): number => {
+  if (timestampStr === null || timestampStr === undefined || timestampStr === '') return 0;
+  if (typeof timestampStr === 'number') return Number.isFinite(timestampStr) ? timestampStr : 0;
+  if (timestampStr instanceof Date) {
+    const ms = timestampStr.getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+  if (typeof timestampStr === 'string') {
+    const trimmed = timestampStr.trim();
+    if (!trimmed) return 0;
+    const ms = Date.parse(trimmed);
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+  if (typeof timestampStr === 'object') {
+    const obj = timestampStr as { toDate?: () => Date; toMillis?: () => number; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        const ms = obj.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof obj.toDate === 'function') {
+      try {
+        const ms = obj.toDate().getTime();
+        return Number.isNaN(ms) ? 0 : ms;
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof obj.seconds === 'number') {
+      const nanos = typeof obj.nanoseconds === 'number' ? obj.nanoseconds : 0;
+      return obj.seconds * 1000 + Math.floor(nanos / 1e6);
+    }
+  }
+  return 0;
+};
+
+const normalizeRowYmd = (dateStr?: string, timestampStr?: unknown): string => {
+  const cleanDate = dateStr && dateStr !== '-' ? toPlainDateYMD(dateStr) : '';
+  if (cleanDate) return cleanDate;
+  const fromTs = timestampStr ? toPlainDateYMD(timestampStr) : '';
+  return fromTs || '1970-01-01';
+};
+
+const compareByDateTimeAsc = (
+  a: { ymd: string; timeMs: number; id: string },
+  b: { ymd: string; timeMs: number; id: string }
+): number => {
+  const dateCmp = a.ymd.localeCompare(b.ymd);
+  if (dateCmp !== 0) return dateCmp;
+  if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+  return a.id.localeCompare(b.id);
 };
 
 const TX_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -190,7 +248,27 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<AllTxCategoryFilter>(initialCategory);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [quickDateFilter, setQuickDateFilter] = useState<'today' | 'month' | 'all'>('all');
   const [isReportView, setIsReportView] = useState(false);
+
+  const applyQuickDateFilter = (preset: 'today' | 'month' | 'all') => {
+    setQuickDateFilter(preset);
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+      return;
+    }
+    const today = getTodayKarachiDate();
+    if (preset === 'today') {
+      setStartDate(today);
+      setEndDate(today);
+      return;
+    }
+    // This Month: 1st of current Karachi month through today
+    const monthStart = `${today.slice(0, 7)}-01`;
+    setStartDate(monthStart);
+    setEndDate(today);
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -198,6 +276,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     setCategoryFilter(initialCategory);
     setStartDate('');
     setEndDate('');
+    setQuickDateFilter('all');
     setIsReportView(false);
   }, [isOpen, initialCategory]);
 
@@ -231,12 +310,27 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     return map;
   }, [receiveBills]);
 
-  // Build chronologically accurate unified transactions list (strictly hides Export when !isExportUnlocked)
+  // Build chronologically accurate unified transactions list (strictly hides Export when !isExportUnlocked).
+  // ALL companies in the active ledger are mixed together and sorted ONLY by date & time.
+  // Each row's Bal. is the COMBINED running balance across ALL parties in the ledger (including all opening balances),
+  // computed from oldest -> newest so the very top (latest) entry ALWAYS equals NET BALANCE.
   const allRowsNewestFirst = useMemo<UnifiedTxRow[]>(() => {
     if (!isOpen) return [];
     const results: UnifiedTxRow[] = [];
+    let combinedOpeningBalance = 0;
 
     const dedupedTxs = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
+    const txsByParty = new Map<string, PartyTransaction[]>();
+    for (let i = 0; i < dedupedTxs.length; i++) {
+      const tx = dedupedTxs[i];
+      if (!tx.partyId) continue;
+      let list = txsByParty.get(tx.partyId);
+      if (!list) {
+        list = [];
+        txsByParty.set(tx.partyId, list);
+      }
+      list.push(tx);
+    }
 
     // 1. Local & Export (ONLY IF isExportUnlocked) party transactions
     parties.forEach(party => {
@@ -273,23 +367,18 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         categoryLabel = customCat?.name || 'Customer';
       }
 
-      const pTxs = dedupedTxs
-        .filter(t => t.partyId === party.id)
-        .map(tx => ({ tx, sk: toSortKey(tx.date, tx.createdAt) }))
-        .sort((a, b) => a.sk.localeCompare(b.sk));
-
+      // Include every party's opening balance in the combined starting balance
+      // (even parties with 0 transactions, so top entry Bal. matches NET BALANCE)
       const rawOpening = Number(party.openingBalance) || 0;
-      let running = scope === 'local' ? -rawOpening : rawOpening;
+      combinedOpeningBalance += rawOpening;
 
-      pTxs.forEach(({ tx, sk }, idx) => {
-        const amt = Math.abs(Number(tx.amount) || 0);
-        const isDebit = tx.type === 'debit';
-        // Global Red/Green rule:
-        // Export: debit => You Gave, credit => You Got
-        // Local: credit => You Gave, debit => You Got
-        const isYouGave = scope === 'local' ? !isDebit : isDebit;
-        running += isYouGave ? amt : -amt;
+      const pTxs = (txsByParty.get(party.id) || []).filter(t => {
+        if (scope === 'local' && t.ledgerScope === 'export') return false;
+        if (scope === 'export' && t.ledgerScope === 'local') return false;
+        return true;
+      });
 
+      pTxs.forEach(tx => {
         const linkedBill =
           tx.entryKind !== 'random_entry' &&
           tx.referenceType !== 'cash_payment' &&
@@ -305,8 +394,13 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
             ? receiveBillById.get(tx.receiveBillId)
             : undefined;
 
-        const isCancelledBill = Boolean(linkedBill?.isCancelled);
-        if (isCancelledBill) return;
+        if (linkedBill?.isCancelled) return;
+
+        const ymd = normalizeRowYmd(tx.date, tx.createdAt);
+        const timeMs = parseTimestampMs(tx.createdAt);
+        const amt = Math.abs(Number(tx.amount) || 0);
+        // Unified rule across all ledgers: debit => You Gave (+), credit => You Got (-)
+        const isYouGave = tx.type === 'debit';
 
         const isRealBill =
           tx.entryKind !== 'random_entry' &&
@@ -332,7 +426,6 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
             (linkedBill?.attachments && linkedBill.attachments.length > 0) ||
             (receiveBill?.attachments && receiveBill.attachments.length > 0)
         );
-        const ymd = toPlainDateYMD(tx.date || tx.createdAt) || '';
 
         results.push({
           id: `${scope}_${tx.id}`,
@@ -341,17 +434,17 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
           categoryLabel: `${scope === 'local' ? 'Local' : 'Export'} • ${categoryLabel}`,
           partyId: party.id,
           partyName: party.name,
-          date: tx.date || tx.createdAt?.slice(0, 10) || '-',
+          date: tx.date || (typeof tx.createdAt === 'string' ? tx.createdAt.slice(0, 10) : ymd) || '-',
           ymd,
           createdAt: tx.createdAt,
-          sortKey: `${sk}__${String(idx).padStart(5, '0')}`,
+          timeMs,
           isRealBill,
           billNo,
           detail: detailText,
           hasAttachments: hasAtt,
           youGave: isYouGave ? amt : 0,
           youGot: isYouGave ? 0 : amt,
-          partyBalanceAfter: running,
+          combinedBalanceAfter: 0,
           navTarget: {
             scope,
             partyId: party.id,
@@ -366,55 +459,80 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     // 2. Advance Ledger entries
     const dedupedAdvEntries = Array.from(new Map(advanceEntries.map(e => [e.id, e])).values());
     if (ledgerScopeFilter !== 'local' && ledgerScopeFilter !== 'export') {
+      const advByParty = new Map<string, AdvanceEntry[]>();
+      for (let i = 0; i < dedupedAdvEntries.length; i++) {
+        const entry = dedupedAdvEntries[i];
+        if (!entry.partyId) continue;
+        let list = advByParty.get(entry.partyId);
+        if (!list) {
+          list = [];
+          advByParty.set(entry.partyId, list);
+        }
+        list.push(entry);
+      }
+
       advanceParties.forEach(advParty => {
-        const pEntries = dedupedAdvEntries
-        .filter(e => e.partyId === advParty.id)
-        .map(entry => ({ entry, sk: toSortKey(entry.date, entry.createdAt) }))
-        .sort((a, b) => a.sk.localeCompare(b.sk));
+        const rawPartyEntries = advByParty.get(advParty.id) || [];
+        const openingFallback = Math.max(0, parseCleanNum(advParty.openingBalance));
+        if (openingFallback > 0 && !hasExplicitOpeningEntry(rawPartyEntries)) {
+          combinedOpeningBalance += openingFallback;
+        }
 
-      let running = Number(advParty.openingBalance) || 0;
+        rawPartyEntries.forEach(entry => {
+          const ymd = normalizeRowYmd(entry.date, entry.createdAt);
+          const timeMs = parseTimestampMs(entry.createdAt);
+          const signedAmt = parseCleanNum(entry.amount);
+          const absAmt = Math.abs(signedAmt);
+          const isYouGave = signedAmt >= 0;
+          const billNo = entry.billNo || entry.refNo || entry.linkedBillNo || '-';
+          const detailText = sanitizeLedgerText(
+            entry.detail || entry.note || '',
+            isYouGave ? 'Advance Given' : 'Advance Recovered'
+          );
 
-      pEntries.forEach(({ entry, sk }, idx) => {
-        const signedAmt = Number(entry.amount) || 0;
-        const absAmt = Math.abs(signedAmt);
-        running += signedAmt;
-        const isYouGave = signedAmt >= 0;
-        const billNo = entry.billNo || entry.refNo || entry.linkedBillNo || '-';
-        const detailText = sanitizeLedgerText(
-          entry.detail || entry.note || '',
-          isYouGave ? 'Advance Given' : 'Advance Recovered'
-        );
-        const ymd = toPlainDateYMD(entry.date || entry.createdAt) || '';
-
-        results.push({
-          id: `advance_${entry.id}`,
-          scope: 'advance',
-          categoryBucket: 'advance',
-          categoryLabel: 'Advance',
-          partyId: advParty.id,
-          partyName: advParty.name,
-          date: entry.date || entry.createdAt?.slice(0, 10) || '-',
-          ymd,
-          createdAt: entry.createdAt,
-          sortKey: `${sk}__${String(idx).padStart(5, '0')}`,
-          isRealBill: entry.entryKind === 'bill',
-          billNo,
-          detail: detailText,
-          hasAttachments: Boolean(entry.attachments && entry.attachments.length > 0),
-          youGave: isYouGave ? absAmt : 0,
-          youGot: isYouGave ? 0 : absAmt,
-          partyBalanceAfter: running,
-          navTarget: {
+          results.push({
+            id: `advance_${entry.id}`,
             scope: 'advance',
+            categoryBucket: 'advance',
+            categoryLabel: 'Advance',
             partyId: advParty.id,
-            advanceEntry: entry
-          }
+            partyName: advParty.name,
+            date: entry.date || (typeof entry.createdAt === 'string' ? entry.createdAt.slice(0, 10) : ymd) || '-',
+            ymd,
+            createdAt: entry.createdAt,
+            timeMs,
+            isRealBill: entry.entryKind === 'bill',
+            billNo,
+            detail: detailText,
+            hasAttachments: Boolean(entry.attachments && entry.attachments.length > 0),
+            youGave: isYouGave ? absAmt : 0,
+            youGot: isYouGave ? 0 : absAmt,
+            combinedBalanceAfter: 0,
+            navTarget: {
+              scope: 'advance',
+              partyId: advParty.id,
+              advanceEntry: entry
+            }
+          });
         });
-      });
       });
     }
 
-    return results.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+    // Mix ALL parties together and sort strictly oldest -> newest by date & time
+    results.sort(compareByDateTimeAsc);
+
+    // Compute single COMBINED running total across ALL companies (including all opening balances).
+    // You Gave adds (+), You Got subtracts (-).
+    let combinedRunning = combinedOpeningBalance;
+    for (let i = 0; i < results.length; i++) {
+      const row = results[i];
+      combinedRunning += row.youGave - row.youGot;
+      row.combinedBalanceAfter =
+        Math.abs(combinedRunning) < 0.005 ? 0 : Number(combinedRunning.toFixed(2));
+    }
+
+    // Reverse so LATEST transaction is on top (its Bal. === NET BALANCE when all entries are included)
+    return results.reverse();
   }, [
     isOpen,
     isExportUnlocked,
@@ -428,8 +546,10 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     receiveBillById
   ]);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     const fromYmd = toPlainDateYMD(startDate);
     const toYmd = toPlainDateYMD(endDate);
 
@@ -453,89 +573,107 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         r.date.toLowerCase().includes(q)
       );
     });
-  }, [allRowsNewestFirst, categoryFilter, startDate, endDate, searchQuery]);
+  }, [allRowsNewestFirst, categoryFilter, startDate, endDate, deferredSearchQuery]);
 
-  const totals = useMemo(() => {
-    return filteredRows.reduce(
-      (acc, r) => {
-        acc.youGave += r.youGave;
-        acc.youGot += r.youGot;
-        return acc;
-      },
-      { youGave: 0, youGot: 0 }
-    );
-  }, [filteredRows]);
+  const lazyTxRows = useLazyVisibleCount(filteredRows.length, {
+    initialCount: 40,
+    step: 40,
+    resetKey: `${isOpen ? 1 : 0}|${categoryFilter}|${startDate}|${endDate}|${deferredSearchQuery}`
+  });
 
-  // Net balance computed over active parties matching current category/search or over visible totals:
-  // If no date/search filter is active, use live party balances in the selected category bucket;
-  // otherwise show net balance across filtered entries (You Got - You Gave vs party side).
-  const totalBalanceSummary = useMemo(() => {
-    const hasFilter = Boolean(searchQuery.trim() || startDate || endDate);
-    if (!hasFilter) {
-      let net = 0;
-      const dedupedTxs = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
-
-      if (categoryFilter !== 'advance' && ledgerScopeFilter !== 'advance') {
-        parties.forEach(p => {
-          const scope: 'local' | 'export' = p.ledgerScope === 'local' ? 'local' : 'export';
-          if (scope === 'export' && !isExportUnlocked) return;
-          if (ledgerScopeFilter === 'local' && scope !== 'local') return;
-          if (ledgerScopeFilter === 'export' && scope !== 'export') return;
-          const customCat =
-            p.customCategory && p.customCategory !== '__all_only__'
-              ? customCatMap.get(p.customCategory)
-              : undefined;
-          const rawCatName = (customCat?.name || '').toLowerCase();
-          let bucket: 'customers' | 'suppliers' | 'banks' = 'customers';
-          if (p.exportCategory === 'bank' || rawCatName.includes('bank')) bucket = 'banks';
-          else if (
-            p.exportCategory === 'supplier' ||
-            p.type === 'supplier' ||
-            p.type === 'cutter_maker' ||
-            rawCatName.includes('supplier') ||
-            rawCatName.includes('cutter') ||
-            rawCatName.includes('maker')
-          ) {
-            bucket = 'suppliers';
-          }
-          if (categoryFilter !== 'all' && bucket !== categoryFilter) return;
-
-          const rawOpening = Number(p.openingBalance) || 0;
-          const opening = scope === 'local' ? -rawOpening : rawOpening;
-          const bal = dedupedTxs
-            .filter(t => t.partyId === p.id)
-            .reduce((s, tx) => {
-              const amt = Number(tx.amount) || 0;
-              const isYouGave = scope === 'local' ? tx.type !== 'debit' : tx.type === 'debit';
-              return s + (isYouGave ? amt : -amt);
-            }, opening);
-          net += bal;
-        });
+  // Sum of positive final party balances = YOU WILL GET (RED)
+  // Sum of negative final party balances = YOU WILL GIVE (GREEN)
+  // NET BALANCE = YOU WILL GET - YOU WILL GIVE
+  const ledgerPartyBalanceSummary = useMemo(() => {
+    let totalLena = 0;
+    let totalDena = 0;
+    const dedupedTxs = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
+    const txsByParty = new Map<string, PartyTransaction[]>();
+    for (let i = 0; i < dedupedTxs.length; i++) {
+      const tx = dedupedTxs[i];
+      if (!tx.partyId) continue;
+      let list = txsByParty.get(tx.partyId);
+      if (!list) {
+        list = [];
+        txsByParty.set(tx.partyId, list);
       }
-
-      if (
-        (ledgerScopeFilter === 'all' || ledgerScopeFilter === 'advance') &&
-        (categoryFilter === 'all' || categoryFilter === 'advance')
-      ) {
-        const dedupedAdv = Array.from(new Map(advanceEntries.map(e => [e.id, e])).values());
-        advanceParties.forEach(ap => {
-          const opening = Number(ap.openingBalance) || 0;
-          const bal = dedupedAdv
-            .filter(e => e.partyId === ap.id)
-            .reduce((s, e) => s + (Number(e.amount) || 0), opening);
-          net += bal;
-        });
-      }
-
-      return net;
+      list.push(tx);
     }
 
-    // With date/search filter: unified canonical formula across Local, Export, and Advance (You Gave = +bal, You Got = -bal)
-    return filteredRows.reduce((s, r) => s + r.youGave - r.youGot, 0);
+    if (categoryFilter !== 'advance' && ledgerScopeFilter !== 'advance') {
+      parties.forEach(p => {
+        const scope: 'local' | 'export' = p.ledgerScope === 'local' ? 'local' : 'export';
+        if (scope === 'export' && !isExportUnlocked) return;
+        if (ledgerScopeFilter === 'local' && scope !== 'local') return;
+        if (ledgerScopeFilter === 'export' && scope !== 'export') return;
+        const customCat =
+          p.customCategory && p.customCategory !== '__all_only__'
+            ? customCatMap.get(p.customCategory)
+            : undefined;
+        const rawCatName = (customCat?.name || '').toLowerCase();
+        let bucket: 'customers' | 'suppliers' | 'banks' = 'customers';
+        if (p.exportCategory === 'bank' || rawCatName.includes('bank')) bucket = 'banks';
+        else if (
+          p.exportCategory === 'supplier' ||
+          p.type === 'supplier' ||
+          p.type === 'cutter_maker' ||
+          rawCatName.includes('supplier') ||
+          rawCatName.includes('cutter') ||
+          rawCatName.includes('maker')
+        ) {
+          bucket = 'suppliers';
+        }
+        if (categoryFilter !== 'all' && bucket !== categoryFilter) return;
+
+        const opening = Number(p.openingBalance) || 0;
+        const pTxs = (txsByParty.get(p.id) || []).filter(tx => {
+          if (scope === 'local' && tx.ledgerScope === 'export') return false;
+          if (scope === 'export' && tx.ledgerScope === 'local') return false;
+          const linkedBill =
+            tx.entryKind !== 'random_entry' &&
+            tx.referenceType !== 'cash_payment' &&
+            !tx.billAdjustmentType &&
+            (tx.exportBillId || tx.referenceId)
+              ? billById.get(tx.exportBillId || tx.referenceId || '')
+              : undefined;
+          return !linkedBill?.isCancelled;
+        });
+        const bal = pTxs.reduce((s, tx) => {
+          const amt = Math.abs(Number(tx.amount) || 0);
+          const isYouGave = tx.type === 'debit';
+          return s + (isYouGave ? amt : -amt);
+        }, opening);
+
+        if (bal > 0.005) totalLena += bal;
+        else if (bal < -0.005) totalDena += Math.abs(bal);
+      });
+    }
+
+    if (
+      (ledgerScopeFilter === 'all' || ledgerScopeFilter === 'advance') &&
+      (categoryFilter === 'all' || categoryFilter === 'advance')
+    ) {
+      const dedupedAdv = Array.from(new Map(advanceEntries.map(e => [e.id, e])).values());
+      advanceParties.forEach(ap => {
+        const stats = getAdvanceStatsForParty(
+          ap.id,
+          dedupedAdv,
+          ap.createdAt,
+          ap.openingBalance
+        );
+        const bal = stats.balance;
+        if (bal > 0.005) totalLena += bal;
+        else if (bal < -0.005) totalDena += Math.abs(bal);
+      });
+    }
+
+    const net = totalLena - totalDena;
+    return {
+      totalLena,
+      totalDena,
+      net: Math.abs(net) < 0.005 ? 0 : net
+    };
   }, [
-    searchQuery,
-    startDate,
-    endDate,
     categoryFilter,
     ledgerScopeFilter,
     isExportUnlocked,
@@ -544,8 +682,10 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
     advanceParties,
     advanceEntries,
     customCatMap,
-    filteredRows
+    billById
   ]);
+
+  const totalBalanceSummary = ledgerPartyBalanceSummary.net;
 
   if (!isOpen) return null;
 
@@ -650,16 +790,16 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
       { align: 'right' }
     );
 
-    // 4-Box Summary Row (matches screen KPI boxes)
+    // 3-Box Summary Row (matches screen top cards)
     const gap = 2.5;
-    const boxW = (contentW - gap * 3) / 4;
+    const boxW = (contentW - gap * 2) / 3;
     const boxY = 31.5;
     const boxH = 16.5;
 
     const netBalPdf = getBalancePdfColors(totalBalanceSummary, activeBalanceScope);
     const balRgb = netBalPdf.textRgb;
     const balDirLabel =
-      totalBalanceSummary > 0 ? 'YOU WILL GET' : totalBalanceSummary < 0 ? 'YOU WILL GIVE' : 'SETTLED';
+      totalBalanceSummary > 0.005 ? 'YOU WILL GET' : totalBalanceSummary < -0.005 ? 'YOU WILL GIVE' : 'SETTLED';
 
     const drawKpi = (
       x: number,
@@ -677,55 +817,43 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
       doc.roundedRect(x, boxY, boxW, boxH, 1.5, 1.5, 'FD');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.5);
-      doc.setTextColor(100, 116, 139);
-      doc.text(label, x + 2.5, boxY + 4.8);
-      doc.setFontSize(9.5);
       doc.setTextColor(...valRgb);
-      doc.text(value, x + 2.5, boxY + 10.6);
+      doc.text(label, x + 2.5, boxY + 5);
+      doc.setFontSize(10);
+      doc.setTextColor(...valRgb);
+      doc.text(value, x + 2.5, boxY + 11.2);
       if (sub) {
         doc.setFontSize(6.2);
         doc.setTextColor(...(subRgb || [100, 116, 139]));
-        doc.text(sub, x + 2.5, boxY + 14.3);
+        doc.text(sub, x + 2.5, boxY + 14.7);
       }
     };
 
-    const balBgRgb: [number, number, number] = netBalPdf.fillRgb;
-    const balBorderRgb: [number, number, number] = netBalPdf.borderRgb;
-
     drawKpi(
       marginX,
-      balBgRgb,
-      balBorderRgb,
-      'TOTAL BALANCE',
+      REPORT_GAVE_BG_RGB,
+      REPORT_GAVE_BORDER_RGB,
+      'YOU WILL GET',
+      fmtRs(ledgerPartyBalanceSummary.totalLena, currency),
+      REPORT_GAVE_RGB
+    );
+    drawKpi(
+      marginX + (boxW + gap),
+      REPORT_GOT_BG_RGB,
+      REPORT_GOT_BORDER_RGB,
+      'YOU WILL GIVE',
+      fmtRs(ledgerPartyBalanceSummary.totalDena, currency),
+      REPORT_GOT_RGB
+    );
+    drawKpi(
+      marginX + (boxW + gap) * 2,
+      netBalPdf.fillRgb,
+      netBalPdf.borderRgb,
+      'NET BALANCE',
       fmtRs(totalBalanceSummary, currency),
       balRgb,
       balDirLabel,
       balRgb
-    );
-    drawKpi(
-      marginX + (boxW + gap),
-      [255, 255, 255],
-      [203, 213, 225],
-      'ENTRIES',
-      String(filteredRows.length.toLocaleString('en-IN')),
-      [15, 23, 42],
-      rangeLabel
-    );
-    drawKpi(
-      marginX + (boxW + gap) * 2,
-      REPORT_GAVE_BG_RGB,
-      REPORT_GAVE_BORDER_RGB,
-      'YOU GAVE',
-      fmtRs(totals.youGave, currency),
-      REPORT_GAVE_RGB
-    );
-    drawKpi(
-      marginX + (boxW + gap) * 3,
-      REPORT_GOT_BG_RGB,
-      REPORT_GOT_BORDER_RGB,
-      'YOU GOT',
-      fmtRs(totals.youGot, currency),
-      REPORT_GOT_RGB
     );
 
     let y = drawColumnStrip(boxY + boxH + 4);
@@ -813,15 +941,16 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
           cy += 0.6;
         }
 
-        // Balance pill: GOT-side => Green, GAVE-side => Red, 0 => Grey
-        const rowBalClean = Math.abs(r.partyBalanceAfter) < 0.005 ? 0 : r.partyBalanceAfter;
-        const rowBalPdf = getBalancePdfColors(rowBalClean, r.scope);
+        // Combined running balance across ALL parties after this entry: Lena Hai => Red, Dena Hai => Green, 0 => Grey
+        const rowBalClean = Math.abs(r.combinedBalanceAfter) < 0.005 ? 0 : r.combinedBalanceAfter;
+        const rowBalPdf = getBalancePdfColors(rowBalClean, activeBalanceScope);
+        const rowBalStatus = rowBalClean > 0.005 ? 'Lena Hai' : rowBalClean < -0.005 ? 'Dena Hai' : 'Settled';
         const pBg = rowBalPdf.fillRgb;
         const pBorder = rowBalPdf.borderRgb;
         const pText = rowBalPdf.textRgb;
-        const balText = `Bal. ${fmtRs(rowBalClean, currency)}`;
+        const balText = `Bal. ${fmtRs(rowBalClean, currency)} (${rowBalStatus})`;
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.8);
+        doc.setFontSize(6.6);
         const pillW = doc.getTextWidth(balText) + 4;
         const pillH = 4.4;
         const pillY = Math.min(cy - 1.2, y + rowH - pillH - 1.6);
@@ -852,38 +981,6 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         y += rowH;
       });
     }
-
-    // Final Totals Footer
-    const totalBoxH = 16;
-    if (y + totalBoxH > bottomSafeY) {
-      doc.addPage();
-      y = 14;
-    }
-    doc.setFillColor(239, 246, 255);
-    doc.setDrawColor(147, 197, 253);
-    doc.setLineWidth(0.35);
-    doc.roundedRect(marginX, y + 3, contentW, totalBoxH, 1.5, 1.5, 'FD');
-
-    const ty = y + 3;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(30, 58, 138);
-    doc.text(`TOTAL (${filteredRows.length} ENTRIES)`, marginX + 3.5, ty + 5.6);
-    doc.setFontSize(8.8);
-    doc.setTextColor(...balRgb);
-    doc.text(`Balance: ${fmtRs(totalBalanceSummary, currency)} (${balDirLabel})`, marginX + 3.5, ty + 11.8);
-
-    doc.setFontSize(6.8);
-    doc.setTextColor(...REPORT_GAVE_RGB);
-    doc.text('YOU GAVE TOTAL', colGaveX + colGaveW - 2.5, ty + 5.6, { align: 'right' });
-    doc.setFontSize(9.2);
-    doc.text(fmtRs(totals.youGave, currency), colGaveX + colGaveW - 2.5, ty + 11.8, { align: 'right' });
-
-    doc.setFontSize(6.8);
-    doc.setTextColor(...REPORT_GOT_RGB);
-    doc.text('YOU GOT TOTAL', colGotX + colGotW - 2.5, ty + 5.6, { align: 'right' });
-    doc.setFontSize(9.2);
-    doc.text(fmtRs(totals.youGot, currency), colGotX + colGotW - 2.5, ty + 11.8, { align: 'right' });
 
     return {
       doc,
@@ -995,48 +1092,40 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
         </div>
       </div>
 
-      {/* 2. Summary Card */}
+      {/* 2. 3 Summary Boxes: YOU WILL GET (RED) | YOU WILL GIVE (GREEN) | NET BALANCE */}
       <div className="bg-slate-50 border-b border-slate-200 px-3 sm:px-5 py-3 shrink-0">
-        <div className="max-w-6xl mx-auto grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
-          <div className={`rounded-xl border px-3 py-2 shadow-2xs ${netBalColor.boxClass}`}>
-            <div className={`text-[10px] font-black uppercase tracking-wider ${netBalColor.textClass}`}>
-              TOTAL BALANCE
+        <div className="max-w-6xl mx-auto grid grid-cols-3 gap-2 sm:gap-3">
+          <div className="rounded-xl bg-red-50 border border-red-200 px-2.5 sm:px-3.5 py-2.5">
+            <div className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#DC2626] truncate">
+              You Will Get
             </div>
-            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${netBalColor.textClass}`}>
-              {formatCurrency(Math.abs(totalBalanceSummary), currency)}
-            </div>
-            <div className={`text-[10px] font-black uppercase ${netBalColor.textClass}`}>
-              {totalBalanceSummary > 0 ? 'YOU WILL GET' : totalBalanceSummary < 0 ? 'YOU WILL GIVE' : 'SETTLED'}
+            <div className="text-[13px] sm:text-[17px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap text-[#DC2626]">
+              {formatCurrency(ledgerPartyBalanceSummary.totalLena, currency)}
             </div>
           </div>
 
-          <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 shadow-2xs">
-            <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-              ENTRIES
+          <div className="rounded-xl bg-green-50 border border-green-200 px-2.5 sm:px-3.5 py-2.5">
+            <div className="text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#16A34A] truncate">
+              You Will Give
             </div>
-            <div className="text-[15px] sm:text-[17px] font-black font-mono tabular-nums text-slate-900 mt-0.5">
-              {filteredRows.length.toLocaleString('en-IN')}
-            </div>
-            <div className="text-[10px] font-bold text-slate-400">
-              {startDate || endDate ? 'Filtered Range' : 'All Dates'}
+            <div className="text-[13px] sm:text-[17px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap text-[#16A34A]">
+              {formatCurrency(ledgerPartyBalanceSummary.totalDena, currency)}
             </div>
           </div>
 
-          <div className="rounded-xl bg-red-50/80 border border-red-200 px-3 py-2">
-            <div className={`text-[10px] font-black uppercase tracking-wider ${REPORT_GAVE_TEXT}`}>
-              YOU GAVE
+          <div className={`rounded-xl border px-2.5 sm:px-3.5 py-2.5 ${netBalColor.boxClass}`}>
+            <div className={`text-[10px] sm:text-[11px] font-black uppercase tracking-wider truncate ${netBalColor.textClass}`}>
+              Net Balance
             </div>
-            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${REPORT_GAVE_TEXT}`}>
-              {formatCurrency(totals.youGave, currency)}
+            <div className={`text-[13px] sm:text-[17px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${netBalColor.textClass}`}>
+              {formatCurrency(Math.abs(ledgerPartyBalanceSummary.net), currency)}
             </div>
-          </div>
-
-          <div className="rounded-xl bg-green-50/80 border border-green-200 px-3 py-2">
-            <div className={`text-[10px] font-black uppercase tracking-wider ${REPORT_GOT_TEXT}`}>
-              YOU GOT
-            </div>
-            <div className={`text-[14px] sm:text-[16px] font-black font-mono tabular-nums mt-0.5 whitespace-nowrap ${REPORT_GOT_TEXT}`}>
-              {formatCurrency(totals.youGot, currency)}
+            <div className={`text-[9.5px] sm:text-[10px] font-black uppercase ${netBalColor.textClass}`}>
+              {ledgerPartyBalanceSummary.net > 0.005
+                ? 'You Will Get'
+                : ledgerPartyBalanceSummary.net < -0.005
+                  ? 'You Will Give'
+                  : 'Settled'}
             </div>
           </div>
         </div>
@@ -1069,11 +1158,35 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  { key: 'today', label: 'Today' },
+                  { key: 'month', label: 'This Month' },
+                  { key: 'all', label: 'All' }
+                ] as const).map(preset => {
+                  const active = quickDateFilter === preset.key;
+                  return (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      onClick={() => applyQuickDateFilter(preset.key)}
+                      className={`px-3 py-1.5 rounded-lg text-[12px] font-black border cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-blue-700 text-white border-blue-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50 hover:text-blue-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
                 <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-300 rounded-xl px-2 py-1">
                   <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <DateInputDMY
                     value={startDate}
-                    onChange={setStartDate}
+                    onChange={val => {
+                      setStartDate(val);
+                      setQuickDateFilter('all');
+                    }}
                     placeholder="Start Date"
                     className="w-28 text-xs font-bold bg-transparent focus:outline-none"
                   />
@@ -1083,7 +1196,10 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
                   <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <DateInputDMY
                     value={endDate}
-                    onChange={setEndDate}
+                    onChange={val => {
+                      setEndDate(val);
+                      setQuickDateFilter('all');
+                    }}
                     placeholder="End Date"
                     className="w-28 text-xs font-bold bg-transparent focus:outline-none"
                   />
@@ -1091,10 +1207,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
                 {(startDate || endDate) && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setStartDate('');
-                      setEndDate('');
-                    }}
+                    onClick={() => applyQuickDateFilter('all')}
                     className="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 text-[11px] font-black cursor-pointer"
                   >
                     Clear Dates
@@ -1137,7 +1250,10 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
       )}
 
       {/* 4. Mobile-First Stacked Entry List (NO horizontal scroll) */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain bg-white">
+      <div
+        onScroll={lazyTxRows.onScroll}
+        className="erp-scroll-list flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain bg-white"
+      >
         <div className="max-w-4xl mx-auto w-full min-h-full sm:border-x sm:border-slate-100">
           {/* Sticky Column Label Strip */}
           <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_94px_94px] sm:grid-cols-[minmax(0,1fr)_132px_132px] items-stretch bg-slate-50 border-b border-slate-200 text-[10px] sm:text-[11px] font-black uppercase tracking-wide">
@@ -1158,7 +1274,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {filteredRows.map(row => {
+              {filteredRows.slice(0, lazyTxRows.visibleCount).map(row => {
                 const disp = formatLedgerEntryDisplay({
                   isRealBill: row.isRealBill,
                   billNo: row.billNo,
@@ -1178,7 +1294,7 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
                         onSelectEntry(row.navTarget);
                       }
                     }}
-                    className={`grid grid-cols-[minmax(0,1fr)_94px_94px] sm:grid-cols-[minmax(0,1fr)_132px_132px] items-stretch bg-white transition ${
+                    className={`erp-list-row grid grid-cols-[minmax(0,1fr)_94px_94px] sm:grid-cols-[minmax(0,1fr)_132px_132px] items-stretch bg-white ${
                       onSelectEntry && !isReportView ? 'hover:bg-blue-50/40 active:bg-blue-50/70 cursor-pointer' : ''
                     }`}
                   >
@@ -1190,7 +1306,20 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
                       <div className="text-[13px] sm:text-[15px] font-black text-slate-900 leading-snug break-words">
                         {row.partyName}
                       </div>
-                      <div className="text-[10.5px] sm:text-[11.5px] text-slate-600 leading-snug break-words flex items-center gap-1 flex-wrap">
+                      <div className="pt-0.5">
+                        {(() => {
+                          const runBal = row.combinedBalanceAfter;
+                          const runColor = getBalanceColor(runBal, activeBalanceScope);
+                          const runLabel = runBal > 0.005 ? 'Lena Hai' : runBal < -0.005 ? 'Dena Hai' : 'Settled';
+                          return (
+                            <span className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md font-bold text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap ${runColor.badgeClass}`}>
+                              <span>Bal. {formatCurrency(Math.abs(runBal), currency)}</span>
+                              <span className="opacity-85">({runLabel})</span>
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <div className="text-[10.5px] sm:text-[11.5px] text-slate-600 leading-snug break-words flex items-center gap-1 flex-wrap pt-0.5">
                         {disp.billNoLabel ? (
                           <>
                             <span className="font-bold text-slate-700">{disp.billNoLabel}</span>
@@ -1201,69 +1330,49 @@ export const AllTransactionsModal: React.FC<AllTransactionsModalProps> = ({
                         )}
                         {row.hasAttachments && <Paperclip className="w-3 h-3 text-blue-600 shrink-0" />}
                       </div>
-                      <div className="pt-0.5">
-                        <span className={`inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md font-bold text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap ${getBalanceColor(row.partyBalanceAfter, row.scope).badgeClass}`}>
-                          Bal. {formatCurrency(Math.abs(row.partyBalanceAfter), currency)}
-                        </span>
-                      </div>
                     </div>
 
                     {/* Middle: YOU GAVE (Red with light red box) — blank when empty */}
-                    <div className="px-1.5 sm:px-3 py-2.5 bg-red-50/85 flex items-center justify-end text-right min-w-0">
+                    <div className="px-1.5 sm:px-3 py-2.5 bg-red-50/85 flex flex-col items-end justify-center text-right min-w-0">
                       {row.youGave > 0 ? (
-                        <span className={`font-extrabold tabular-nums text-[10.5px] sm:text-[13.5px] leading-tight whitespace-nowrap ${REPORT_GAVE_TEXT}`}>
-                          {formatCurrency(row.youGave, currency)}
-                        </span>
+                        <>
+                          <span className={`text-[9px] font-black uppercase ${REPORT_GAVE_TEXT}`}>You Gave</span>
+                          <span className={`font-extrabold tabular-nums text-[10.5px] sm:text-[13.5px] leading-tight whitespace-nowrap ${REPORT_GAVE_TEXT}`}>
+                            {formatCurrency(row.youGave, currency)}
+                          </span>
+                        </>
                       ) : null}
                     </div>
 
                     {/* Right: YOU GOT (Green with light green box) — blank when empty */}
-                    <div className="px-1.5 sm:px-3.5 py-2.5 bg-green-50/85 flex items-center justify-end text-right min-w-0">
+                    <div className="px-1.5 sm:px-3.5 py-2.5 bg-green-50/85 flex flex-col items-end justify-center text-right min-w-0">
                       {row.youGot > 0 ? (
-                        <span className={`font-extrabold tabular-nums text-[10.5px] sm:text-[13.5px] leading-tight whitespace-nowrap ${REPORT_GOT_TEXT}`}>
-                          {formatCurrency(row.youGot, currency)}
-                        </span>
+                        <>
+                          <span className={`text-[9px] font-black uppercase ${REPORT_GOT_TEXT}`}>You Got</span>
+                          <span className={`font-extrabold tabular-nums text-[10.5px] sm:text-[13.5px] leading-tight whitespace-nowrap ${REPORT_GOT_TEXT}`}>
+                            {formatCurrency(row.youGot, currency)}
+                          </span>
+                        </>
                       ) : null}
                     </div>
                   </div>
                 );
               })}
+              <LazyLoadFooter
+                visibleCount={lazyTxRows.visibleCount}
+                totalCount={filteredRows.length}
+                hasMore={lazyTxRows.hasMore}
+                onLoadMore={lazyTxRows.loadMore}
+                label="entries"
+              />
             </div>
           )}
         </div>
       </div>
 
-      {/* 5. Pinned Bottom Totals & Full-Width PDF Button */}
+      {/* 5. Pinned Bottom PDF & Share Buttons */}
       <div className="shrink-0 bg-white border-t border-slate-200 shadow-[0_-4px_12px_rgba(15,23,42,0.06)] print:hidden">
-        <div className="max-w-4xl mx-auto px-3 sm:px-4 pt-2.5 pb-3 space-y-2.5">
-          {/* Totals Summary Row */}
-          <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
-            <div className="rounded-lg bg-red-50 border border-red-200/80 px-2 py-1.5 min-w-0">
-              <div className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wide truncate ${REPORT_GAVE_TEXT}`}>
-                You Gave
-              </div>
-              <div className={`font-mono font-black tabular-nums text-[11px] sm:text-[13.5px] whitespace-nowrap truncate ${REPORT_GAVE_TEXT}`}>
-                {formatCurrency(totals.youGave, currency)}
-              </div>
-            </div>
-            <div className="rounded-lg bg-green-50 border border-green-200/80 px-2 py-1.5 min-w-0">
-              <div className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wide truncate ${REPORT_GOT_TEXT}`}>
-                You Got
-              </div>
-              <div className={`font-mono font-black tabular-nums text-[11px] sm:text-[13.5px] whitespace-nowrap truncate ${REPORT_GOT_TEXT}`}>
-                {formatCurrency(totals.youGot, currency)}
-              </div>
-            </div>
-            <div className={`rounded-lg border px-2 py-1.5 min-w-0 ${netBalColor.boxClass}`}>
-              <div className={`text-[9.5px] sm:text-[10px] font-black uppercase tracking-wide truncate ${netBalColor.textClass}`}>
-                Balance
-              </div>
-              <div className={`font-mono font-black tabular-nums text-[11px] sm:text-[13.5px] whitespace-nowrap truncate ${netBalColor.textClass}`}>
-                {formatCurrency(Math.abs(totalBalanceSummary), currency)}
-              </div>
-            </div>
-          </div>
-
+        <div className="max-w-4xl mx-auto px-3 sm:px-4 py-2.5">
           {/* Large Sticky PDF Button */}
           <div className="flex items-center gap-2">
             <button

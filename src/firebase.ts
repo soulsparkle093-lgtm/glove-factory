@@ -15,6 +15,8 @@ import {
 import { 
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   Firestore,
   collection, 
   collectionGroup,
@@ -71,12 +73,26 @@ try {
       app,
       {
         experimentalAutoDetectLongPolling: true,
-        ignoreUndefinedProperties: true
+        ignoreUndefinedProperties: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager()
+        })
       },
       dbId
     );
   } catch {
-    db = dbId ? getFirestore(app, dbId) : getFirestore(app);
+    try {
+      db = initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+          ignoreUndefinedProperties: true
+        },
+        dbId
+      );
+    } catch {
+      db = dbId ? getFirestore(app, dbId) : getFirestore(app);
+    }
   }
 
   if (typeof window !== 'undefined') {

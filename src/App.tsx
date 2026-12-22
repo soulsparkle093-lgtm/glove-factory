@@ -168,7 +168,7 @@ const FactoryAppContent: React.FC = () => {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setSplashDone(true);
-    }, 5000);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -548,7 +548,7 @@ const FactoryAppContent: React.FC = () => {
     <div className="min-h-screen bg-white flex flex-col font-sans text-slate-800 antialiased selection:bg-blue-100 selection:text-blue-900 overflow-x-clip overscroll-x-none w-full max-w-full">
       {/* Cloud Restore Overlay */}
       {isRestoringCloudBackup && (
-        <div className="fixed inset-0 z-[200] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[200] bg-slate-900/75 flex items-center justify-center p-4">
           <div className="rounded-2xl bg-white px-6 py-5 shadow-2xl border border-blue-200 flex items-center gap-3 text-sm font-black text-slate-900">
             <RefreshCw className="w-5 h-5 text-blue-600 animate-spin" />
             <span>Restoring Your Data...</span>
@@ -574,7 +574,7 @@ const FactoryAppContent: React.FC = () => {
             : isSidebarCollapsed
               ? 'md:pl-20'
               : 'md:pl-72'
-        } flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 md:pb-0 transition-all duration-200`}
+        } flex flex-col flex-1 min-w-0 w-full max-w-full pb-16 md:pb-0 transition-[padding] duration-150`}
       >
         <FactoryHeader
           onOpenMobileMenu={() => setIsSidebarOpen(true)}
@@ -927,14 +927,14 @@ const FactoryAppContent: React.FC = () => {
       {/* Privacy Key Daalein Popup for Switching MOD */}
       {isModModalOpen && (
         <div
-          className="fixed inset-0 z-[170] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[170] bg-slate-900/65 flex items-center justify-center p-4"
           onClick={e => {
             if (e.target === e.currentTarget && !isTogglingMod) setIsModModalOpen(false);
           }}
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            className="w-full max-w-sm rounded-2xl bg-white shadow-lg border border-slate-200 overflow-hidden"
           >
             <div className="bg-blue-600 px-5 py-4 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">

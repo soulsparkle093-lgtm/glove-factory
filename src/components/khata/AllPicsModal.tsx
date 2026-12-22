@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { LazyLoadFooter, useLazyVisibleCount } from '../../hooks/useLazyVisibleCount';
 import {
   Download,
   ExternalLink,
@@ -203,6 +204,77 @@ export const collectScopedAttachments = ({
   );
 };
 
+export const countScopedAttachments = ({
+  scope,
+  partyId,
+  isExportUnlocked = true,
+  parties = [],
+  exportBills = [],
+  receiveBills = [],
+  partyTransactions = [],
+  advanceEntries = []
+}: CollectScopedAttachmentsParams): number => {
+  if (scope === 'export' && !isExportUnlocked) return 0;
+  const targetPartyId = (partyId || '').trim();
+  const seen = new Set<string>();
+  let count = 0;
+
+  const track = (att: BillAttachment | undefined, pId: string, billNo: string) => {
+    const url = att?.url;
+    if (!url) return;
+    const token = att.id
+      ? `${scope}::${att.id}`
+      : `${scope}::${pId}::${billNo}::${att.name || ''}::${url.slice(0, 48)}`;
+    if (seen.has(token)) return;
+    seen.add(token);
+    count += 1;
+  };
+
+  if (scope === 'advance') {
+    for (let i = 0; i < advanceEntries.length; i += 1) {
+      const e = advanceEntries[i];
+      if (!e || !e.attachments || e.attachments.length === 0) continue;
+      if (targetPartyId && e.partyId !== targetPartyId) continue;
+      const bNo = e.billNo || e.refNo || '';
+      for (let j = 0; j < e.attachments.length; j += 1) track(e.attachments[j], e.partyId || '', bNo);
+    }
+    return count;
+  }
+
+  const partyScopeById = new Map<string, string>();
+  for (let i = 0; i < parties.length; i += 1) {
+    const p = parties[i];
+    if (p?.id) partyScopeById.set(p.id, p.ledgerScope === 'local' ? 'local' : 'export');
+  }
+
+  for (let i = 0; i < exportBills.length; i += 1) {
+    const b = exportBills[i];
+    if (!b || !b.attachments || b.attachments.length === 0) continue;
+    if ((b.ledgerScope === 'local' ? 'local' : 'export') !== scope) continue;
+    if (targetPartyId && b.partyId !== targetPartyId) continue;
+    for (let j = 0; j < b.attachments.length; j += 1) track(b.attachments[j], b.partyId || '', b.billNo || '');
+  }
+
+  for (let i = 0; i < receiveBills.length; i += 1) {
+    const r = receiveBills[i];
+    if (!r || !r.attachments || r.attachments.length === 0) continue;
+    if ((r.ledgerScope === 'local' ? 'local' : 'export') !== scope) continue;
+    if (targetPartyId && r.partyId !== targetPartyId) continue;
+    for (let j = 0; j < r.attachments.length; j += 1) track(r.attachments[j], r.partyId || '', r.billNo || '');
+  }
+
+  for (let i = 0; i < partyTransactions.length; i += 1) {
+    const t = partyTransactions[i];
+    if (!t || !t.attachments || t.attachments.length === 0) continue;
+    const tScope = t.ledgerScope === 'local' || partyScopeById.get(t.partyId) === 'local' ? 'local' : 'export';
+    if (tScope !== scope) continue;
+    if (targetPartyId && t.partyId !== targetPartyId) continue;
+    for (let j = 0; j < t.attachments.length; j += 1) track(t.attachments[j], t.partyId || '', t.billNo || '');
+  }
+
+  return count;
+};
+
 interface AllPicsModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -233,24 +305,28 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
   onOpenItem
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearch = useDeferredValue(searchQuery);
   const [typeFilter, setTypeFilter] = useState<'all' | 'image' | 'pdf'>('all');
   const [previewPic, setPreviewPic] = useState<ScopedPicItem | null>(null);
   const [zoom, setZoom] = useState(1);
 
   const allItems = useMemo(
     () =>
-      collectScopedAttachments({
-        scope,
-        partyId,
-        isExportUnlocked,
-        parties,
-        exportBills,
-        receiveBills,
-        partyTransactions,
-        advanceParties,
-        advanceEntries
-      }),
+      isOpen
+        ? collectScopedAttachments({
+            scope,
+            partyId,
+            isExportUnlocked,
+            parties,
+            exportBills,
+            receiveBills,
+            partyTransactions,
+            advanceParties,
+            advanceEntries
+          })
+        : [],
     [
+      isOpen,
       scope,
       partyId,
       isExportUnlocked,
@@ -264,15 +340,16 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
   );
 
   const partyHeaderName = useMemo(() => {
-    if (!partyId) return '';
+    if (!isOpen || !partyId) return '';
     if (scope === 'advance') {
       return advanceParties.find(p => p.id === partyId)?.name || '';
     }
     return parties.find(p => p.id === partyId)?.name || '';
-  }, [partyId, scope, parties, advanceParties]);
+  }, [isOpen, partyId, scope, parties, advanceParties]);
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    if (!isOpen) return [];
+    const q = deferredSearch.trim().toLowerCase();
     return allItems.filter(it => {
       if (typeFilter === 'image' && it.isPdf) return false;
       if (typeFilter === 'pdf' && !it.isPdf) return false;
@@ -287,7 +364,13 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
         String(it.attachment.name || '').toLowerCase().includes(q)
       );
     });
-  }, [allItems, searchQuery, typeFilter]);
+  }, [isOpen, allItems, deferredSearch, typeFilter]);
+
+  const lazyGallery = useLazyVisibleCount(filteredItems.length, {
+    initialCount: 24,
+    step: 24,
+    resetKey: `${isOpen}-${scope}-${partyId || ''}-${typeFilter}-${deferredSearch}`
+  });
 
   if (!isOpen) return null;
   if (scope === 'export' && !isExportUnlocked) return null;
@@ -304,11 +387,11 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-[1260] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-[1260] bg-slate-900/75 flex items-center justify-center p-2 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl max-h-[92dvh] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col"
+        className="w-full max-w-5xl max-h-[92dvh] bg-white rounded-2xl shadow-lg border border-slate-200 overflow-hidden flex flex-col"
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
@@ -390,7 +473,10 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
         </div>
 
         {/* Gallery Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 bg-slate-100/60">
+        <div
+          onScroll={lazyGallery.onScroll}
+          className="erp-scroll-list flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 bg-slate-100/60"
+        >
           {filteredItems.length === 0 ? (
             <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center p-8">
               <div className="w-14 h-14 rounded-2xl bg-slate-200/80 text-slate-400 flex items-center justify-center mb-3">
@@ -406,11 +492,12 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
               </p>
             </div>
           ) : (
+            <>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-              {filteredItems.map(item => (
+              {filteredItems.slice(0, lazyGallery.visibleCount).map(item => (
                 <div
                   key={item.key}
-                  className="bg-white rounded-xl border border-slate-200 shadow-2xs hover:shadow-md hover:border-blue-300 transition overflow-hidden flex flex-col"
+                  className="erp-list-row bg-white rounded-xl border border-slate-200 hover:border-blue-300 overflow-hidden flex flex-col"
                 >
                   {/* Thumbnail / PDF Tile */}
                   {item.isPdf ? (
@@ -449,12 +536,13 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
                       className="w-full h-36 sm:h-40 bg-slate-100 overflow-hidden relative cursor-pointer group border-b border-slate-100"
                     >
                       <img
-                        src={item.attachment.url}
+                        src={item.attachment.thumbUrl || item.attachment.url}
                         alt={item.attachment.name || item.partyName}
                         loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
+                        decoding="async"
+                        className="w-full h-full object-cover"
                       />
-                      <span className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/65 text-white opacity-0 group-hover:opacity-100 transition">
+                      <span className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-900/65 text-white">
                         <ZoomIn className="w-3.5 h-3.5" />
                       </span>
                     </button>
@@ -498,6 +586,14 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
                 </div>
               ))}
             </div>
+            <LazyLoadFooter
+              visibleCount={lazyGallery.visibleCount}
+              totalCount={filteredItems.length}
+              hasMore={lazyGallery.hasMore}
+              onLoadMore={lazyGallery.loadMore}
+              label="files"
+            />
+            </>
           )}
         </div>
       </div>
@@ -505,7 +601,7 @@ export const AllPicsModal: React.FC<AllPicsModalProps> = ({
       {/* Image Zoom Lightbox */}
       {previewPic && !previewPic.isPdf && (
         <div
-          className="fixed inset-0 z-[1300] bg-slate-950/90 backdrop-blur-xs flex flex-col p-3 sm:p-6"
+          className="fixed inset-0 z-[1300] bg-slate-950/95 flex flex-col p-3 sm:p-6"
           onClick={() => setPreviewPic(null)}
         >
           <div

@@ -1,6 +1,7 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
@@ -87,7 +88,8 @@ import {
   YOU_GOT_BTN_CLASS,
   YOU_GOT_TEXT_CLASS
 } from '../../utils/ledgerBalanceColor';
-import { AllPicsModal, collectScopedAttachments, ScopedPicItem } from './AllPicsModal';
+import { AllPicsModal, collectScopedAttachments, countScopedAttachments, ScopedPicItem } from './AllPicsModal';
+import { LazyLoadFooter, useLazyVisibleCount } from '../../hooks/useLazyVisibleCount';
 import { BILL_ADJUSTMENT_CATEGORIES } from '../../utils/billAdjustments';
 import { formatGloveItemName } from '../../utils/formHelpers';
 import { CombineDataModal } from './CombineDataModal';
@@ -236,6 +238,8 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [selectedAdvBillDetail, setSelectedAdvBillDetail] = useState<AdvanceEntry | null>(null);
   const [advAllPicsModal, setAdvAllPicsModal] = useState<{ partyId?: string | null } | null>(null);
   const [khataSearch, setKhataSearch] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const deferredKhataSearch = useDeferredValue(khataSearch);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [isOrangeReportOpen, setIsOrangeReportOpen] = useState(false);
   const [isReportOptionsOpen, setIsReportOptionsOpen] = useState(false);
@@ -322,6 +326,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [newCatName, setNewCatName] = useState('');
   const [newCatColor, setNewCatColor] = useState<CustomCategoryColor>('orange');
   const [isSavingCat, setIsSavingCat] = useState(false);
+  const [catError, setCatError] = useState('');
 
   // Add / Edit Advance / Recovery Entry Modal
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
@@ -376,6 +381,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [advBillAttachments, setAdvBillAttachments] = useState<BillAttachment[]>([]);
   const [advBillOpenedOptional, setAdvBillOpenedOptional] = useState<Record<string, boolean>>({});
   const [isSavingAdvBill, setIsSavingAdvBill] = useState(false);
+  const [advBillError, setAdvBillError] = useState('');
 
   // Double Entry Prompt Modal
   const [duplicateWarningState, setDuplicateWarningState] = useState<{
@@ -549,7 +555,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   }, [isCombineActive, combinedCategoryKeys, categoryTabs]);
 
   const filteredPartyRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     const matched = partyRows.filter(r => {
       if (isCombineActive) {
         if (!combinedKeySet.has(r.filterKey)) return false;
@@ -583,7 +589,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       if (b.balance !== a.balance) return b.balance - a.balance;
       return String(b.lastActivityTs || '').localeCompare(String(a.lastActivityTs || ''));
     });
-  }, [partyRows, activeCategory, isCombineActive, combinedKeySet, balanceFilter, searchQuery, advanceEntries]);
+  }, [partyRows, activeCategory, isCombineActive, combinedKeySet, balanceFilter, deferredSearchQuery, advanceEntries]);
+
+  const lazyAdvParties = useLazyVisibleCount(filteredPartyRows.length, {
+    initialCount: 40,
+    step: 40,
+    resetKey: `${activeCategory}|${balanceFilter}|${deferredSearchQuery}`
+  });
 
   const dashboardTotals = useMemo(() => {
     return filteredPartyRows.reduce(
@@ -606,23 +618,23 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
 
   const allAdvancePicsCount = useMemo(
     () =>
-      collectScopedAttachments({
+      countScopedAttachments({
         scope: 'advance',
         advanceParties,
         advanceEntries
-      }).length,
+      }),
     [advanceParties, advanceEntries]
   );
 
   const selectedPartyPicsCount = useMemo(
     () =>
       selectedParty
-        ? collectScopedAttachments({
+        ? countScopedAttachments({
             scope: 'advance',
             partyId: selectedParty.id,
             advanceParties,
             advanceEntries
-          }).length
+          })
         : 0,
     [selectedParty, advanceParties, advanceEntries]
   );
@@ -749,7 +761,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       selectedParty.createdAt,
       selectedParty.note
     );
-    const q = khataSearch.trim().toLowerCase();
+    const q = deferredKhataSearch.trim().toLowerCase();
     if (!q) return allRows;
     return allRows.filter(
       r =>
@@ -758,7 +770,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         r.date.toLowerCase().includes(q) ||
         formatKhataDateTime(r.date, r.createdAt).toLowerCase().includes(q)
     );
-  }, [selectedParty, advanceEntries, khataSearch]);
+  }, [selectedParty, advanceEntries, deferredKhataSearch]);
+
+  const lazyAdvRows = useLazyVisibleCount(selectedPartyKhataRows.length, {
+    initialCount: 40,
+    step: 40,
+    resetKey: `${selectedParty?.id || ''}|${deferredKhataSearch}|${advPartySubTab}`
+  });
 
   const selectedPartyAutoMatch = useMemo(() => {
     if (!selectedParty) return null;
@@ -1081,6 +1099,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       setAdvBillAttachments([]);
     }
     setAdvBillOpenedOptional({});
+    setAdvBillError('');
     setIsAdvBillModalOpen(true);
   };
 
@@ -1169,12 +1188,17 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
 
   const handleSaveAdvBill = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAdvBillError('');
     if (!isOnline) {
-      showToast('OFFLINE - Advance Entry Not Allowed', 'error');
+      const msg = 'OFFLINE - Advance Entry Not Allowed';
+      setAdvBillError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (!advBillPartyId) {
-      showToast('Please select an Advance Party', 'error');
+      const msg = 'Please select an Advance Party';
+      setAdvBillError(msg);
+      showToast(msg, 'error');
       return;
     }
     const hasValidAttachments = advBillAttachments.some(a => a && a.url);
@@ -1184,7 +1208,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     if (advBillEntryKind === 'random_entry') {
       const randAmt = Math.abs(Number(advBillRandomAmount) || 0);
       if (randAmt <= 0 && !hasValidAttachments) {
-        showToast('Enter a valid amount greater than 0 or attach a file.', 'error');
+        const msg = 'Enter a valid amount greater than 0 or attach a file.';
+        setAdvBillError(msg);
+        showToast(msg, 'error');
         return;
       }
       const cleanRef = advBillNo.trim();
@@ -1215,7 +1241,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         setIsAdvBillModalOpen(false);
         setEditingAdvBill(null);
       } catch (err: any) {
-        showToast(err?.message || 'Could not save Random Entry', 'error');
+        const msg = err?.message || 'Could not save Random Entry';
+        setAdvBillError(msg);
+        showToast(msg, 'error');
       } finally {
         setIsSavingAdvBill(false);
       }
@@ -1229,7 +1257,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       return touched && (!row.article.trim() || rate <= 0);
     });
     if (hasPartialItemRow) {
-      showToast('Please complete or delete the partially filled item row (Article & Rate required).', 'error');
+      const msg = 'Please complete or delete the partially filled item row (Article & Rate required).';
+      setAdvBillError(msg);
+      showToast(msg, 'error');
       return;
     }
     const hasPartialAdj = advBillAdjustments.some(adj => {
@@ -1238,11 +1268,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       return touched && amt <= 0;
     });
     if (hasPartialAdj) {
-      showToast('Please enter a positive amount or remove the empty adjustment row.', 'error');
+      const msg = 'Please enter a positive amount or remove the empty adjustment row.';
+      setAdvBillError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (advBillCalculations.validItems.length === 0 && advBillCalculations.validAdjustments.length === 0 && !hasValidAttachments) {
-      showToast('Enter at least one bill item OR attach a bill PDF/picture.', 'error');
+      const msg = 'Enter at least one bill item OR attach a bill PDF/picture.';
+      setAdvBillError(msg);
+      showToast(msg, 'error');
       return;
     }
     const itemSummary = advBillCalculations.validItems
@@ -1292,7 +1326,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       setIsAdvBillModalOpen(false);
       setEditingAdvBill(null);
     } catch (err: any) {
-      showToast(err?.message || 'Could not save Advance Bill', 'error');
+      const msg = err?.message || 'Could not save Advance Bill';
+      setAdvBillError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsSavingAdvBill(false);
     }
@@ -1461,6 +1497,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     setEditingCatTarget(null);
     setNewCatName('');
     setNewCatColor('orange');
+    setCatError('');
     setIsAddCatOpen(true);
   };
 
@@ -1490,10 +1527,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     const trimmed = newCatName.trim();
     if (!trimmed) return;
     if (trimmed.toLowerCase() === 'all') {
-      showToast('All tab cannot be edited or deleted.', 'error');
+      const msg = 'All tab cannot be edited or deleted.';
+      setCatError(msg);
+      showToast(msg, 'error');
       return;
     }
     try {
+      setCatError('');
       setIsSavingCat(true);
       if (editingCatTarget) {
         await renameLedgerCategory({
@@ -1504,6 +1544,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         });
         setEditingCatTarget(null);
         setNewCatName('');
+        setCatError('');
         setIsAddCatOpen(false);
       } else {
         const created = await createCustomPartyCategory({
@@ -1512,13 +1553,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           ledgerScope: 'advance'
         });
         setNewCatName('');
+        setCatError('');
         setIsAddCatOpen(false);
         if (isPartyModalOpen) {
           setPartyCategoryInput(created.id);
         }
       }
     } catch (err: any) {
-      showToast(err?.message || 'Could not save category', 'error');
+      const msg = err?.message || 'Could not save category';
+      setCatError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsSavingCat(false);
     }
@@ -1526,7 +1570,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
 
   const handleExportPartyKhataExcel = async () => {
     if (!selectedParty || !selectedPartyStats) return;
-    const catLabel = getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories);
+    const catLabel = getAdvanceCategoryLabel(selectedParty.category, advanceCustomCategories, settings.ledgerCategoryMeta);
     const partyDisplay = String(selectedParty.name || 'Party');
     await exportStyledExcelTable({
       fileName: `advance-ledger-${partyDisplay.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.xlsx`,
@@ -2204,6 +2248,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     }}
                     className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass || 'bg-slate-400'}`} />
                     <span>{cat.name}</span>
                     <span className={`text-[11px] font-mono ${isActive ? 'text-blue-700' : 'text-slate-400'}`}>
                       ({categoryCounts[cat.key] || 0})
@@ -2381,10 +2426,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
 
           {/* 5. Scrollable Party List ONLY (No DragScrollDiv, locked horizontal axis) */}
           <div
-            onScroll={() => {
+            onScroll={e => {
               if (partyActionMenu) setPartyActionMenu(null);
+              lazyAdvParties.onScroll(e);
             }}
-            className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white"
+            className="erp-scroll-list flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white"
           >
             {filteredPartyRows.length === 0 ? (
               <div className="py-14 px-4 text-center text-slate-400 text-[14px]">
@@ -2406,7 +2452,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {filteredPartyRows.map(row => {
+                {filteredPartyRows.slice(0, lazyAdvParties.visibleCount).map(row => {
                   const isSelectedRow = selectedParty?.id === row.party.id;
                   const balClean = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
                   const balSpec = getBalanceColor(balClean);
@@ -2488,6 +2534,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     </div>
                   );
                 })}
+                <LazyLoadFooter
+                  visibleCount={lazyAdvParties.visibleCount}
+                  totalCount={filteredPartyRows.length}
+                  hasMore={lazyAdvParties.hasMore}
+                  onLoadMore={lazyAdvParties.loadMore}
+                  label="parties"
+                />
               </div>
             )}
           </div>
@@ -2759,7 +2812,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 )}
 
                 {/* 4. Scrollable Entries OR Bills List ONLY (Outer screen stays locked) */}
-                <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y bg-white">
+                <div
+                  onScroll={lazyAdvRows.onScroll}
+                  className="erp-scroll-list flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y bg-white"
+                >
                   {advPartySubTab === 'bills' ? (
                     selectedPartyAdvanceEntries.length === 0 ? (
                       <div className="py-14 px-4 text-center text-slate-400 text-[13px]">
@@ -2824,7 +2880,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                         </div>
                       ) : (
                         <div className="divide-y divide-slate-100">
-                          {selectedPartyKhataRows.map(row => {
+                          {selectedPartyKhataRows.slice(0, lazyAdvRows.visibleCount).map(row => {
                             const dateLabel = formatMobileKhataEntryDate(row.date);
                             const timeLabel = formatMobileKhataEntryTime(row.createdAt);
                             const disp = formatLedgerEntryDisplay({
@@ -2900,6 +2956,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                               </div>
                             );
                           })}
+                          <LazyLoadFooter
+                            visibleCount={lazyAdvRows.visibleCount}
+                            totalCount={selectedPartyKhataRows.length}
+                            hasMore={lazyAdvRows.hasMore}
+                            onLoadMore={lazyAdvRows.loadMore}
+                            label="entries"
+                          />
                         </div>
                       )}
                     </>
@@ -3202,7 +3265,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   )}
 
                   {/* 5. Centered Balanced Table */}
-                  <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y bg-slate-50/40">
+                  <div
+                    onScroll={lazyAdvRows.onScroll}
+                    className="erp-scroll-list flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y bg-slate-50/40"
+                  >
                     <div className="max-w-5xl mx-auto w-full bg-white sm:border-x sm:border-slate-200 min-h-full">
                       {advPartySubTab === 'bills' ? (
                         <table className="w-full table-fixed sm:table-auto text-left border-collapse text-[11px] sm:text-[12.5px]">
@@ -3282,7 +3348,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                 </td>
                               </tr>
                             ) : (
-                              selectedPartyKhataRows.map(row => {
+                              selectedPartyKhataRows.slice(0, lazyAdvRows.visibleCount).map(row => {
                                 const rowBalClass = getLedgerRowBalanceClass({
                                   gave: row.givenDebit,
                                   got: row.recoveredCredit,
@@ -3383,6 +3449,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                                 );
                               })
                             )}
+                            <LazyLoadFooter
+                              visibleCount={lazyAdvRows.visibleCount}
+                              totalCount={selectedPartyKhataRows.length}
+                              hasMore={lazyAdvRows.hasMore}
+                              onLoadMore={lazyAdvRows.loadMore}
+                              label="entries"
+                              asTableRow
+                              colSpan={6}
+                            />
                           </tbody>
                           <tfoot className="sticky bottom-0 z-10 bg-blue-50 border-t-2 border-blue-200 font-black text-[10.5px] sm:text-[12px] text-slate-900">
                             <tr>
@@ -3674,7 +3749,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       </table>
                     </DragScrollDiv>
                   ) : (
-                    <DragScrollDiv className="flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-white">
+                    <DragScrollDiv
+                      onScroll={lazyAdvRows.onScroll}
+                      className="erp-scroll-list flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-white"
+                    >
                       <table className="w-full text-left border-collapse text-[12px]">
                         <thead className="sticky top-0 z-10 bg-blue-50 border-b border-blue-200 text-blue-900 font-bold uppercase tracking-wide text-[11px]">
                           <tr>
@@ -3694,7 +3772,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                               </td>
                             </tr>
                           ) : (
-                            selectedPartyKhataRows.map(row => {
+                            selectedPartyKhataRows.slice(0, lazyAdvRows.visibleCount).map(row => {
                               const rowBalClass = getLedgerRowBalanceClass({
                                 gave: row.givenDebit,
                                 got: row.recoveredCredit,
@@ -3790,6 +3868,15 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                               );
                             })
                           )}
+                          <LazyLoadFooter
+                            visibleCount={lazyAdvRows.visibleCount}
+                            totalCount={selectedPartyKhataRows.length}
+                            hasMore={lazyAdvRows.hasMore}
+                            onLoadMore={lazyAdvRows.loadMore}
+                            label="entries"
+                            asTableRow
+                            colSpan={6}
+                          />
                         </tbody>
                       </table>
                     </DragScrollDiv>
@@ -3900,7 +3987,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   <label className="block font-bold text-slate-700">Category *</label>
                   <button
                     type="button"
-                    onClick={() => setIsAddCatOpen(true)}
+                    onClick={handleOpenAddCategory}
                     className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
                   >
                     + Add New Category
@@ -4095,7 +4182,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       >
                         {advanceParties.map(p => (
                           <option key={p.id} value={p.id}>
-                            {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCategories)})
+                            {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCategories, settings.ledgerCategoryMeta)})
                           </option>
                         ))}
                       </select>
@@ -4494,6 +4581,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             if (e.target === e.currentTarget && !isSavingCat) {
               setIsAddCatOpen(false);
               setEditingCatTarget(null);
+              setCatError('');
             }
           }}
           className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
@@ -4512,6 +4600,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 onClick={() => {
                   setIsAddCatOpen(false);
                   setEditingCatTarget(null);
+                  setCatError('');
                 }}
                 className="p-1 hover:bg-white/20 rounded-lg cursor-pointer"
               >
@@ -4519,6 +4608,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               </button>
             </div>
             <div className="p-5 space-y-3 text-xs">
+              {catError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                  {catError}
+                </div>
+              )}
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Category Name *</label>
                 <input
@@ -4526,7 +4620,10 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   required
                   autoFocus
                   value={newCatName}
-                  onChange={e => setNewCatName(e.target.value)}
+                  onChange={e => {
+                    setNewCatName(e.target.value);
+                    if (catError) setCatError('');
+                  }}
                   placeholder="e.g. Embroidery / Printing"
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 font-semibold"
                 />
@@ -4555,6 +4652,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 onClick={() => {
                   setIsAddCatOpen(false);
                   setEditingCatTarget(null);
+                  setCatError('');
                 }}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
               >
@@ -4658,6 +4756,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           className="fixed inset-0 z-[85] flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto"
         >
           <form
+            noValidate
             onSubmit={handleSaveAdvBill}
             onClick={e => e.stopPropagation()}
             className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden my-auto max-h-[94vh] flex flex-col border border-slate-200"
@@ -4845,7 +4944,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                             >
                               {advanceParties.map(p => (
                                 <option key={p.id} value={p.id}>
-                                  {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCategories)})
+                                  {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCategories, settings.ledgerCategoryMeta)})
                                 </option>
                               ))}
                             </select>
@@ -4929,7 +5028,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   >
                     {advanceParties.map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCategories)})
+                        {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCategories, settings.ledgerCategoryMeta)})
                       </option>
                     ))}
                   </select>
@@ -5529,6 +5628,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               })()}
             </div>
 
+            {advBillError && (
+              <div className="px-5 py-2.5 bg-rose-50 border-t border-rose-200 text-xs font-black text-rose-700 flex items-center gap-2 shrink-0">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{advBillError}</span>
+              </div>
+            )}
+
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
               <button
                 type="button"
@@ -5887,6 +5993,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           setEditingCatTarget({ key: target.key, name: target.name, color: target.color });
           setNewCatName(target.name);
           setNewCatColor(target.color);
+          setCatError('');
           setIsAddCatOpen(true);
         }}
       />

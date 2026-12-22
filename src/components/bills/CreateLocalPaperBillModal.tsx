@@ -527,6 +527,7 @@ export const CreateLocalPaperBillModal: React.FC<CreateLocalPaperBillModalProps>
       className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs overflow-y-auto"
     >
       <form
+        noValidate
         onSubmit={handleSubmit}
         onClick={e => e.stopPropagation()}
         className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden my-auto max-h-[94vh] flex flex-col border border-slate-200"

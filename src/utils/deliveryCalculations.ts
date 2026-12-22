@@ -312,7 +312,7 @@ export function computeUnlinkedExportBillOutEntries(params: {
   pendingLines.forEach(line => {
     if (line.remainingQty <= 0) return;
     if (!line.bill.orderId) return;
-    if (line.bill.entryMode === 'manual') return;
+    if (line.bill.entryMode === 'manual' || line.bill.entryMode === 'without_delivery') return;
     if ((line.bill.linkedDeliveryIds || []).length > 0) return;
     const ordId = line.bill.orderId;
     consumeFromDeliveries(line, d => {

@@ -21,6 +21,8 @@ import { SecurityKeyId } from '../types/factory';
 import { changeUserAppPassword, getUserAppLockState, hasCustomAppPassword } from '../utils/appLock';
 import { DragScrollDiv } from '../hooks/useDragToScroll';
 import { formatDate } from '../utils/factoryFormatters';
+import { FullJsonBackupCard } from '../components/settings/FullJsonBackupCard';
+import { LocalSignRuleMigrationCard } from '../components/settings/LocalSignRuleMigrationCard';
 
 interface SecurityKeyDefinition {
   id: SecurityKeyId;
@@ -162,15 +164,34 @@ export const SettingsPage: React.FC = () => {
   const [customAppPwdConfigured, setCustomAppPwdConfigured] = useState(() => hasCustomAppPassword(currentUser));
   const currentUserLockState = getUserAppLockState(currentUser);
 
+  // Hidden JSON Backup & One-Time Migration unlock (memory-only, resets on refresh/logout/lock)
+  const [isJsonBackupUnlocked, setIsJsonBackupUnlocked] = useState(false);
+  const [isJsonUnlockModalOpen, setIsJsonUnlockModalOpen] = useState(false);
+  const [jsonUnlockKeyInput, setJsonUnlockKeyInput] = useState('');
+  const [jsonUnlockError, setJsonUnlockError] = useState('');
+  const [isVerifyingJsonKey, setIsVerifyingJsonKey] = useState(false);
+
   useEffect(() => {
     if (currentUser?.role !== 'admin') {
       setRevealedKeys({});
+      setIsJsonBackupUnlocked(false);
+      setIsJsonUnlockModalOpen(false);
+      setJsonUnlockKeyInput('');
+      setJsonUnlockError('');
     }
   }, [currentUser?.role]);
 
   useEffect(() => {
+    setIsJsonBackupUnlocked(false);
+    setIsJsonUnlockModalOpen(false);
+    setJsonUnlockKeyInput('');
+    setJsonUnlockError('');
+  }, [currentUser?.id]);
+
+  useEffect(() => {
     return () => {
       setRevealedKeys({});
+      setIsJsonBackupUnlocked(false);
     };
   }, []);
 
@@ -398,6 +419,18 @@ export const SettingsPage: React.FC = () => {
           >
             <Save className="w-4 h-4" />
             <span>Save Changes</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setJsonUnlockKeyInput('');
+              setJsonUnlockError('');
+              setIsJsonUnlockModalOpen(true);
+            }}
+            aria-label="J"
+            className="self-end sm:self-center w-6 h-6 rounded border border-slate-200 text-[10px] font-semibold text-slate-400 hover:text-slate-600 hover:border-slate-300 bg-white flex items-center justify-center cursor-pointer"
+          >
+            J
           </button>
         </div>
       </div>
@@ -1062,6 +1095,13 @@ export const SettingsPage: React.FC = () => {
                 <span>{isBackingUpNow ? 'Backing Up...' : 'Backup Now'}</span>
               </button>
             </div>
+
+            {isJsonBackupUnlocked && (
+              <>
+                <FullJsonBackupCard currency={settings.currency || 'Rs.'} />
+                <LocalSignRuleMigrationCard currency={settings.currency || 'Rs.'} />
+              </>
+            )}
           </div>
 
           {/* Delete All Data / Clean Reset */}
@@ -1434,6 +1474,110 @@ export const SettingsPage: React.FC = () => {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {isJsonUnlockModalOpen && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget && !isVerifyingJsonKey) {
+              setIsJsonUnlockModalOpen(false);
+              setJsonUnlockKeyInput('');
+              setJsonUnlockError('');
+            }
+          }}
+          className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        >
+          <form
+            onSubmit={async e => {
+              e.preventDefault();
+              if (isVerifyingJsonKey) return;
+              setJsonUnlockError('');
+              setIsVerifyingJsonKey(true);
+              try {
+                const res = await verifySecurityKey('adminAccessKey', jsonUnlockKeyInput);
+                if (!res.ok) {
+                  setJsonUnlockError('Wrong key');
+                  setIsJsonBackupUnlocked(false);
+                  return;
+                }
+                setIsJsonBackupUnlocked(true);
+                setJsonUnlockKeyInput('');
+                setJsonUnlockError('');
+                setIsJsonUnlockModalOpen(false);
+              } catch {
+                setJsonUnlockError('Wrong key');
+                setIsJsonBackupUnlocked(false);
+              } finally {
+                setIsVerifyingJsonKey(false);
+              }
+            }}
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-slate-300 shrink-0" />
+                <h3 className="font-bold text-sm">Enter Admin Access Key</h3>
+              </div>
+              <button
+                type="button"
+                disabled={isVerifyingJsonKey}
+                onClick={() => {
+                  setIsJsonUnlockModalOpen(false);
+                  setJsonUnlockKeyInput('');
+                  setJsonUnlockError('');
+                }}
+                className="p-1 rounded-lg hover:bg-white/15 text-slate-200 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              {jsonUnlockError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 font-bold">
+                  {jsonUnlockError}
+                </div>
+              )}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Admin Access Key</label>
+                <input
+                  type="password"
+                  autoFocus
+                  autoComplete="off"
+                  value={jsonUnlockKeyInput}
+                  onChange={e => {
+                    setJsonUnlockKeyInput(e.target.value);
+                    if (jsonUnlockError) setJsonUnlockError('');
+                  }}
+                  placeholder="Enter key"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isVerifyingJsonKey}
+                  onClick={() => {
+                    setIsJsonUnlockModalOpen(false);
+                    setJsonUnlockKeyInput('');
+                    setJsonUnlockError('');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isVerifyingJsonKey}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 font-bold text-white cursor-pointer disabled:opacity-50"
+                >
+                  {isVerifyingJsonKey ? 'Checking...' : 'Unlock'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>

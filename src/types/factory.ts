@@ -38,6 +38,7 @@ export interface Party {
   reminderNote?: string;
   openingBalance: number;
   currentBalance: number; // Auto: > 0 means Receivable (Maine Lene), < 0 means Payable (Maine Dene)
+  signRuleVersion?: number; // 2 = unified sign rule (debit = You Gave +, credit = You Got -, opening + = Lena Hai)
   createdAt: string;
   updatedAt: string;
 }
@@ -612,7 +613,7 @@ export interface PartyTransaction {
   companyId?: string;
   partyId: string;
   partyName: string;
-  type: 'credit' | 'debit'; // credit = payment received / payable, debit = bill amount / receivable
+  type: 'credit' | 'debit'; // Unified rule: debit = You Gave (+, Lena Hai, Red), credit = You Got (-, Dena Hai, Green)
   amount: number;
   date: string;
   description: string;
@@ -633,6 +634,7 @@ export interface PartyTransaction {
   receiveDate?: string;
   billAdjustmentType?: 'advance' | 'advance_ledger_cut' | 'expense' | 'cash_expense';
   attachments?: BillAttachment[];
+  signRuleVersion?: number; // 2 = unified sign rule
   createdAt: string;
 }
 
@@ -753,6 +755,7 @@ export interface BillAttachment {
   name: string;
   type: string;
   url: string;
+  thumbUrl?: string;
   size?: number;
   addedAt?: string;
 }
@@ -766,7 +769,7 @@ export interface ExportBill {
   companyName: string;
   orderId?: string;
   orderNo?: string;
-  entryMode?: 'automatic' | 'manual';
+  entryMode?: 'automatic' | 'manual' | 'without_delivery';
   entryType?: 'give' | 'take'; // 'give' = You Will Give (Payable), 'take' = You Will Take / You Got (Receivable)
   entryKind?: 'bill' | 'random_entry';
   billCategory?: BillCategory;
@@ -845,7 +848,7 @@ export interface ReceiveBill {
   ledgerScope: 'export' | 'local';
   orderId?: string;
   orderNo?: string;
-  entryMode?: 'automatic' | 'manual';
+  entryMode?: 'automatic' | 'manual' | 'without_delivery';
   entryType?: 'give' | 'take';
   entryKind?: 'bill' | 'random_entry';
   items?: ExportBillItem[];

@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { ArrowLeft, ChevronRight, Download, Eye, EyeOff, History, Printer, Search, Share2, SlidersHorizontal, Users } from 'lucide-react';
 import { openPdfInViewer, sharePdfDocument } from '../../utils/pdfViewerBus';
 import { formatDDMMYYYY, getExportSellerName } from '../../utils/exportLedgerPdf';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
+import { LazyLoadFooter, useLazyVisibleCount } from '../../hooks/useLazyVisibleCount';
 import { formatJobHolderDateNoTime } from '../../utils/advanceLedger';
 import { getBalanceColor, getBalancePdfColors } from '../../utils/ledgerBalanceColor';
 
@@ -51,11 +52,12 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
 }) => {
   const [filterKind, setFilterKind] = useState<'all' | 'party' | 'banda'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [includeZeroBalance, setIncludeZeroBalance] = useState<boolean>(false);
   const [hideBalances, setHideBalances] = useState(false);
 
   const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return (rows || [])
       .filter(r => {
         if (filterKind !== 'all' && r.entityKind !== filterKind) return false;
@@ -69,7 +71,13 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
         );
       })
       .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
-  }, [rows, filterKind, searchQuery, includeZeroBalance]);
+  }, [rows, filterKind, deferredSearchQuery, includeZeroBalance]);
+
+  const lazyRows = useLazyVisibleCount(filteredRows.length, {
+    initialCount: 40,
+    step: 40,
+    resetKey: `${filterKind}|${deferredSearchQuery}|${includeZeroBalance}`
+  });
 
   const totals = useMemo(() => {
     let totalGive = 0;
@@ -416,7 +424,10 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
         </div>
 
         {/* 5. Mobile Spacious App-Grade List (< 768px) */}
-        <div className="erp-mobile-only flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white">
+        <div
+          onScroll={lazyRows.onScroll}
+          className="erp-mobile-only erp-scroll-list flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white"
+        >
           {filteredRows.length === 0 ? (
             <div className="py-16 px-4 text-center text-slate-400 text-[15px]">
               <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
@@ -424,7 +435,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {filteredRows.map(row => {
+              {filteredRows.slice(0, lazyRows.visibleCount).map(row => {
                 const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
                 const balSpec = getBalanceColor(cleanBal, row.scope);
                 const balTextColor = cleanBal === 0 ? 'text-slate-500' : balSpec.textClass;
@@ -438,7 +449,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                   <div
                     key={`mob-${row.scope}-${row.id}`}
                     onClick={() => onOpenParty(row)}
-                    className="px-4 py-3.5 bg-white active:bg-blue-50/70 transition cursor-pointer flex items-center justify-between gap-3"
+                    className="erp-list-row px-4 py-3.5 bg-white active:bg-blue-50/70 cursor-pointer flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <div className="w-11 h-11 rounded-full font-black text-[13px] flex items-center justify-center shrink-0 border bg-blue-50 text-blue-700 border-blue-200">
@@ -465,6 +476,13 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                   </div>
                 );
               })}
+              <LazyLoadFooter
+                visibleCount={lazyRows.visibleCount}
+                totalCount={filteredRows.length}
+                hasMore={lazyRows.hasMore}
+                onLoadMore={lazyRows.loadMore}
+                label="parties"
+              />
             </div>
           )}
         </div>
@@ -492,7 +510,7 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                     </td>
                   </tr>
                 ) : (
-                  filteredRows.map(row => {
+                  filteredRows.slice(0, lazyRows.visibleCount).map(row => {
                     const cleanBal = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
                     const giveAmt = cleanBal < 0 ? Math.abs(cleanBal) : 0;
                     const getAmt = cleanBal > 0 ? cleanBal : 0;
@@ -549,6 +567,15 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
                     );
                   })
                 )}
+                <LazyLoadFooter
+                  visibleCount={lazyRows.visibleCount}
+                  totalCount={filteredRows.length}
+                  hasMore={lazyRows.hasMore}
+                  onLoadMore={lazyRows.loadMore}
+                  label="parties"
+                  asTableRow
+                  colSpan={7}
+                />
               </tbody>
               <tfoot>
                 <tr className="bg-blue-50 border-t-2 border-blue-300 font-black text-[14px] text-slate-900">

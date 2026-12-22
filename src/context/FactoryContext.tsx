@@ -91,7 +91,12 @@ import {
 } from '../data/initialFactoryData';
 import { formatCurrency, formatStockInDateTime, isOrderInactiveStatus, safeStringCompare, toComparableString } from '../utils/factoryFormatters';
 import { cleanSize, computeEntryHash } from '../utils/cuttingLedger';
-import { getAdvanceBalance, formatComputerLabel } from '../utils/advanceLedger';
+import {
+  DEFAULT_ADVANCE_CATEGORIES,
+  getAdvanceBalance,
+  formatComputerLabel,
+  normalizeAdvanceCategoryKey
+} from '../utils/advanceLedger';
 import {
   canonicalSizeKey,
   computeUnlinkedExportBillOutEntries,
@@ -510,6 +515,7 @@ interface FactoryContextType {
   canDeleteRecords: boolean;
   canManageUsers: boolean;
   isAuthLoading: boolean;
+  isCoreDataLoading: boolean;
   isRestoringCloudBackup: boolean;
   lastCloudBackupAt: string | null;
   requestAdminLoginOtp: (
@@ -947,7 +953,7 @@ interface FactoryContextType {
     date: string;
     orderId?: string;
     orderNo?: string;
-    entryMode?: 'automatic' | 'manual';
+    entryMode?: 'automatic' | 'manual' | 'without_delivery';
     entryType: 'give' | 'take';
     entryKind?: 'bill' | 'random_entry';
     billCategory?: BillCategory;
@@ -1017,7 +1023,7 @@ interface FactoryContextType {
       date: string;
       orderId?: string;
       orderNo?: string;
-      entryMode?: 'automatic' | 'manual';
+      entryMode?: 'automatic' | 'manual' | 'without_delivery';
       entryType?: 'give' | 'take';
       billCategory?: BillCategory;
       ledgerScope?: 'export' | 'local';
@@ -1088,7 +1094,7 @@ interface FactoryContextType {
     ledgerScope: 'export' | 'local';
     orderId?: string;
     orderNo?: string;
-    entryMode?: 'automatic' | 'manual';
+    entryMode?: 'automatic' | 'manual' | 'without_delivery';
     entryType?: 'give' | 'take';
     entryKind?: 'bill' | 'random_entry';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
@@ -1217,7 +1223,7 @@ interface FactoryContextType {
       ledgerScope: 'export' | 'local';
       orderId?: string;
       orderNo?: string;
-      entryMode?: 'automatic' | 'manual';
+      entryMode?: 'automatic' | 'manual' | 'without_delivery';
       entryType?: 'give' | 'take';
       items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
       adjustments?: ExportBillAdjustment[];
@@ -2391,6 +2397,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     parties: false
   });
   const [snapshotsReadyTick, setSnapshotsReadyTick] = useState(0);
+  const isCoreDataLoading =
+    isFirebaseOnline &&
+    Boolean(db) &&
+    !(snapshotReadyRef.current.parties && snapshotReadyRef.current.orders && snapshotReadyRef.current.exportBills) &&
+    snapshotsReadyTick >= 0;
   const backfilledCuttingIdsRef = useRef<Set<string>>(new Set());
   const isBackfillingCuttingStockRef = useRef(false);
   const isCleaningOrphanExtraRef = useRef(false);
@@ -2791,6 +2802,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!isFirebaseOnline || !db) return;
 
     const unsubs: (() => void)[] = [];
+    let isCancelled = false;
+    const deferredTasks: (() => void)[] = [];
+    const defer = (fn: () => void) => {
+      deferredTasks.push(fn);
+    };
+    let deferredTimer: number | null = null;
     try {
       // 0. erp_companies: ensure primary workspace exists and sync separate Admin & Manager Access Keys
       unsubs.push(onSnapshot(rawCollection(db, 'erp_companies'), snap => {
@@ -2873,8 +2890,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setRawPartyTransactions(list);
       }, err => console.error('Firestore onSnapshot error (party_transactions):', err)));
 
-      // 2c. staff, staff_ledger, attendance
-      unsubs.push(onSnapshot(rawCollection(db, 'staff'), snap => {
+      // 2c. staff, staff_ledger, attendance (deferred to speed up initial screen)
+      defer(() => {
+        if (isCancelled || !db) return;
+        unsubs.push(onSnapshot(rawCollection(db, 'staff'), snap => {
         const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Staff));
         setRawStaff(list);
       }, err => console.error('Firestore onSnapshot error (staff):', err)));
@@ -3184,6 +3203,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
         setRawInvoices(list);
       }, err => console.error('Firestore onSnapshot error (sales_invoices):', err)));
+      });
 
       // 11. order_companies & deleted_order_companies
       unsubs.push(onSnapshot(rawCollection(db, 'order_companies'), snap => {
@@ -3209,8 +3229,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }, err => console.error('Firestore onSnapshot error (deleted_order_companies):', err)));
 
-      // 12. purchases, raw_materials, expenses, cashbook
-      unsubs.push(onSnapshot(rawCollection(db, 'purchases'), snap => {
+      // 12. purchases, raw_materials, expenses, cashbook (deferred to speed up initial screen)
+      defer(() => {
+        if (isCancelled || !db) return;
+        unsubs.push(onSnapshot(rawCollection(db, 'purchases'), snap => {
         const list = snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as Purchase));
         list.sort((a, b) => safeStringCompare(b.date || b.createdAt, a.date || a.createdAt));
         setRawPurchases(list);
@@ -3276,6 +3298,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           setSnapshotsReadyTick(t => t + 1);
         }
       }, err => console.error('Firestore onSnapshot error (recycle_bin):', err)));
+      });
 
       unsubs.push(onSnapshot(rawCollection(db, 'export_bills'), snap => {
         const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ExportBill)));
@@ -3293,7 +3316,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setRawReceiveBills(list);
       }, err => console.error('Firestore onSnapshot error (receive_bills):', err)));
 
-      unsubs.push(onSnapshot(rawCollection(db, 'purchase_orders'), snap => {
+      defer(() => {
+        if (isCancelled || !db) return;
+        unsubs.push(onSnapshot(rawCollection(db, 'purchase_orders'), snap => {
         const list = dedupeById(
           snap.docs
             .filter(d => !d.data()?.isDeleted)
@@ -3342,6 +3367,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         list.sort((a, b) => safeStringCompare(b.date, a.date) || safeStringCompare(b.createdAt, a.createdAt));
         setRawDailyPages(list);
       }, err => console.error('Firestore onSnapshot error (daily_pages):', err)));
+      });
 
       unsubs.push(onSnapshot(rawCollection(db, 'erp_users'), snap => {
         const list = dedupeById(
@@ -3393,11 +3419,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setRawErpUsers(list);
       }, err => console.error('Firestore onSnapshot error (erp_users):', err)));
 
-      unsubs.push(onSnapshot(rawCollection(db, 'erp_notifications'), snap => {
-        const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ErpNotification)));
-        list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
-        setRawErpNotifications(list);
-      }, err => console.error('Firestore onSnapshot error (erp_notifications):', err)));
+      defer(() => {
+        if (isCancelled || !db) return;
+        unsubs.push(onSnapshot(rawCollection(db, 'erp_notifications'), snap => {
+          const list = dedupeById(snap.docs.map(d => ({ ...d.data(), id: d.id, companyId: getDocCompanyId(d.data()) } as ErpNotification)));
+          list.sort((a, b) => safeStringCompare(b.createdAt, a.createdAt));
+          setRawErpNotifications(list);
+        }, err => console.error('Firestore onSnapshot error (erp_notifications):', err)));
+      });
 
       unsubs.push(onSnapshot(rawCollection(db, 'advance_parties'), snap => {
         const list = dedupeById(
@@ -3452,7 +3481,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }, err => console.error('Firestore onSnapshot error (advance_entries):', err)));
 
-      unsubs.push(onSnapshot(rawCollection(db, 'audit_logs'), snap => {
+      defer(() => {
+        if (isCancelled || !db) return;
+        unsubs.push(onSnapshot(rawCollection(db, 'audit_logs'), snap => {
         const list: AuditLogEntry[] = snap.docs.map(d => {
           const data = d.data();
           const stVal = data.serverTimestamp;
@@ -3471,11 +3502,30 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         list.sort((a, b) => safeStringCompare(b.serverTimestamp || b.timestamp || '', a.serverTimestamp || a.timestamp || ''));
         setRawAuditLogs(list);
       }, err => console.error('Firestore onSnapshot error (audit_logs):', err)));
+      });
+
+      // Start secondary background listeners after first paint so initial screen opens instantaneously
+      if (deferredTasks.length > 0) {
+        deferredTimer = window.setTimeout(() => {
+          if (isCancelled) return;
+          for (const task of deferredTasks) {
+            try {
+              task();
+            } catch (err) {
+              console.warn('Deferred listener setup notice:', err);
+            }
+          }
+        }, 200);
+      }
     } catch (e) {
       console.warn('Firestore onSnapshot setup notice:', e);
     }
 
     return () => {
+      isCancelled = true;
+      if (deferredTimer !== null) {
+        window.clearTimeout(deferredTimer);
+      }
       unsubs.forEach(unsub => unsub());
     };
   }, []);
@@ -4946,6 +4996,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...data,
       id,
       currentBalance: data.openingBalance || 0,
+      ...(data.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
       createdAt: now,
       updatedAt: now
     };
@@ -6997,7 +7048,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     date: string;
     orderId?: string;
     orderNo?: string;
-    entryMode?: 'automatic' | 'manual';
+    entryMode?: 'automatic' | 'manual' | 'without_delivery';
     entryType: 'give' | 'take';
     entryKind?: 'bill' | 'random_entry';
     billCategory?: BillCategory;
@@ -7185,7 +7236,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let autoLinkedDeliveryIds: string[] = [];
     if (params.linkedDeliveryIds && params.linkedDeliveryIds.length > 0 && effBillCategory !== 'material_receipt') {
       autoLinkedDeliveryIds = Array.from(new Set(params.linkedDeliveryIds.filter(Boolean)));
-    } else if (effBillCategory !== 'material_receipt' && params.orderId && pairs > 0 && params.entryMode !== 'manual') {
+    } else if (effBillCategory !== 'material_receipt' && params.orderId && pairs > 0 && params.entryMode === 'automatic') {
       const alreadyLinkedIds = new Set<string>();
       exportBills
         .filter(b => b.orderId === params.orderId && !b.isCancelled)
@@ -7384,9 +7435,17 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (hasParty) {
       const billTxId = uniqueId('ptx-exb');
       const mainTxType: 'credit' | 'debit' =
-        amount < 0
-          ? (effEntryType === 'give' ? 'debit' : 'credit')
-          : (effEntryType === 'give' ? 'credit' : 'debit');
+        effScope === 'local'
+          ? (amount < 0
+              ? (effEntryType === 'give' ? 'credit' : 'debit')
+              : (effEntryType === 'give' ? 'debit' : 'credit'))
+          : (amount < 0
+              ? (effEntryType === 'give' ? 'debit' : 'credit')
+              : (effEntryType === 'give' ? 'credit' : 'debit'));
+      const oppTxType: 'credit' | 'debit' =
+        effScope === 'local'
+          ? (effEntryType === 'give' ? 'credit' : 'debit')
+          : (effEntryType === 'give' ? 'debit' : 'credit');
       newTxs.push({
         id: billTxId,
         partyId: cleanPartyId,
@@ -7404,6 +7463,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         exportBillId: billId,
         entryType: effEntryType,
         entryKind: params.entryKind || 'bill',
+        ...(effScope === 'local' ? { signRuleVersion: 2 } : {}),
         createdAt: now
       });
 
@@ -7413,7 +7473,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           id: payTxId,
           partyId: cleanPartyId,
           partyName: cleanCompanyName,
-          type: effEntryType === 'give' ? 'debit' : 'credit',
+          type: oppTxType,
           amount: initialPaidAmt,
           date: bill.date,
           description: `${effEntryType === 'give' ? 'Payment Given' : 'Payment Received'} - ${bill.billNo}`,
@@ -7424,6 +7484,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           orderNo: bill.orderNo,
           exportBillId: billId,
           entryType: effEntryType,
+          ...(effScope === 'local' ? { signRuleVersion: 2 } : {}),
           createdAt: now
         });
       }
@@ -7433,7 +7494,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           id: uniqueId('ptx-advcut'),
           partyId: cleanPartyId,
           partyName: cleanCompanyName,
-          type: effEntryType === 'give' ? 'debit' : 'credit',
+          type: effEntryType === 'give' ? 'credit' : 'debit',
           amount: advLedgerCutAmt,
           date: bill.date,
           description: `Advance Cut (Advance Ledger: ${advLedgerAdj.advancePartyName}) - Bill #${bill.billNo} (Bill ${amount.toLocaleString()} - Advance Cut ${advLedgerCutAmt.toLocaleString()} = Payable ${payableNowAmount.toLocaleString()})`,
@@ -7445,12 +7506,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           exportBillId: billId,
           entryType: effEntryType,
           billAdjustmentType: 'advance_ledger_cut',
+          signRuleVersion: 2,
           createdAt: now
         });
       }
 
       if (isLocalPaper) {
-        const adjTxType: 'credit' | 'debit' = effEntryType === 'give' ? 'debit' : 'credit';
+        const adjTxType: 'credit' | 'debit' = effEntryType === 'give' ? 'credit' : 'debit';
         if (effectiveAdvanceAmt > 0) {
           newTxs.unshift({
             id: uniqueId('ptx-adv'),
@@ -7799,7 +7861,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       date: string;
       orderId?: string;
       orderNo?: string;
-      entryMode?: 'automatic' | 'manual';
+      entryMode?: 'automatic' | 'manual' | 'without_delivery';
       entryType?: 'give' | 'take';
       billCategory?: BillCategory;
       ledgerScope?: 'export' | 'local';
@@ -7846,7 +7908,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       markPaid?: boolean;
     }
   ): Promise<ExportBill> => {
-    const existing = exportBills.find(b => b.id === billId);
+    let existing = exportBills.find(b => b.id === billId);
+    if (!existing && db) {
+      const snap = await getDoc(doc(db, 'export_bills', billId));
+      if (snap.exists()) {
+        existing = { ...(snap.data() as ExportBill), id: snap.id };
+      }
+    }
     if (!existing) throw new Error('Export bill not found.');
     const now = new Date().toISOString();
     const cleanItems = Array.isArray(updates.items)
@@ -8154,9 +8222,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       linkedTxs.forEach(t => {
         if (linkedBillTx && t.id === linkedBillTx.id) {
           const nextMainTxType: 'credit' | 'debit' =
-            newAmount < 0
-              ? (nextType === 'give' ? 'debit' : 'credit')
-              : (nextType === 'give' ? 'credit' : 'debit');
+            nextScope === 'local'
+              ? (newAmount < 0
+                  ? (nextType === 'give' ? 'credit' : 'debit')
+                  : (nextType === 'give' ? 'debit' : 'credit'))
+              : (newAmount < 0
+                  ? (nextType === 'give' ? 'debit' : 'credit')
+                  : (nextType === 'give' ? 'credit' : 'debit'));
           txsToUpsert.push({
             ...t,
             partyId: nextPartyId,
@@ -8169,25 +8241,31 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             billNo: updatedBill.billNo,
             orderNo: updatedBill.orderNo || '',
             totalPairs: newPairs,
-            description: updatedBill.description || `Bill ${updatedBill.billNo}`
+            description: updatedBill.description || `Bill ${updatedBill.billNo}`,
+            ...(nextScope === 'local' ? { signRuleVersion: 2 } : {})
           });
         } else if (t.referenceType === 'cash_payment' && !t.billAdjustmentType) {
           if (updates.markPaid === false || (isLocalPaperUpdate && updates.paidAmount !== undefined && nextPaidAmount <= 0)) {
             txsToDelete.push(t.id);
           } else if (updates.markPaid === true || (isLocalPaperUpdate && updates.paidAmount !== undefined && nextPaidAmount > 0)) {
             if (linkedPaymentTxs[0] && t.id === linkedPaymentTxs[0].id) {
+              const nextPayType: 'credit' | 'debit' =
+                nextScope === 'local'
+                  ? (nextType === 'give' ? 'credit' : 'debit')
+                  : (nextType === 'give' ? 'debit' : 'credit');
               txsToUpsert.push({
                 ...t,
                 partyId: nextPartyId,
                 partyName: nextCompanyName,
-                type: nextType === 'give' ? 'debit' : 'credit',
+                type: nextPayType,
                 entryType: nextType,
                 ledgerScope: nextScope,
                 amount: nextPaidAmount,
                 date: updatedBill.date,
                 billNo: updatedBill.billNo,
                 orderNo: updatedBill.orderNo || '',
-                description: `${nextType === 'give' ? 'Payment Given' : 'Payment Received'} - ${updatedBill.billNo}`
+                description: `${nextType === 'give' ? 'Payment Given' : 'Payment Received'} - ${updatedBill.billNo}`,
+                ...(nextScope === 'local' ? { signRuleVersion: 2 } : {})
               });
             } else {
               txsToDelete.push(t.id);
@@ -8215,9 +8293,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       if (!linkedBillTx) {
         const nextMainTxType: 'credit' | 'debit' =
-          newAmount < 0
-            ? (nextType === 'give' ? 'debit' : 'credit')
-            : (nextType === 'give' ? 'credit' : 'debit');
+          nextScope === 'local'
+            ? (newAmount < 0
+                ? (nextType === 'give' ? 'credit' : 'debit')
+                : (nextType === 'give' ? 'debit' : 'credit'))
+            : (newAmount < 0
+                ? (nextType === 'give' ? 'debit' : 'credit')
+                : (nextType === 'give' ? 'credit' : 'debit'));
         txsToUpsert.push({
           id: uniqueId('ptx-exb'),
           partyId: nextPartyId,
@@ -8234,15 +8316,20 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           totalPairs: newPairs,
           exportBillId: billId,
           entryType: nextType,
+          ...(nextScope === 'local' ? { signRuleVersion: 2 } : {}),
           createdAt: now
         });
       }
       if ((updates.markPaid === true || (isLocalPaperUpdate && nextPaidAmount > 0)) && linkedPaymentTxs.length === 0) {
+        const nextPayType: 'credit' | 'debit' =
+          nextScope === 'local'
+            ? (nextType === 'give' ? 'credit' : 'debit')
+            : (nextType === 'give' ? 'debit' : 'credit');
         txsToUpsert.push({
           id: uniqueId('ptx-exp'),
           partyId: nextPartyId,
           partyName: nextCompanyName,
-          type: nextType === 'give' ? 'debit' : 'credit',
+          type: nextPayType,
           amount: nextPaidAmount,
           date: updatedBill.date,
           description: `${nextType === 'give' ? 'Payment Given' : 'Payment Received'} - ${updatedBill.billNo}`,
@@ -8253,6 +8340,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           orderNo: updatedBill.orderNo || '',
           exportBillId: billId,
           entryType: nextType,
+          ...(nextScope === 'local' ? { signRuleVersion: 2 } : {}),
           createdAt: now
         });
       }
@@ -8282,14 +8370,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               }),
               partyId: nextPartyId,
               partyName: nextCompanyName,
-              type: nextType === 'give' ? 'debit' : 'credit',
+              type: nextType === 'give' ? 'credit' : 'debit',
               amount: spec.amt,
               date: updatedBill.date,
               description: `${spec.label}${spec.note ? ` (${spec.note})` : ''}`,
               ledgerScope: 'local',
               billNo: updatedBill.billNo,
               orderNo: updatedBill.orderNo || '',
-              entryType: nextType
+              entryType: nextType,
+              signRuleVersion: 2
             });
           } else if (existingAdj) {
             txsToDelete.push(existingAdj.id);
@@ -8351,7 +8440,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     };
 
-    const nextBillsList = exportBills.map(b => (b.id === billId ? updatedBill : b));
+    const nextBillsList = exportBills.some(b => b.id === billId)
+      ? exportBills.map(b => (b.id === billId ? updatedBill : b))
+      : [updatedBill, ...exportBills];
     const nextDeliveryList = [
       ...addedDeliveries,
       ...deliveryHistory
@@ -8525,27 +8616,31 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     for (let idx = nextItemsLen; idx < prevItemsLen; idx++) {
       staleExpIdsToDelete.push(`expbill-${billId}-${idx}`);
     }
-    if (activeExpIdsToUnmark.length > 0) {
-      await unmarkDeliveriesDeleted(activeExpIdsToUnmark);
+    try {
+      if (activeExpIdsToUnmark.length > 0) {
+        await unmarkDeliveriesDeleted(activeExpIdsToUnmark);
+      }
+      if (staleExpIdsToDelete.length > 0 && db) {
+        const staleDelBatch = writeBatch(db);
+        staleExpIdsToDelete.forEach(sId => staleDelBatch.delete(doc(db!, 'stock_delivery_history', sId)));
+        await staleDelBatch.commit().catch(() => {});
+      }
+      const cleanedDeliveryList = staleExpIdsToDelete.length > 0
+        ? nextDeliveryList.filter(d => !staleExpIdsToDelete.includes(d.id))
+        : nextDeliveryList;
+      if ((existing.billCategory !== 'material_receipt' || nextBillCategory !== 'material_receipt') && affectedStockArticles.length > 0) {
+        await resyncStockFromHistory(affectedStockArticles, {
+          silent: true,
+          skipUnmarkDeleted: true,
+          exportBillsOverride: nextBillsList,
+          deliveryHistoryOverride: cleanedDeliveryList,
+          ordersOverride: nextOrdersForResync
+        });
+      }
+    } catch (resyncErr) {
+      console.warn('Bill updated, post-commit stock resync note:', resyncErr);
     }
-    if (staleExpIdsToDelete.length > 0 && db) {
-      const staleDelBatch = writeBatch(db);
-      staleExpIdsToDelete.forEach(sId => staleDelBatch.delete(doc(db!, 'stock_delivery_history', sId)));
-      await staleDelBatch.commit().catch(() => {});
-    }
-    const cleanedDeliveryList = staleExpIdsToDelete.length > 0
-      ? nextDeliveryList.filter(d => !staleExpIdsToDelete.includes(d.id))
-      : nextDeliveryList;
-    if ((existing.billCategory !== 'material_receipt' || nextBillCategory !== 'material_receipt') && affectedStockArticles.length > 0) {
-      await resyncStockFromHistory(affectedStockArticles, {
-        silent: true,
-        skipUnmarkDeleted: true,
-        exportBillsOverride: nextBillsList,
-        deliveryHistoryOverride: cleanedDeliveryList,
-        ordersOverride: nextOrdersForResync
-      });
-    }
-    showToast(`Bill ${updatedBill.billNo} updated`);
+    showToast(`Bill Updated — ${updatedBill.billNo}`);
     return updatedBill;
   };
 
@@ -9678,7 +9773,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         id: uniqueId('ptx-exb'),
         partyId: targetParty.id,
         partyName: targetParty.name,
-        type: effType === 'give' ? 'credit' : 'debit',
+        type: billScope === 'local'
+          ? (effType === 'give' ? 'debit' : 'credit')
+          : (effType === 'give' ? 'credit' : 'debit'),
         amount: Number(existing.billAmount) || 0,
         date: existing.date,
         description: existing.description || `Bill ${existing.billNo}`,
@@ -9690,6 +9787,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalPairs: Number(existing.totalPairs) || 0,
         exportBillId: existing.id,
         entryType: effType,
+        ...(billScope === 'local' ? { signRuleVersion: 2 } : {}),
         createdAt: now
       });
     }
@@ -9811,7 +9909,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ledgerScope: 'export' | 'local';
     orderId?: string;
     orderNo?: string;
-    entryMode?: 'automatic' | 'manual';
+    entryMode?: 'automatic' | 'manual' | 'without_delivery';
     entryKind?: 'bill' | 'random_entry';
     entryType?: 'give' | 'take';
     items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
@@ -9943,7 +10041,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const effRcvEntryType: 'give' | 'take' | undefined = params.entryType;
     const effRcvTxType: 'credit' | 'debit' = effRcvEntryType
       ? (params.ledgerScope === 'local'
-          ? (effRcvEntryType === 'give' ? 'credit' : 'debit')
+          ? (effRcvEntryType === 'give' ? 'debit' : 'credit')
           : (effRcvEntryType === 'take' ? 'debit' : 'credit'))
       : 'credit';
 
@@ -10021,6 +10119,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalPairs: qtyNum,
         receiveDate: effDate,
         entryKind: params.entryKind || 'bill',
+        ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
         createdAt: now
       });
 
@@ -10059,6 +10158,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ledgerScope: params.ledgerScope,
           billNo: cleanBillNo,
           orderNo: params.orderNo || undefined,
+          ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
           createdAt: now
         });
       }
@@ -11067,14 +11167,22 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       )
     );
     if (affectedStockArticles.length > 0) {
-      await resyncStockFromHistory(affectedStockArticles, {
-        silent: true,
-        skipUnmarkDeleted: true,
-        advanceEntriesOverride: nextAdvEntries
-      });
+      try {
+        await resyncStockFromHistory(affectedStockArticles, {
+          silent: true,
+          skipUnmarkDeleted: true,
+          advanceEntriesOverride: nextAdvEntries
+        });
+      } catch (resyncErr) {
+        console.warn('Advance bill updated, post-commit stock resync note:', resyncErr);
+      }
     }
 
-    showToast(`Advance ${data.entryKind === 'bill' ? `Bill ${cleanBillNo || ''}` : 'Entry'} updated`);
+    showToast(
+      data.entryKind === 'bill'
+        ? `Bill Updated${cleanBillNo ? ` — ${cleanBillNo}` : ''}`
+        : 'Advance Entry updated'
+    );
     return updatedEntry;
   };
 
@@ -11351,7 +11459,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ledgerScope: 'export' | 'local';
       orderId?: string;
       orderNo?: string;
-      entryMode?: 'automatic' | 'manual';
+      entryMode?: 'automatic' | 'manual' | 'without_delivery';
       entryType?: 'give' | 'take';
       items?: Array<{ id: string; article: string; size: string; qty: number; rate: number; amount: number }>;
       adjustments?: ExportBillAdjustment[];
@@ -11370,7 +11478,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       attachments?: BillAttachment[];
     }
   ): Promise<ReceiveBill> => {
-    const existing = receiveBills.find(r => r.id === receiveBillId);
+    let existing = receiveBills.find(r => r.id === receiveBillId);
+    if (!existing && db) {
+      const snap = await getDoc(doc(db, 'receive_bills', receiveBillId));
+      if (snap.exists()) {
+        existing = { ...(snap.data() as ReceiveBill), id: snap.id };
+      }
+    }
     if (!existing) throw new Error('Receive bill not found.');
 
     if (existing.createdCuttingByReceiveBill && Array.isArray(existing.linkedCuttingIds) && existing.linkedCuttingIds.length > 0) {
@@ -11451,7 +11565,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const effEntryType: 'give' | 'take' | undefined = params.entryType ?? existing.entryType;
     const effMainTxType: 'credit' | 'debit' = effEntryType
       ? (params.ledgerScope === 'local'
-          ? (effEntryType === 'give' ? 'credit' : 'debit')
+          ? (effEntryType === 'give' ? 'debit' : 'credit')
           : (effEntryType === 'take' ? 'debit' : 'credit'))
       : 'credit';
 
@@ -11577,6 +11691,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           orderNo: params.orderNo || undefined,
           totalPairs: totalPairsNum,
           receiveDate: effDate,
+          ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
           createdAt: now
         });
       }
@@ -11627,14 +11742,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await batch.commit();
     }
 
-    setReceiveBills(prev => prev.map(r => (r.id === receiveBillId ? updatedRecord : r)));
+    setReceiveBills(prev =>
+      prev.some(r => r.id === receiveBillId)
+        ? prev.map(r => (r.id === receiveBillId ? updatedRecord : r))
+        : [updatedRecord, ...prev]
+    );
     setPartyTransactions(nextAllTxs);
     if (nextBalances.size > 0) {
       setParties(prev =>
         prev.map(p => (nextBalances.has(p.id) ? { ...p, currentBalance: nextBalances.get(p.id)!, updatedAt: now } : p))
       );
     }
-    showToast(`Receive Bill ${cleanBillNo} updated`);
+    showToast(`Bill Updated — ${cleanBillNo}`);
     return updatedRecord;
   };
 
@@ -12177,9 +12296,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     const now = new Date().toISOString();
     const txId = uniqueId('ptx-loc');
-    // Match Local Ledger Statement columns:
-    // You Gave (Credit/Payable) -> 'credit' (Red) | You Got (Debit/Receivable) -> 'debit' (Green)
-    const txType: 'credit' | 'debit' = params.entryKind === 'you_gave' ? 'credit' : 'debit';
+    // Unified rule across Local, Export & Advance:
+    // You Gave -> 'debit' (Red, +) | You Got -> 'credit' (Green, -)
+    const txType: 'credit' | 'debit' = params.entryKind === 'you_gave' ? 'debit' : 'credit';
     const cleanAttachments = Array.isArray(params.attachments) ? params.attachments.filter(a => a && a.url) : [];
     const newTx: PartyTransaction = {
       id: txId,
@@ -12195,6 +12314,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entryType: params.entryKind === 'you_gave' ? 'give' : 'take',
       entryKind: params.entryKindMode || 'random_entry',
       attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
+      signRuleVersion: 2,
       createdAt: now
     };
 
@@ -12260,7 +12380,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextEntryType: 'give' | 'take' | undefined =
       updates.type !== undefined
         ? effScope === 'local'
-          ? (nextType === 'credit' ? 'give' : 'take')
+          ? (nextType === 'debit' ? 'give' : 'take')
           : (nextType === 'debit' ? 'take' : 'give')
         : existing.entryType;
 
@@ -12418,7 +12538,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const effScope: 'local' | 'export' =
       existing.ledgerScope === 'local' || targetParty?.ledgerScope === 'local' ? 'local' : 'export';
     const nextType: 'debit' | 'credit' = existing.type === 'debit' ? 'credit' : 'debit';
-    const nextIsYouGave = effScope === 'local' ? nextType === 'credit' : nextType === 'debit';
+    const nextIsYouGave = nextType === 'debit';
     const nextEntryType: 'give' | 'take' =
       effScope === 'local'
         ? (nextIsYouGave ? 'give' : 'take')
@@ -12497,10 +12617,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextEntryType: 'give' | 'take' = curType === 'give' ? 'take' : 'give';
     const rawAmt = Number(existing.billAmount) || 0;
     const nextTxType: 'credit' | 'debit' =
-      rawAmt < 0
-        ? (nextEntryType === 'give' ? 'debit' : 'credit')
-        : (nextEntryType === 'give' ? 'credit' : 'debit');
-    const nextIsYouGave = effScope === 'local' ? nextTxType === 'credit' : nextTxType === 'debit';
+      effScope === 'local'
+        ? (rawAmt < 0
+            ? (nextEntryType === 'give' ? 'credit' : 'debit')
+            : (nextEntryType === 'give' ? 'debit' : 'credit'))
+        : (rawAmt < 0
+            ? (nextEntryType === 'give' ? 'debit' : 'credit')
+            : (nextEntryType === 'give' ? 'credit' : 'debit'));
+    const nextIsYouGave = nextTxType === 'debit';
 
     const updatedBill: ExportBill = {
       ...existing,
@@ -12577,9 +12701,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const nextEntryType: 'give' | 'take' = effScope === 'local'
       ? (nextIsYouGave ? 'give' : 'take')
       : (nextIsYouGave ? 'take' : 'give');
-    const nextTxType: 'credit' | 'debit' = effScope === 'local'
-      ? (nextIsYouGave ? 'credit' : 'debit')
-      : (nextIsYouGave ? 'debit' : 'credit');
+    const nextTxType: 'credit' | 'debit' = nextIsYouGave ? 'debit' : 'credit';
 
     const updatedRb: ReceiveBill = {
       ...existing,
@@ -12842,7 +12964,9 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             id: uniqueId('ptx-exb'),
             partyId: nextPartyId,
             partyName: nextCustomerName,
-            type: effType === 'give' ? 'credit' : 'debit',
+            type: b.ledgerScope === 'local'
+              ? (effType === 'give' ? 'debit' : 'credit')
+              : (effType === 'give' ? 'credit' : 'debit'),
             amount: Number(b.billAmount) || 0,
             date: b.date,
             description: b.description || `Bill ${b.billNo}`,
@@ -12854,6 +12978,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             totalPairs: b.totalPairs,
             exportBillId: b.id,
             entryType: effType,
+            ...(b.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
             createdAt: now
           });
         }
@@ -13427,13 +13552,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               { key: 'cutter_maker', defName: 'Cutter Makers' }
             ]
           : targetScope === 'advance'
-            ? [
-                { key: 'cutter', defName: 'Cutter' },
-                { key: 'maker', defName: 'Maker' },
-                { key: 'leather_supplier', defName: 'Leather Suppliers' },
-                { key: 'packing', defName: 'Packing' },
-                { key: 'other', defName: 'Other' }
-              ]
+            ? DEFAULT_ADVANCE_CATEGORIES.map(c => ({ key: c.key, defName: c.name }))
             : [
                 { key: 'customer', defName: 'Customers' },
                 { key: 'supplier', defName: 'Suppliers' },
@@ -13482,7 +13601,12 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const renameCustomPartyCategory = async (id: string, name: string, color?: CustomCategoryColor): Promise<void> => {
     const target = (customPartyCategories || []).find(c => c.id === id);
     if (!target) throw new Error('Category not found.');
-    const targetScope: 'local' | 'export' = target.ledgerScope === 'local' ? 'local' : 'export';
+    const targetScope: 'local' | 'export' | 'advance' =
+      target.ledgerScope === 'advance'
+        ? 'advance'
+        : target.ledgerScope === 'local'
+          ? 'local'
+          : 'export';
     await renameLedgerCategory({ scope: targetScope, categoryKey: id, name, color });
   };
 
@@ -13517,13 +13641,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             { key: 'cutter_maker', defName: 'Cutter Makers' }
           ]
         : scope === 'advance'
-          ? [
-              { key: 'cutter', defName: 'Cutter' },
-              { key: 'maker', defName: 'Maker' },
-              { key: 'leather_supplier', defName: 'Leather Suppliers' },
-              { key: 'packing', defName: 'Packing' },
-              { key: 'other', defName: 'Other' }
-            ]
+          ? DEFAULT_ADVANCE_CATEGORIES.map(c => ({ key: c.key, defName: c.name }))
           : [
               { key: 'customer', defName: 'Customers' },
               { key: 'supplier', defName: 'Suppliers' },
@@ -13599,32 +13717,19 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const cid = activeCompanyIdRef.current;
 
     if (scope === 'advance') {
-      const advBuiltInKeys = ['cutter', 'maker', 'leather_supplier', 'packing', 'other'];
+      const advBuiltInKeys = DEFAULT_ADVANCE_CATEGORIES.map(c => c.key);
       const isBuiltInKey = advBuiltInKeys.includes(categoryKey);
       const customTarget = !isBuiltInKey ? (customPartyCategories || []).find(c => c.id === categoryKey) : undefined;
       if (!isBuiltInKey && !customTarget) {
         throw new Error('Category not found.');
       }
 
-      const normAdv = (raw?: string): string => {
-        const clean = (raw || '').trim().toLowerCase();
-        if (!clean) return 'other';
-        if (clean === 'cutter' || clean === 'cutters' || clean === 'cutting_man' || clean === 'cutter_maker') return 'cutter';
-        if (clean === 'maker' || clean === 'makers' || clean === 'stitcher') return 'maker';
-        if (clean === 'leather_supplier' || clean === 'leather_suppliers' || clean === 'leather supplier' || clean === 'leather suppliers' || clean === 'supplier') {
-          return 'leather_supplier';
-        }
-        if (clean === 'packing' || clean === 'packers') return 'packing';
-        if (clean === 'other') return 'other';
-        return clean;
-      };
-
       const advCustomCats = (customPartyCategories || []).filter(c => c.ledgerScope === 'advance');
       const affectedAdvParties = (advanceParties || []).filter(p => {
         const customMatch = advCustomCats.find(
           c => c.id === p.category || c.name.trim().toLowerCase() === (p.category || '').trim().toLowerCase()
         );
-        const effKey = customMatch ? customMatch.id : normAdv(p.category);
+        const effKey = customMatch ? customMatch.id : normalizeAdvanceCategoryKey(p.category);
         return effKey === categoryKey;
       });
 
@@ -29997,6 +30102,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         canDeleteRecords,
         canManageUsers,
         isAuthLoading,
+        isCoreDataLoading,
         isRestoringCloudBackup,
         lastCloudBackupAt,
         requestAdminLoginOtp,

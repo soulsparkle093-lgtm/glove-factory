@@ -219,8 +219,10 @@ export const BillAttachmentsField: React.FC<BillAttachmentsFieldProps> = ({
                   </div>
                 ) : (
                   <img
-                    src={att.url}
+                    src={att.thumbUrl || att.url}
                     alt={att.name}
+                    loading="lazy"
+                    decoding="async"
                     className="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-slate-100 shrink-0"
                   />
                 )}

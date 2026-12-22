@@ -22,7 +22,7 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
   currency,
   disabled = false
 }) => {
-  const { advanceParties = [], advanceEntries = [], customPartyCategories = [] } = useFactory();
+  const { advanceParties = [], advanceEntries = [], customPartyCategories = [], settings } = useFactory();
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true
   );
@@ -191,7 +191,7 @@ export const AdvanceAdjustmentSection: React.FC<AdvanceAdjustmentSectionProps> =
               const bal = getAdvanceBalance(p.id, advanceEntries);
               return (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCats)}) — Bal: {formatCurrency(bal, currency)}
+                  {p.name} ({getAdvanceCategoryLabel(p.category, advanceCustomCats, settings.ledgerCategoryMeta)}) — Bal: {formatCurrency(bal, currency)}
                 </option>
               );
             })}

@@ -84,7 +84,7 @@ const parseAdvNum = (val: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
-const hasExplicitOpeningEntry = (entries: AdvanceEntry[]): boolean =>
+export const hasExplicitOpeningEntry = (entries: AdvanceEntry[]): boolean =>
   entries.some(
     e =>
       (e.refNo || '').trim().toUpperCase() === 'OPENING' ||

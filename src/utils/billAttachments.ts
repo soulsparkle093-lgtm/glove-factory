@@ -26,7 +26,12 @@ const readFileAsDataUrl = (file: File): Promise<string> =>
     reader.readAsDataURL(file);
   });
 
-const compressImageFileToDataUrl = (file: File): Promise<string> =>
+const MAX_IMAGE_DIMENSION = 1200;
+const THUMB_MAX_DIMENSION = 200;
+
+const compressImageFileToDataUrls = (
+  file: File
+): Promise<{ url: string; thumbUrl: string }> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
@@ -56,11 +61,15 @@ const compressImageFileToDataUrl = (file: File): Promise<string> =>
           return canvas.toDataURL('image/jpeg', quality);
         };
 
-        let out = tryEncode(1400, 0.72);
-        if (out.length > 260 * 1024) {
-          out = tryEncode(1050, 0.56);
+        let out = tryEncode(MAX_IMAGE_DIMENSION, 0.72);
+        if (out.length > 220 * 1024) {
+          out = tryEncode(1000, 0.58);
         }
-        resolve(out);
+        if (out.length > 220 * 1024) {
+          out = tryEncode(840, 0.5);
+        }
+        const thumbUrl = tryEncode(THUMB_MAX_DIMENSION, 0.5);
+        resolve({ url: out, thumbUrl });
       };
       img.src = src;
     };
@@ -74,7 +83,10 @@ export const readBillAttachmentFiles = async (
   const files = Array.from(fileList || []);
   if (files.length === 0) return { added: [] };
 
-  let usedBytes = existing.reduce((sum, a) => sum + String(a.url || '').length, 0);
+  let usedBytes = existing.reduce(
+    (sum, a) => sum + String(a.url || '').length + String(a.thumbUrl || '').length,
+    0
+  );
   const added: BillAttachment[] = [];
   const rejected: string[] = [];
 
@@ -87,18 +99,22 @@ export const readBillAttachmentFiles = async (
     }
 
     try {
-      const dataUrl = isImg ? await compressImageFileToDataUrl(file) : await readFileAsDataUrl(file);
-      if (usedBytes + dataUrl.length > MAX_BILL_ATTACHMENTS_BYTES) {
+      const encoded = isImg
+        ? await compressImageFileToDataUrls(file)
+        : { url: await readFileAsDataUrl(file), thumbUrl: undefined };
+      const addedLen = encoded.url.length + String(encoded.thumbUrl || '').length;
+      if (usedBytes + addedLen > MAX_BILL_ATTACHMENTS_BYTES) {
         rejected.push(`${file.name} (total attachment limit ~720 KB exceeded)`);
         continue;
       }
-      usedBytes += dataUrl.length;
+      usedBytes += addedLen;
       added.push({
         id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         name: file.name || (isPdf ? 'attachment.pdf' : 'image.jpg'),
         type: isPdf ? 'application/pdf' : 'image/jpeg',
-        url: dataUrl,
-        size: file.size || Math.round((dataUrl.length * 3) / 4),
+        url: encoded.url,
+        ...(encoded.thumbUrl ? { thumbUrl: encoded.thumbUrl } : {}),
+        size: Math.round((encoded.url.length * 3) / 4),
         addedAt: new Date().toISOString()
       });
     } catch {

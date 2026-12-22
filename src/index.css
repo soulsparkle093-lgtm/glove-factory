@@ -93,7 +93,20 @@
   overflow-wrap: anywhere;
 }
 
-/* Mobile (small screen): 1-column friendly touch spacing, zero overlap */
+/* Smooth native-feeling scrollable lists (especially on mobile) */
+.erp-scroll-list {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  contain: layout style;
+}
+
+/* Skip layout/paint of off-screen rows while keeping exact dimensions */
+.erp-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 64px;
+}
+
+/* Mobile (small screen): 1-column friendly touch spacing, zero overlap, lighter GPU effects */
 @media (max-width: 640px) {
   .erp-mobile-stack {
     display: flex;
@@ -104,6 +117,26 @@
 
   .erp-touch-btn {
     min-height: 44px;
+  }
+}
+
+/* Reduce heavy GPU blur/shadow/animation overhead on mobile for smooth 60fps scrolling */
+@media (max-width: 768px) {
+  .backdrop-blur-xs,
+  .backdrop-blur-sm,
+  .backdrop-blur,
+  .backdrop-blur-md {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .shadow-xl,
+  .shadow-2xl {
+    box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.14) !important;
+  }
+
+  .shadow-lg {
+    box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.10) !important;
   }
 }
 
