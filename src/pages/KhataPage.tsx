@@ -1458,11 +1458,11 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
         const compTxs = (txsByPartyId.get(p.id) || []).filter(t => t.ledgerScope !== 'export');
         const opening = Number(p.openingBalance) || 0;
         const totalGave =
-          compTxs.filter(t => t.type !== 'debit').reduce((s, t) => s + (Number(t.amount) || 0), 0) +
-          Math.abs(Math.min(0, opening));
-        const totalGot =
           compTxs.filter(t => t.type === 'debit').reduce((s, t) => s + (Number(t.amount) || 0), 0) +
           Math.max(0, opening);
+        const totalGot =
+          compTxs.filter(t => t.type !== 'debit').reduce((s, t) => s + (Number(t.amount) || 0), 0) +
+          Math.abs(Math.min(0, opening));
 
         let lastActivityDate = safeStr(p.createdAt).slice(0, 10);
         let lastActivityTs = p.createdAt || '';
@@ -1506,8 +1506,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
           billNos: Array.from(billNoSet),
           totalGave,
           totalGot,
-          totalBill: totalGot,
-          totalReceived: totalGave,
+          totalBill: totalGave,
+          totalReceived: totalGot,
           balanceDue: liveBalanceByPartyId.get(p.id) ?? opening,
           lastActivity: lastSortKey,
           lastActivityDate,
@@ -1989,7 +1989,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     return rows.reverse();
   };
 
-  // Dedicated Local Party Statement rows builder (Credit/Payable = You Gave Red, Debit/Receivable = You Got Green)
+  // Dedicated Local Party Statement rows builder (Unified v2 rule: Debit/Receivable = You Gave Red +, Credit/Payable = You Got Green -)
   const buildLocalPartyKhataRows = (party: Party | null) => {
     if (!party) return [];
     const opening = Number(party.openingBalance) || 0;
@@ -3888,10 +3888,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
     await runWithExportBillLock(async () => {
       try {
         if (convertingKhataTxId) {
-          const convType: 'debit' | 'credit' =
-            billModalScope === 'local'
-              ? (directDebitDirection === 'debit' ? 'credit' : 'debit')
-              : directDebitDirection;
+          const convType: 'debit' | 'credit' = directDebitDirection;
           await updateExportTransaction(convertingKhataTxId, {
             amount: amt,
             date: dateStr,
@@ -4825,10 +4822,7 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
       const dateStr = toPlainDateYMD(rcvBillDate) || getTodayKarachiDate();
       await runWithReceiveBillLock(async () => {
         try {
-          const mappedTxType: 'debit' | 'credit' =
-            rcvScope === 'local'
-              ? (rcvRandomDirection === 'debit' ? 'credit' : 'debit')
-              : rcvRandomDirection;
+          const mappedTxType: 'debit' | 'credit' = rcvRandomDirection;
           if (editingReceiveBillId) {
             const convertedId = editingReceiveBillId;
             await convertReceiveBillToRandomEntry({
@@ -19269,8 +19263,8 @@ const KhataPageInner: React.FC<KhataPageProps> = ({ initialMode }) => {
                 partyName: r.party.name,
                 category: r.categoryLabel,
                 lastActivity: r.lastActivityDate || r.lastActivityTs,
-                youGave: orangeReportScope === 'local' ? credits : debits,
-                youGot: orangeReportScope === 'local' ? debits : credits,
+                youGave: debits,
+                youGot: credits,
                 balance: r.balanceDue
               };
             });

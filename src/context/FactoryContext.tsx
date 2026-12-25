@@ -7530,6 +7530,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             exportBillId: billId,
             entryType: effEntryType,
             billAdjustmentType: 'advance',
+            signRuleVersion: 2,
             createdAt: now
           });
         }
@@ -7550,6 +7551,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             exportBillId: billId,
             entryType: effEntryType,
             billAdjustmentType: 'expense',
+            signRuleVersion: 2,
             createdAt: now
           });
         }
@@ -7570,6 +7572,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             exportBillId: billId,
             entryType: effEntryType,
             billAdjustmentType: 'cash_expense',
+            signRuleVersion: 2,
             createdAt: now
           });
         }
@@ -8905,11 +8908,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const effEntryType: 'give' | 'take' = params.entryType ?? (existing.entryType === 'give' ? 'give' : 'take');
     const effTxType: 'debit' | 'credit' =
       effScope === 'local'
-        ? (effEntryType === 'give' ? 'credit' : 'debit')
+        ? (effEntryType === 'give' ? 'debit' : 'credit')
         : (effEntryType === 'give' ? 'credit' : 'debit');
     const cleanBillNo = params.billNo !== undefined ? params.billNo.trim() : (existing.billNo || '').trim();
     const cleanCompanyName = (params.companyName || existing.companyName || 'Party').trim();
-    const effIsYouGave = effScope === 'local' ? effTxType === 'credit' : effTxType === 'debit';
+    const effIsYouGave = effTxType === 'debit';
     const cleanDesc = (params.description || '').trim() || existing.description || (effIsYouGave ? 'You Gave' : 'You Got');
     const cleanDate = (params.date || existing.date || now.slice(0, 10)).slice(0, 10);
 
@@ -8939,6 +8942,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       entryType: effEntryType,
       entryKind: 'random_entry',
       ...(cleanAttachments.length > 0 ? { attachments: cleanAttachments } : {}),
+      ...(effScope === 'local' ? { signRuleVersion: 2 } : {}),
       createdAt: mainOldTx?.createdAt || existing.createdAt || now
     };
 
@@ -9599,6 +9603,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ledgerScope: billScope,
         openingBalance: 0,
         currentBalance: 0,
+        ...(billScope === 'local' ? { signRuleVersion: 2 } : {}),
         createdAt: now,
         updatedAt: now
       };
@@ -10029,6 +10034,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ledgerScope: params.ledgerScope,
           openingBalance: 0,
           currentBalance: 0,
+          ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
           createdAt: now,
           updatedAt: now
         };
@@ -10123,12 +10129,14 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createdAt: now
       });
 
+      const effRcvOppTxType: 'credit' | 'debit' = effRcvTxType === 'debit' ? 'credit' : 'debit';
+
       if (advLedgerCutAmt > 0 && advLedgerAdj) {
         newTxs.unshift({
           id: uniqueId('ptx-rcvadv'),
           partyId: resolvedPartyId,
           partyName: cleanPartyName,
-          type: 'debit',
+          type: effRcvOppTxType,
           amount: advLedgerCutAmt,
           date: effDate,
           description: `Advance Cut (Advance Ledger: ${advLedgerAdj.advancePartyName}) - Bill #${cleanBillNo} (Bill ${amount.toLocaleString()} - Advance Cut ${advLedgerCutAmt.toLocaleString()} = Payable ${payableNowAmount.toLocaleString()})`,
@@ -10136,9 +10144,11 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           referenceId: rbId,
           receiveBillId: rbId,
           ledgerScope: 'local',
+          ...(effRcvEntryType ? { entryType: effRcvEntryType } : {}),
           billNo: cleanBillNo,
           orderNo: params.orderNo || undefined,
           billAdjustmentType: 'advance_ledger_cut',
+          signRuleVersion: 2,
           createdAt: now
         });
       }
@@ -10148,14 +10158,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           id: uniqueId('ptx-rcvp'),
           partyId: resolvedPartyId,
           partyName: cleanPartyName,
-          type: 'debit',
+          type: effRcvOppTxType,
           amount: Math.max(0, amount - advLedgerCutAmt),
           date: effDate,
-          description: `Payment Given - ${cleanBillNo}`,
+          description: `${effRcvOppTxType === 'debit' ? 'Payment Given' : 'Payment Received'} - ${cleanBillNo}`,
           referenceType: 'cash_payment',
           referenceId: rbId,
           receiveBillId: rbId,
           ledgerScope: params.ledgerScope,
+          ...(effRcvEntryType ? { entryType: effRcvEntryType } : {}),
           billNo: cleanBillNo,
           orderNo: params.orderNo || undefined,
           ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
@@ -10406,6 +10417,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...(cleanBillNo ? { billNo: cleanBillNo } : {}),
       entryKind: 'random_entry',
       ...(cleanAttachments.length > 0 ? { attachments: cleanAttachments } : {}),
+      ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
       createdAt: mainOldTx?.createdAt || existing.createdAt || now
     };
 
@@ -11568,6 +11580,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? (effEntryType === 'give' ? 'debit' : 'credit')
           : (effEntryType === 'take' ? 'debit' : 'credit'))
       : 'credit';
+    const effOppTxType: 'credit' | 'debit' = effMainTxType === 'debit' ? 'credit' : 'debit';
 
     const updatedRecord: ReceiveBill = {
       ...existing,
@@ -11638,7 +11651,8 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
             billNo: cleanBillNo,
             orderNo: params.orderNo || undefined,
             totalPairs: totalPairsNum,
-            receiveDate: effDate
+            receiveDate: effDate,
+            ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {})
           });
         } else if (t.referenceType === 'cash_payment') {
           if (params.markPaid === false) {
@@ -11649,13 +11663,15 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 ...t,
                 partyId: nextPartyId,
                 partyName: nextPartyName,
-                type: 'debit',
+                type: effOppTxType,
                 amount,
                 date: effDate,
-                description: `Payment Given - ${cleanBillNo}`,
+                description: `${effOppTxType === 'debit' ? 'Payment Given' : 'Payment Received'} - ${cleanBillNo}`,
                 ledgerScope: params.ledgerScope,
+                ...(effEntryType ? { entryType: effEntryType } : {}),
                 billNo: cleanBillNo,
-                orderNo: params.orderNo || undefined
+                orderNo: params.orderNo || undefined,
+                ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {})
               });
             } else {
               txsToDelete.push(t.id);
@@ -11700,16 +11716,18 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           id: uniqueId('ptx-rcvp'),
           partyId: nextPartyId,
           partyName: nextPartyName,
-          type: 'debit',
+          type: effOppTxType,
           amount,
           date: effDate,
-          description: `Payment Given - ${cleanBillNo}`,
+          description: `${effOppTxType === 'debit' ? 'Payment Given' : 'Payment Received'} - ${cleanBillNo}`,
           referenceType: 'cash_payment',
           referenceId: receiveBillId,
           receiveBillId,
           ledgerScope: params.ledgerScope,
+          ...(effEntryType ? { entryType: effEntryType } : {}),
           billNo: cleanBillNo,
           orderNo: params.orderNo || undefined,
+          ...(params.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
           createdAt: now
         });
       }
@@ -11857,7 +11875,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           amount: nextBillAmount
         });
       }
-      const adjTxType: 'credit' | 'debit' = billEntryType === 'give' ? 'debit' : 'credit';
+      const adjTxType: 'credit' | 'debit' = billEntryType === 'give' ? 'credit' : 'debit';
       const specs: Array<{
         key: 'advance' | 'expense' | 'cash_expense';
         amt: number;
@@ -11888,6 +11906,10 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               billAdjustmentType: sp.key,
               createdAt: now
             }),
+            type: adjTxType,
+            entryType: billEntryType,
+            ledgerScope: 'local',
+            signRuleVersion: 2,
             amount: sp.amt,
             description: `${sp.prefix}${sp.note ? ` (${sp.note})` : ''}`
           });
@@ -12028,6 +12050,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           amount: nextAmount
         });
       }
+      const effEntryType: 'give' | 'take' | undefined = existing.entryType;
+      const effMainTxType: 'credit' | 'debit' = effEntryType
+        ? (existing.ledgerScope === 'local'
+            ? (effEntryType === 'give' ? 'debit' : 'credit')
+            : (effEntryType === 'take' ? 'debit' : 'credit'))
+        : 'credit';
+      const adjTxType: 'credit' | 'debit' = effMainTxType === 'debit' ? 'credit' : 'debit';
       const specs: Array<{
         key: 'advance' | 'expense' | 'cash_expense';
         amt: number;
@@ -12046,7 +12075,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               id: uniqueId(`ptx-r${sp.key.slice(0, 3)}`),
               partyId: existing.partyId,
               partyName: existing.partyName,
-              type: 'debit' as const,
+              type: adjTxType,
               date: existing.date,
               referenceType: 'cash_payment' as const,
               referenceId: receiveBillId,
@@ -12054,9 +12083,13 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ledgerScope: existing.ledgerScope,
               billNo: existing.billNo,
               orderNo: existing.orderNo || undefined,
+              ...(effEntryType ? { entryType: effEntryType } : {}),
               billAdjustmentType: sp.key,
               createdAt: now
             }),
+            type: adjTxType,
+            ...(effEntryType ? { entryType: effEntryType } : {}),
+            ...(existing.ledgerScope === 'local' ? { signRuleVersion: 2 } : {}),
             amount: sp.amt,
             description: `${sp.prefix}${sp.note ? ` (${sp.note})` : ''}`
           });
@@ -12158,6 +12191,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       exportBillId: matchedBill?.id,
       entryKind: params.entryKind || 'random_entry',
       attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
+      ...(effScope === 'local' ? { signRuleVersion: 2 } : {}),
       createdAt: now
     };
 
@@ -12246,6 +12280,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ledgerScope: effScope,
       entryKind: params.entryKind || 'random_entry',
       attachments: cleanAttachments.length > 0 ? cleanAttachments : undefined,
+      ...(effScope === 'local' ? { signRuleVersion: 2 } : {}),
       createdAt: now
     };
 
@@ -19114,6 +19149,7 @@ export const FactoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         billNo: assignedReturnNo,
         orderNo: order.orderNo,
         totalPairs: totalReturnPairs,
+        ...((targetParty.ledgerScope || order.ledgerScope || 'export') === 'local' ? { signRuleVersion: 2 } : {}),
         createdAt: now
       };
       const nextTxs = upsertById(partyTransactions, createdReturnPtx, true);
