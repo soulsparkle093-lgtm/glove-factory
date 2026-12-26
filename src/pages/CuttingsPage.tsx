@@ -47,6 +47,9 @@ import { exportStyledExcelTable, StyledExcelRow } from '../utils/styledExcelExpo
 import { openArticleCuttingPdfPreview } from '../utils/articlePdfHelper';
 import { findAdvancePartiesForCutter, getCutterAdvanceSummary } from '../utils/advanceLedger';
 import { DateInputDMY } from '../components/common/DateInputDMY';
+import { AllPartiesPdfOptionsModal } from '../components/khata/AllPartiesPdfOptionsModal';
+import { downloadCuttingPaymentListPdf } from '../utils/exportLedgerPdf';
+import { getBalanceColor } from '../utils/ledgerBalanceColor';
 
 const formatConfirmationDate = (value: string): string => {
   const clean = toPlainDateYMD(value);
@@ -389,6 +392,8 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
   const [filterFromDate, setFilterFromDate] = useState('');
   const [filterToDate, setFilterToDate] = useState('');
   const [ledgerPayments, setLedgerPayments] = useState<NasimLedgerPayment[]>([]);
+  const [allCompanyLedgerPayments, setAllCompanyLedgerPayments] = useState<Array<NasimLedgerPayment & { contractor: string }>>([]);
+  const [isCuttingPaymentPdfModalOpen, setIsCuttingPaymentPdfModalOpen] = useState(false);
   const [paymentModalType, setPaymentModalType] = useState<'cash_in' | 'cash_out' | null>(null);
   const [paymentForm, setPaymentForm] = useState({
     date: getTodayKarachiDate(),
@@ -634,6 +639,110 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
       }
     }, error => console.error('Unable to load Nasim ledger payments:', error));
   }, [activeCutterId, activeCutter?.name, activeCutter?.id, activeCompanyId, canDeleteRecords]);
+
+  // Read-only company-wide subscription so roster balances & Payment PDF match each individual cutter's ledger exactly
+  useEffect(() => {
+    if (!db) {
+      setAllCompanyLedgerPayments([]);
+      return;
+    }
+    return onSnapshot(collection(db, 'nasim_ledger_payments'), snapshot => {
+      const entries = snapshot.docs.flatMap(document => {
+        const data = document.data();
+        const docCompanyId = data.companyId || 'company-a';
+        if (docCompanyId !== activeCompanyId) return [];
+        const method = ['Cash', 'Easypaisa', 'JazzCash', 'Bank Transfer'].includes(data.paymentMethod)
+          ? data.paymentMethod as LedgerPaymentMethod
+          : 'Cash';
+        const createdAt = data.createdAt as { toDate?: () => Date; toMillis?: () => number } | string | undefined;
+        return [{
+          id: document.id,
+          cutterId: String(data.cutterId || ''),
+          cutterName: String(data.cutterName || ''),
+          contractor: String(data.contractor || ''),
+          date: String(data.date || ''),
+          amount: Number(data.amount) || 0,
+          paymentMethod: method,
+          billNo: String(data.billNo || ''),
+          lotId: data.lotId ? String(data.lotId) : undefined,
+          lotNo: data.lotNo ? String(data.lotNo) : undefined,
+          splitAllocations: Array.isArray(data.splitAllocations) ? data.splitAllocations : undefined,
+          type: data.type === 'cash_in' ? 'cash_in' as const : 'cash_out' as const,
+          createdAt: typeof createdAt === 'string'
+            ? createdAt
+            : createdAt?.toDate?.().toISOString() || ''
+        }];
+      });
+      setAllCompanyLedgerPayments(entries);
+    }, error => console.error('Unable to load company ledger payments for roster:', error));
+  }, [activeCompanyId]);
+
+  const cutterFinancialsMap = useMemo(() => {
+    const map = new Map<string, { totalCutting: number; totalPaid: number; pendingBalance: number }>();
+    const createdAtMillis = (entry: NasimLedgerPayment): number => {
+      const value = Date.parse(entry.createdAt);
+      return Number.isNaN(value) ? 0 : value;
+    };
+    for (const cutter of categoryCutters) {
+      if (!cutter?.id) continue;
+      let entries: CuttingEntry[] = [];
+      try {
+        entries = getCuttingLedgerByCutter(cutter.id) || [];
+      } catch {
+        entries = [];
+      }
+      const matchedPayments = allCompanyLedgerPayments.filter(p => {
+        const matchesId = p.cutterId === cutter.id;
+        const matchesName = cutter.name && p.cutterName && (
+          p.cutterName.trim().toLowerCase() === cutter.name.trim().toLowerCase() ||
+          isSameContractor(p.cutterName, cutter.name)
+        );
+        const matchesContractor = cutter.name && p.contractor && (
+          p.contractor.trim().toLowerCase() === cutter.name.trim().toLowerCase() ||
+          isSameContractor(p.contractor, cutter.name)
+        );
+        return matchesId || matchesName || matchesContractor;
+      });
+      // Apply the exact same duplicate grouping as the individual cutter's ledger
+      const duplicateGroups = new Map<string, NasimLedgerPayment[]>();
+      matchedPayments.forEach(entry => {
+        const key = JSON.stringify([entry.cutterId || cutter.id, entry.date, entry.type, entry.billNo.trim().toLocaleLowerCase(), entry.amount]);
+        duplicateGroups.set(key, [...(duplicateGroups.get(key) || []), entry]);
+      });
+      const distinctPayments: NasimLedgerPayment[] = [];
+      duplicateGroups.forEach(group => {
+        group.sort((a, b) => createdAtMillis(b) - createdAtMillis(a));
+        const kept: NasimLedgerPayment[] = [];
+        group.forEach(entry => {
+          const entryTime = createdAtMillis(entry);
+          const latestMatch = kept.find(existing => {
+            const existingTime = createdAtMillis(existing);
+            return entryTime > 0 && existingTime > 0 && existingTime - entryTime <= 5000;
+          });
+          if (!latestMatch) kept.push(entry);
+        });
+        distinctPayments.push(...kept);
+      });
+
+      const billsTotal = entries
+        .filter(entry => entry.type !== 'RETURN')
+        .reduce((sum, entry) => sum + (Number(entry.pairs) || 0) * (Number(entry.rate) || 0), 0);
+      const returnsTotal = entries
+        .filter(entry => entry.type === 'RETURN')
+        .reduce((sum, entry) => sum + Math.abs(Number(entry.pairs) || 0) * (Number(entry.rate) || 0), 0);
+      const cashOut = distinctPayments
+        .filter(payment => payment.type === 'cash_out')
+        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+      const cashIn = distinctPayments
+        .filter(payment => payment.type === 'cash_in')
+        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+      const totalPaid = cashOut > 0 ? cashOut - cashIn : cashIn;
+      const totalCutting = billsTotal - returnsTotal;
+      const pendingBalance = billsTotal - totalPaid - returnsTotal;
+      map.set(cutter.id, { totalCutting, totalPaid, pendingBalance });
+    }
+    return map;
+  }, [categoryCutters, getCuttingLedgerByCutter, cuttingEntries, cuttingTransactions, deletedCuttingIdsList, allCompanyLedgerPayments]);
 
   const dateFilteredEntries = useMemo(() => {
     const range = getLedgerDateRange(ledgerDateFilter, filterFromDate, filterToDate);
@@ -3334,25 +3443,36 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                 className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-500/20 bg-white"
               />
             </div>
-            <div className="flex flex-wrap gap-2">
-              {([
-                ['all', 'All Cutters', categoryCutters.length],
-                ['active', 'Active', categoryCutters.filter(c => c.isActive !== false).length],
-                ['deactive', 'Inactive', categoryCutters.filter(c => c.isActive === false).length]
-              ] as const).map(([filter, label, count]) => (
-                <button
-                  key={filter}
-                  type="button"
-                  onClick={() => setCutterFilter(filter)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-bold ${
-                    cutterFilter === filter
-                      ? filter === 'deactive' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {label} ({count})
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {([
+                  ['all', 'All Cutters', categoryCutters.length],
+                  ['active', 'Active', categoryCutters.filter(c => c.isActive !== false).length],
+                  ['deactive', 'Inactive', categoryCutters.filter(c => c.isActive === false).length]
+                ] as const).map(([filter, label, count]) => (
+                  <button
+                    key={filter}
+                    type="button"
+                    onClick={() => setCutterFilter(filter)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+                      cutterFilter === filter
+                        ? filter === 'deactive' ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {label} ({count})
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCuttingPaymentPdfModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 px-3 py-1.5 text-xs font-bold transition cursor-pointer shrink-0"
+                title="Download Cutting Payment List PDF"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Payment PDF</span>
+              </button>
             </div>
           </div>
 
@@ -3410,6 +3530,11 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     const amt = Math.abs(Number(tx.totalBalance ?? tx.lotTotal ?? (Number(tx.qty) || 0) * (Number(tx.rate) || 0)));
                     return sum + (tx.type === 'RETURN' ? -amt : amt);
                   }, 0);
+                const financials = cutterFinancialsMap.get(cutter.id) || { totalCutting: 0, totalPaid: 0, pendingBalance: 0 };
+                const cleanPendingBalance = Math.abs(financials.pendingBalance) < 0.005 ? 0 : financials.pendingBalance;
+                // In cutting ledger, positive pendingBalance = payable to cutter ("You Will Give", green)
+                // negative pendingBalance = receivable from cutter ("You Will Get", red)
+                const pendingBalSpec = getBalanceColor(-cleanPendingBalance, 'local');
                 const isActive = cutter.isActive !== false;
                 return (
                   <div
@@ -3426,7 +3551,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                         console.error('Error navigating to cutter:', err);
                       }
                     }}
-                    className={`p-4 sm:px-6 flex items-center justify-between transition cursor-pointer group ${
+                    className={`p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 transition cursor-pointer group ${
                       isActive ? 'hover:bg-amber-50/50' : 'bg-slate-100 opacity-70'
                     }`}
                   >
@@ -3489,13 +3614,20 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                     </div>
 
                     {/* Right side: status and roster actions */}
-                    <div className="text-right flex items-center gap-2 shrink-0" onClick={e => e.stopPropagation()}>
-                      <div className="hidden sm:block">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block">Pending Balance</span>
-                        <span className="text-base font-black font-mono text-amber-700">
-                          {pendingPairs} <span className="text-xs font-normal text-slate-500">Pairs</span>
+                    <div
+                      className="flex items-center justify-between sm:justify-end gap-2 sm:gap-2.5 pt-2 sm:pt-0 border-t border-slate-100 sm:border-t-0 shrink-0"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <div className="text-left sm:text-right min-w-0">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block leading-tight">Pending Balance</span>
+                        <span className={`text-sm sm:text-base font-black font-mono leading-tight block whitespace-nowrap ${pendingBalSpec.textClass}`}>
+                          Rs. {Math.abs(cleanPendingBalance).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                        </span>
+                        <span className={`text-[10px] font-bold leading-tight block whitespace-nowrap ${pendingBalSpec.textClass}`}>
+                          {pendingBalSpec.shortHint}
                         </span>
                       </div>
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={() => setCutterStatusTarget(cutter)}
@@ -3525,6 +3657,7 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
                           <Trash2 className="h-4 w-4" />
                         </button>
                       )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -7660,6 +7793,57 @@ const CuttingsPageContent: React.FC<CuttingsPageProps> = () => {
         }}
         onCancelNo={() => setDuplicateConfirm(null)}
       />
+
+      {isCuttingPaymentPdfModalOpen && (() => {
+        const pdfRows = filteredCutters.map(cutter => {
+          const fin = cutterFinancialsMap.get(cutter.id) || { totalCutting: 0, totalPaid: 0, pendingBalance: 0 };
+          return {
+            cutterName: cutter.name,
+            totalCutting: fin.totalCutting,
+            totalPaid: fin.totalPaid,
+            pendingBalance: fin.pendingBalance
+          };
+        });
+        const zeroCount = pdfRows.filter(r => Math.abs(Number(r.pendingBalance) || 0) < 0.005).length;
+        const youWillGiveCount = pdfRows.filter(r => (Number(r.pendingBalance) || 0) > 0.005).length;
+        const youWillGetCount = pdfRows.filter(r => (Number(r.pendingBalance) || 0) < -0.005).length;
+
+        return (
+          <AllPartiesPdfOptionsModal
+            isOpen={true}
+            mode="pdf"
+            title="Cutting Payment List PDF"
+            subtitle="Choose which cutters to include:"
+            entityLabel="Cutters"
+            giveFirst={true}
+            totalCount={pdfRows.length}
+            zeroCount={zeroCount}
+            youWillGiveCount={youWillGiveCount}
+            youWillGetCount={youWillGetCount}
+            onClose={() => setIsCuttingPaymentPdfModalOpen(false)}
+            onSelect={includeZero => {
+              setIsCuttingPaymentPdfModalOpen(false);
+              downloadCuttingPaymentListPdf({
+                rows: pdfRows,
+                filterMode: includeZero ? 'with_zero' : 'without_zero',
+                categoryLabel: catMeta.title,
+                settings
+              });
+              showToast('Opened Cutting Payment List PDF');
+            }}
+            onSelectFilter={filterMode => {
+              setIsCuttingPaymentPdfModalOpen(false);
+              downloadCuttingPaymentListPdf({
+                rows: pdfRows,
+                filterMode,
+                categoryLabel: catMeta.title,
+                settings
+              });
+              showToast('Opened Cutting Payment List PDF');
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

@@ -8,6 +8,8 @@ interface AllPartiesPdfOptionsModalProps {
   mode?: 'pdf' | 'report';
   title?: string;
   subtitle?: string;
+  entityLabel?: string;
+  giveFirst?: boolean;
   zeroCount?: number;
   totalCount?: number;
   youWillGetCount?: number;
@@ -22,6 +24,8 @@ export const AllPartiesPdfOptionsModal: React.FC<AllPartiesPdfOptionsModalProps>
   mode = 'pdf',
   title = 'All Parties PDF Options',
   subtitle = 'Choose which parties to include:',
+  entityLabel = 'Parties',
+  giveFirst = false,
   zeroCount = 0,
   totalCount = 0,
   youWillGetCount = 0,
@@ -97,25 +101,44 @@ export const AllPartiesPdfOptionsModal: React.FC<AllPartiesPdfOptionsModalProps>
               onClick={() => (onSelectFilter ? onSelectFilter('with_zero') : onSelect(true))}
               className="w-full px-4 py-2.5 rounded-xl bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 text-[13px] font-bold cursor-pointer transition text-center"
             >
-              WITH ZERO — All Parties ({totalCount})
+              WITH ZERO — All {entityLabel} ({totalCount})
             </button>
             {onSelectFilter && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onSelectFilter('only_get')}
-                  className="w-full px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#DC2626] border border-red-300 text-[13px] font-bold cursor-pointer transition text-center"
-                >
-                  ONLY YOU WILL GET ({youWillGetCount})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectFilter('only_give')}
-                  className="w-full px-4 py-2.5 rounded-xl bg-green-50 hover:bg-green-100 text-[#16A34A] border border-green-300 text-[13px] font-bold cursor-pointer transition text-center"
-                >
-                  ONLY YOU WILL GIVE ({youWillGiveCount})
-                </button>
-              </>
+              giveFirst ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSelectFilter('only_give')}
+                    className="w-full px-4 py-2.5 rounded-xl bg-green-50 hover:bg-green-100 text-[#16A34A] border border-green-300 text-[13px] font-bold cursor-pointer transition text-center"
+                  >
+                    ONLY YOU WILL GIVE ({youWillGiveCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectFilter('only_get')}
+                    className="w-full px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#DC2626] border border-red-300 text-[13px] font-bold cursor-pointer transition text-center"
+                  >
+                    ONLY YOU WILL GET ({youWillGetCount})
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSelectFilter('only_get')}
+                    className="w-full px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#DC2626] border border-red-300 text-[13px] font-bold cursor-pointer transition text-center"
+                  >
+                    ONLY YOU WILL GET ({youWillGetCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectFilter('only_give')}
+                    className="w-full px-4 py-2.5 rounded-xl bg-green-50 hover:bg-green-100 text-[#16A34A] border border-green-300 text-[13px] font-bold cursor-pointer transition text-center"
+                  >
+                    ONLY YOU WILL GIVE ({youWillGiveCount})
+                  </button>
+                </>
+              )
             )}
             <button
               type="button"

@@ -17,7 +17,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Menu,
-  Shield
+  Shield,
+  ClipboardList
 } from 'lucide-react';
 import { useFactory } from '../../context/FactoryContext';
 import { FactoryModule } from '../../types/factory';
@@ -66,6 +67,7 @@ export const FactorySidebar: React.FC<FactorySidebarProps> = ({
     { id: 'stitching', labelEn: 'Stitching Management', description: 'Stitching Orders & Stitcher Ledger', icon: Shirt },
     { id: 'stock_management', labelEn: 'Stock Management', description: 'Cutting Stock & Deliveries', icon: PackageCheck },
     { id: 'purchase', labelEn: 'Leather Purchase', description: 'Raw Leather & Materials', icon: ShoppingBag },
+    { id: 'material_po_orders', labelEn: 'PO Orders', description: 'Supplier Material Orders', icon: ClipboardList },
     { id: 'khata', labelEn: 'Ledger Book', description: 'Accounts & Statements', icon: BookOpen },
     { id: 'staff', labelEn: 'Factory Staff', description: 'Cutters, Wages & Attendance', icon: Users },
     { id: 'expense', labelEn: 'Factory Expenses', description: 'Daily Factory Overheads', icon: TrendingDown },

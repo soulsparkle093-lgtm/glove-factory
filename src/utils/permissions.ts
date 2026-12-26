@@ -219,6 +219,7 @@ export function canAccessModule(
     case 'stock_management':
       return Boolean(p.canViewDelivery || p.canViewCutting || p.canViewOrders);
     case 'purchase':
+    case 'material_po_orders':
     case 'expense':
       return Boolean(p.canViewExpenses);
     case 'export_ledger':

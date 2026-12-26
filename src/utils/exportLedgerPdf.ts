@@ -365,6 +365,234 @@ export const downloadExportPartyListPdf = (params: {
   });
 };
 
+export const downloadCuttingPaymentListPdf = (params: {
+  rows: Array<{
+    cutterName: string;
+    totalCutting: number;
+    totalPaid: number;
+    pendingBalance: number;
+  }>;
+  filterMode: 'without_zero' | 'with_zero' | 'only_get' | 'only_give';
+  categoryLabel?: string;
+  settings: FactorySettings;
+}) => {
+  const { rows, filterMode, categoryLabel, settings } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const sellerName = getExportSellerName(settings.factoryName);
+  const currency = settings.currency || 'Rs.';
+
+  const filteredRows =
+    filterMode === 'with_zero'
+      ? rows
+      : filterMode === 'only_give'
+        ? rows.filter(r => (Number(r.pendingBalance) || 0) > 0.005)
+        : filterMode === 'only_get'
+          ? rows.filter(r => (Number(r.pendingBalance) || 0) < -0.005)
+          : rows.filter(r => Math.abs(Number(r.pendingBalance) || 0) >= 0.005);
+
+  const sumTotalCutting = filteredRows.reduce((s, r) => s + (Number(r.totalCutting) || 0), 0);
+  const sumTotalPaid = filteredRows.reduce((s, r) => s + (Number(r.totalPaid) || 0), 0);
+  // In cutting ledger, pendingBalance > 0 means payable to cutter ("You Will Give", green)
+  // and pendingBalance < 0 means receivable from cutter ("You Will Get", red).
+  const totalWillGive = filteredRows.reduce(
+    (s, r) => s + ((Number(r.pendingBalance) || 0) > 0.005 ? Number(r.pendingBalance) || 0 : 0),
+    0
+  );
+  const totalWillGet = filteredRows.reduce(
+    (s, r) => s + ((Number(r.pendingBalance) || 0) < -0.005 ? Math.abs(Number(r.pendingBalance) || 0) : 0),
+    0
+  );
+  const cleanNetSigned = totalWillGive - totalWillGet;
+  const netDir =
+    Math.abs(cleanNetSigned) < 0.005
+      ? 'Settled'
+      : cleanNetSigned > 0
+        ? 'You Will Give'
+        : 'You Will Get';
+  const netPdf = getBalancePdfColors(-cleanNetSigned, 'local');
+
+  const headerSuffix =
+    filterMode === 'only_give'
+      ? ' (YOU WILL GIVE)'
+      : filterMode === 'only_get'
+        ? ' (YOU WILL GET)'
+        : '';
+  drawWhiteHeader(doc, sellerName, `CUTTING PAYMENT LIST${headerSuffix}`);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  const filterDesc =
+    filterMode === 'with_zero'
+      ? 'All Cutters'
+      : filterMode === 'only_give'
+        ? 'Only You Will Give'
+        : filterMode === 'only_get'
+          ? 'Only You Will Get'
+          : 'Zero Balance Excluded';
+  const categoryPart = categoryLabel ? `  |  Category: ${categoryLabel}` : '';
+
+  if (filterMode === 'only_give') {
+    doc.setFontSize(10.5);
+    doc.setTextColor(...YOU_GOT_RGB);
+    doc.text(`TOTAL YOU WILL GIVE: ${formatRs(totalWillGive, currency)}`, 10, 34);
+    doc.setFontSize(8.5);
+    doc.setTextColor(...YOU_GOT_RGB);
+    doc.text(
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Cutters: ${filteredRows.length} (${filterDesc})${categoryPart}`,
+      10,
+      39.5
+    );
+  } else if (filterMode === 'only_get') {
+    doc.setFontSize(10.5);
+    doc.setTextColor(...YOU_GAVE_RGB);
+    doc.text(`TOTAL YOU WILL GET: ${formatRs(totalWillGet, currency)}`, 10, 34);
+    doc.setFontSize(8.5);
+    doc.setTextColor(...YOU_GAVE_RGB);
+    doc.text(
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Cutters: ${filteredRows.length} (${filterDesc})${categoryPart}`,
+      10,
+      39.5
+    );
+  } else {
+    let sx = 10;
+    const giveText = `Total You Will Give: ${formatRs(totalWillGive, currency)}`;
+    doc.setTextColor(...YOU_GOT_RGB);
+    doc.text(giveText, sx, 34);
+    sx += doc.getTextWidth(giveText);
+    doc.setTextColor(71, 85, 105);
+    doc.text('   |   ', sx, 34);
+    sx += doc.getTextWidth('   |   ');
+    const getText = `Total You Will Get: ${formatRs(totalWillGet, currency)}`;
+    doc.setTextColor(...YOU_GAVE_RGB);
+    doc.text(getText, sx, 34);
+    sx += doc.getTextWidth(getText);
+    doc.setTextColor(71, 85, 105);
+    doc.text('   |   ', sx, 34);
+    sx += doc.getTextWidth('   |   ');
+    doc.setTextColor(...netPdf.textRgb);
+    doc.text(`Net: ${formatRs(cleanNetSigned, currency)} (${netDir})`, sx, 34);
+    doc.setFontSize(8.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Cutters: ${filteredRows.length} (${filterDesc})${categoryPart}`,
+      10,
+      39.5
+    );
+  }
+
+  autoTable(doc, {
+    startY: 43.5,
+    margin: { left: 10, right: 10, bottom: 14 },
+    theme: 'grid',
+    head: [['No.', 'Cutter Name', 'Total Cutting (Rs.)', 'Total Paid (Rs.)', 'Pending Balance (Rs.)', 'Status']],
+    body:
+      filteredRows.length > 0
+        ? filteredRows.map((r, idx) => {
+            const rawPending = Number(r.pendingBalance) || 0;
+            const cleanPending = Math.abs(rawPending) < 0.005 ? 0 : rawPending;
+            const status =
+              cleanPending > 0 ? 'You Will Give' : cleanPending < 0 ? 'You Will Get' : 'Settled';
+            return [
+              String(idx + 1),
+              r.cutterName,
+              formatRs(Number(r.totalCutting) || 0, currency),
+              formatRs(Number(r.totalPaid) || 0, currency),
+              formatRs(cleanPending, currency),
+              status
+            ];
+          })
+        : [['-', 'No cutters found', `${currency} 0`, `${currency} 0`, `${currency} 0`, 'Settled']],
+    foot: [
+      [
+        '',
+        `TOTAL (${filteredRows.length} Cutters)`,
+        formatRs(sumTotalCutting, currency),
+        formatRs(sumTotalPaid, currency),
+        formatRs(cleanNetSigned, currency),
+        netDir
+      ]
+    ],
+    styles: {
+      fontSize: 9,
+      cellPadding: 2.5,
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      lineColor: [71, 85, 105],
+      fontStyle: 'bold'
+    },
+    headStyles: {
+      fillColor:
+        filterMode === 'only_give'
+          ? [240, 253, 244]
+          : filterMode === 'only_get'
+            ? [254, 242, 242]
+            : [241, 245, 249],
+      textColor:
+        filterMode === 'only_give'
+          ? YOU_GOT_RGB
+          : filterMode === 'only_get'
+            ? YOU_GAVE_RGB
+            : [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 9
+    },
+    footStyles: {
+      fillColor:
+        filterMode === 'only_give'
+          ? [240, 253, 244]
+          : filterMode === 'only_get'
+            ? [254, 242, 242]
+            : [239, 246, 255],
+      textColor:
+        filterMode === 'only_give'
+          ? YOU_GOT_RGB
+          : filterMode === 'only_get'
+            ? YOU_GAVE_RGB
+            : [15, 23, 42],
+      lineColor: [30, 41, 59],
+      fontStyle: 'bold',
+      fontSize: 9
+    },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 12 },
+      2: { halign: 'right', cellWidth: 32 },
+      3: { halign: 'right', cellWidth: 30 },
+      4: { halign: 'right', cellWidth: 34, fontStyle: 'bold' },
+      5: { halign: 'center', cellWidth: 28, fontStyle: 'bold' }
+    },
+    didParseCell: data => {
+      if (data.section === 'body' && (data.column.index === 4 || data.column.index === 5)) {
+        const r = filteredRows[data.row.index];
+        if (r) {
+          const pdfColors = getBalancePdfColors(-(Number(r.pendingBalance) || 0), 'local');
+          data.cell.styles.textColor = pdfColors.textRgb;
+          data.cell.styles.fillColor = pdfColors.fillRgb;
+        } else {
+          data.cell.styles.textColor = SETTLED_RGB;
+          data.cell.styles.fillColor = [248, 250, 252];
+        }
+      }
+      if (data.section === 'foot' && (data.column.index === 4 || data.column.index === 5)) {
+        data.cell.styles.textColor = netPdf.textRgb;
+        data.cell.styles.fillColor = netPdf.fillRgb;
+      }
+    }
+  });
+
+  const modeSlug =
+    filterMode === 'only_give'
+      ? '-you-will-give'
+      : filterMode === 'only_get'
+        ? '-you-will-get'
+        : filterMode === 'with_zero'
+          ? '-all'
+          : '-remaining';
+  openPdfInViewer(doc, `cutting-payment-list${modeSlug}.pdf`, {
+    title: `CUTTING PAYMENT LIST${headerSuffix}`
+  });
+};
+
 export const downloadExportPartyKhataPdf = (params: {
   party: Party;
   rows: Array<{

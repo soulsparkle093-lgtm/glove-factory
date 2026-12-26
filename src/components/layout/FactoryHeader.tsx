@@ -176,6 +176,8 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
         return { en: 'Stock Management', sub: 'Inventory & Stock', desc: 'Available glove stock, cutting sync, deliveries & returns' };
       case 'purchase':
         return { en: 'Leather & Material Purchases', sub: 'Raw Hides', desc: 'Raw leather hides, supplies & supplier payments' };
+      case 'material_po_orders':
+        return { en: 'PO Orders', sub: 'Supplier Purchases', desc: 'Material purchase orders, receiving, supplier ledger & stock' };
       case 'export_ledger':
         return { en: 'Export Ledger', sub: 'Export Buyers', desc: 'Export customers, invoices, bills & balances' };
       case 'local_ledger':

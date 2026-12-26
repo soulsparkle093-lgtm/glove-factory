@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI } from '@google/genai';
@@ -176,16 +177,26 @@ async function sendOtpEmail(toEmail: string, code: string, purposeLabel: string)
   throw configErr;
 }
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+let _aiClient: GoogleGenAI | null = null;
+let _audioAiClient: GoogleGenAI | null = null;
+let _cachedGeminiKey = '';
 
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getGeminiClients(): { ai: GoogleGenAI; audioAi: GoogleGenAI } {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!_aiClient || !_audioAiClient || _cachedGeminiKey !== apiKey) {
+    _cachedGeminiKey = apiKey;
+    _aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    _audioAiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return { ai: _aiClient, audioAi: _audioAiClient };
+}
 
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -384,6 +395,8 @@ async function startServer() {
         });
         return;
       }
+
+      const { ai, audioAi } = getGeminiClients();
 
       const mode = req.body?.mode === 'voice' ? 'voice' : req.body?.mode === 'image' ? 'image' : '';
       const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
@@ -784,7 +797,8 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
-  const distDir = path.resolve(import.meta.dirname, 'dist');
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const distDir = path.resolve(currentDir, 'dist');
   const disableHmr = process.env.DISABLE_HMR === 'true';
 
   if (!isProd) {
@@ -826,4 +840,7 @@ async function startServer() {
   });
 }
 
-void startServer();
+void startServer().catch((err) => {
+  console.error('Failed to start Gloves Factory ERP server:', err);
+  process.exit(1);
+});

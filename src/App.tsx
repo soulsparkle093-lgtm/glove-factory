@@ -39,6 +39,7 @@ import { DailyActivityReportPage } from './pages/DailyActivityReportPage';
 import { StitchingPage } from './pages/StitchingPage';
 import { StockManagementPage } from './pages/StockManagementPage';
 import { PurchasePage } from './pages/PurchasePage';
+import { MaterialPOOrdersPage } from './pages/MaterialPOOrdersPage';
 import { KhataPage } from './pages/KhataPage';
 import { StaffPage } from './pages/StaffPage';
 import { ExpensePage } from './pages/ExpensePage';
@@ -734,6 +735,8 @@ const FactoryAppContent: React.FC = () => {
               {activeModule === 'stock_management' && <StockManagementPage />}
 
               {activeModule === 'purchase' && <PurchasePage />}
+
+              {activeModule === 'material_po_orders' && <MaterialPOOrdersPage />}
 
               {activeModule === 'export_ledger' && <KhataPage initialMode="export" />}
 

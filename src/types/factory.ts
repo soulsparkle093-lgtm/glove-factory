@@ -1272,6 +1272,7 @@ export type FactoryModule =
   | 'stock' 
   | 'sales' 
   | 'purchase' 
+  | 'material_po_orders'
   | 'khata' 
   | 'export_ledger'
   | 'local_ledger'
@@ -1565,3 +1566,105 @@ export interface DailyPage {
   createdBy?: string;
   updatedAt?: string;
 }
+
+export type MaterialPOCategory =
+  | 'Leather'
+  | 'Thread'
+  | 'Needle'
+  | 'Lining'
+  | 'Foam'
+  | 'Elastic'
+  | 'Velcro'
+  | 'Packing'
+  | 'Label / Tag'
+  | 'Machine Part'
+  | 'Other';
+
+export type MaterialPOUnit =
+  | 'Feet'
+  | 'Kg'
+  | 'Piece'
+  | 'Dozen'
+  | 'Cone / Gatti'
+  | 'Roll'
+  | 'Meter'
+  | 'Pair'
+  | 'Carton'
+  | 'Liter';
+
+export type MaterialPOStatus =
+  | 'Draft'
+  | 'Pending'
+  | 'Partially Received'
+  | 'Completed'
+  | 'Cancelled';
+
+export interface MaterialPOItem {
+  id: string;
+  category: MaterialPOCategory;
+  name: string;
+  unit: MaterialPOUnit;
+  qtyOrdered: number;
+  qtyReceived: number;
+  qtyRejected: number;
+  qtyCancelledShort: number;
+  rate: number;
+  amount: number;
+}
+
+export interface MaterialPurchaseOrder {
+  id: string;
+  companyId: string;
+  poNo: string;
+  supplierId: string;
+  supplierName: string;
+  supplierScope?: 'local' | 'export';
+  poDate: string;
+  expectedDeliveryDate: string;
+  items: MaterialPOItem[];
+  subtotal: number;
+  discount: number;
+  deliveryCharges: number;
+  grandTotal: number;
+  advancePaid: number;
+  receivedValue: number;
+  pendingValue: number;
+  notes: string;
+  status: MaterialPOStatus;
+  isClosedShort?: boolean;
+  closeShortReason?: string;
+  cancelReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MaterialPOReceiptItem {
+  itemId: string;
+  category: MaterialPOCategory;
+  name: string;
+  unit: MaterialPOUnit;
+  receivedQty: number;
+  rejectedQty: number;
+  rate: number;
+  acceptedValue: number;
+  rawMaterialId?: string;
+}
+
+export interface MaterialPOReceipt {
+  id: string;
+  companyId: string;
+  poId: string;
+  poNo: string;
+  supplierId: string;
+  supplierName: string;
+  receivedDate: string;
+  billNo: string;
+  remarks: string;
+  items: MaterialPOReceiptItem[];
+  totalAcceptedQty: number;
+  totalRejectedQty: number;
+  totalReceivedValue: number;
+  ledgerTxId: string;
+  createdAt: string;
+}
+

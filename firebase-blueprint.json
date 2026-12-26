@@ -487,6 +487,63 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "date", "type", "rows", "totalPairs", "createdAt"]
+    },
+    "MaterialPurchaseOrder": {
+      "title": "Material Purchase Order",
+      "description": "Supplier purchase orders for raw materials with partial receiving, ledger payable sync, and stock sync",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "supplierPhone": { "type": "string" },
+        "poDate": { "type": "string" },
+        "expectedDeliveryDate": { "type": "string" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "deliveryCharges": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "advancePaid": { "type": "number" },
+        "advanceDate": { "type": "string" },
+        "receivedAmount": { "type": "number" },
+        "pendingAmount": { "type": "number" },
+        "balancePayable": { "type": "number" },
+        "status": { "type": "string" },
+        "notes": { "type": "string" },
+        "cancelReason": { "type": "string" },
+        "cancelledAt": { "type": "string" },
+        "closeShortReason": { "type": "string" },
+        "closedShortAt": { "type": "string" },
+        "totalReceiptsCount": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["id", "poNumber", "supplierName", "poDate", "items", "grandTotal", "status"]
+    },
+    "MaterialPOReceipt": {
+      "title": "Material PO Receipt",
+      "description": "Individual receiving entry for a supplier material purchase order, recording accepted and rejected quantities",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyId": { "type": "string" },
+        "poId": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "receivedDate": { "type": "string" },
+        "supplierBillNo": { "type": "string" },
+        "remarks": { "type": "string" },
+        "items": { "type": "array" },
+        "totalReceivedAmount": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["id", "poId", "poNumber", "receivedDate", "items", "totalReceivedAmount"]
     }
   },
   "firestore": {
@@ -589,6 +646,14 @@
     "/daily_pages/{pageId}": {
       "schema": "DailyPage",
       "description": "Daily Activity Register diary pages synced with cutting, delivery, export bills, and receipts"
+    },
+    "/material_purchase_orders/{poId}": {
+      "schema": "MaterialPurchaseOrder",
+      "description": "Supplier material purchase orders"
+    },
+    "/material_po_receipts/{receiptId}": {
+      "schema": "MaterialPOReceipt",
+      "description": "Material receiving entries linked to supplier POs, raw_materials stock, and party_transactions"
     }
   }
 }
