@@ -597,23 +597,36 @@ const buildAdvancePartyListPdfDoc = (params: {
   }>;
   totalBalance: number;
   includeZeroBalance?: boolean;
+  filterMode?: 'without_zero' | 'with_zero' | 'only_get' | 'only_give';
   settings: FactorySettings;
 }): { doc: jsPDF; fileName: string; title: string } => {
-  const { tabLabel, rows, includeZeroBalance = false, settings } = params;
+  const { tabLabel, rows, includeZeroBalance = false, filterMode, settings } = params;
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const sellerName = getExportSellerName(settings.factoryName);
   const currency = settings.currency || 'Rs.';
   const pageWidth = doc.internal.pageSize.getWidth();
 
-  const filteredRows = includeZeroBalance
-    ? rows
-    : rows.filter(r => Math.abs(Number(r.balance) || 0) >= 0.005);
+  const effectiveFilter = filterMode || (includeZeroBalance ? 'with_zero' : 'without_zero');
+  const filteredRows =
+    effectiveFilter === 'with_zero'
+      ? rows
+      : effectiveFilter === 'only_get'
+        ? rows.filter(r => (Number(r.balance) || 0) > 0.005)
+        : effectiveFilter === 'only_give'
+          ? rows.filter(r => (Number(r.balance) || 0) < -0.005)
+          : rows.filter(r => Math.abs(Number(r.balance) || 0) >= 0.005);
 
   const totalWillGet = filteredRows.reduce((sum, r) => sum + ((Number(r.balance) || 0) > 0 ? Number(r.balance) : 0), 0);
   const totalWillGive = filteredRows.reduce((sum, r) => sum + ((Number(r.balance) || 0) < 0 ? Math.abs(Number(r.balance)) : 0), 0);
   const cleanNet = totalWillGet - totalWillGive;
   const netDir = Math.abs(cleanNet) < 0.005 ? 'Settled' : cleanNet > 0 ? 'You Will Get' : 'You Will Give';
+  const headerSuffix =
+    effectiveFilter === 'only_get'
+      ? ' (YOU WILL GET)'
+      : effectiveFilter === 'only_give'
+        ? ' (YOU WILL GIVE)'
+        : '';
 
   // Clean Receipt Top Header Box
   doc.setFillColor(255, 255, 255);
@@ -625,36 +638,66 @@ const buildAdvancePartyListPdfDoc = (params: {
   doc.setTextColor(0, 0, 0);
   doc.text(sellerName, 14, 20.5);
   doc.setFontSize(10.5);
-  doc.setTextColor(30, 64, 175);
-  doc.text(`ADVANCE LEDGER — ${tabLabel}`, pageWidth - 14, 20.5, { align: 'right' });
-
-  doc.setFontSize(9.5);
-  let sx = 10;
-  const giveText = `Total You Will Give: ${formatRs(totalWillGive, currency)}`;
-  doc.setTextColor(...YOU_GOT_RGB);
-  doc.text(giveText, sx, 34);
-  sx += doc.getTextWidth(giveText);
-  doc.setTextColor(71, 85, 105);
-  doc.text('   |   ', sx, 34);
-  sx += doc.getTextWidth('   |   ');
-  const getText = `Total You Will Get: ${formatRs(totalWillGet, currency)}`;
-  doc.setTextColor(...YOU_GAVE_RGB);
-  doc.text(getText, sx, 34);
-  sx += doc.getTextWidth(getText);
-  doc.setTextColor(71, 85, 105);
-  doc.text('   |   ', sx, 34);
-  sx += doc.getTextWidth('   |   ');
-  const netRgb =
-    Math.abs(cleanNet) < 0.005 ? SETTLED_RGB : cleanNet > 0 ? YOU_GAVE_RGB : YOU_GOT_RGB;
-  doc.setTextColor(...netRgb);
-  doc.text(`Net: ${formatRs(cleanNet, currency)} (${netDir})`, sx, 34);
-  doc.setFontSize(8.5);
-  doc.setTextColor(51, 65, 85);
-  doc.text(
-    `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Parties: ${filteredRows.length} (${includeZeroBalance ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
-    10,
-    39.5
+  doc.setTextColor(
+    ...(effectiveFilter === 'only_get'
+      ? YOU_GAVE_RGB
+      : effectiveFilter === 'only_give'
+        ? YOU_GOT_RGB
+        : ([30, 64, 175] as [number, number, number]))
   );
+  doc.text(`ADVANCE LEDGER — ${tabLabel}${headerSuffix}`, pageWidth - 14, 20.5, { align: 'right' });
+
+  if (effectiveFilter === 'only_get') {
+    doc.setFontSize(10.5);
+    doc.setTextColor(...YOU_GAVE_RGB);
+    doc.text(`TOTAL YOU WILL GET: ${formatRs(totalWillGet, currency)}`, 10, 34);
+    doc.setFontSize(8.5);
+    doc.setTextColor(...YOU_GAVE_RGB);
+    doc.text(
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Parties: ${filteredRows.length} (Only You Will Get)`,
+      10,
+      39.5
+    );
+  } else if (effectiveFilter === 'only_give') {
+    doc.setFontSize(10.5);
+    doc.setTextColor(...YOU_GOT_RGB);
+    doc.text(`TOTAL YOU WILL GIVE: ${formatRs(totalWillGive, currency)}`, 10, 34);
+    doc.setFontSize(8.5);
+    doc.setTextColor(...YOU_GOT_RGB);
+    doc.text(
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Parties: ${filteredRows.length} (Only You Will Give)`,
+      10,
+      39.5
+    );
+  } else {
+    doc.setFontSize(9.5);
+    let sx = 10;
+    const giveText = `Total You Will Give: ${formatRs(totalWillGive, currency)}`;
+    doc.setTextColor(...YOU_GOT_RGB);
+    doc.text(giveText, sx, 34);
+    sx += doc.getTextWidth(giveText);
+    doc.setTextColor(71, 85, 105);
+    doc.text('   |   ', sx, 34);
+    sx += doc.getTextWidth('   |   ');
+    const getText = `Total You Will Get: ${formatRs(totalWillGet, currency)}`;
+    doc.setTextColor(...YOU_GAVE_RGB);
+    doc.text(getText, sx, 34);
+    sx += doc.getTextWidth(getText);
+    doc.setTextColor(71, 85, 105);
+    doc.text('   |   ', sx, 34);
+    sx += doc.getTextWidth('   |   ');
+    const netRgb =
+      Math.abs(cleanNet) < 0.005 ? SETTLED_RGB : cleanNet > 0 ? YOU_GAVE_RGB : YOU_GOT_RGB;
+    doc.setTextColor(...netRgb);
+    doc.text(`Net: ${formatRs(cleanNet, currency)} (${netDir})`, sx, 34);
+    doc.setFontSize(8.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      `Date: ${formatDDMMYYYY(new Date().toISOString())}  |  Parties: ${filteredRows.length} (${effectiveFilter === 'with_zero' ? 'Includes Zero Balance' : 'Zero Balance Excluded'})`,
+      10,
+      39.5
+    );
+  }
 
   // Strict 5-Column Receipt Table with Remaining-Only Balances
   const tableBody =
@@ -662,14 +705,14 @@ const buildAdvancePartyListPdfDoc = (params: {
       ? filteredRows.map(r => {
           const rawBal = Number(r.balance) || 0;
           const bal = Math.abs(rawBal) < 0.005 ? 0 : rawBal;
-          const remGive = bal < 0 ? Math.abs(bal) : 0;
           const remGet = bal > 0 ? bal : 0;
+          const remGive = bal < 0 ? Math.abs(bal) : 0;
           const status = bal > 0 ? 'You Will Get' : bal < 0 ? 'You Will Give' : 'Settled';
           return [
             r.party.name || '-',
             r.categoryLabel || 'Advance',
-            formatRs(remGive, currency),
             formatRs(remGet, currency),
+            formatRs(remGive, currency),
             bal === 0 ? `${currency} 0 (Settled)` : `${formatRs(bal, currency)} (${status})`
           ];
         })
@@ -679,13 +722,13 @@ const buildAdvancePartyListPdfDoc = (params: {
     startY: 43.5,
     margin: { left: 10, right: 10, bottom: 14 },
     theme: 'grid',
-    head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
+    head: [['Party Name', 'Category', 'You Will Get', 'You Will Give', 'Total Balance']],
     body: tableBody,
     foot: [[
       'GRAND TOTAL',
       `${filteredRows.length} Parties`,
-      formatRs(totalWillGive, currency),
       formatRs(totalWillGet, currency),
+      formatRs(totalWillGive, currency),
       `${formatRs(cleanNet, currency)} (${netDir})`
     ]],
     styles: {
@@ -697,15 +740,35 @@ const buildAdvancePartyListPdfDoc = (params: {
       fontStyle: 'bold'
     },
     headStyles: {
-      fillColor: [241, 245, 249],
-      textColor: [15, 23, 42],
+      fillColor:
+        effectiveFilter === 'only_get'
+          ? [254, 242, 242]
+          : effectiveFilter === 'only_give'
+            ? [240, 253, 244]
+            : [241, 245, 249],
+      textColor:
+        effectiveFilter === 'only_get'
+          ? YOU_GAVE_RGB
+          : effectiveFilter === 'only_give'
+            ? YOU_GOT_RGB
+            : [15, 23, 42],
       lineColor: [30, 41, 59],
       fontStyle: 'bold',
       fontSize: 9.5
     },
     footStyles: {
-      fillColor: [239, 246, 255],
-      textColor: [15, 23, 42],
+      fillColor:
+        effectiveFilter === 'only_get'
+          ? [254, 242, 242]
+          : effectiveFilter === 'only_give'
+            ? [240, 253, 244]
+            : [239, 246, 255],
+      textColor:
+        effectiveFilter === 'only_get'
+          ? YOU_GAVE_RGB
+          : effectiveFilter === 'only_give'
+            ? YOU_GOT_RGB
+            : [15, 23, 42],
       lineColor: [30, 41, 59],
       fontStyle: 'bold',
       fontSize: 9.5
@@ -765,10 +828,16 @@ const buildAdvancePartyListPdfDoc = (params: {
   });
 
   const slug = (tabLabel || 'all').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const modeSlug =
+    effectiveFilter === 'only_get'
+      ? '-you-will-get'
+      : effectiveFilter === 'only_give'
+        ? '-you-will-give'
+        : '';
   return {
     doc,
-    fileName: `advance-ledger-parties-${slug}.pdf`,
-    title: `Advance Ledger - ${tabLabel}`
+    fileName: `advance-ledger-parties-${slug}${modeSlug}.pdf`,
+    title: `Advance Ledger - ${tabLabel}${headerSuffix}`
   };
 };
 
@@ -786,6 +855,7 @@ export const downloadAdvancePartyListPdf = (params: {
   }>;
   totalBalance: number;
   includeZeroBalance?: boolean;
+  filterMode?: 'without_zero' | 'with_zero' | 'only_get' | 'only_give';
   settings: FactorySettings;
 }) => {
   const { doc, fileName, title } = buildAdvancePartyListPdfDoc(params);
@@ -806,6 +876,7 @@ export const shareAdvancePartyListPdf = async (params: {
   }>;
   totalBalance: number;
   includeZeroBalance?: boolean;
+  filterMode?: 'without_zero' | 'with_zero' | 'only_get' | 'only_give';
   settings: FactorySettings;
 }) => {
   const { doc, fileName, title } = buildAdvancePartyListPdfDoc(params);

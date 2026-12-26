@@ -93,17 +93,18 @@
   overflow-wrap: anywhere;
 }
 
-/* Smooth native-feeling scrollable lists (especially on mobile) */
-.erp-scroll-list {
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior-y: contain;
-  contain: layout style;
-}
+/* Smooth native-feeling scrollable lists on desktop split-pane only (mobile uses single page scroll) */
+@media (min-width: 1024px) {
+  .erp-scroll-list {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    contain: layout style;
+  }
 
-/* Skip layout/paint of off-screen rows while keeping exact dimensions */
-.erp-list-row {
-  content-visibility: auto;
-  contain-intrinsic-size: 64px;
+  .erp-list-row {
+    content-visibility: auto;
+    contain-intrinsic-size: 64px;
+  }
 }
 
 /* Mobile (small screen): 1-column friendly touch spacing, zero overlap, lighter GPU effects */

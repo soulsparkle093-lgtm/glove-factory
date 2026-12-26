@@ -1,6 +1,8 @@
 import React, { useEffect } from 'react';
 import { Eye, FileText, X } from 'lucide-react';
 
+export type AllPartiesPdfFilterMode = 'without_zero' | 'with_zero' | 'only_get' | 'only_give';
+
 interface AllPartiesPdfOptionsModalProps {
   isOpen: boolean;
   mode?: 'pdf' | 'report';
@@ -8,7 +10,10 @@ interface AllPartiesPdfOptionsModalProps {
   subtitle?: string;
   zeroCount?: number;
   totalCount?: number;
+  youWillGetCount?: number;
+  youWillGiveCount?: number;
   onSelect: (includeZeroBalance: boolean) => void;
+  onSelectFilter?: (filterMode: AllPartiesPdfFilterMode) => void;
   onClose: () => void;
 }
 
@@ -19,7 +24,10 @@ export const AllPartiesPdfOptionsModal: React.FC<AllPartiesPdfOptionsModalProps>
   subtitle = 'Choose which parties to include:',
   zeroCount = 0,
   totalCount = 0,
+  youWillGetCount = 0,
+  youWillGiveCount = 0,
   onSelect,
+  onSelectFilter,
   onClose
 }) => {
   useEffect(() => {
@@ -79,18 +87,36 @@ export const AllPartiesPdfOptionsModal: React.FC<AllPartiesPdfOptionsModalProps>
           <div className="grid grid-cols-1 gap-2">
             <button
               type="button"
-              onClick={() => onSelect(false)}
+              onClick={() => (onSelectFilter ? onSelectFilter('without_zero') : onSelect(false))}
               className="w-full px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-[13px] font-bold cursor-pointer transition text-center shadow-xs"
             >
               WITHOUT ZERO — Only Remaining ({nonZeroCount})
             </button>
             <button
               type="button"
-              onClick={() => onSelect(true)}
+              onClick={() => (onSelectFilter ? onSelectFilter('with_zero') : onSelect(true))}
               className="w-full px-4 py-2.5 rounded-xl bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 text-[13px] font-bold cursor-pointer transition text-center"
             >
               WITH ZERO — All Parties ({totalCount})
             </button>
+            {onSelectFilter && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectFilter('only_get')}
+                  className="w-full px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-[#DC2626] border border-red-300 text-[13px] font-bold cursor-pointer transition text-center"
+                >
+                  ONLY YOU WILL GET ({youWillGetCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectFilter('only_give')}
+                  className="w-full px-4 py-2.5 rounded-xl bg-green-50 hover:bg-green-100 text-[#16A34A] border border-green-300 text-[13px] font-bold cursor-pointer transition text-center"
+                >
+                  ONLY YOU WILL GIVE ({youWillGiveCount})
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={onClose}

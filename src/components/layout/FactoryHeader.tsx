@@ -113,6 +113,7 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
   const zoomMenuRef = useRef<HTMLDivElement>(null);
+  const mobileZoomMenuRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -128,7 +129,9 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setIsProfileOpen(false);
       }
-      if (zoomMenuRef.current && !zoomMenuRef.current.contains(e.target as Node)) {
+      const inDesktopZoom = zoomMenuRef.current?.contains(e.target as Node);
+      const inMobileZoom = mobileZoomMenuRef.current?.contains(e.target as Node);
+      if (!inDesktopZoom && !inMobileZoom) {
         setIsZoomMenuOpen(false);
       }
     };
@@ -281,21 +284,131 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
     }
   };
 
+  const renderZoomBar = (compactMobile: boolean) => (
+    <div
+      className={`items-center rounded-lg md:rounded-xl border border-blue-200 bg-blue-50/70 shadow-2xs shrink-0 ${
+        compactMobile ? 'inline-flex p-0' : 'hidden md:inline-flex p-0.5'
+      }`}
+      role="group"
+      aria-label="Screen Zoom Controls"
+    >
+      <button
+        type="button"
+        onClick={onZoomOut}
+        disabled={!canZoomOut}
+        title="Zoom Out (Ctrl + -)"
+        aria-label="Zoom Out"
+        className={`inline-flex items-center justify-center rounded-md md:rounded-lg text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition ${
+          compactMobile ? 'w-5 h-5' : 'w-7 h-7'
+        }`}
+      >
+        <Minus className={compactMobile ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} />
+      </button>
+
+      <div className="relative" ref={compactMobile ? mobileZoomMenuRef : zoomMenuRef}>
+        <button
+          type="button"
+          onClick={() => setIsZoomMenuOpen(prev => !prev)}
+          title="Select Zoom Level (75% - 150%)"
+          className={`rounded-md md:rounded-lg font-mono font-black text-blue-900 hover:bg-blue-100 cursor-pointer transition text-center ${
+            compactMobile ? 'px-1.5 h-5 text-[10px] min-w-[38px]' : 'px-2 h-7 text-xs min-w-[50px]'
+          }`}
+        >
+          {zoomPercent}%
+        </button>
+        {isZoomMenuOpen && (
+          <div className="absolute right-0 mt-1.5 w-32 rounded-xl border border-blue-200 bg-white shadow-xl py-1 z-50">
+            {zoomLevels.map(lvl => (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() => {
+                  onSelectZoom?.(lvl);
+                  setIsZoomMenuOpen(false);
+                }}
+                className={`w-full px-3 py-1.5 text-left text-xs font-mono font-bold flex items-center justify-between cursor-pointer ${
+                  zoomPercent === lvl
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-700 hover:bg-blue-50 hover:text-blue-700'
+                }`}
+              >
+                <span>{lvl}%</span>
+                {lvl === 100 && (
+                  <span className={`text-[10px] font-sans font-bold ${zoomPercent === lvl ? 'text-blue-100' : 'text-blue-600'}`}>
+                    Medium
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={onZoomIn}
+        disabled={!canZoomIn}
+        title="Zoom In (Ctrl + +)"
+        aria-label="Zoom In"
+        className={`inline-flex items-center justify-center rounded-md md:rounded-lg text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition ${
+          compactMobile ? 'w-5 h-5' : 'w-7 h-7'
+        }`}
+      >
+        <Plus className={compactMobile ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'} />
+      </button>
+
+      <span className={`w-px bg-blue-200 mx-0.5 ${compactMobile ? 'h-3' : 'h-4'}`} aria-hidden="true" />
+
+      <button
+        type="button"
+        onClick={onToggleFullScreen}
+        title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+        aria-label={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+        className={`inline-flex items-center justify-center rounded-md md:rounded-lg text-xs font-bold cursor-pointer transition ${
+          compactMobile ? 'w-5 h-5' : 'w-7 h-7'
+        } ${
+          isFullScreen
+            ? 'bg-blue-700 text-white hover:bg-blue-800'
+            : 'text-blue-800 hover:bg-blue-100'
+        }`}
+      >
+        {isFullScreen ? (
+          <Minimize2 className={compactMobile ? 'w-2.5 h-2.5 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+        ) : (
+          <Maximize2 className={compactMobile ? 'w-2.5 h-2.5 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={onResetZoom}
+        disabled={zoomPercent === 100}
+        title="Reset Zoom to 100% Medium (Ctrl + 0)"
+        aria-label="Reset Zoom to 100%"
+        className={`inline-flex items-center justify-center rounded-md md:rounded-lg text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition ${
+          compactMobile ? 'w-5 h-5' : 'w-7 h-7'
+        }`}
+      >
+        <RotateCcw className={compactMobile ? 'w-2.5 h-2.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+      </button>
+    </div>
+  );
+
   return (
     <>
       <header
         ref={headerRef}
         className="relative z-30 w-full bg-white border-b border-slate-200 print:hidden"
       >
-        <div className="px-3 sm:px-5 lg:px-7 min-h-14 sm:min-h-16 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 min-w-0">
+        <div className="px-2 sm:px-5 lg:px-7 min-h-10 md:min-h-16 py-1 md:py-2 flex flex-nowrap md:flex-wrap items-center justify-between gap-1.5 sm:gap-3 min-w-0">
           {/* Left: Mobile Toggle & Page Title */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-[180px] flex-1">
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
             <button
               onClick={onOpenMobileMenu}
-              className="md:hidden p-1.5 sm:p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0 cursor-pointer"
+              className="md:hidden p-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 shrink-0 cursor-pointer"
               aria-label="Toggle Navigation"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4.5 h-4.5" />
             </button>
             {onToggleSidebarCollapse && (
               <button
@@ -316,117 +429,22 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
 
             <div className="min-w-0">
               <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-[16px] sm:text-[18px] font-bold text-slate-900 tracking-tight truncate">
+                <h2 className="text-[16px] sm:text-[18px] font-bold text-slate-900 tracking-tight truncate leading-tight">
                   {title.en}
                 </h2>
                 <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100 hidden xl:inline-block shrink-0">
                   {title.sub}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 font-medium truncate">
+              <p className="hidden sm:block text-xs text-slate-500 font-medium truncate">
                 {title.desc}
               </p>
             </div>
           </div>
 
-          {/* Right: YouTube-Style Zoom Bar + Actions + Bell + User Profile */}
-          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 max-w-full">
-            {/* YouTube-style Top-Right Zoom Bar: [ - ] [ 100% ] [ + ] [ Full Screen ] [ Reset ] */}
-            <div
-              className="inline-flex items-center rounded-xl border border-blue-200 bg-blue-50/70 p-0.5 shadow-2xs shrink-0"
-              role="group"
-              aria-label="Screen Zoom Controls"
-            >
-              <button
-                type="button"
-                onClick={onZoomOut}
-                disabled={!canZoomOut}
-                title="Zoom Out (Ctrl + -)"
-                aria-label="Zoom Out"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-
-              <div className="relative" ref={zoomMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setIsZoomMenuOpen(prev => !prev)}
-                  title="Select Zoom Level (75% - 150%)"
-                  className="px-2 h-7 rounded-lg font-mono text-xs font-black text-blue-900 hover:bg-blue-100 cursor-pointer transition min-w-[50px] text-center"
-                >
-                  {zoomPercent}%
-                </button>
-                {isZoomMenuOpen && (
-                  <div className="absolute right-0 mt-1.5 w-32 rounded-xl border border-blue-200 bg-white shadow-xl py-1 z-50">
-                    {zoomLevels.map(lvl => (
-                      <button
-                        key={lvl}
-                        type="button"
-                        onClick={() => {
-                          onSelectZoom?.(lvl);
-                          setIsZoomMenuOpen(false);
-                        }}
-                        className={`w-full px-3 py-1.5 text-left text-xs font-mono font-bold flex items-center justify-between cursor-pointer ${
-                          zoomPercent === lvl
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-700 hover:bg-blue-50 hover:text-blue-700'
-                        }`}
-                      >
-                        <span>{lvl}%</span>
-                        {lvl === 100 && (
-                          <span className={`text-[10px] font-sans font-bold ${zoomPercent === lvl ? 'text-blue-100' : 'text-blue-600'}`}>
-                            Medium
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onZoomIn}
-                disabled={!canZoomIn}
-                title="Zoom In (Ctrl + +)"
-                aria-label="Zoom In"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-
-              <span className="w-px h-4 bg-blue-200 mx-0.5" aria-hidden="true" />
-
-              <button
-                type="button"
-                onClick={onToggleFullScreen}
-                title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
-                aria-label={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
-                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg text-xs font-bold cursor-pointer transition ${
-                  isFullScreen
-                    ? 'bg-blue-700 text-white hover:bg-blue-800'
-                    : 'text-blue-800 hover:bg-blue-100'
-                }`}
-              >
-                {isFullScreen ? (
-                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={onResetZoom}
-                disabled={zoomPercent === 100}
-                title="Reset Zoom to 100% Medium (Ctrl + 0)"
-                aria-label="Reset Zoom to 100%"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition"
-              >
-                <RotateCcw className="w-3 h-3 shrink-0" />
-              </button>
-            </div>
+          {/* Right: Desktop Zoom Bar + Compact Mobile Actions + Bell + User Profile + Lock */}
+          <div className="flex flex-nowrap md:flex-wrap items-center justify-end gap-1 sm:gap-2 shrink-0 max-w-full">
+            {renderZoomBar(false)}
 
             <PWAInstallButton compact />
             {activeModule === 'stitching' && canEditStitching && (
@@ -443,10 +461,10 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
             {canEditOrders && (
               <button
                 onClick={onOpenNewOrder}
-                className="inline-flex items-center gap-1 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-[13px] sm:text-[14px] font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/25 transition active:scale-95 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-0.5 sm:gap-1 h-6 sm:h-auto px-1.5 sm:px-3.5 sm:py-2 rounded-lg sm:rounded-xl text-[10.5px] sm:text-[14px] font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-xs sm:shadow-md sm:shadow-blue-500/25 transition active:scale-95 whitespace-nowrap cursor-pointer"
                 title="Create Customer Order"
               >
-                <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <Plus className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
                 <span className="hidden sm:inline">New Order</span>
                 <span className="sm:hidden">Order</span>
               </button>
@@ -461,12 +479,12 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                     setIsNotifOpen(prev => !prev);
                     setIsProfileOpen(false);
                   }}
-                  className="relative p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                  className="relative inline-flex items-center justify-center w-6 h-6 sm:w-auto sm:h-auto sm:p-2 rounded-lg sm:rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
                   aria-label="Notifications"
                 >
-                  <Bell className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+                  <Bell className="w-3.5 h-3.5 sm:w-4.5 sm:h-4.5" />
                   {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">
+                    <span className="absolute -top-1 -right-1 min-w-[14px] sm:min-w-[16px] h-3.5 sm:h-4 px-0.5 sm:px-1 rounded-full bg-rose-600 text-white text-[8px] sm:text-[9px] font-black flex items-center justify-center">
                       {unreadCount}
                     </span>
                   )}
@@ -534,9 +552,9 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                     setIsProfileOpen(prev => !prev);
                     setIsNotifOpen(false);
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+                  className="inline-flex items-center justify-center sm:gap-1.5 w-6 h-6 sm:w-auto sm:h-auto sm:px-2.5 sm:py-1.5 rounded-full sm:rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
                 >
-                  <UserCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+                  <UserCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-600 shrink-0" />
                   {activeModule !== 'settings' && (
                     <span className="hidden md:inline max-w-[110px] truncate">{currentUser.fullName}</span>
                   )}
@@ -635,10 +653,10 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
               <button
                 type="button"
                 onClick={onLockApp}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition active:scale-95 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center justify-center sm:gap-1.5 w-6 h-6 sm:w-auto sm:h-auto sm:px-3 sm:py-2 rounded-full sm:rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xs transition active:scale-95 whitespace-nowrap cursor-pointer"
                 title="Lock App"
               >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <Lock className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Lock App</span>
               </button>
             )}
@@ -649,20 +667,25 @@ export const FactoryHeader: React.FC<FactoryHeaderProps> = ({
                 onClick={onOpenModCircle}
                 title={userLockMode === 'lock' ? 'Lock Mode (Click to switch)' : 'Unlock Mode (Click to switch)'}
                 aria-label={userLockMode === 'lock' ? 'Lock Mode' : 'Unlock Mode'}
-                className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center shadow-xs transition active:scale-95 cursor-pointer border-2 ${
+                className={`w-6 h-6 sm:w-9 sm:h-9 rounded-full shrink-0 flex items-center justify-center shadow-xs transition active:scale-95 cursor-pointer border sm:border-2 ${
                   userLockMode === 'lock'
                     ? 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-amber-400'
                     : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-400'
                 }`}
               >
                 {userLockMode === 'lock' ? (
-                  <Lock className="w-4 h-4 shrink-0" />
+                  <Lock className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
                 ) : (
-                  <Unlock className="w-4 h-4 shrink-0" />
+                  <Unlock className="w-3 h-3 sm:w-4 sm:h-4 shrink-0" />
                 )}
               </button>
             )}
           </div>
+        </div>
+
+        {/* Ultra-thin Mobile Zoom Strip (hidden on md+ laptop/desktop) */}
+        <div className="md:hidden border-t border-slate-100 bg-slate-50/70 px-2 py-0.5 flex items-center justify-center">
+          {renderZoomBar(true)}
         </div>
       </header>
 

@@ -78,16 +78,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   );
 
   // Live Party Balances from deduplicated partyTransactions (never cached currentBalance)
+  // Local Ledger values are interchanged; Export stays untouched.
   const liveBalanceByPartyId = React.useMemo(() => {
     const dedupedTx = Array.from(new Map(partyTransactions.map(t => [t.id, t])).values());
     const map = new Map<string, number>();
     parties.forEach(p => {
-      const opening = Number(p.openingBalance) || 0;
+      const isLocal = p.ledgerScope === 'local';
+      const opening = (Number(p.openingBalance) || 0) * (isLocal ? -1 : 1);
       const bal = dedupedTx
         .filter(t => t.partyId === p.id)
         .reduce((acc, tx) => {
           const amt = Number(tx.amount) || 0;
-          return tx.type === 'debit' ? acc + amt : acc - amt;
+          const isYouGave = isLocal ? tx.type !== 'debit' : tx.type === 'debit';
+          return isYouGave ? acc + amt : acc - amt;
         }, opening);
       map.set(p.id, bal);
     });

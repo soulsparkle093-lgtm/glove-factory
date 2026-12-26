@@ -124,20 +124,20 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
       startY: 31,
       margin: { left: 14, right: 14, bottom: 16 },
       theme: 'grid',
-      head: [['Party Name', 'Category', 'You Gave', 'You Got', 'Total Balance']],
+      head: [['Party Name', 'Category', 'You Will Get', 'You Will Give', 'Total Balance']],
       body:
         filteredRows.length > 0
           ? filteredRows.map(r => {
               const bal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
-              const give = bal < 0 ? Math.abs(bal) : 0;
               const get = bal > 0 ? bal : 0;
+              const give = bal < 0 ? Math.abs(bal) : 0;
               const typeStr = r.category || (r.entityKind === 'banda' ? 'Individual' : 'Party');
               const balLabel = bal === 0 ? `${currency} 0 (Settled)` : `${fmtAmt(bal, currency)} (${bal > 0 ? 'You Will Get' : 'You Will Give'})`;
               return [
                 r.name,
                 typeStr,
-                give > 0 ? `${currency} ${Math.round(give).toLocaleString('en-IN')}` : `${currency} 0`,
                 get > 0 ? `${currency} ${Math.round(get).toLocaleString('en-IN')}` : `${currency} 0`,
+                give > 0 ? `${currency} ${Math.round(give).toLocaleString('en-IN')}` : `${currency} 0`,
                 balLabel
               ];
             })
@@ -146,8 +146,8 @@ export const AllPartiesDirectoryView: React.FC<AllPartiesDirectoryViewProps> = (
         [
           'GRAND TOTAL',
           `${filteredRows.length} Parties`,
-          `${currency} ${Math.round(totals.totalGive).toLocaleString('en-IN')}`,
           `${currency} ${Math.round(totals.totalGet).toLocaleString('en-IN')}`,
+          `${currency} ${Math.round(totals.totalGive).toLocaleString('en-IN')}`,
           `${fmtAmt(totals.netBalance, currency)} (${Math.abs(totals.netBalance) < 0.005 ? 'Settled' : totals.netBalance > 0 ? 'You Will Get' : 'You Will Give'})`
         ]
       ],

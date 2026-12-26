@@ -98,6 +98,7 @@ import { OrangeViewReportModal } from './OrangeViewReportModal';
 import { AllPartiesPdfOptionsModal } from './AllPartiesPdfOptionsModal';
 import { PartyFullScreenLedgerModal } from './PartyFullScreenLedgerModal';
 import { AdminDeleteCodeModal } from '../common/AdminDeleteCodeModal';
+import { BulkDeleteBar } from '../common/BulkDeleteControls';
 import { ActionConfirmModal } from '../common/ActionConfirmModal';
 import { exportStyledExcelTable } from '../../utils/styledExcelExport';
 import { DragScrollDiv } from '../../hooks/useDragToScroll';
@@ -244,6 +245,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [isOrangeReportOpen, setIsOrangeReportOpen] = useState(false);
   const [isReportOptionsOpen, setIsReportOptionsOpen] = useState(false);
   const [orangeReportIncludeZero, setOrangeReportIncludeZero] = useState(false);
+  const [orangeReportFilterMode, setOrangeReportFilterMode] = useState<'without_zero' | 'with_zero' | 'only_get' | 'only_give'>('without_zero');
   const [isPdfOptionsModalOpen, setIsPdfOptionsModalOpen] = useState(false);
   const [isFullScreenOpen, setIsFullScreenOpen] = useState(false);
   const [isListFullScreen, setIsListFullScreen] = useState(false);
@@ -252,6 +254,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const [hideBalances, setHideBalances] = useState(false);
   const [balanceFilter, setBalanceFilter] = useState<'all' | 'get' | 'give' | 'settled'>('all');
   const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
+  const [isAdvanceDeleteMode, setIsAdvanceDeleteMode] = useState(false);
+  const [selectedAdvancePartyIds, setSelectedAdvancePartyIds] = useState<string[]>([]);
+  const [isBulkAdvancePartyDeleteOpen, setIsBulkAdvancePartyDeleteOpen] = useState(false);
   const [pendingAdvDirectionConfirm, setPendingAdvDirectionConfirm] = useState<{
     entryId: string;
     oldBal: number;
@@ -600,11 +605,12 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   const dashboardTotals = useMemo(() => {
     return filteredPartyRows.reduce(
       (acc, r) => {
+        const cleanBal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
         acc.totalGiven += r.totalGiven;
         acc.totalRecovered += r.totalRecovered;
-        acc.totalBalance += r.balance;
-        if (r.balance > 0) acc.totalWillGet += r.balance;
-        else if (r.balance < 0) acc.totalWillGive += Math.abs(r.balance);
+        acc.totalBalance += cleanBal;
+        if (cleanBal > 0) acc.totalWillGet += cleanBal;
+        else if (cleanBal < 0) acc.totalWillGive += Math.abs(cleanBal);
         return acc;
       },
       { totalGiven: 0, totalRecovered: 0, totalBalance: 0, totalWillGet: 0, totalWillGive: 0 }
@@ -661,6 +667,24 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
     }
     return partyRows;
   }, [partyRows, isCombineActive, combinedKeySet]);
+
+  const advanceCategoryStats = useMemo(() => {
+    const activeRows = isCombineActive
+      ? partyRows.filter(r => combinedKeySet.has(r.filterKey))
+      : activeCategory === 'all'
+        ? partyRows
+        : partyRows.filter(r => r.filterKey === activeCategory);
+    return activeRows.reduce(
+      (acc, r) => {
+        const cleanBal = Math.abs(r.balance) < 0.005 ? 0 : r.balance;
+        if (cleanBal > 0) acc.totalWillGet += cleanBal;
+        else if (cleanBal < 0) acc.totalWillGive += Math.abs(cleanBal);
+        acc.netBalance += cleanBal;
+        return acc;
+      },
+      { totalWillGet: 0, totalWillGive: 0, netBalance: 0 }
+    );
+  }, [partyRows, isCombineActive, combinedKeySet, activeCategory]);
 
   const combinedAdvanceSummary = useMemo(() => {
     return combinedAdvanceSourceRows.reduce(
@@ -1708,7 +1732,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
   };
 
   return (
-    <div className="space-y-2.5 w-full min-w-0">
+    <div className="space-y-1.5 lg:space-y-2.5 w-full min-w-0">
       {/* OFFLINE BLOCK BANNER */}
       {!isOnline && (
         <div className="rounded-none sm:rounded-xl border-2 border-rose-600 bg-rose-600 text-white px-3.5 py-2 shadow-sm flex flex-wrap items-center justify-between gap-2 print:hidden">
@@ -1726,16 +1750,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
 
       {/* V48: TOP WORKSPACE BAR (Row 1: Home + Local/Export/Advance + Sync/Actions) + SEPARATED PARTIES / BILLS ROW */}
       {!isListFullScreen && (
-      <div className="space-y-2 print:hidden">
-        <DragScrollDiv className="bg-white rounded-none sm:rounded-xl border-b sm:border border-slate-200 px-2.5 sm:px-3 py-2 shadow-2xs flex flex-nowrap items-center justify-between gap-2 w-full min-w-0 overflow-x-auto">
-          <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
+      <div className="space-y-1 print:hidden">
+        <DragScrollDiv className="bg-white rounded-none sm:rounded-xl border-b sm:border border-slate-200 px-1.5 py-0.5 shadow-2xs flex flex-nowrap items-center justify-between gap-1 w-full min-w-0 overflow-x-auto">
+          <div className="flex flex-nowrap items-center gap-1 shrink-0">
             {onBackToAllList ? (
               <button
                 type="button"
                 onClick={onBackToAllList}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-900 text-[13px] sm:text-[14px] font-bold text-white hover:bg-slate-800 transition cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-slate-900 border border-slate-900 text-[11px] font-bold text-white hover:bg-slate-800 transition cursor-pointer whitespace-nowrap leading-tight"
               >
-                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <ArrowLeft className="w-3 h-3 shrink-0" />
                 <span>All Parties List</span>
               </button>
             ) : (
@@ -1747,26 +1771,26 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 }}
                 title="Ledger Workspace Home"
                 aria-label="Ledger Workspace Home"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700 transition cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700 transition cursor-pointer shrink-0"
               >
-                <Home className="w-4 h-4 shrink-0" />
+                <Home className="w-3 h-3 shrink-0" />
               </button>
             )}
             <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 gap-0.5 shrink-0">
               <button
                 type="button"
                 onClick={onSwitchLocal}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[13px] sm:text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap leading-tight"
               >
-                <Building2 className="w-3.5 h-3.5" />
+                <Building2 className="w-3 h-3" />
                 <span>Local</span>
               </button>
               <button
                 type="button"
                 onClick={onSwitchExport}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[13px] sm:text-[14px] font-bold transition cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap leading-tight"
               >
-                <Globe2 className="w-3.5 h-3.5" />
+                <Globe2 className="w-3 h-3" />
                 <span>Export</span>
               </button>
               <button
@@ -1775,21 +1799,21 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   setSelectedPartyId(null);
                   setAdvanceMainTab('party');
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600 text-white text-[13px] sm:text-[14px] font-bold shadow-xs cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-bold shadow-xs cursor-pointer whitespace-nowrap leading-tight"
               >
-                <Coins className="w-3.5 h-3.5" />
+                <Coins className="w-3 h-3" />
                 <span>Advance</span>
               </button>
             </div>
             {isOnline ? (
-              <span className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold whitespace-nowrap">
+              <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10.5px] font-bold whitespace-nowrap leading-tight">
                 <ShieldCheck className="w-3 h-3" />
                 <span>
                   Synced{advanceLedgerSyncedAt ? ` ${new Date(advanceLedgerSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
                 </span>
               </span>
             ) : (
-              <span className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 border border-rose-300 text-rose-700 text-[11px] font-bold whitespace-nowrap">
+              <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-50 border border-rose-300 text-rose-700 text-[10.5px] font-bold whitespace-nowrap leading-tight">
                 <WifiOff className="w-3 h-3" />
                 <span>Offline</span>
               </span>
@@ -1798,7 +1822,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               type="button"
               disabled={!isOnline || isSyncing}
               onClick={handleManualSync}
-              className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-[11px] font-bold text-blue-700 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white hover:bg-blue-50 border border-blue-200 text-[10.5px] font-bold text-blue-700 cursor-pointer disabled:opacity-50 whitespace-nowrap leading-tight"
               title="Sync Server"
             >
               <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -1807,60 +1831,60 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             <button
               type="button"
               onClick={() => setIsAuditModalOpen(true)}
-              className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-bold text-blue-800 cursor-pointer whitespace-nowrap"
+              className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[10.5px] font-bold text-blue-800 cursor-pointer whitespace-nowrap leading-tight"
             >
               <History className="w-3 h-3" />
               <span>Audit ({auditLogs.length})</span>
             </button>
           </div>
 
-          <div className="hidden lg:flex flex-nowrap items-center gap-1.5 shrink-0">
+          <div className="hidden lg:flex flex-nowrap items-center gap-1 shrink-0">
             <button
               type="button"
               disabled={!isOnline}
               onClick={() => openEntryModal('advance_given', selectedParty?.id)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap leading-tight disabled:opacity-50 ${YOU_GAVE_BTN_CLASS}`}
             >
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              <ArrowUpRight className="w-3 h-3" />
               <span>Advance Given</span>
             </button>
             <button
               type="button"
               disabled={!isOnline}
               onClick={() => openEntryModal('advance_recovered', selectedParty?.id)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold shadow-xs transition cursor-pointer whitespace-nowrap leading-tight disabled:opacity-50 ${YOU_GOT_BTN_CLASS}`}
             >
-              <ArrowDownLeft className="w-3.5 h-3.5" />
+              <ArrowDownLeft className="w-3 h-3" />
               <span>Recovery</span>
             </button>
             <button
               type="button"
               onClick={() => setIsReportOptionsOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer whitespace-nowrap leading-tight"
             >
-              <Eye className="w-3.5 h-3.5" />
+              <Eye className="w-3 h-3" />
               <span>View Report</span>
             </button>
             <button
               type="button"
               onClick={() => setIsPdfOptionsModalOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[13px] font-bold bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 shadow-xs transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-white hover:bg-blue-50 text-blue-800 border border-blue-300 shadow-xs transition cursor-pointer whitespace-nowrap leading-tight"
             >
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3 h-3" />
               <span>PDF</span>
             </button>
           </div>
         </DragScrollDiv>
 
-        <div className="px-2.5 sm:px-0">
-          <div className="grid grid-cols-2 gap-2.5 bg-white rounded-xl border border-slate-200 p-1.5 shadow-2xs">
+        <div className="px-1.5 sm:px-0">
+          <div className="grid grid-cols-2 gap-1 bg-white rounded-lg border border-slate-200 p-0.5 shadow-2xs">
             <button
               type="button"
               onClick={() => {
                 setSelectedPartyId(null);
                 setAdvanceMainTab('party');
               }}
-              className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-black tracking-wide uppercase transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              className={`py-1 px-1.5 rounded-md text-[10.5px] font-black tracking-wide uppercase transition cursor-pointer flex items-center justify-center gap-1 leading-tight ${
                 advanceMainTab === 'party'
                   ? 'bg-blue-700 text-white shadow-xs'
                   : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
@@ -1875,13 +1899,13 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 setSelectedPartyId(null);
                 setAdvanceMainTab('bill');
               }}
-              className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-black tracking-wide uppercase transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              className={`py-1 px-1.5 rounded-md text-[10.5px] font-black tracking-wide uppercase transition cursor-pointer flex items-center justify-center gap-1 leading-tight ${
                 advanceMainTab === 'bill'
                   ? 'bg-blue-700 text-white shadow-xs'
                   : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
               }`}
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-3 h-3" />
               <span>BILLS ({genuineAdvanceBills.length})</span>
             </button>
           </div>
@@ -2148,16 +2172,16 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
       ) : (
       <div className="flex flex-col lg:flex-row gap-3 items-stretch w-full min-w-0">
         {/* FIRST SCREEN (Full-screen on Mobile, Left Split List on Desktop): ADVANCE PARTIES NAMES LIST */}
-        <div className={`bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-xs overflow-hidden flex-col w-full min-w-0 print:hidden ${
+        <div className={`bg-white rounded-none sm:rounded-2xl border-0 sm:border border-slate-200 shadow-xs overflow-visible lg:overflow-hidden flex-col w-full min-w-0 print:hidden ${
           selectedParty && selectedPartyStats && !isListFullScreen ? 'hidden lg:flex lg:w-[340px] xl:w-[380px] lg:flex-none shrink-0' : 'flex flex-1'
         } ${
           isListFullScreen
-            ? 'h-[calc(100dvh-7.25rem)] md:h-[calc(100dvh-2rem)] lg:h-[calc(100dvh-2.5rem)]'
-            : 'h-[calc(100dvh-13.5rem)] md:h-[calc(100dvh-11.5rem)] lg:h-[calc(100dvh-9.5rem)]'
+            ? 'lg:h-[calc(100dvh-2.5rem)]'
+            : 'lg:h-[calc(100dvh-9.5rem)]'
         }`}>
           {/* 1. Compact Blue App Header: [ < ] Party + Advance Pill + [ + PARTY ] */}
-          <div className="bg-blue-700 text-white px-3.5 py-3 shrink-0 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="bg-blue-700 text-white px-2 py-1 shrink-0 flex items-center justify-between gap-1">
+            <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={e => {
@@ -2171,31 +2195,58 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                     onBackHome();
                   }
                 }}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 transition"
+                className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0 transition"
                 title="Back to Ledger Home"
                 aria-label="Back to Ledger Home"
               >
-                <ArrowLeft className="w-5 h-5" />
+                <ArrowLeft className="w-3.5 h-3.5" />
               </button>
-              <div className="flex items-center gap-2 min-w-0">
-                <h3 className="text-[18px] font-bold tracking-tight truncate">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 className="text-[15px] lg:text-[18px] font-bold tracking-tight truncate">
                   Party
                 </h3>
-                <span className="px-2 py-0.5 rounded-full bg-white/20 text-[11px] font-bold text-white whitespace-nowrap">
+                <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[9.5px] font-bold text-white whitespace-nowrap">
                   Advance
                 </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              {canDeleteRecords && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isAdvanceDeleteMode) {
+                      setIsAdvanceDeleteMode(false);
+                      setSelectedAdvancePartyIds([]);
+                    } else {
+                      setIsAdvanceDeleteMode(true);
+                      setSelectedAdvancePartyIds([]);
+                    }
+                  }}
+                  title={isAdvanceDeleteMode ? 'Cancel Delete Mode' : 'Delete Parties'}
+                  aria-label={isAdvanceDeleteMode ? 'Cancel Delete Mode' : 'Delete Parties'}
+                  className={`inline-flex items-center justify-center w-6 h-6 rounded-md border text-white cursor-pointer shrink-0 transition ${
+                    isAdvanceDeleteMode
+                      ? 'bg-rose-500 hover:bg-rose-600 border-rose-300'
+                      : 'bg-white/15 hover:bg-rose-500/80 border-white/25'
+                  }`}
+                >
+                  {isAdvanceDeleteMode ? (
+                    <X className="w-3 h-3" />
+                  ) : (
+                    <Trash2 className="w-3 h-3" />
+                  )}
+                </button>
+              )}
               {onOpenAllTransactions && (
                 <button
                   type="button"
                   onClick={onOpenAllTransactions}
                   title="All Transactions (Combined Statement)"
-                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11.5px] font-black cursor-pointer whitespace-nowrap transition"
+                  className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[10px] font-black cursor-pointer whitespace-nowrap transition"
                 >
-                  <History className="w-3.5 h-3.5" />
+                  <History className="w-3 h-3" />
                   <span className="hidden sm:inline">All Transactions</span>
                   <span className="sm:hidden">All Tx</span>
                 </button>
@@ -2206,9 +2257,9 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 onClick={() => openAddPartyModal()}
                 title="New Party"
                 aria-label="New Party"
-                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-[12px] font-black tracking-wide cursor-pointer whitespace-nowrap shadow-xs transition disabled:opacity-50"
+                className="inline-flex items-center gap-0.5 h-6 px-1.5 rounded-md bg-white text-blue-800 hover:bg-blue-50 text-[10px] font-black tracking-wide cursor-pointer whitespace-nowrap shadow-xs transition disabled:opacity-50"
               >
-                <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
+                <Plus className="w-2.5 h-2.5 stroke-[2.75]" />
                 <span>PARTY</span>
               </button>
             </div>
@@ -2219,7 +2270,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             onScroll={() => {
               if (categoryActionMenu) setCategoryActionMenu(null);
             }}
-            className="bg-white border-b border-slate-200 px-2.5 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0"
+            className="bg-white border-b border-slate-200 px-1.5 flex items-center gap-0.5 overflow-x-auto no-scrollbar shrink-0"
           >
             {categoryTabs.map(cat => {
               const isActive = !isCombineActive && activeCategory === cat.key;
@@ -2230,7 +2281,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   onPointerUp={clearCatLongPress}
                   onPointerLeave={clearCatLongPress}
                   onPointerCancel={clearCatLongPress}
-                  className={`group relative inline-flex items-center gap-0.5 px-2.5 py-2.5 text-[13px] font-bold transition shrink-0 border-b-[3px] ${
+                  className={`group relative inline-flex items-center gap-0.5 px-1.5 py-1 text-[11px] font-bold transition shrink-0 border-b-[2px] ${
                     isActive
                       ? 'border-blue-700 text-blue-700 bg-blue-50/35 font-black'
                       : 'border-transparent text-slate-600 hover:text-blue-700 hover:bg-slate-50'
@@ -2246,11 +2297,11 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       setCombinedCategoryKeys(null);
                       setActiveCategory(cat.key);
                     }}
-                    className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <span className={`w-2 h-2 rounded-full shrink-0 ${cat.colorDotClass || 'bg-slate-400'}`} />
                     <span>{cat.name}</span>
-                    <span className={`text-[11px] font-mono ${isActive ? 'text-blue-700' : 'text-slate-400'}`}>
+                    <span className={`text-[10.5px] font-mono ${isActive ? 'text-blue-700' : 'text-slate-400'}`}>
                       ({categoryCounts[cat.key] || 0})
                     </span>
                   </button>
@@ -2279,7 +2330,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 setCombinedCategoryKeys(null);
                 setActiveCategory('all');
               }}
-              className={`px-3 py-2.5 text-[13px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border-b-[3px] ${
+              className={`px-2 py-1 text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 border-b-[2px] ${
                 !isCombineActive && activeCategory === 'all'
                   ? 'border-blue-700 text-blue-700 bg-blue-50/35 font-black'
                   : 'border-transparent text-slate-600 hover:text-blue-700 hover:bg-slate-50'
@@ -2293,7 +2344,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               onClick={handleOpenAddCategory}
               title="Add Category"
               aria-label="Add Category"
-              className="inline-flex items-center justify-center w-7 h-7 ml-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-blue-700 cursor-pointer shrink-0"
+              className="inline-flex items-center justify-center w-6 h-6 ml-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-blue-700 cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -2301,7 +2352,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               type="button"
               onClick={() => setIsCombinedEntriesOpen(true)}
               title="Combine Entries"
-              className={`inline-flex items-center gap-1 px-2 py-1 ml-1 rounded-lg text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition border ${
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 ml-1 rounded-lg text-[10.5px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition border ${
                 isCombineActive
                   ? 'bg-blue-600 text-white border-blue-600'
                   : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-700'
@@ -2313,7 +2364,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           </div>
 
           {isCombineActive && (
-            <div className="bg-white px-3.5 py-2 border-b border-slate-200 shrink-0">
+            <div className="bg-white px-2 py-1 border-b border-slate-200 shrink-0">
               <div className="rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1 flex items-center justify-between gap-2 text-xs">
                 <span className="font-bold text-blue-700 truncate">
                   Combined: {combinedCategoryNames.join(' + ')} ({filteredPartyRows.length})
@@ -2331,23 +2382,23 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
           )}
 
           {/* 4. Search Bar + Filter + View Report + PDF */}
-          <div className="bg-white px-3.5 py-2.5 border-b border-slate-200 shrink-0">
-            <div className="flex items-center gap-2">
+          <div className="bg-white px-2 py-1 border-b border-slate-200 shrink-0">
+            <div className="flex items-center gap-1">
               <div className="relative flex-1 min-w-0">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder={`Search ${filteredPartyRows.length} ${activeCategoryShortName}...`}
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-7 py-2 text-[13.5px] rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white focus:border-blue-600 focus:outline-none"
+                  className="w-full pl-7 pr-6 py-1 text-[12px] rounded-lg border border-slate-300 bg-slate-50/70 focus:bg-white focus:border-blue-600 focus:outline-none"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     aria-label="Clear search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -2360,7 +2411,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                   onClick={() => setIsFilterMenuOpen(prev => !prev)}
                   title="Filter Parties"
                   aria-label="Filter Parties"
-                  className={`inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border text-[12px] font-bold cursor-pointer transition ${
+                  className={`inline-flex items-center justify-center gap-1 h-7 px-1.5 rounded-lg border text-[10.5px] font-bold cursor-pointer transition ${
                     balanceFilter !== 'all'
                       ? 'bg-blue-700 text-white border-blue-700'
                       : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -2405,7 +2456,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 onClick={() => setIsReportOptionsOpen(true)}
                 title="View Report (With / Without Zero)"
                 aria-label="View Report"
-                className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[12px] font-extrabold cursor-pointer shrink-0 transition"
+                className="inline-flex items-center justify-center gap-1 h-7 px-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[10.5px] font-extrabold cursor-pointer shrink-0 transition"
               >
                 <Eye className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Report</span>
@@ -2416,7 +2467,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                 onClick={() => setIsPdfOptionsModalOpen(true)}
                 title="Download PDF (With / Without Zero)"
                 aria-label="PDF"
-                className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl border border-blue-300 bg-white hover:bg-blue-50 text-blue-800 text-[12px] font-extrabold cursor-pointer shrink-0 transition"
+                className="inline-flex items-center justify-center gap-1 h-7 px-1.5 rounded-lg border border-blue-300 bg-white hover:bg-blue-50 text-blue-800 text-[10.5px] font-extrabold cursor-pointer shrink-0 transition"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>PDF</span>
@@ -2424,13 +2475,80 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             </div>
           </div>
 
-          {/* 5. Scrollable Party List ONLY (No DragScrollDiv, locked horizontal axis) */}
+          {/* Category-Scoped You Will Get / You Will Give Summary Strip */}
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenAllTransactions) onOpenAllTransactions();
+              else setIsCombinedEntriesOpen(true);
+            }}
+            className="w-full bg-slate-50/90 hover:bg-blue-50/60 border-b border-slate-200 px-2 py-0.5 flex items-center justify-between gap-2 text-left cursor-pointer shrink-0 transition"
+          >
+            <div className="grid grid-cols-2 gap-1.5 flex-1 min-w-0">
+              <div className="min-w-0">
+                <span className="text-[8.5px] lg:text-[9px] leading-tight font-extrabold uppercase text-[#DC2626] block">You Will Get</span>
+                <span className="text-[11.5px] lg:text-[12.5px] leading-tight font-black font-mono tabular-nums text-[#DC2626] whitespace-nowrap truncate block">
+                  {formatCurrency(advanceCategoryStats.totalWillGet, settings.currency)}
+                </span>
+              </div>
+              <div className="min-w-0 border-l border-slate-200 pl-1.5">
+                <span className="text-[8.5px] lg:text-[9px] leading-tight font-extrabold uppercase text-[#16A34A] block">You Will Give</span>
+                <span className="text-[11.5px] lg:text-[12.5px] leading-tight font-black font-mono tabular-nums text-[#16A34A] whitespace-nowrap truncate block">
+                  {formatCurrency(advanceCategoryStats.totalWillGive, settings.currency)}
+                </span>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-blue-700 shrink-0">
+              <span>All Tx</span>
+              <ChevronRight className="w-3 h-3" />
+            </span>
+          </button>
+
+          {isAdvanceDeleteMode && canDeleteRecords && (() => {
+            const allIds = filteredPartyRows.map(r => r.party.id);
+            const activeSelected = selectedAdvancePartyIds.filter(id => allIds.includes(id));
+            return (
+              <div className="px-2.5 py-1.5 border-b border-rose-200 bg-rose-50/70 shrink-0 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex-1 min-w-0">
+                  {allIds.length > 0 ? (
+                    <BulkDeleteBar
+                      selectedCount={activeSelected.length}
+                      totalCount={allIds.length}
+                      itemLabel="parties"
+                      onToggleSelectAll={() =>
+                        setSelectedAdvancePartyIds(
+                          activeSelected.length === allIds.length && allIds.length > 0 ? [] : allIds
+                        )
+                      }
+                      onClearSelection={() => setSelectedAdvancePartyIds([])}
+                      onDeleteSelected={() => setIsBulkAdvancePartyDeleteOpen(true)}
+                    />
+                  ) : (
+                    <span className="text-xs font-bold text-slate-600">No parties to select</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAdvanceDeleteMode(false);
+                    setSelectedAdvancePartyIds([]);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-black text-slate-700 cursor-pointer shrink-0 transition"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancel</span>
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* 5. Party List (single page scroll on mobile; split scroll on desktop) */}
           <div
             onScroll={e => {
               if (partyActionMenu) setPartyActionMenu(null);
               lazyAdvParties.onScroll(e);
             }}
-            className="erp-scroll-list flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white"
+            className="erp-scroll-list pb-24 lg:pb-0 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:touch-pan-y bg-white"
           >
             {filteredPartyRows.length === 0 ? (
               <div className="py-14 px-4 text-center text-slate-400 text-[14px]">
@@ -2452,11 +2570,20 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {filteredPartyRows.slice(0, lazyAdvParties.visibleCount).map(row => {
+                {filteredPartyRows.slice(0, lazyAdvParties.visibleCount).map((row, idx) => {
                   const isSelectedRow = selectedParty?.id === row.party.id;
+                  const isCheckedForDelete = selectedAdvancePartyIds.includes(row.party.id);
                   const balClean = Math.abs(row.balance) < 0.005 ? 0 : row.balance;
                   const balSpec = getBalanceColor(balClean);
                   const openPartyDetail = () => {
+                    if (isAdvanceDeleteMode) {
+                      setSelectedAdvancePartyIds(prev =>
+                        prev.includes(row.party.id)
+                          ? prev.filter(id => id !== row.party.id)
+                          : [...prev, row.party.id]
+                      );
+                      return;
+                    }
                     setSelectedPartyId(row.party.id);
                     setAdvPartySubTab('entries');
                     setShowPanelEntries(true);
@@ -2470,12 +2597,35 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
                       key={row.party.id}
                       onClick={openPartyDetail}
                       className={`px-3 sm:px-4 py-3 transition cursor-pointer flex items-center justify-between gap-2 ${
-                        isSelectedRow
-                          ? 'bg-blue-100/80 border-l-4 border-l-blue-700 ring-1 ring-inset ring-blue-300'
-                          : 'bg-white hover:bg-blue-50/40 active:bg-blue-50'
+                        isAdvanceDeleteMode && isCheckedForDelete
+                          ? 'bg-rose-50/80 ring-1 ring-inset ring-rose-200'
+                          : isSelectedRow
+                            ? 'bg-blue-100/80 border-l-4 border-l-blue-700 ring-1 ring-inset ring-blue-300'
+                            : 'bg-white hover:bg-blue-50/40 active:bg-blue-50'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                        {isAdvanceDeleteMode ? (
+                          <input
+                            type="checkbox"
+                            checked={isCheckedForDelete}
+                            onChange={e => {
+                              e.stopPropagation();
+                              setSelectedAdvancePartyIds(prev =>
+                                prev.includes(row.party.id)
+                                  ? prev.filter(id => id !== row.party.id)
+                                  : [...prev, row.party.id]
+                              );
+                            }}
+                            onClick={e => e.stopPropagation()}
+                            className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer shrink-0"
+                            aria-label={`Select party ${row.party.name}`}
+                          />
+                        ) : (
+                          <span className="min-w-[20px] sm:min-w-[24px] text-center text-[11px] sm:text-[12px] font-bold font-mono tabular-nums text-slate-400 shrink-0">
+                            {idx + 1}
+                          </span>
+                        )}
                         <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full border bg-blue-50 text-blue-700 border-blue-200 flex items-center justify-center text-[13px] sm:text-[14px] font-black shrink-0">
                           {getMonogram(row.party.name)}
                         </div>
@@ -5955,6 +6105,31 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         }}
       />
 
+      {/* Bulk Delete Selected Advance Parties (Admin Delete Code Protected) */}
+      <AdminDeleteCodeModal
+        isOpen={isBulkAdvancePartyDeleteOpen}
+        title="Delete Selected Items?"
+        itemLabel={`${selectedAdvancePartyIds.length} Advance Party(s)`}
+        description="Selected advance parties and their advance entries will be deleted. Any linked Cutter, Maker, or Factory Staff profile will stay intact."
+        confirmButtonLabel={`Delete Selected (${selectedAdvancePartyIds.length})`}
+        onClose={() => setIsBulkAdvancePartyDeleteOpen(false)}
+        onConfirm={async reason => {
+          let count = 0;
+          for (const id of [...selectedAdvancePartyIds]) {
+            await deleteAdvanceParty(id, { reason });
+            if (selectedPartyId === id) {
+              setSelectedPartyId(null);
+              setKhataSearch('');
+            }
+            count++;
+          }
+          setSelectedAdvancePartyIds([]);
+          setIsAdvanceDeleteMode(false);
+          setIsBulkAdvancePartyDeleteOpen(false);
+          showToast(`${count} Items Deleted Successfully`);
+        }}
+      />
+
       {/* Delete Single Advance Entry Confirmation */}
       <ActionConfirmModal
         isOpen={Boolean(entryToDelete)}
@@ -6046,6 +6221,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         currency={settings.currency}
         companyName={settings.factoryName}
         initialIncludeZeroBalance={orangeReportIncludeZero}
+        initialFilterMode={orangeReportFilterMode}
         rows={filteredPartyRows.map(r => ({
           id: r.party.id,
           partyName: r.party.name,
@@ -6058,7 +6234,7 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         onClose={() => setIsOrangeReportOpen(false)}
       />
 
-      {/* View Report Options Prompt (WITHOUT ZERO / WITH ZERO / CANCEL) */}
+      {/* View Report Options Prompt (4 Options matching PDF) */}
       <AllPartiesPdfOptionsModal
         isOpen={isReportOptionsOpen}
         mode="report"
@@ -6066,21 +6242,32 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
         subtitle="Choose which parties to show in View Report:"
         totalCount={filteredPartyRows.length}
         zeroCount={filteredPartyRows.filter(r => Math.abs(Number(r.balance) || 0) < 0.005).length}
+        youWillGetCount={filteredPartyRows.filter(r => (Number(r.balance) || 0) > 0.005).length}
+        youWillGiveCount={filteredPartyRows.filter(r => (Number(r.balance) || 0) < -0.005).length}
         onClose={() => setIsReportOptionsOpen(false)}
         onSelect={includeZero => {
           setIsReportOptionsOpen(false);
           setOrangeReportIncludeZero(includeZero);
+          setOrangeReportFilterMode(includeZero ? 'with_zero' : 'without_zero');
+          setIsOrangeReportOpen(true);
+        }}
+        onSelectFilter={filterMode => {
+          setIsReportOptionsOpen(false);
+          setOrangeReportIncludeZero(filterMode === 'with_zero');
+          setOrangeReportFilterMode(filterMode);
           setIsOrangeReportOpen(true);
         }}
       />
 
-      {/* All-Parties PDF Options Modal (WITHOUT ZERO / WITH ZERO / CANCEL) */}
+      {/* All-Parties PDF Options Modal (WITHOUT ZERO / WITH ZERO / ONLY YOU WILL GET / ONLY YOU WILL GIVE / CANCEL) */}
       <AllPartiesPdfOptionsModal
         isOpen={isPdfOptionsModalOpen}
         mode="pdf"
         title="Advance Ledger — All Parties PDF"
         totalCount={filteredPartyRows.length}
         zeroCount={filteredPartyRows.filter(r => Math.abs(Number(r.balance) || 0) < 0.005).length}
+        youWillGetCount={filteredPartyRows.filter(r => (Number(r.balance) || 0) > 0.005).length}
+        youWillGiveCount={filteredPartyRows.filter(r => (Number(r.balance) || 0) < -0.005).length}
         onClose={() => setIsPdfOptionsModalOpen(false)}
         onSelect={includeZeroBalance => {
           setIsPdfOptionsModalOpen(false);
@@ -6091,6 +6278,19 @@ export const AdvanceLedgerView: React.FC<AdvanceLedgerViewProps> = ({
             totalBalance: dashboardTotals.totalBalance,
             settings,
             includeZeroBalance
+          });
+          showToast('Opened Advance Party List PDF');
+        }}
+        onSelectFilter={filterMode => {
+          setIsPdfOptionsModalOpen(false);
+          downloadAdvancePartyListPdf({
+            tabLabel: activeCategoryName,
+            categoryKey: activeCategory,
+            rows: filteredPartyRows,
+            totalBalance: dashboardTotals.totalBalance,
+            settings,
+            includeZeroBalance: filterMode === 'with_zero',
+            filterMode
           });
           showToast('Opened Advance Party List PDF');
         }}
